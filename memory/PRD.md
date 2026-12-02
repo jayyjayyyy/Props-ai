@@ -1,0 +1,18 @@
+# PropEdge — PRD
+
+## Original problem
+Mobile app that combines public player & team data to give a % chance a player hits a prop line (e.g. 3+ threes NBA, 2+ SOG NHL), checking home/away edge, performance vs opponent, recent form and injuries. User choices: ESPN public data (no key), NBA+NHL+NFL+MLB, stat model, saved picks watchlist, dark sportsbook style.
+
+## Architecture
+- FastAPI backend (server.py): ESPN public endpoints (search, athlete, gamelog current+previous season, team schedule, league injuries, teams), 10‑min in-memory cache. Mongo `picks` collection.
+- Model: blended weighted probability = recency-weighted projection (Poisson for counts / Normal for yardage & points) 30% + last5, last10, 2-season, home/away split, vs-opponent hit rates (sample-shrunk weights) + injury adjustments (own status, teammates out, opponent players out). Optional American odds → implied % and edge; fair odds.
+- Expo Router app: tabs (Props, Picks; NativeTabs on iOS 26+), player screen /player/[league]/[id].
+
+## Implemented (Dec 2026)
+- Player search per league, player profile with injury banner + next game auto-filled
+- Prop builder (market, line, over/under, venue, opponent, odds) → hit % gauge, check breakdown, injury notes, 15-game log
+- Saved picks with auto-settlement (hit/miss) from game logs, record & hit rate, filters, delete
+
+## Backlog
+- P1: Today's slate (all games + top edges), parlay combined %, minutes/usage trends
+- P2: Linemate-like trend cards, opponent defense rank vs position, alerts on injury changes

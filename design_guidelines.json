@@ -1,0 +1,133 @@
+{
+  "app_name": "EdgeBet Analytics",
+  "personality": "7. Dark-First Utility DARK",
+  "personality_one_liner": "A high-contrast, tactical command center optimized for rapid scanning of probabilities, edge metrics, and live sportsbook data without visual fatigue.",
+  "color": {
+    "surface": "#07090C",
+    "onSurface": "#F1F3F5",
+    "surfaceSecondary": "#11151B",
+    "onSurfaceSecondary": "#E5E7EB",
+    "surfaceTertiary": "#1A212A",
+    "onSurfaceTertiary": "#D1D5DB",
+    "surfaceInverse": "#F1F3F5",
+    "onSurfaceInverse": "#07090C",
+    "muted": "#8B95A1",
+    "brand": "#FF8A00",
+    "onBrand": "#FFFFFF",
+    "brandPrimary": "#FF8A00",
+    "onBrandPrimary": "#FFFFFF",
+    "brandSecondary": "#FF5722",
+    "onBrandSecondary": "#FFFFFF",
+    "brandTertiary": "#2C1A10",
+    "onBrandTertiary": "#FF8A00",
+    "success": "#00E676",
+    "onSuccess": "#000000",
+    "warning": "#FFC400",
+    "onWarning": "#000000",
+    "error": "#FF3D00",
+    "onError": "#FFFFFF",
+    "info": "#34D8FF",
+    "onInfo": "#000000",
+    "border": "#1F2633",
+    "borderStrong": "#2A323D",
+    "divider": "#1F2633"
+  },
+  "typography": {
+    "displayFontFamily": "Barlow Condensed",
+    "textFontFamily": "Manrope",
+    "scale": {
+      "sm": 12,
+      "base": 14,
+      "lg": 16,
+      "xl": 20,
+      "2xl": 24
+    }
+  },
+  "spacing": {
+    "rule": "Dense but scannable. Use tighter spacing for related metrics and generous padding for distinct modular cards.",
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "2xl": 32,
+    "3xl": 48
+  },
+  "radius_tokens": {
+    "sm": 6,
+    "md": 12,
+    "lg": 20,
+    "pill": 999
+  },
+  "shadow_tier": "0",
+  "navigation": "bottom_tabs",
+  "icon_set": "Phosphor",
+  "glassmorphism": {
+    "enabled": "false",
+    "do's": [
+      "Use solid dark surfaces (surfaceSecondary, surfaceTertiary) to maintain sharp contrast for live data."
+    ],
+    "dont's": [
+      "No blur or glassmorphism. This is a dark-first utility app prioritizing clarity, performance, and immediate hierarchy over cinematic aesthetics."
+    ]
+  },
+  "platform_libraries": {
+    "glass": {
+      "ios": "solid surfaceSecondary",
+      "android": "solid surfaceSecondary",
+      "low_end_android_fallback": "solid surfaceSecondary"
+    },
+    "image": "expo-image",
+    "blur": "expo-blur",
+    "bottom_sheet": "@gorhom/bottom-sheet",
+    "animation": "react-native-reanimated",
+    "gesture": "react-native-gesture-handler"
+  },
+  "screens": [
+    {
+      "name": "Prop Builder & Player Search",
+      "purpose": "Allow users to filter leagues, search players, and construct a prop bet (stat + line + over/under).",
+      "states": {
+        "loading": "Skeleton grids mapping the exact dimension of prop cards.",
+        "empty": "Illustration of a playbook or court with 'Search for a player to start building your edge.'",
+        "error": "Failed to load odds. Retry button."
+      },
+      "layout": "Sticky top league selector chips (horizontal scroll). Below, unified search bar. Main body: 2-column grid of modular prop cards on mobile. Each card has a caption strip header (Team colors/name), body (Player name, line value, e.g., '3.5 Threes'), and a fixed binary footer for Over/Under toggles that flip to brand/success color when active. Sticky bottom action bar for tracking selections and viewing the compiled prop slip."
+    },
+    {
+      "name": "Probability Analytics Result",
+      "purpose": "Provide the final stat model probability with a detailed breakdown of all checks (home/away, injury, vs opponent, recent form).",
+      "states": {
+        "loading": "Centered circular spinner simulating data crunching.",
+        "empty": "No data available for this specific prop.",
+        "error": "Error running the model. Retry button."
+      },
+      "layout": "Follows the Bite-Snack-Meal architecture. 'Bite' (Top): Huge circular probability gauge (0-100%) in electric cyan or brand orange, indicating likelihood of the bet hitting. 'Snack' (Middle): Horizontal scroll or stacked list of the breakdown checks (Home/Away split, Vs Opponent history, Injury impact, Season Avg) utilizing red-to-green color-coded scales or bullet charts. 'Meal' (Bottom): The game log list showing the last N games performance as tabular rows."
+    },
+    {
+      "name": "Saved Picks Watchlist",
+      "purpose": "Track user's saved picks, monitoring live price movements and hit status.",
+      "states": {
+        "loading": "Skeleton list rows.",
+        "empty": "Clipboard icon with 'Your watchlist is empty. Save props to track them here.'",
+        "error": "Unable to fetch live status. Retry button."
+      },
+      "layout": "High-density list of cards. Each card displays the player/prop selection, current odds, and price movement indicator (green up arrow / red down arrow). Status tags (Upcoming, Live, Settled) pinned to the top right of each card. Tabbed workspace at the top to filter between 'Today', 'Live', and 'Settled'."
+    }
+  ],
+  "images": {
+    "hero_background": {
+      "url": "fallback_image",
+      "dark": "fallback_image",
+      "alt": "Atmospheric dark stadium lights with subtle tactical grid lines."
+    }
+  },
+  "instructions_to_main_agent": [
+    "Strictly adhere to the 7. Dark-First Utility DARK personality. Use the provided color palette EXACTLY as defined. Do NOT introduce purples, indigos, or generic blues. Rely heavily on surfaceSecondary and surfaceTertiary to create structural depth instead of shadows.",
+    "For the Prop Cards, implement the layout discovered in research: top caption strip for team info, bold numerical line + stat type in the middle, and a binary toggle (Over/Under) fixed to the bottom of the card.",
+    "For the Probability Analytics Screen, build a massive visual 'Gauge' at the top (Bite layer) that immediately shows the percentage chance. Below it, use color-coded bullet charts or status rows (Snack layer) to break down the checks (Injuries, Home/Away, Opponent History).",
+    "In the Watchlist, ensure every card has a clear status tag (Upcoming, Live, Settled) and distinct visual indicators for odds movement (e.g., success green for better odds, error red for worse odds).",
+    "Use tabular figures for all numeric data, especially in game logs and odds, to ensure vertical alignment.",
+    "Fallback Initials Avatar: Since the image selector failed to retrieve transparent team/league logos (e.g., ESPN, specific NBA/NHL teams), fallback to using 2-3 letter initials (e.g., 'LAL', 'BOS') inside a tinted circle (brandTertiary or team color) when rendering player/team icons. The original requested queries were 'NBA team logo transparent', 'NHL team logo transparent', and 'ESPN logo transparent'."
+  ]
+}
