@@ -5,7 +5,7 @@ import { useState } from "react";
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { api, lineLabel, Pick } from "@/src/api";
+import { api, fmtOdds, fromDecimal, lineLabel, Pick, toDecimal } from "@/src/api";
 import { Avatar } from "@/src/components/Avatar";
 import { usesNativeTabs } from "@/src/navigation";
 import { fonts, makeStyles, probColor, radius, spacing, useTheme } from "@/src/theme";
@@ -23,6 +23,8 @@ export default function PicksScreen() {
   const router = useRouter();
   const qc = useQueryClient();
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["key"]>("all");
+  const [parlay, setParlay] = useState(false);
+  const [legs, setLegs] = useState<string[]>([]);
   const { data, isLoading, isRefetching, refetch, error } = useQuery({ queryKey: ["picks"], queryFn: api.picks });
   const del = useMutation({
     mutationFn: api.deletePick,
@@ -36,15 +38,46 @@ export default function PicksScreen() {
   const settled = (data ?? []).filter((p) => p.status !== "upcoming");
   const hits = settled.filter((p) => p.status === "hit").length;
 
+  const legPicks = (data ?? []).filter((p) => legs.includes(p.id));
+  const combined = legPicks.reduce((acc, p) => acc * (p.probability / 100), 1);
+  const allPriced = legPicks.length > 0 && legPicks.every((p) => p.odds);
+  const bookDecimal = allPriced ? legPicks.reduce((acc, p) => acc * toDecimal(p.odds!), 1) : null;
+  const bookImplied = bookDecimal ? 1 / bookDecimal : null;
+  const parlayEdge = bookImplied ? (combined - bookImplied) * 100 : null;
+  const eventIds = legPicks.map((p) => p.event_id).filter(Boolean);
+  const sameGame = new Set(eventIds).size < eventIds.length;
+
+  const toggleLeg = (id: string) => setLegs((l) => (l.includes(id) ? l.filter((x) => x !== id) : [...l, id]));
+  const exitParlay = () => { setParlay(false); setLegs([]); };
+
   const renderItem = ({ item }: { item: Pick }) => {
     const statusColor = item.status === "hit" ? colors.success : item.status === "miss" ? colors.error : colors.info;
+    const selectable = parlay && item.status === "upcoming";
+    const selected = legs.includes(item.id);
     return (
       <Pressable
         testID={`pick-card-${item.id}`}
-        onPress={() => router.push({ pathname: "/player/[league]/[id]", params: { league: item.league, id: item.player_id } })}
-        style={({ pressed }) => [styles.card, pressed && { opacity: 0.8 }]}
+        onPress={() =>
+          parlay
+            ? selectable && toggleLeg(item.id)
+            : router.push({ pathname: "/player/[league]/[id]", params: { league: item.league, id: item.player_id } })
+        }
+        style={({ pressed }) => [
+          styles.card,
+          selected && styles.cardSelected,
+          parlay && !selectable && { opacity: 0.4 },
+          pressed && { opacity: 0.8 },
+        ]}
       >
         <View style={styles.cardTop}>
+          {parlay ? (
+            <Ionicons
+              testID={`parlay-check-${item.id}`}
+              name={selected ? "checkmark-circle" : "ellipse-outline"}
+              size={24}
+              color={selected ? colors.brandPrimary : colors.muted}
+            />
+          ) : null}
           <Avatar uri={item.headshot} label={item.player_name} size={40} />
           <View style={{ flex: 1 }}>
             <Text style={styles.name} numberOfLines={1}>{item.player_name}</Text>
@@ -80,7 +113,17 @@ export default function PicksScreen() {
   return (
     <View style={styles.root}>
       <View style={[styles.header, { paddingTop: insets.top + spacing.md }]}>
-        <Text style={styles.title}>Saved picks</Text>
+        <View style={styles.titleRow}>
+          <Text style={styles.title}>Saved picks</Text>
+          <Pressable
+            testID="parlay-toggle-button"
+            onPress={() => (parlay ? exitParlay() : setParlay(true))}
+            style={[styles.parlayBtn, parlay && styles.parlayBtnActive]}
+          >
+            <Ionicons name="layers" size={16} color={parlay ? colors.onBrandPrimary : colors.brandPrimary} />
+            <Text style={[styles.parlayBtnText, parlay && { color: colors.onBrandPrimary }]}>{parlay ? "Done" : "Parlay"}</Text>
+          </Pressable>
+        </View>
         <View style={styles.statsRow}>
           <View style={styles.stat}>
             <Text style={styles.statVal} testID="picks-total">{data?.length ?? 0}</Text>
@@ -115,7 +158,7 @@ export default function PicksScreen() {
           data={picks}
           keyExtractor={(p) => p.id}
           renderItem={renderItem}
-          contentContainerStyle={[styles.list, { paddingBottom: bottomChrome + spacing.xl }]}
+          contentContainerStyle={[styles.list, { paddingBottom: bottomChrome + spacing.xl + (parlay ? 200 : 0) }]}
           refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => { refetch(); }} tintColor={colors.brandPrimary} />}
           ListEmptyComponent={
             <View style={styles.empty} testID="picks-empty-state">
@@ -128,6 +171,46 @@ export default function PicksScreen() {
           }
         />
       )}
+      {parlay ? (
+        <View style={[styles.slip, { bottom: bottomChrome + spacing.lg }]} testID="parlay-slip">
+          {legPicks.length === 0 ? (
+            <Text style={styles.slipHint}>Tap upcoming picks to add legs to your parlay</Text>
+          ) : (
+            <>
+              <View style={styles.slipRow}>
+                <View>
+                  <Text style={styles.slipLbl}>{legPicks.length}-LEG PARLAY</Text>
+                  <Text style={[styles.slipBig, { color: probColor(colors, combined * 100) }]} testID="parlay-combined-prob">
+                    {(combined * 100).toFixed(1)}%
+                  </Text>
+                </View>
+                <View style={{ alignItems: "flex-end", gap: 2 }}>
+                  <Text style={styles.slipMeta} testID="parlay-fair-odds">
+                    Fair {combined > 0 && combined < 1 ? fmtOdds(fromDecimal(1 / combined)) : "—"}
+                  </Text>
+                  <Text style={styles.slipMeta} testID="parlay-book-odds">
+                    Book {bookDecimal ? fmtOdds(fromDecimal(bookDecimal)) : "add odds to every leg"}
+                  </Text>
+                  {parlayEdge != null ? (
+                    <Text style={[styles.slipEdge, { color: parlayEdge >= 0 ? colors.success : colors.error }]} testID="parlay-edge">
+                      {parlayEdge >= 0 ? "+" : ""}
+                      {parlayEdge.toFixed(1)}% edge
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
+              {sameGame ? (
+                <Text style={styles.slipWarn} testID="parlay-same-game-warning">
+                  Same-game legs are correlated — the true chance may differ from the simple product.
+                </Text>
+              ) : null}
+              <Pressable testID="parlay-clear-button" onPress={() => setLegs([])} style={styles.slipClear}>
+                <Text style={styles.slipClearText}>Clear legs</Text>
+              </Pressable>
+            </>
+          )}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -135,7 +218,22 @@ export default function PicksScreen() {
 const useStyles = makeStyles((c) => ({
   root: { flex: 1, backgroundColor: c.surface },
   header: { borderBottomWidth: 1, borderBottomColor: c.border },
-  title: { color: c.onSurface, fontFamily: fonts.display, fontSize: 34, paddingHorizontal: spacing.lg },
+  title: { color: c.onSurface, fontFamily: fonts.display, fontSize: 34 },
+  titleRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: spacing.lg },
+  parlayBtn: { flexDirection: "row", gap: 6, alignItems: "center", height: 40, paddingHorizontal: spacing.lg, borderRadius: radius.pill, borderWidth: 1, borderColor: c.brandPrimary },
+  parlayBtnActive: { backgroundColor: c.brandPrimary },
+  parlayBtnText: { color: c.brandPrimary, fontWeight: "800" },
+  cardSelected: { borderColor: c.brandPrimary, backgroundColor: c.brandTertiary },
+  slip: { position: "absolute", left: spacing.lg, right: spacing.lg, padding: spacing.lg, borderRadius: radius.lg, backgroundColor: c.surfaceTertiary, borderWidth: 1, borderColor: c.brandPrimary, gap: spacing.sm },
+  slipHint: { color: c.onSurfaceTertiary, textAlign: "center", fontWeight: "700" },
+  slipRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-end" },
+  slipLbl: { color: c.muted, fontSize: 11, fontWeight: "800", letterSpacing: 1.2 },
+  slipBig: { fontFamily: fonts.display, fontSize: 40, fontVariant: ["tabular-nums"] },
+  slipMeta: { color: c.onSurface, fontSize: 13, fontWeight: "700", fontVariant: ["tabular-nums"] },
+  slipEdge: { fontSize: 13, fontWeight: "800" },
+  slipWarn: { color: c.warning, fontSize: 12 },
+  slipClear: { alignSelf: "flex-start", height: 32, justifyContent: "center" },
+  slipClearText: { color: c.muted, fontWeight: "700", fontSize: 12 },
   statsRow: { flexDirection: "row", gap: spacing.sm, paddingHorizontal: spacing.lg, marginTop: spacing.sm },
   stat: { flex: 1, backgroundColor: c.surfaceSecondary, borderRadius: radius.md, padding: spacing.md, borderWidth: 1, borderColor: c.border },
   statVal: { color: c.onSurface, fontFamily: fonts.display, fontSize: 24, fontVariant: ["tabular-nums"] },

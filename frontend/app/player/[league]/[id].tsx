@@ -1,7 +1,7 @@
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import Animated, { FadeIn, FadeInDown } from "react-native-reanimated";
@@ -12,10 +12,13 @@ import { Avatar } from "@/src/components/Avatar";
 import { CheckRow } from "@/src/components/CheckRow";
 import { Gauge } from "@/src/components/Gauge";
 import { OpponentPicker } from "@/src/components/OpponentPicker";
+import { ShareCard } from "@/src/components/ShareCard";
 import { fonts, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 
 export default function PlayerScreen() {
-  const { league, id } = useLocalSearchParams<{ league: string; id: string }>();
+  const { league, id, stat: pStat, line: pLine, side: pSide, odds: pOdds, auto } = useLocalSearchParams<{
+    league: string; id: string; stat?: string; line?: string; side?: "over" | "under"; odds?: string; auto?: string;
+  }>();
   const styles = useStyles();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
@@ -27,13 +30,15 @@ export default function PlayerScreen() {
     queryFn: () => api.profile(league, id),
   });
 
-  const [stat, setStat] = useState<string>("");
-  const [line, setLine] = useState("1.5");
-  const [side, setSide] = useState<"over" | "under">("over");
+  const [stat, setStat] = useState<string>(pStat ?? "");
+  const [line, setLine] = useState(pLine ?? "1.5");
+  const [side, setSide] = useState<"over" | "under">(pSide ?? "over");
   const [venue, setVenue] = useState<"home" | "away" | null>(null);
   const [opp, setOpp] = useState<{ id: string; abbr: string } | null>(null);
-  const [odds, setOdds] = useState("");
+  const [odds, setOdds] = useState(pOdds ?? "");
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const autoRan = useRef(false);
   const [result, setResult] = useState<Analysis | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -70,6 +75,14 @@ export default function PlayerScreen() {
       }),
     onSuccess: setResult,
   });
+
+  // Coming from the Edges slate: run the model as soon as the profile + venue are in place
+  useEffect(() => {
+    if (auto === "1" && p && stat && venue && !autoRan.current) {
+      autoRan.current = true;
+      analyze.mutate();
+    }
+  }, [auto, p, stat, venue, analyze]);
 
   const save = useMutation({
     mutationFn: () => {
@@ -277,7 +290,9 @@ export default function PlayerScreen() {
           <Text style={styles.errText} testID="analyze-error">{(analyze.error as Error).message}</Text>
         ) : null}
 
-        {result ? <ResultView result={result} onSave={() => save.mutate()} saving={save.isPending} /> : null}
+        {result ? (
+          <ResultView result={result} onSave={() => save.mutate()} saving={save.isPending} onShare={() => setShareOpen(true)} />
+        ) : null}
       </KeyboardAwareScrollView>
 
       <View style={[styles.bottomBar, { paddingBottom: insets.bottom + spacing.md }]}>
@@ -311,11 +326,22 @@ export default function PlayerScreen() {
         onClose={() => setPickerOpen(false)}
         onPick={(t) => { setOpp(t); setPickerOpen(false); reset(); }}
       />
+      {result ? (
+        <ShareCard
+          visible={shareOpen}
+          onClose={() => setShareOpen(false)}
+          result={result}
+          player={p}
+          opponentAbbr={opp?.abbr}
+          odds={oddsNum && Math.abs(oddsNum) >= 100 ? oddsNum : null}
+          onMessage={(m) => { setShareOpen(false); setToast(m); }}
+        />
+      ) : null}
     </View>
   );
 }
 
-function ResultView({ result, onSave, saving }: { result: Analysis; onSave: () => void; saving: boolean }) {
+function ResultView({ result, onSave, saving, onShare }: { result: Analysis; onSave: () => void; saving: boolean; onShare: () => void }) {
   const styles = useStyles();
   const { colors } = useTheme();
   return (
@@ -376,14 +402,20 @@ function ResultView({ result, onSave, saving }: { result: Analysis; onSave: () =
         ))}
       </View>
 
-      <Pressable testID="save-pick-button" onPress={onSave} disabled={saving} style={styles.saveBtn}>
-        {saving ? <ActivityIndicator color={colors.brandPrimary} /> : (
-          <>
-            <Ionicons name="bookmark-outline" size={18} color={colors.brandPrimary} />
-            <Text style={styles.saveText}>Save pick</Text>
-          </>
-        )}
-      </Pressable>
+      <View style={styles.actionRow}>
+        <Pressable testID="save-pick-button" onPress={onSave} disabled={saving} style={[styles.saveBtn, { flex: 1 }]}>
+          {saving ? <ActivityIndicator color={colors.brandPrimary} /> : (
+            <>
+              <Ionicons name="bookmark-outline" size={18} color={colors.brandPrimary} />
+              <Text style={styles.saveText}>Save pick</Text>
+            </>
+          )}
+        </Pressable>
+        <Pressable testID="share-pick-button" onPress={onShare} style={[styles.saveBtn, { flex: 1 }]}>
+          <Ionicons name="share-social-outline" size={18} color={colors.brandPrimary} />
+          <Text style={styles.saveText}>Share card</Text>
+        </Pressable>
+      </View>
       <Text style={styles.disclaimer}>
         Model estimate from public ESPN data. Not financial advice — bet responsibly.
       </Text>
@@ -427,7 +459,7 @@ const useStyles = makeStyles((c) => ({
   builder: { marginTop: spacing.sm, padding: spacing.lg, borderRadius: radius.md, backgroundColor: c.surfaceSecondary, borderWidth: 1, borderColor: c.border },
   lineRow: { flexDirection: "row", alignItems: "center", gap: spacing.md },
   stepBtn: { width: 48, height: 48, borderRadius: radius.md, backgroundColor: c.surfaceTertiary, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: c.borderStrong },
-  lineInput: { flex: 1, height: 56, textAlign: "center", color: c.onSurface, fontFamily: fonts.display, fontSize: 36, backgroundColor: c.surface, borderRadius: radius.md, borderWidth: 1, borderColor: c.borderStrong },
+  lineInput: { flex: 1, minWidth: 0, height: 56, textAlign: "center", color: c.onSurface, fontFamily: fonts.display, fontSize: 36, backgroundColor: c.surface, borderRadius: radius.md, borderWidth: 1, borderColor: c.borderStrong },
   hint: { color: c.onSurfaceTertiary, fontSize: 13, textAlign: "center", marginVertical: spacing.md },
   toggle: { flexDirection: "row", backgroundColor: c.surface, borderRadius: radius.md, padding: 4, borderWidth: 1, borderColor: c.border },
   toggleBtn: { flex: 1, height: 44, borderRadius: radius.sm, alignItems: "center", justifyContent: "center" },
@@ -457,6 +489,7 @@ const useStyles = makeStyles((c) => ({
   logOpp: { color: c.onSurface, fontSize: 13, fontWeight: "700", flex: 1 },
   logRes: { color: c.muted, fontSize: 12, width: 20 },
   logVal: { fontFamily: fonts.display, fontSize: 18, width: 44, textAlign: "right", fontVariant: ["tabular-nums"] },
+  actionRow: { flexDirection: "row", gap: spacing.md },
   saveBtn: { marginTop: spacing.lg, height: 48, borderRadius: radius.pill, borderWidth: 1, borderColor: c.brandPrimary, flexDirection: "row", gap: spacing.sm, alignItems: "center", justifyContent: "center" },
   saveText: { color: c.brandPrimary, fontWeight: "800", fontSize: 15 },
   disclaimer: { color: c.muted, fontSize: 11, textAlign: "center", marginTop: spacing.md },

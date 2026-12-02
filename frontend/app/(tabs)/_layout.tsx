@@ -16,6 +16,10 @@ export default function TabsLayout() {
           <NativeTabs.Trigger.Icon sf="chart.bar.xaxis" />
           <NativeTabs.Trigger.Label>Props</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>
+        <NativeTabs.Trigger name="edges">
+          <NativeTabs.Trigger.Icon sf="flame.fill" />
+          <NativeTabs.Trigger.Label>Edges</NativeTabs.Trigger.Label>
+        </NativeTabs.Trigger>
         <NativeTabs.Trigger name="picks">
           <NativeTabs.Trigger.Icon sf="bookmark.fill" />
           <NativeTabs.Trigger.Label>Picks</NativeTabs.Trigger.Label>
@@ -45,6 +49,14 @@ export default function TabsLayout() {
           title: "Props",
           tabBarButtonTestID: "tab-props",
           tabBarIcon: ({ color, size }) => <Ionicons name="stats-chart" color={color} size={size} />,
+        }}
+      />
+      <Tabs.Screen
+        name="edges"
+        options={{
+          title: "Edges",
+          tabBarButtonTestID: "tab-edges",
+          tabBarIcon: ({ color, size }) => <Ionicons name="flame" color={color} size={size} />,
         }}
       />
       <Tabs.Screen

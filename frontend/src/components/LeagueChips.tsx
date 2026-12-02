@@ -3,7 +3,7 @@ import { Pressable, ScrollView, Text } from "react-native";
 import { LEAGUES, League } from "@/src/api";
 import { fonts, makeStyles, radius, spacing } from "@/src/theme";
 
-export function LeagueChips({ value, onChange }: { value: League; onChange: (l: League) => void }) {
+export function LeagueChips({ value, onChange, testPrefix = "league-chip" }: { value: League; onChange: (l: League) => void; testPrefix?: string }) {
   const styles = useStyles();
   return (
     <ScrollView
@@ -17,7 +17,7 @@ export function LeagueChips({ value, onChange }: { value: League; onChange: (l: 
         return (
           <Pressable
             key={l.key}
-            testID={`league-chip-${l.key}`}
+            testID={`${testPrefix}-${l.key}`}
             onPress={() => onChange(l.key)}
             style={[styles.chip, active && styles.chipActive]}
           >

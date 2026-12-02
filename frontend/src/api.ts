@@ -93,6 +93,41 @@ export type Pick = {
   created_at: string;
 };
 
+export type SlateProp = {
+  player_id: string;
+  name: string;
+  team_abbr: string;
+  headshot: string;
+  position: string;
+  stat_key: string;
+  stat_label: string;
+  line: number;
+  side: "over" | "under";
+  odds: number;
+  implied: number | null;
+  probability: number;
+  edge: number | null;
+  projection: number;
+  confidence: string;
+  event_id: string;
+  game_date: string;
+  venue: "home" | "away";
+  opponent_abbr: string;
+  opponent_id: string;
+  player_status: string | null;
+  odds_estimated: boolean;
+};
+
+export type Slate = {
+  status: "building" | "ready" | "error";
+  done: number;
+  total: number;
+  props: SlateProp[];
+  games: { event_id: string; name: string; date: string }[];
+  updated_at: string | null;
+  error?: string;
+};
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
     ...init,
@@ -113,7 +148,14 @@ export const api = {
   picks: () => req<Pick[]>(`/picks`),
   savePick: (body: Record<string, unknown>) => req<Pick>(`/picks`, { method: "POST", body: JSON.stringify(body) }),
   deletePick: (id: string) => req<{ ok: boolean }>(`/picks/${id}`, { method: "DELETE" }),
+  slate: (league: League, refresh = false) => req<Slate>(`/slate/${league}${refresh ? "?refresh=true" : ""}`),
 };
+
+export const fmtOdds = (o: number | null | undefined) => (o == null ? "—" : o > 0 ? `+${o}` : String(o));
+
+export const toDecimal = (o: number) => (o > 0 ? 1 + o / 100 : 1 + 100 / -o);
+
+export const fromDecimal = (d: number) => (d >= 2 ? Math.round((d - 1) * 100) : Math.round(-100 / (d - 1)));
 
 export const lineLabel = (line: number, side: string) => {
   const whole = Number.isInteger(line);

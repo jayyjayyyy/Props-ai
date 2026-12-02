@@ -11,6 +11,7 @@ const ICONS: Record<string, string> = {
   season: "calendar",
   venue: "home",
   opponent: "people",
+  defense: "shield-half",
   injuries: "medkit",
 };
 

@@ -13,6 +13,13 @@ Mobile app that combines public player & team data to give a % chance a player h
 - Prop builder (market, line, over/under, venue, opponent, odds) → hit % gauge, check breakdown, injury notes, 15-game log
 - Saved picks with auto-settlement (hit/miss) from game logs, record & hit rate, filters, delete
 
+## Iteration 2 (Dec 2026)
+- Today's Top Edges tab: DraftKings player-prop lines via ESPN core API (est. -110 when prices not posted), every prop run through model in background (progressive, 20-min cache), ranked by edge; tap opens player screen pre-filled and auto-calculated
+- Defense matchup check: opponent's allowed stat to position group (last 6 games box scores) vs league baseline (last 4 days / 14 for NFL) → dampened projection scaling
+- DNP filter (all-zero games dropped), role-change guard (line far from history → blend toward market)
+- Parlay builder in Picks (combined %, fair odds, book odds, edge, same-game warning)
+- Shareable pick card (view-shot + expo-sharing; native only)
+
 ## Backlog
 - P1: Today's slate (all games + top edges), parlay combined %, minutes/usage trends
 - P2: Linemate-like trend cards, opponent defense rank vs position, alerts on injury changes
