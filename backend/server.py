@@ -1446,6 +1446,10 @@ async def auth_logout(request: Request):
 
 @api_router.post("/picks", response_model=Pick, response_model_by_alias=False)
 async def create_pick(body: PickCreate, user: dict = Depends(current_user)):
+    dup = {"user_id": user["user_id"], "player_id": body.player_id, "stat_key": body.stat_key,
+           "line": body.line, "side": body.side, "status": "upcoming", "event_id": body.event_id}
+    if await db.picks.find_one(dup, {"_id": 1}):
+        raise HTTPException(409, "You've already saved this pick")
     pick = Pick(**body.model_dump(), user_id=user["user_id"])
     res = await db.picks.insert_one(pick.to_mongo())
     pick.id = str(res.inserted_id)

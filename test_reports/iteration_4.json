@@ -1,0 +1,37 @@
+{
+  "summary": "Tested the Display Cleanup changes. Backend: 11/11 pytest pass. A second identical POST /api/picks returns 409 'You've already saved this pick'. A different line, side or event_id is allowed. After a delete, the same pick can be saved again. GET /api/picks holds one copy. 5 concurrent identical POSTs gave exactly one 200 in 2 runs. Frontend (375x667): the NFL Edges slate loaded with 392 props. locked-edge-card-0..4 show correctly formatted edges (+29%, +26.8%, ...). Scrolling the whole list found 0 '+-' strings and 0 'null' strings, and 29 distinct negative badges formatted like '-0.1%' and '-4.1%'. No live prop had implied=null, so the '—' fallback was checked only by reading the code (edges.tsx:95). On the player screen, the first save-pick-button tap shows 'Pick saved to your watchlist'. A second tap, and also a fast double-tap, shows 'You've already saved this pick'. Only 1 pick was stored. Regression: the picks list, the parlay toggle and the 2-leg slip all work, and the parlay maths is correct (45.2%, Fair +121, Book +250, +16.6% edge). Clear legs works. All test picks were deleted and the seeded session still works.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/picks", "issue": "The duplicate check is a find_one followed by insert_one, so it is not atomic, and there is no unique index. Concurrent requests (two devices, or API retries) could in theory still create duplicates. It did not happen in 2 runs of 5 parallel requests. Possible fix: a unique partial index on (user_id, player_id, stat_key, line, side, event_id) where status='upcoming', then catch DuplicateKeyError and return 409."},
+      {"endpoint": "POST /api/picks", "issue": "When event_id is empty, the duplicate filter leaves event_id out (server.py:1451). A save without an event (analysis against a non-next-game opponent) is then blocked if any upcoming pick exists with the same player/stat/line/side for any event. Consider always matching event_id, including the empty string."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Edges", "issues": ["The locked card edge badge is always success-green whatever the sign (edges.tsx:59). This is fine while the top 5 are positive, but it would look wrong if a top-5 edge were negative.", "fmtEdge is declared between import statements (edges.tsx:17-18). Move it below all imports (import/first lint rule)."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_propedge_pick_dedupe.py", "/app/test_reports/pytest/pytest_iter4.xml"],
+  "action_items": [
+    "LOW: Make pick dedupe atomic with a unique partial index plus a DuplicateKeyError -> 409 handler.",
+    "LOW: Always include event_id (including the empty string) in the dedupe filter, so a pick without an event does not collide with event-bound picks.",
+    "LOW: Move fmtEdge in edges.tsx below the imports. Optionally color the locked badge by sign."
+  ],
+  "critical_code_review_comments": [
+    "server.py:1447-1458 dedupe is check-then-insert with no unique index (race window).",
+    "server.py:1451 dedupe skips event_id when it is empty.",
+    "edges.tsx:17 helper declared between imports.",
+    "edges.tsx:95 the implied-null '—' fallback is correct, but live data never had implied=null, so it was verified only by reading the code."
+  ],
+  "updated_files": ["/app/backend/tests/test_propedge_pick_dedupe.py"],
+  "success_rate": {"backend": "100% (11/11)", "frontend": "100% (edges formatting, double-save toast, picks list, parlay)"},
+  "seed_data_creation": "Created TEST_dedupe_player picks via the API, 1 Breece Hall pick (id 6b19a72b...) via the UI and 1 TEST_parlay_p2 pick. All deleted by id. The user now has 0 picks, as before testing.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Slate endpoint is GET /api/slate/{league}, not ?league=. The NFL slate takes ~75s to build from cold and returns 392 props. Use EXPO_PUBLIC_BACKEND_URL. The toast testID is 'toast' on the player screen. The parlay slip (testID parlay-slip) stays visible in parlay mode with a hint after Clear legs, which is expected. Do not sign out via the UI.",
+  "rca_of_issue": ""
+}

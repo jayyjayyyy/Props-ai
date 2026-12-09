@@ -13,6 +13,8 @@ import { usesNativeTabs } from "@/src/navigation";
 import { useSubscription } from "@/src/revenuecat";
 
 const PRO_COUNT = 5;
+
+const fmtEdge = (e: number | null) => (e == null ? "—" : `${e >= 0 ? "+" : ""}${e}%`);
 import { fonts, makeStyles, probColor, radius, spacing, useTheme } from "@/src/theme";
 
 export default function EdgesScreen() {
@@ -55,7 +57,7 @@ export default function EdgesScreen() {
               </Text>
             </View>
             <View style={[styles.edgeBadge, { backgroundColor: colors.success }]}>
-              <Text style={[styles.edgeText, { color: colors.onSuccess }]}>+{item.edge}%</Text>
+              <Text style={[styles.edgeText, { color: colors.onSuccess }]}>{fmtEdge(item.edge)}</Text>
             </View>
           </View>
         </Pressable>
@@ -90,7 +92,7 @@ export default function EdgesScreen() {
               </Text>
               <Text style={styles.meta}>
                 {fmtOdds(item.odds)}
-                {item.odds_estimated ? " (est.)" : " DK"} · book {item.implied}% · proj {item.projection}
+                {item.odds_estimated ? " (est.)" : " DK"} · book {item.implied == null ? "—" : `${item.implied}%`} · proj {item.projection}
               </Text>
               {item.best_book && item.best_price != null ? (
                 <Text style={styles.best} testID={`edge-best-price-${item.player_id}-${item.stat_key}`}>
@@ -105,8 +107,7 @@ export default function EdgesScreen() {
               </Text>
               <View style={[styles.edgeBadge, { backgroundColor: positive ? colors.success : colors.surfaceTertiary }]}>
                 <Text style={[styles.edgeText, { color: positive ? colors.onSuccess : colors.muted }]}>
-                  {positive ? "+" : ""}
-                  {item.edge}%
+                  {fmtEdge(item.edge)}
                 </Text>
               </View>
             </View>
