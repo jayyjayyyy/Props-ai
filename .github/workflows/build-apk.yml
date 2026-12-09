@@ -1,0 +1,37 @@
+name: Build Props AI APK
+on:
+  push:
+    branches: [main, android-app]
+    paths: ["android/**", ".github/workflows/build-apk.yml"]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Run model tests
+        working-directory: android
+        run: gradle testDebugUnitTest --no-daemon
+      - name: Build installable APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Props-AI-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+      - name: Publish download
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk Props-AI.apk
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest Props-AI.apk --title "Props AI app (latest)" --notes "Tap Props-AI.apk to download and install on Android."
+        env:
+          GH_TOKEN: ${{ github.token }}

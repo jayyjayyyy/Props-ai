@@ -1,0 +1,192 @@
+package com.propsai.app
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+/** A parlay leg: one side of one checked prop. */
+data class Leg(
+    val id: String, val gameId: String, val game: String, val subject: String, val market: String,
+    val label: String, val prob: Double, val price: Int, val book: String, val grade: Grade,
+)
+
+class PropsViewModel(app: Application) : AndroidViewModel(app) {
+    private val prefs = app.getSharedPreferences("props", Context.MODE_PRIVATE)
+
+    var apiKey by mutableStateOf(prefs.getString("odds_key", "").orEmpty())
+        private set
+    var league by mutableStateOf(League.NBA)
+        private set
+    var games by mutableStateOf<List<Game>?>(null)
+        private set
+    var gamesError by mutableStateOf<String?>(null)
+        private set
+    var loadingGames by mutableStateOf(false)
+        private set
+    var selected by mutableStateOf<Game?>(null)
+        private set
+    val reports = mutableStateMapOf<String, GameReport>()
+    var analyzing by mutableStateOf<String?>(null)
+        private set
+    var progress by mutableStateOf("")
+        private set
+    var analyzeError by mutableStateOf<String?>(null)
+        private set
+    val legs = mutableStateListOf<Leg>()
+    var credits by mutableStateOf(OddsApi.remaining)
+        private set
+    private var job: Job? = null
+
+    init {
+        if (apiKey.isNotBlank()) loadGames()
+    }
+
+    fun saveKey(k: String) {
+        apiKey = k.trim()
+        prefs.edit().putString("odds_key", apiKey).apply()
+        Net.clear()
+        loadGames()
+    }
+
+    fun pickLeague(l: League) {
+        if (l == league && games != null) return
+        league = l
+        loadGames()
+    }
+
+    fun loadGames() {
+        if (apiKey.isBlank()) return
+        job?.cancel()
+        loadingGames = true
+        gamesError = null
+        games = null
+        val l = league
+        job = viewModelScope.launch {
+            try {
+                games = OddsApi.games(l, apiKey)
+                credits = OddsApi.remaining
+            } catch (e: Exception) {
+                gamesError = e.message ?: "Couldn't load games."
+            } finally {
+                loadingGames = false
+            }
+        }
+    }
+
+    fun open(g: Game?) {
+        selected = g
+        analyzeError = null
+    }
+
+    fun analyze(g: Game) {
+        if (analyzing != null) return
+        analyzing = g.id
+        analyzeError = null
+        viewModelScope.launch {
+            try {
+                reports[g.id] = Engine.analyze(g, apiKey) { progress = it }
+            } catch (e: Exception) {
+                analyzeError = e.message ?: "Something went wrong running the checks."
+            } finally {
+                credits = OddsApi.remaining
+                analyzing = null
+                progress = ""
+            }
+        }
+    }
+
+    fun inParlay(id: String) = legs.any { it.id == id }
+
+    fun toggleLeg(p: PropPick, useOther: Boolean = false) {
+        val label = if (useOther) p.otherLabel else p.pickLabel
+        val a = if (useOther) p.other else p.pick
+        val id = p.id + "|" + label
+        val existing = legs.indexOfFirst { it.id == id }
+        if (existing >= 0) { legs.removeAt(existing); return }
+        // Only one side of the same prop at a time.
+        legs.removeAll { it.id.startsWith(p.id + "|") }
+        legs += Leg(id, p.game.id, "${p.game.away} @ ${p.game.home}", p.subject, p.market, label, a.finalProb, a.bestPrice, a.bestBook, a.grade)
+    }
+
+    fun removeLeg(id: String) { legs.removeAll { it.id == id } }
+    fun clearParlay() = legs.clear()
+}
+
+private enum class Tab(val label: String, val icon: ImageVector) {
+    SLATE("Slate", Icons.Filled.SportsBasketball),
+    PARLAY("Parlay", Icons.Filled.Layers),
+    SETTINGS("Settings", Icons.Filled.Settings),
+}
+
+class MainActivity : ComponentActivity() {
+    private val vm: PropsViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Sky, onPrimary = Ink, secondary = Gold, background = Ink, surface = Panel, surfaceContainer = Panel, onSurface = Text1)) {
+                Surface(color = Ink, modifier = Modifier.fillMaxSize()) { App(vm, ::openUrl) }
+            }
+        }
+    }
+
+    private fun openUrl(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    }
+}
+
+@Composable
+private fun App(vm: PropsViewModel, openUrl: (String) -> Unit) {
+    var tab by rememberSaveable { mutableStateOf(if (vm.apiKey.isBlank()) Tab.SETTINGS else Tab.SLATE) }
+    BackHandler(enabled = vm.selected != null && tab == Tab.SLATE) { vm.open(null) }
+    Scaffold(
+        containerColor = Ink,
+        // Each screen pads its own header for the status bar.
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        bottomBar = {
+            NavigationBar(containerColor = Panel) {
+                Tab.entries.forEach { t ->
+                    NavigationBarItem(
+                        selected = tab == t,
+                        onClick = { tab = t },
+                        icon = {
+                            if (t == Tab.PARLAY && vm.legs.isNotEmpty()) BadgedBox(badge = { Badge(containerColor = Gold, contentColor = Ink) { Text("${vm.legs.size}") } }) { Icon(t.icon, null) }
+                            else Icon(t.icon, null)
+                        },
+                        label = { Text(t.label, fontSize = 11.sp) },
+                        colors = NavigationBarItemDefaults.colors(selectedIconColor = Ink, indicatorColor = Gold, selectedTextColor = Gold, unselectedIconColor = Muted, unselectedTextColor = Muted),
+                    )
+                }
+            }
+        },
+    ) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            when (tab) {
+                Tab.SLATE -> if (vm.selected == null) SlateScreen(vm, onSettings = { tab = Tab.SETTINGS }) else GameScreen(vm, vm.selected!!)
+                Tab.PARLAY -> ParlayScreen(vm)
+                Tab.SETTINGS -> SettingsScreen(vm, openUrl)
+            }
+        }
+    }
+}

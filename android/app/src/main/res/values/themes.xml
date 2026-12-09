@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.PropsAI" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#070A12</item>
+        <item name="android:navigationBarColor">#070A12</item>
+        <item name="android:windowBackground">@color/bg</item>
+    </style>
+    <color name="bg">#070A12</color>
+</resources>
