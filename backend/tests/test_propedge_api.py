@@ -18,7 +18,8 @@ if not BASE_URL:
 @pytest.fixture(scope="module")
 def s():
     sess = requests.Session()
-    sess.headers.update({"Content-Type": "application/json"})
+    # picks endpoints require auth since iteration 3 (seeded session from /app/memory/test_credentials.md)
+    sess.headers.update({"Content-Type": "application/json", "Authorization": "Bearer test_session_token_001"})
     return sess
 
 

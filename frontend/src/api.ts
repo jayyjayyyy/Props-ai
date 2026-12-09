@@ -116,6 +116,9 @@ export type SlateProp = {
   opponent_id: string;
   player_status: string | null;
   odds_estimated: boolean;
+  best_book?: string;
+  best_price?: number;
+  best_edge?: number;
 };
 
 export type Slate = {
@@ -128,11 +131,17 @@ export type Slate = {
   error?: string;
 };
 
+let authToken: string | null = null;
+let onUnauthorized: (() => void) | null = null;
+export const setAuthToken = (t: string | null) => { authToken = t; };
+export const setUnauthorizedHandler = (fn: () => void) => { onUnauthorized = fn; };
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    ...init,
-    headers: init?.body ? { "Content-Type": "application/json" } : undefined,
-  });
+  const headers: Record<string, string> = {};
+  if (init?.body) headers["Content-Type"] = "application/json";
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const res = await fetch(`${BASE}${path}`, { ...init, headers });
+  if (res.status === 401 && authToken) onUnauthorized?.();
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(typeof body.detail === "string" ? body.detail : `Request failed (${res.status})`);
@@ -151,6 +160,10 @@ export const api = {
   slate: (league: League, refresh = false) => req<Slate>(`/slate/${league}${refresh ? "?refresh=true" : ""}`),
   books: (league: string, id: string, stat: string) =>
     req<Books>(`/books?league=${league}&player_id=${id}&stat_key=${stat}`),
+  suggestedLine: (league: string, id: string, stat: string) =>
+    req<{ line: number; source: string; over: number | null; under: number | null }>(
+      `/suggested-line?league=${league}&player_id=${id}&stat_key=${stat}`,
+    ),
 };
 
 export type Books = {

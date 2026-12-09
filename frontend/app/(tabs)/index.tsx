@@ -66,7 +66,12 @@ export default function PropsScreen() {
   return (
     <View style={styles.root}>
       <View style={[styles.header, { paddingTop: insets.top + spacing.md }]}>
-        <Text style={styles.kicker}>PROPEDGE</Text>
+        <View style={styles.kickerRow}>
+          <Text style={styles.kicker}>PROPEDGE</Text>
+          <Pressable testID="account-button" onPress={() => router.push("/account")} style={styles.accountBtn} hitSlop={8}>
+            <Ionicons name="person-circle-outline" size={28} color={colors.onSurface} />
+          </Pressable>
+        </View>
         <Text style={styles.title}>Find your edge</Text>
         <LeagueChips value={league} onChange={setLeague} />
         <View style={styles.searchWrap}>
@@ -132,6 +137,8 @@ export default function PropsScreen() {
 const useStyles = makeStyles((c) => ({
   root: { flex: 1, backgroundColor: c.surface },
   header: { backgroundColor: c.surface, borderBottomWidth: 1, borderBottomColor: c.border, paddingBottom: spacing.md },
+  kickerRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingRight: spacing.sm },
+  accountBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   kicker: { color: c.brandPrimary, fontFamily: fonts.display, fontSize: 14, letterSpacing: 3, paddingHorizontal: spacing.lg },
   title: { color: c.onSurface, fontFamily: fonts.display, fontSize: 34, paddingHorizontal: spacing.lg, marginBottom: spacing.xs },
   searchWrap: {

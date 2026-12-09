@@ -27,6 +27,14 @@ Mobile app that combines public player & team data to give a % chance a player h
 - Multi-book comparison via The Odds API (ODDS_API_KEY), BooksPanel on player screen, tap to use line/odds
 - ESPN request de-dup for in-flight calls
 
+## Iteration 4 (Dec 2026)
+- Emergent Google sign-in gating the app; picks scoped per user (Bearer auth)
+- PropEdge Pro (RevenueCat, entitlement `pro`, $9.99/mo, $79.99/yr): top 5 edges locked for free users, paywall, restore, account screen
+- Smart default lines (/api/suggested-line: DraftKings via ESPN, else last-10 median)
+- Best sportsbook price on top 10 slate props (Odds API)
+- Lineup check: NBA starters (ESPN box score), MLB batting order (MLB Stats API)
+- Fixed RevenueCat identity linking (logIn customerInfo + app-user id) and paywall state refresh after purchase/restore
+
 ## Backlog
 - P1: Today's slate (all games + top edges), parlay combined %, minutes/usage trends
 - P2: Linemate-like trend cards, opponent defense rank vs position, alerts on injury changes

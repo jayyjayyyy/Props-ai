@@ -1,0 +1,46 @@
+{
+  "summary": "Iteration 3 (auth, suggested lines, best-book, Pro gating, lineup check). Backend: 15/15 new tests pass (auth me via Bearer+cookie, 401 for no/unknown/expired token, auth/session bad id + token-as-id -> 401, logout invalidates, picks require auth + per-user scoping incl. cross-user delete 404, suggested-line NFL 3918298 pass_yds -> 224.5 'DraftKings line (price est.)', NBA 3975 threes -> 5.5 'Typical line (last 10 median)', analyze returns single 'lineup' check, NFL slate ready w/ 392 props and best_book/best_price/best_edge on top-10). Legacy test_propedge_api.py updated for auth: 14/14 pass. Frontend: login gate, localStorage token sign-in, account modal (name, FREE plan), sign-out -> login + token cleared + deep-link redirect, Edges locked-edge-card-0..4 + unlock-pro-banner -> paywall (2 packages w/ prices, simulated label, restore button), market-chip switching updates line-input + line-source, calculate, save pick (persisted w/ user_id), share card, parlay all work. RevenueCat: for a FRESH user (user_test_iter3b) the Test Store purchase completes, entitlements.active.pro set, edges unlock. IDENTITY BUG: for seeded user_test0001 the RC subscriber has original_app_user_id=$RCAnonymousID:... (aliased), so identityReady stays false forever and paywall packages are permanently disabled; per playbook identity gate this is an identity bug.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/slate/{league}", "issue": "When TTL (20 min) expires the state is replaced with an empty 'building' state, so users see 0 props for ~70-100s every 20 min instead of the stale slate; every rebuild also re-spends Odds API credits (top-10 enrichment). Keep old props while rebuilding and cache Odds API enrichment longer."},
+      {"endpoint": "POST /api/picks", "issue": "PickCreate has no validation on side (over|under), probability range (0-100) or league; posting probability=0.6 is accepted and rendered as 0.6%."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Paywall packages (identity gate)", "issue": "identityReady = !originalAppUserId.startsWith('$RCAnonymousID:'). RC SDK is configured anonymously at module load (_layout.tsx:20) and anonymous GET /subscribers/$RCAnonymousID fires before Purchases.logIn(user_id). When the anon subscriber gets created first, logIn aliases it and original_app_user_id stays $RCAnonymousID forever -> packages disabled permanently and purchase throws identity_not_ready. Reproduced with user_test0001 (orig $RCAnonymousID:0134...); fresh user_test_iter3b worked only because the anon GET got 429. Race-dependent for every new user.", "testID": "paywall-package-$rc_monthly", "priority": "HIGH"},
+      {"component": "Paywall after purchase", "issue": "After successful purchase 'Welcome to Pro!' shows but paywall-active is not rendered and packages remain listed; customerInfo query is not updated with purchasePackage result (src/revenuecat.tsx:58-65 – no setQueryData/invalidate onSuccess). Same for restore.", "testID": "paywall-active", "priority": "MEDIUM"},
+      {"component": "Paywall close", "issue": "paywall-close uses router.back(); when /paywall is opened directly (deep link/refresh) GO_BACK is unhandled and nothing happens. Use router.canGoBack() ? back() : replace('/').", "testID": "paywall-close", "priority": "LOW"},
+      {"component": "Player market switch odds", "issue": "On market switch, odds are only set when suggestion has a non-estimated price; otherwise the previous market's odds remain in odds-input (stale odds applied to new market). Also on suggestedLine failure, line/lineSource from the previous market remain. Reference: app/player/[league]/[id].tsx:85-92", "testID": "odds-input", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": [
+      {"component": "RevenueCat init", "issue": "'Initializing Purchases SDK' logged twice per load and many 429s on /v1/subscribers/identify & anon GET (rate limiting). Configure once, ideally with appUserID after auth resolves. Reference: /app/frontend/app/_layout.tsx:19-23, 41-60"}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_propedge_auth_pro_iter3.py", "/app/backend/tests/test_propedge_api.py", "/app/test_reports/pytest/pytest_iter3.xml"],
+  "action_items": [
+    "HIGH: Fix RevenueCat identity: call Purchases.configure({apiKey, appUserID: user.user_id}) only after auth resolves (or logIn before any getCustomerInfo/getOfferings query runs, i.e. gate the queries on identity), and base identityReady/purchase guard on (await Purchases.getAppUserID()) === user.user_id (or !isAnonymous) instead of originalAppUserId; existing aliased user_test0001 will otherwise never be able to purchase.",
+    "MEDIUM: In purchase/restore mutations onSuccess, queryClient.setQueryData(['revenuecat','customer-info'], customerInfo) so paywall-active/unlock reflect immediately.",
+    "LOW: paywall-close fallback when no back history.",
+    "LOW: Clear odds (and lineSource) when switching market if suggestion has no price / request fails.",
+    "LOW: Keep previous slate props while rebuilding; cache Odds API enrichment to save credits.",
+    "LOW: Validate PickCreate side/probability/league."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 1503 lines – split into modules (auth, picks, slate, analyze).",
+    "No api.revenuecat.com / api.emergent.sh calls in app code; no backend is_pro/webhook – OK. RC keys present (test_/appl_/goog_).",
+    "Web token stored via storage util (AsyncStorage on web, SecureStore on native) – OK per playbook.",
+    "Auth indexes exist: users(user_id_unique, email_unique_str), user_sessions(token_unique, session_user, session_ttl).",
+    "Logout deletes the session server-side (correct) – note it removes the seeded test_session_token_001 when UI sign-out is tested; testers must re-seed."
+  ],
+  "updated_files": ["/app/backend/tests/test_propedge_api.py (added Bearer auth header to session fixture)", "/app/backend/tests/test_propedge_auth_pro_iter3.py (new)"],
+  "success_rate": {"backend": "100% (15/15 new + 14/14 legacy)", "frontend": "~85% (all flows pass; purchase blocked for seeded user by identity bug, works for fresh user)"},
+  "seed_data_creation": "Temporarily created TEST users user_test_iter3b/user_test_iter3c and sessions test_session_iter3b/_expired/_logout (all deleted). UI sign-out deleted seeded session test_session_token_001 via /auth/logout; it was re-seeded (user_test0001, 30-day expiry). RC Test Store subscriber user_test_iter3b now has pro.monthly (test store only). All created picks deleted.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Use EXPO_PUBLIC_BACKEND_URL from frontend/.env (https://propcast--0a453dda.preview.emergentagent.com). Run pytest with -o addopts=\"\" to see prints (xdist configured). NBA slate had 0 props (lines not posted); use NFL chip for Edges. RC Test Store purchase shows a page with 'Test valid purchase' button after purchase-confirm-ok. To test purchase use a fresh seeded user (RC user_test0001 is aliased to anonymous). If you test sign-out, re-seed test_session_token_001.",
+  "rca_of_issue": "Paywall disabled for user_test0001: network capture shows GET /v1/subscribers/user_test0001 -> original_app_user_id '$RCAnonymousID:01345118...'. Cause: SDK configured anonymously at module load; anon subscriber created before logIn(user_id); RC aliases and keeps anonymous original id. revenuecat.tsx:61/70 treat this as 'identity not ready' forever."
+}

@@ -10,6 +10,9 @@ import { api, fmtOdds, League, SlateProp } from "@/src/api";
 import { Avatar } from "@/src/components/Avatar";
 import { LeagueChips } from "@/src/components/LeagueChips";
 import { usesNativeTabs } from "@/src/navigation";
+import { useSubscription } from "@/src/revenuecat";
+
+const PRO_COUNT = 5;
 import { fonts, makeStyles, probColor, radius, spacing, useTheme } from "@/src/theme";
 
 export default function EdgesScreen() {
@@ -19,6 +22,7 @@ export default function EdgesScreen() {
   const router = useRouter();
   const qc = useQueryClient();
   const [league, setLeague] = useState<League>("nba");
+  const { isSubscribed } = useSubscription();
   const bottomChrome = usesNativeTabs ? insets.bottom : 0;
 
   const { data, isLoading, error, refetch, isRefetching } = useQuery({
@@ -37,6 +41,26 @@ export default function EdgesScreen() {
 
   const renderItem = ({ item, index }: { item: SlateProp; index: number }) => {
     const positive = (item.edge ?? 0) >= 0;
+    if (index < PRO_COUNT && !isSubscribed) {
+      return (
+        <Pressable testID={`locked-edge-card-${index}`} onPress={() => router.push("/paywall")} style={[styles.card, styles.locked]}>
+          <View style={styles.body}>
+            <View style={styles.lockIcon}>
+              <Ionicons name="lock-closed" size={20} color={colors.brandPrimary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.name}>Pro pick #{index + 1}</Text>
+              <Text style={styles.meta}>
+                {item.team_abbr} {item.venue === "home" ? "vs" : "@"} {item.opponent_abbr} · {item.stat_label}
+              </Text>
+            </View>
+            <View style={[styles.edgeBadge, { backgroundColor: colors.success }]}>
+              <Text style={[styles.edgeText, { color: colors.onSuccess }]}>+{item.edge}%</Text>
+            </View>
+          </View>
+        </Pressable>
+      );
+    }
     return (
       <Animated.View entering={index < 12 ? FadeInDown.delay(index * 30).duration(250) : undefined}>
         <Pressable
@@ -68,6 +92,12 @@ export default function EdgesScreen() {
                 {fmtOdds(item.odds)}
                 {item.odds_estimated ? " (est.)" : " DK"} · book {item.implied}% · proj {item.projection}
               </Text>
+              {item.best_book && item.best_price != null ? (
+                <Text style={styles.best} testID={`edge-best-price-${item.player_id}-${item.stat_key}`}>
+                  Best: {item.best_book} {fmtOdds(item.best_price)}
+                  {item.best_edge != null ? ` (${item.best_edge >= 0 ? "+" : ""}${item.best_edge}% edge)` : ""}
+                </Text>
+              ) : null}
             </View>
             <View style={styles.right}>
               <Text style={[styles.prob, { color: probColor(colors, item.probability) }]} testID={`edge-prob-${item.player_id}-${item.stat_key}`}>
@@ -123,6 +153,15 @@ export default function EdgesScreen() {
           data={data?.props ?? []}
           keyExtractor={(p) => `${p.player_id}-${p.stat_key}-${p.line}`}
           renderItem={renderItem}
+          ListHeaderComponent={
+            !isSubscribed && (data?.props.length ?? 0) > 0 ? (
+              <Pressable testID="unlock-pro-banner" onPress={() => router.push("/paywall")} style={[styles.proBanner, { marginHorizontal: 0 }]}>
+                <Ionicons name="flame" size={18} color={colors.onBrandPrimary} />
+                <Text style={styles.proBannerText}>Unlock today&apos;s top {PRO_COUNT} edges with Pro</Text>
+                <Ionicons name="chevron-forward" size={18} color={colors.onBrandPrimary} />
+              </Pressable>
+            ) : undefined
+          }
           contentContainerStyle={[styles.list, { paddingBottom: bottomChrome + spacing.xl }]}
           refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => { refetch(); }} tintColor={colors.brandPrimary} />}
           ListEmptyComponent={
@@ -166,6 +205,11 @@ const useStyles = makeStyles((c) => ({
   name: { color: c.onSurface, fontSize: 15, fontWeight: "700" },
   prop: { color: c.onSurface, fontFamily: fonts.displaySemi, fontSize: 17, marginTop: 2 },
   meta: { color: c.muted, fontSize: 12, marginTop: 2, fontVariant: ["tabular-nums"] },
+  best: { color: c.brandPrimary, fontSize: 12, fontWeight: "800", marginTop: 2 },
+  locked: { borderColor: c.brandPrimary, borderStyle: "dashed" },
+  lockIcon: { width: 44, height: 44, borderRadius: 22, backgroundColor: c.brandTertiary, alignItems: "center", justifyContent: "center" },
+  proBanner: { marginHorizontal: spacing.lg, marginBottom: spacing.sm, padding: spacing.md, borderRadius: radius.md, backgroundColor: c.brandPrimary, flexDirection: "row", alignItems: "center", gap: spacing.sm },
+  proBannerText: { color: c.onBrandPrimary, fontWeight: "800", flex: 1 },
   right: { alignItems: "flex-end", gap: 4 },
   prob: { fontFamily: fonts.display, fontSize: 28, fontVariant: ["tabular-nums"] },
   edgeBadge: { borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 2 },

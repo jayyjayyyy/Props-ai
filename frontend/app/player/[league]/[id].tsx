@@ -78,6 +78,21 @@ export default function PlayerScreen() {
   });
 
   // Coming from the Edges slate: run the model as soon as the profile + venue are in place
+  const [lineSource, setLineSource] = useState<string | null>(null);
+  useEffect(() => {
+    if (!stat || (pLine && stat === pStat)) return;
+    let alive = true;
+    api.suggestedLine(league, id, stat).then((s) => {
+      if (!alive) return;
+      setLine(String(s.line));
+      setLineSource(s.source);
+      setResult(null);
+      const price = side === "over" ? s.over : s.under;
+      if (price != null && !s.source.includes("est.")) setOdds(String(price));
+    }).catch(() => {});
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stat]);
   useEffect(() => {
     if (auto === "1" && p && stat && venue && !autoRan.current) {
       autoRan.current = true;
@@ -234,6 +249,7 @@ export default function PlayerScreen() {
             {lineValid ? `${lineLabel(lineNum, side)} ${statLabel}` : "Enter a number"}
             {lineValid && Number.isInteger(lineNum) && side === "over" ? ` (needs ${lineNum} or more)` : ""}
           </Text>
+          {lineSource ? <Text style={styles.lineSource} testID="line-source">Suggested: {lineSource}</Text> : null}
 
           <View style={styles.toggle}>
             {(["over", "under"] as const).map((s) => (
@@ -472,6 +488,7 @@ const useStyles = makeStyles((c) => ({
   stepBtn: { width: 48, height: 48, borderRadius: radius.md, backgroundColor: c.surfaceTertiary, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: c.borderStrong },
   lineInput: { flex: 1, minWidth: 0, height: 56, textAlign: "center", color: c.onSurface, fontFamily: fonts.display, fontSize: 36, backgroundColor: c.surface, borderRadius: radius.md, borderWidth: 1, borderColor: c.borderStrong },
   hint: { color: c.onSurfaceTertiary, fontSize: 13, textAlign: "center", marginVertical: spacing.md },
+  lineSource: { color: c.brandPrimary, fontSize: 12, textAlign: "center", marginTop: -spacing.sm, marginBottom: spacing.md },
   toggle: { flexDirection: "row", backgroundColor: c.surface, borderRadius: radius.md, padding: 4, borderWidth: 1, borderColor: c.border },
   toggleBtn: { flex: 1, height: 44, borderRadius: radius.sm, alignItems: "center", justifyContent: "center" },
   toggleActive: { backgroundColor: c.brandPrimary },

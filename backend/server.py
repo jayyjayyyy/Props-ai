@@ -5,14 +5,15 @@ import time
 import logging
 import os
 from contextlib import suppress
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Any, Optional
 
 import httpx
 from bson import ObjectId
 from dotenv import load_dotenv
-from fastapi import APIRouter, FastAPI, HTTPException, Query
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from pymongo import ASCENDING, DESCENDING, IndexModel
@@ -30,6 +31,17 @@ INDEXES: dict[str, list[IndexModel]] = {
     "picks": [
         IndexModel([("created_at", DESCENDING)], name="created_at_desc"),
         IndexModel([("league", ASCENDING)], name="league"),
+        IndexModel([("user_id", ASCENDING), ("created_at", DESCENDING)], name="user_created"),
+    ],
+    "users": [
+        IndexModel([("user_id", ASCENDING)], name="user_id_unique", unique=True),
+        IndexModel([("email", ASCENDING)], name="email_unique_str", unique=True,
+                   partialFilterExpression={"email": {"$type": "string"}}),
+    ],
+    "user_sessions": [
+        IndexModel([("session_token", ASCENDING)], name="token_unique", unique=True),
+        IndexModel([("user_id", ASCENDING)], name="session_user"),
+        IndexModel([("expires_at", ASCENDING)], name="session_ttl", expireAfterSeconds=0),
     ],
 }
 
@@ -91,6 +103,7 @@ class PickCreate(BaseModel):
 
 
 class Pick(BaseDocument, PickCreate):
+    user_id: str = ""
     status: str = "upcoming"  # upcoming | hit | miss
     actual: Optional[float] = None
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
@@ -1002,7 +1015,8 @@ async def starters_check(league: str, a: dict, rows: list[dict], stat_key: str, 
 
 async def extra_checks(league: str, a: dict, rows: list[dict], game: Optional[dict], stat_key: str) -> list[dict]:
     results = await asyncio.gather(role_check(league, a, rows), weather_check(league, stat_key, game),
-                                   starters_check(league, a, rows, stat_key, game), return_exceptions=True)
+                                   starters_check(league, a, rows, stat_key, game), lineup_check(league, a, game),
+                                   return_exceptions=True)
     out: list[dict] = []
     for r in results:
         if isinstance(r, Exception) or r is None:
@@ -1011,6 +1025,56 @@ async def extra_checks(league: str, a: dict, rows: list[dict], game: Optional[di
             continue
         out.extend(r if isinstance(r, list) else [r])
     return out
+
+
+LINEUP_SPOT_SCALE = [1.08, 1.06, 1.04, 1.02, 1.0, 0.98, 0.96, 0.94, 0.92]
+
+
+async def lineup_check(league: str, a: dict, game: Optional[dict]) -> Optional[dict]:
+    """Confirmed NBA starters (ESPN box score once posted) and MLB batting orders (MLB Stats API)."""
+    if league not in ("nba", "mlb") or not game or not game.get("event_id"):
+        return None
+    pid = str(a.get("id", ""))
+    team_id = str((a.get("team") or {}).get("id", ""))
+    if league == "nba":
+        s = await espn(f"{site(league)}/summary?event={game['event_id']}", ttl=300)
+        for team in s.get("boxscore", {}).get("players", []):
+            if str(team.get("team", {}).get("id")) != team_id:
+                continue
+            for cat in team.get("statistics", []):
+                for ath in cat.get("athletes", []):
+                    if str(ath.get("athlete", {}).get("id")) == pid:
+                        if ath.get("starter"):
+                            return {"key": "lineup", "label": "Starting lineup", "scale": None, "detail": "Confirmed in the starting five"}
+                        return {"key": "lineup", "label": "Starting lineup", "scale": None, "detail": "Coming off the bench tonight",
+                                "note": {"type": "lineup", "text": "Not in the starting five", "impact": "fewer minutes risk"}}
+        return {"key": "lineup", "label": "Starting lineup", "scale": None,
+                "detail": "Starters not announced yet (usually ~30 min before tip)"}
+    pos = (a.get("position") or {}).get("abbreviation", "")
+    if pos in ("P", "SP", "RP"):
+        return None
+    local = datetime.fromtimestamp(datetime.fromisoformat(game["date"].replace("Z", "+00:00")).timestamp() - 6 * 3600, tz=timezone.utc)
+    sched = await espn(f"https://statsapi.mlb.com/api/v1/schedule?sportId=1&date={local:%Y-%m-%d}&hydrate=lineups", ttl=600)
+    team_name = (a.get("team") or {}).get("displayName", "")
+    mlb_id = await mlb_person_id(a.get("displayName", ""))
+    for d in sched.get("dates", []):
+        for g in d.get("games", []):
+            for side in ("home", "away"):
+                if not team_match(g.get("teams", {}).get(side, {}).get("team", {}).get("name", ""), team_name):
+                    continue
+                order = (g.get("lineups") or {}).get(f"{side}Players") or []
+                if not order:
+                    return {"key": "lineup", "label": "Batting order", "scale": None,
+                            "detail": "Lineup not posted yet (usually 2–4 hours before first pitch)"}
+                ids = [pl.get("id") for pl in order]
+                if mlb_id in ids:
+                    spot = ids.index(mlb_id)
+                    return {"key": "lineup", "label": "Batting order", "scale": LINEUP_SPOT_SCALE[min(spot, 8)], "weight": 0.1,
+                            "detail": f"Confirmed batting {spot + 1}{'st' if spot == 0 else 'nd' if spot == 1 else 'rd' if spot == 2 else 'th'}"
+                                      f" → {(LINEUP_SPOT_SCALE[min(spot, 8)] - 1) * 100:+.0f}% plate appearances"}
+                return {"key": "lineup", "label": "Batting order", "scale": None, "detail": "Not in the starting lineup",
+                        "note": {"type": "lineup", "text": "Not in the posted starting lineup", "impact": "high risk"}}
+    return None
 
 
 # ---------------------------------------------------------------- Multi-book lines (The Odds API, user's key)
@@ -1096,6 +1160,61 @@ async def compare_books(league: str, player_id: str, stat_key: str):
     books.sort(key=lambda b: (b["line"], -(b["over"] or -9999)))
     msg = None if books else "No sportsbook has posted this player prop yet"
     return {"connected": True, "books": books, "message": msg, "credits_remaining": _odds_meta["remaining"]}
+
+
+async def enrich_best_prices(league: str, props: list[dict]) -> None:
+    """Attach the best sportsbook price (The Odds API) to the top slate props."""
+    events = await odds_api(f"/sports/{ODDS_SPORT[league]}/events", {}, ttl=1800)
+    wanted: dict[str, set] = {}
+    links: list[tuple[dict, str, str]] = []
+    for p in props:
+        market = ODDS_MARKET[league].get(p["stat_key"])
+        ev = next((e for e in events if {team_match(e.get("home_team", ""), p["team_name"]) or team_match(e.get("away_team", ""), p["team_name"]),
+                                            team_match(e.get("home_team", ""), p["opponent_name"]) or team_match(e.get("away_team", ""), p["opponent_name"])} == {True}), None)
+        if market and ev:
+            wanted.setdefault(ev["id"], set()).add(market)
+            links.append((p, ev["id"], market))
+    books: dict[str, Any] = {}
+    for ev_id, markets in list(wanted.items())[:6]:
+        books[ev_id] = await odds_api(f"/sports/{ODDS_SPORT[league]}/events/{ev_id}/odds",
+                                      {"regions": "us", "markets": ",".join(sorted(markets)), "oddsFormat": "american"}, ttl=1800)
+    for p, ev_id, market in links:
+        data = books.get(ev_id)
+        if not isinstance(data, dict):
+            continue
+        me, best = norm_name(p["name"]), None
+        for bk in data.get("bookmakers", []):
+            for m in bk.get("markets", []):
+                if m.get("key") != market:
+                    continue
+                for o in m.get("outcomes", []):
+                    if norm_name(o.get("description", "")) == me and o.get("name", "").lower() == p["side"] \
+                            and o.get("point") is not None and float(o["point"]) == p["line"] and o.get("price") is not None:
+                        if best is None or o["price"] > best[1]:
+                            best = (bk.get("title", bk.get("key")), o["price"])
+        if best:
+            p["best_book"], p["best_price"] = best
+            p["best_edge"] = round((p["probability"] / 100 - implied_prob(best[1])) * 100, 1)
+
+
+@api_router.get("/suggested-line")
+async def suggested_line(league: str, player_id: str, stat_key: str):
+    check_league(league)
+    a = (await espn(f"{common(league)}/athletes/{player_id}")).get("athlete", {})
+    game = await next_game(league, str((a.get("team") or {}).get("id", "")))
+    if game:
+        with suppress(Exception):
+            props = [p for p in await event_props(league, game["event_id"]) if p["player_id"] == str(player_id) and p["stat_key"] == stat_key]
+            if props:
+                main = min(props, key=lambda p: abs((p["over"] or -110) + 110) + abs((p["under"] or -110) + 110))
+                return {"line": main["line"], "source": "DraftKings line" + (" (price est.)" if main["estimated"] else ""),
+                        "over": main["over"], "under": main["under"]}
+    games, _ = await load_gamelog(league, player_id)
+    vals = sorted(v for v in (stat_value(league, stat_key, g["stats"]) for g in games[:10]) if v is not None)
+    if not vals:
+        return {"line": 0.5, "source": "Default", "over": None, "under": None}
+    median = vals[len(vals) // 2]
+    return {"line": math.floor(median) + 0.5, "source": "Typical line (last 10 median)", "over": None, "under": None}
 
 
 # ---------------------------------------------------------------- Today's slate (DraftKings lines via ESPN)
@@ -1216,6 +1335,7 @@ async def build_slate(league: str) -> None:
                 if best and best["confidence"] != "Low" and (a.get("injuries") or [{}])[0].get("status", "").lower() != "out":
                     out.append({
                         "player_id": p["player_id"], "name": a.get("displayName"), "team_abbr": (a.get("team") or {}).get("abbreviation", ""),
+                        "team_name": (a.get("team") or {}).get("displayName", ""), "opponent_name": game.get("opponent_name", ""),
                         "headshot": (a.get("headshot") or {}).get("href", ""), "position": (a.get("position") or {}).get("abbreviation", ""),
                         "stat_key": p["stat_key"], "stat_label": best["stat_label"], "line": p["line"], "side": best["side"],
                         "odds": best["odds"], "implied": best["implied"], "probability": best["probability"], "edge": best["edge"],
@@ -1231,6 +1351,9 @@ async def build_slate(league: str) -> None:
 
         await asyncio.gather(*(run(p) for p in props))
         out.sort(key=lambda r: r["edge"] if r["edge"] is not None else -999, reverse=True)
+        if os.environ.get("ODDS_API_KEY"):
+            with suppress(Exception):
+                await enrich_best_prices(league, out[:10])
         state.update(props=out, status="ready", updated_at=datetime.now(timezone.utc).isoformat())
     except Exception as exc:
         logger.error("slate build failed %s: %r", league, exc)
@@ -1252,9 +1375,78 @@ async def get_slate(league: str, refresh: bool = False):
     return {**{k: v for k, v in state.items() if k not in ("started", "props")}, "props": props}
 
 
+# ---------------------------------------------------------------- Auth (Emergent-managed Google)
+class SessionIn(BaseModel):
+    session_id: str
+
+
+async def current_user(request: Request) -> dict:
+    token = request.cookies.get("session_token")
+    auth = request.headers.get("Authorization", "")
+    if not token and auth.lower().startswith("bearer "):
+        token = auth[7:].strip()
+    if not token:
+        raise HTTPException(401, "Not signed in")
+    sess = await db.user_sessions.find_one({"session_token": token}, {"_id": 0})
+    if not sess:
+        raise HTTPException(401, "Session not found")
+    exp = sess["expires_at"]
+    if isinstance(exp, str):
+        exp = datetime.fromisoformat(exp)
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp < datetime.now(timezone.utc):
+        raise HTTPException(401, "Session expired")
+    user = await db.users.find_one({"user_id": sess["user_id"]}, {"_id": 0})
+    if not user:
+        raise HTTPException(401, "User not found")
+    return user
+
+
+@api_router.post("/auth/session")
+async def auth_session(body: SessionIn):
+    r = await http.get("https://api.emergent.sh/auth/v1/env/oauth/session-data", headers={"X-Session-ID": body.session_id})
+    if r.status_code != 200:
+        raise HTTPException(401, "Invalid session")
+    data = r.json()
+    email = data.get("email")
+    existing = await db.users.find_one({"email": email}, {"_id": 0})
+    if existing:
+        user_id = existing["user_id"]
+        await db.users.update_one({"user_id": user_id}, {"$set": {"name": data.get("name"), "picture": data.get("picture")}})
+    else:
+        user_id = f"user_{uuid.uuid4().hex[:12]}"
+        await db.users.insert_one({"user_id": user_id, "email": email, "name": data.get("name"), "picture": data.get("picture"),
+                                   "created_at": datetime.now(timezone.utc)})
+    token = data["session_token"]
+    now = datetime.now(timezone.utc)
+    await db.user_sessions.update_one({"session_token": token},
+                                      {"$set": {"session_token": token, "user_id": user_id, "expires_at": now + timedelta(days=7),
+                                                "created_at": now}}, upsert=True)
+    user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    user.pop("created_at", None)
+    return {"session_token": token, "user": user}
+
+
+@api_router.get("/auth/me")
+async def auth_me(user: dict = Depends(current_user)):
+    user = dict(user)
+    user.pop("created_at", None)
+    return user
+
+
+@api_router.post("/auth/logout")
+async def auth_logout(request: Request):
+    auth = request.headers.get("Authorization", "")
+    token = request.cookies.get("session_token") or (auth[7:].strip() if auth.lower().startswith("bearer ") else None)
+    if token:
+        await db.user_sessions.delete_one({"session_token": token})
+    return {"ok": True}
+
+
 @api_router.post("/picks", response_model=Pick, response_model_by_alias=False)
-async def create_pick(body: PickCreate):
-    pick = Pick(**body.model_dump())
+async def create_pick(body: PickCreate, user: dict = Depends(current_user)):
+    pick = Pick(**body.model_dump(), user_id=user["user_id"])
     res = await db.picks.insert_one(pick.to_mongo())
     pick.id = str(res.inserted_id)
     return pick
@@ -1276,17 +1468,17 @@ async def settle(pick: Pick) -> Pick:
 
 
 @api_router.get("/picks", response_model=list[Pick], response_model_by_alias=False)
-async def list_picks():
-    docs = await db.picks.find().sort("created_at", -1).to_list(200)
+async def list_picks(user: dict = Depends(current_user)):
+    docs = await db.picks.find({"user_id": user["user_id"]}).sort("created_at", -1).to_list(200)
     picks = [Pick.from_mongo(d) for d in docs]
     return await asyncio.gather(*(settle(p) for p in picks))
 
 
 @api_router.delete("/picks/{pick_id}")
-async def delete_pick(pick_id: str):
+async def delete_pick(pick_id: str, user: dict = Depends(current_user)):
     if not ObjectId.is_valid(pick_id):
         raise HTTPException(400, "Invalid id")
-    res = await db.picks.delete_one({"_id": ObjectId(pick_id)})
+    res = await db.picks.delete_one({"_id": ObjectId(pick_id), "user_id": user["user_id"]})
     if not res.deleted_count:
         raise HTTPException(404, "Pick not found")
     return {"ok": True}
