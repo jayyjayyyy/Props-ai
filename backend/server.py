@@ -155,10 +155,30 @@ http = httpx.AsyncClient(timeout=15, headers={"User-Agent": "Mozilla/5.0"})
 _sem = asyncio.Semaphore(20)
 
 
+_inflight: dict[str, asyncio.Future] = {}
+
+
 async def espn(url: str, ttl: int = CACHE_TTL) -> Any:
     hit = _cache.get(url)
     if hit and time.time() - hit[0] < ttl:
         return hit[1]
+    if url in _inflight:  # identical request already running: share its result
+        return await asyncio.shield(_inflight[url])
+    fut = asyncio.get_running_loop().create_future()
+    _inflight[url] = fut
+    try:
+        data = await _espn_fetch(url)
+        fut.set_result(data)
+        return data
+    except Exception as exc:
+        fut.set_exception(exc)
+        fut.exception()  # mark retrieved
+        raise
+    finally:
+        _inflight.pop(url, None)
+
+
+async def _espn_fetch(url: str) -> Any:
     r = None
     for attempt in range(2):
         try:
@@ -194,6 +214,9 @@ def to_num(raw: Any) -> Optional[float]:
     if raw is None:
         return None
     s = str(raw)
+    if re.match(r"^\d+:\d\d$", s):  # mm:ss (ice time) -> minutes
+        mm, ss = s.split(":")
+        return int(mm) + int(ss) / 60
     if "-" in s and re.match(r"^\d+-\d+$", s):
         s = s.split("-")[0]
     try:
@@ -531,11 +554,22 @@ async def compute_prop(req: AnalyzeRequest, a: dict, games: list[dict], injuries
         else:
             checks.append(check_row("defense", "Defense matchup", None, 0, 0, "Not enough recent box scores"))
 
+    pending_notes = []
+    for extra in await extra_checks(league, a, rows, game, req.stat_key):
+        if extra.get("note"):
+            pending_notes.append(extra["note"])
+        if extra.get("scale") is not None:
+            p_x, _ = model_prob(vals[:20], req.line, req.side, req.stat_key, extra["scale"])
+            blend.append((p_x, extra["weight"]))
+            checks.append(check_row(extra["key"], extra["label"], p_x, extra.get("sample", 0), extra["weight"], extra["detail"], extra.get("value")))
+        else:
+            checks.append(check_row(extra["key"], extra["label"], None, extra.get("sample", 0), 0, extra["detail"]))
+
     total_w = sum(w for _, w in blend)
     prob = sum(p * w for p, w in blend) / total_w
 
     # Injury adjustments
-    adj, notes = 0.0, []
+    adj, notes = 0.0, list(pending_notes)
     own = (a.get("injuries") or [{}])[0].get("status")
     if own:
         s = own.lower()
@@ -724,6 +758,344 @@ async def defense_factor(league: str, opp_id: str, group: str, stat_key: str) ->
                       "games": len(allowed), "opponent_abbr": abbr or "Opp"}
     _defense_cache[key] = (time.time(), result)
     return result
+
+
+# ---------------------------------------------------------------- Role, weather, starters
+USAGE_STAT = {"nba": ("minutes", "min"), "nhl": ("timeOnIcePerGame", "TOI"), "mlb": ("atBats", "AB")}
+PASS_GAME = {"pass_yds", "pass_td", "completions", "rec_yds", "receptions", "rec_td"}
+RUSH_GAME = {"rush_yds", "rush_att"}
+_snap_cache: dict[str, tuple[float, dict]] = {}
+
+
+def norm_name(n: str) -> str:
+    n = re.sub(r"[^a-z ]", "", (n or "").lower())
+    return " ".join(w for w in n.split() if w not in ("jr", "sr", "ii", "iii", "iv"))
+
+
+async def nfl_snaps() -> dict[str, list[tuple[int, float]]]:
+    now = datetime.now(timezone.utc)
+    season = now.year if now.month >= 8 else now.year - 1
+    hit = _snap_cache.get("nfl")
+    if hit and time.time() - hit[0] < 12 * 3600:
+        return hit[1]
+    out: dict[str, list[tuple[int, float]]] = {}
+    with suppress(Exception):
+        r = await http.get(f"https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_{season}.csv",
+                           follow_redirects=True, timeout=30)
+        import csv
+        import io
+        for row in csv.DictReader(io.StringIO(r.text)):
+            if row.get("game_type") != "REG" and row.get("game_type") != "POST":
+                continue
+            pct = to_num(row.get("offense_pct"))
+            if pct is None or not row.get("offense_snaps") or row["offense_snaps"] == "0":
+                continue
+            wk = int(row.get("week") or 0) + (30 if row.get("game_type") == "POST" else 0)
+            out.setdefault(norm_name(row["player"]), []).append((wk, pct))
+        for v in out.values():
+            v.sort(reverse=True)
+    if out:  # don't cache a failed download for 12h
+        _snap_cache["nfl"] = (time.time(), out)
+    return out
+
+
+async def role_check(league: str, a: dict, rows: list[dict]) -> Optional[dict]:
+    if league == "nfl":
+        snaps = (await nfl_snaps()).get(norm_name(a.get("displayName", "")))
+        if not snaps or len(snaps) < 4:
+            return None
+        usage = [p * 100 for _, p in snaps[:12]]
+        unit, label = "% snaps", "Snap share"
+    else:
+        stat, unit = USAGE_STAT[league]
+        pos = (a.get("position") or {}).get("abbreviation", "")
+        if league == "mlb" and pos in ("P", "SP", "RP"):
+            stat, unit = "battersFaced", "BF"
+        usage = [r["stats"].get(stat) for r in rows[:15] if r["stats"].get(stat) is not None]
+        label = {"nba": "Minutes trend", "nhl": "Ice time trend", "mlb": "Playing time"}[league]
+        if league == "nhl" and pos == "G":
+            return None
+    if len(usage) < 4:
+        return None
+    recent = sum(usage[:3]) / 3
+    base = sum(usage) / len(usage)
+    if base <= 0:
+        return None
+    ratio = recent / base
+    scale = max(0.6, min(1.5, 1 + 0.7 * (ratio - 1)))
+    change = (ratio - 1) * 100
+    trend = "steady role" if abs(change) < 6 else ("role growing" if change > 0 else "role shrinking")
+    return {"key": "role", "label": label, "scale": scale, "weight": 0.15, "sample": len(usage), "value": recent,
+            "detail": f"Last 3: {recent:.1f} {unit} vs {base:.1f} avg ({change:+.0f}%) — {trend}"}
+
+
+async def game_venue(league: str, event_id: str) -> Optional[dict]:
+    with suppress(Exception):
+        s = await espn(f"{site(league)}/summary?event={event_id}", ttl=1800)
+        v = (s.get("gameInfo") or {}).get("venue") or {}
+        indoor = None
+        if v.get("id"):
+            with suppress(Exception):
+                core = await espn(f"https://sports.core.api.espn.com/v2/sports/{LEAGUES[league]}/leagues/{league}/venues/{v['id']}", ttl=86400 * 7)
+                indoor = core.get("indoor")
+        addr = v.get("address") or {}
+        return {"name": v.get("fullName", ""), "city": addr.get("city", ""), "state": addr.get("state", ""),
+                "country": addr.get("country", ""), "indoor": bool(indoor)}
+    return None
+
+
+async def forecast(city: str, country: str, when: str) -> Optional[dict]:
+    with suppress(Exception):
+        cc = "CA" if country.lower().startswith("can") else "MX" if country.lower().startswith("mex") else "US"
+        geo = await espn(f"https://geocoding-api.open-meteo.com/v1/search?name={city}&count=1&countryCode={cc}", ttl=86400 * 30)
+        loc = (geo.get("results") or [None])[0]
+        if not loc:
+            return None
+        w = await espn(
+            f"https://api.open-meteo.com/v1/forecast?latitude={loc['latitude']}&longitude={loc['longitude']}"
+            "&hourly=temperature_2m,precipitation,precipitation_probability,wind_speed_10m,wind_gusts_10m"
+            "&wind_speed_unit=mph&temperature_unit=fahrenheit&precipitation_unit=inch&forecast_days=8&timezone=UTC", ttl=1800)
+        hour = when[:13] + ":00"
+        times = w["hourly"]["time"]
+        if hour not in times:
+            return None
+        i = times.index(hour)
+        h = w["hourly"]
+        return {"temp": h["temperature_2m"][i], "wind": h["wind_speed_10m"][i], "gust": h["wind_gusts_10m"][i],
+                "precip": h["precipitation"][i], "precip_prob": h["precipitation_probability"][i]}
+    return None
+
+
+async def weather_check(league: str, stat_key: str, game: Optional[dict]) -> Optional[dict]:
+    if league not in ("nfl", "mlb") or not game or not game.get("event_id"):
+        return None
+    venue = await game_venue(league, game["event_id"])
+    if not venue:
+        return None
+    if venue["indoor"]:
+        return {"key": "weather", "label": "Weather", "scale": None, "detail": f"{venue['name']} is indoors — no weather impact"}
+    wx = await forecast(venue["city"], venue["country"], game.get("date", ""))
+    if not wx:
+        return {"key": "weather", "label": "Weather", "scale": None, "detail": f"{venue['name']}: forecast not available yet"}
+    wind, temp, rain = wx["wind"], wx["temp"], (wx["precip_prob"] or 0) >= 50 or (wx["precip"] or 0) >= 0.03
+    scale = 1.0
+    if league == "nfl":
+        hit = min(0.15, 0.01 * max(0, wind - 10)) + (0.05 if rain else 0) + (0.03 if temp < 25 else 0)
+        if stat_key in PASS_GAME:
+            scale = 1 - hit
+        elif stat_key in RUSH_GAME:
+            scale = 1 + hit * 0.5
+    else:
+        if stat_key in ("home_runs", "total_bases", "hits", "rbis", "runs"):
+            per = 0.006 if stat_key == "home_runs" else 0.003
+            scale = max(0.85, min(1.12, 1 + per * (temp - 70)))
+    desc = f"{temp:.0f}°F, wind {wind:.0f} mph (gusts {wx['gust']:.0f}), rain chance {wx['precip_prob'] or 0}%"
+    note = None
+    if league == "mlb" and rain:
+        note = {"type": "weather", "text": "Rain in the forecast — postponement risk", "impact": "watch"}
+    if abs(scale - 1) < 0.01:
+        return {"key": "weather", "label": "Weather", "scale": None, "detail": f"{desc} — no real impact", "note": note}
+    return {"key": "weather", "label": "Weather", "scale": scale, "weight": 0.12, "value": None, "note": note,
+            "detail": f"{desc} → {(scale - 1) * 100:+.0f}% to projection"}
+
+
+async def game_probables(league: str, game: dict) -> dict[str, dict]:
+    """team_id -> probable starter {id, name} from ESPN's scoreboard (NHL goalies, MLB pitchers)."""
+    with suppress(Exception):
+        local = datetime.fromisoformat(game["date"].replace("Z", "+00:00")).timestamp() - 6 * 3600
+        day = datetime.fromtimestamp(local, tz=timezone.utc)
+        board = await espn(f"{site(league)}/scoreboard?dates={day:%Y%m%d}", ttl=900)
+        ev = next((e for e in board.get("events", []) if e.get("id") == game["event_id"]), None)
+        out = {}
+        for c in (ev or {}).get("competitions", [{}])[0].get("competitors", []):
+            for pr in c.get("probables", []) or []:
+                ath = pr.get("athlete") or {}
+                if ath.get("id"):
+                    out[str(c.get("team", {}).get("id"))] = {"id": str(ath["id"]), "name": ath.get("displayName", "")}
+                    break
+        return out
+    return {}
+
+
+async def mlb_person_id(name: str) -> Optional[int]:
+    with suppress(Exception):
+        d = await espn(f"https://statsapi.mlb.com/api/v1/people/search?names={name}", ttl=86400 * 7)
+        people = d.get("people") or []
+        return people[0]["id"] if people else None
+    return None
+
+
+async def starters_check(league: str, a: dict, rows: list[dict], stat_key: str, game: Optional[dict]) -> list[dict]:
+    if league not in ("nhl", "mlb") or not game or not game.get("event_id"):
+        return []
+    team_id = str((a.get("team") or {}).get("id", ""))
+    probs = await game_probables(league, game)
+    pos = (a.get("position") or {}).get("abbreviation", "")
+    is_starter_role = (league == "nhl" and pos == "G") or (league == "mlb" and pos in ("P", "SP", "RP"))
+    word = "goalie" if league == "nhl" else "pitcher"
+    out: list[dict] = []
+    if is_starter_role:
+        mine = probs.get(team_id)
+        if not mine:
+            out.append({"key": "starter", "label": f"Starting {word}", "scale": None, "detail": "Starter not announced yet"})
+        elif mine["id"] == str(a.get("id")):
+            out.append({"key": "starter", "label": f"Starting {word}", "scale": None, "detail": "Confirmed as the probable starter"})
+        else:
+            out.append({"key": "starter", "label": f"Starting {word}", "scale": None,
+                        "detail": f"{mine['name']} is listed to start instead",
+                        "note": {"type": "starter", "text": f"Not the probable starter ({mine['name']} is)", "impact": "high void/risk"}})
+        return out
+    opp = probs.get(str(game.get("opponent_id")))
+    if not opp:
+        out.append({"key": "starter", "label": f"Opposing {word}", "scale": None, "detail": "Probable starter not announced yet"})
+        return out
+    if league == "nhl":
+        if stat_key not in ("goals", "points", "assists"):
+            out.append({"key": "starter", "label": f"vs {opp['name']}", "scale": None, "detail": "Probable opposing goalie (shots aren't affected by goalie quality)"})
+            return out
+        glog, _ = await load_gamelog("nhl", opp["id"])
+        sa = sum(g["stats"].get("shotsAgainst") or 0 for g in glog[:10])
+        sv = sum(g["stats"].get("saves") or 0 for g in glog[:10])
+        if sa < 50:
+            return out
+        pct = sv / sa
+        scale = max(0.75, min(1.3, 1 + 0.6 * ((1 - pct) / 0.1 - 1)))
+        out.append({"key": "starter", "label": f"vs {opp['name']}", "scale": scale, "weight": 0.12, "sample": min(len(glog), 10),
+                    "value": round(pct, 3), "detail": f"Probable goalie saving {pct:.3f} over last 10 (league ≈ .900)"})
+        return out
+    # MLB hitter vs probable pitcher (official MLB Stats API)
+    bid, pid = await asyncio.gather(mlb_person_id(a.get("displayName", "")), mlb_person_id(opp["name"]))
+    if not bid or not pid:
+        return out
+    d = await espn(f"https://statsapi.mlb.com/api/v1/people/{bid}/stats?stats=vsPlayer&opposingPlayerId={pid}&group=hitting", ttl=86400)
+    tot: dict[str, float] = {}
+    for st in d.get("stats", []):
+        if "total" not in (st.get("type", {}).get("displayName", "") or "").lower() and len(d.get("stats", [])) > 1:
+            continue
+        for sp in st.get("splits", []):
+            for k in ("atBats", "hits", "totalBases", "homeRuns", "strikeOuts", "rbi"):
+                tot[k] = tot.get(k, 0) + float(sp.get("stat", {}).get(k, 0) or 0)
+    ab = tot.get("atBats", 0)
+    if ab < 5:
+        out.append({"key": "starter", "label": f"vs {opp['name']}", "scale": None, "detail": f"Only {int(ab)} career AB vs this pitcher"})
+        return out
+    key_map = {"hits": "hits", "total_bases": "totalBases", "home_runs": "homeRuns", "strikeouts": "strikeOuts", "rbis": "rbi"}
+    gl_map = {"hits": "hits", "home_runs": "homeRuns", "strikeouts": "strikeouts", "rbis": "RBIs"}
+    line = f"{int(tot.get('hits', 0))}-for-{int(ab)}, {int(tot.get('homeRuns', 0))} HR, {int(tot.get('strikeOuts', 0))} K career"
+    if stat_key not in key_map:
+        out.append({"key": "starter", "label": f"vs {opp['name']}", "scale": None, "detail": line})
+        return out
+    my_ab = sum(r["stats"].get("atBats") or 0 for r in rows[:60])
+    if stat_key == "total_bases":
+        my_val = sum((stat_value("mlb", "total_bases", r["stats"]) or 0) for r in rows[:60])
+    else:
+        my_val = sum(r["stats"].get(gl_map[stat_key]) or 0 for r in rows[:60])
+    if my_ab <= 0 or my_val <= 0:
+        return out
+    ratio = (tot.get(key_map[stat_key], 0) / ab) / (my_val / my_ab)
+    trust = ab / (ab + 40)
+    scale = max(0.7, min(1.4, 1 + trust * (ratio - 1)))
+    out.append({"key": "starter", "label": f"vs {opp['name']} (BvP)", "scale": scale, "weight": 0.12, "sample": int(ab),
+                "value": None, "detail": f"{line} → {(scale - 1) * 100:+.0f}% to projection"})
+    return out
+
+
+async def extra_checks(league: str, a: dict, rows: list[dict], game: Optional[dict], stat_key: str) -> list[dict]:
+    results = await asyncio.gather(role_check(league, a, rows), weather_check(league, stat_key, game),
+                                   starters_check(league, a, rows, stat_key, game), return_exceptions=True)
+    out: list[dict] = []
+    for r in results:
+        if isinstance(r, Exception) or r is None:
+            if isinstance(r, Exception):
+                logger.info("extra check failed: %r", r)
+            continue
+        out.extend(r if isinstance(r, list) else [r])
+    return out
+
+
+# ---------------------------------------------------------------- Multi-book lines (The Odds API, user's key)
+ODDS_SPORT = {"nba": "basketball_nba", "nhl": "icehockey_nhl", "nfl": "americanfootball_nfl", "mlb": "baseball_mlb"}
+ODDS_MARKET = {
+    "nba": {"points": "player_points", "rebounds": "player_rebounds", "assists": "player_assists", "threes": "player_threes",
+            "steals": "player_steals", "blocks": "player_blocks", "turnovers": "player_turnovers", "pra": "player_points_rebounds_assists"},
+    "nhl": {"sog": "player_shots_on_goal", "goals": "player_goals", "assists": "player_assists", "points": "player_points",
+            "saves": "player_total_saves"},
+    "nfl": {"pass_yds": "player_pass_yds", "pass_td": "player_pass_tds", "completions": "player_pass_completions",
+            "rush_yds": "player_rush_yds", "rush_att": "player_rush_attempts", "receptions": "player_receptions",
+            "rec_yds": "player_reception_yds", "rec_td": "player_reception_tds"},
+    "mlb": {"hits": "batter_hits", "total_bases": "batter_total_bases", "home_runs": "batter_home_runs", "rbis": "batter_rbis",
+            "runs": "batter_runs_scored", "stolen_bases": "batter_stolen_bases", "strikeouts": "pitcher_strikeouts"},
+}
+_odds_meta = {"remaining": None}
+
+
+async def odds_api(path: str, params: dict, ttl: int) -> Any:
+    key = os.environ.get("ODDS_API_KEY")
+    if not key:
+        raise HTTPException(412, "Sportsbook comparison isn't connected yet")
+    cache_key = "oddsapi:" + path + "?" + "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+    hit = _cache.get(cache_key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    r = await http.get(f"https://api.the-odds-api.com/v4{path}", params={**params, "apiKey": key}, timeout=15)
+    if r.status_code in (401, 403):
+        raise HTTPException(502, "The Odds API rejected the key — please re-enter it")
+    if r.status_code == 429:
+        raise HTTPException(429, "Odds API limit reached — try again later")
+    if r.status_code == 422:
+        return []
+    if r.status_code != 200:
+        raise HTTPException(502, "Sportsbook data unavailable right now")
+    _odds_meta["remaining"] = r.headers.get("x-requests-remaining")
+    data = r.json()
+    _cache[cache_key] = (time.time(), data)
+    return data
+
+
+def team_match(a: str, b: str) -> bool:
+    a, b = norm_name(a).split(), norm_name(b).split()
+    if not a or not b:
+        return False
+    n = 2 if a[-1] == "sox" else 1
+    return a[-n:] == b[-n:]
+
+
+@api_router.get("/books")
+async def compare_books(league: str, player_id: str, stat_key: str):
+    check_league(league)
+    market = ODDS_MARKET[league].get(stat_key)
+    if not os.environ.get("ODDS_API_KEY"):
+        return {"connected": False, "books": [], "message": "Connect The Odds API to compare sportsbooks"}
+    if not market:
+        return {"connected": True, "books": [], "message": "This market isn't offered by sportsbooks"}
+    a = (await espn(f"{common(league)}/athletes/{player_id}")).get("athlete", {})
+    team = a.get("team") or {}
+    game = await next_game(league, str(team.get("id", "")))
+    if not game:
+        return {"connected": True, "books": [], "message": "No upcoming game"}
+    events = await odds_api(f"/sports/{ODDS_SPORT[league]}/events", {}, ttl=1800)
+    my_team, opp_team = team.get("displayName", ""), game.get("opponent_name", "")
+    ev = next((e for e in events if (team_match(e.get("home_team", ""), my_team) or team_match(e.get("away_team", ""), my_team))
+               and (team_match(e.get("home_team", ""), opp_team) or team_match(e.get("away_team", ""), opp_team))), None)
+    if not ev:
+        return {"connected": True, "books": [], "message": "Sportsbooks haven't listed this game yet"}
+    data = await odds_api(f"/sports/{ODDS_SPORT[league]}/events/{ev['id']}/odds",
+                          {"regions": "us", "markets": market, "oddsFormat": "american"}, ttl=900)
+    me = norm_name(a.get("displayName", ""))
+    books = []
+    for bk in (data or {}).get("bookmakers", []) if isinstance(data, dict) else []:
+        lines: dict[float, dict] = {}
+        for m in bk.get("markets", []):
+            for o in m.get("outcomes", []):
+                if norm_name(o.get("description", "")) != me or o.get("point") is None:
+                    continue
+                entry = lines.setdefault(float(o["point"]), {"over": None, "under": None})
+                entry["over" if o.get("name", "").lower() == "over" else "under"] = o.get("price")
+        for ln, e in lines.items():
+            books.append({"book": bk.get("title", bk.get("key")), "line": ln, "over": e["over"], "under": e["under"]})
+    books.sort(key=lambda b: (b["line"], -(b["over"] or -9999)))
+    msg = None if books else "No sportsbook has posted this player prop yet"
+    return {"connected": True, "books": books, "message": msg, "credits_remaining": _odds_meta["remaining"]}
 
 
 # ---------------------------------------------------------------- Today's slate (DraftKings lines via ESPN)

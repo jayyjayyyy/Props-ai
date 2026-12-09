@@ -12,6 +12,9 @@ const ICONS: Record<string, string> = {
   venue: "home",
   opponent: "people",
   defense: "shield-half",
+  role: "time",
+  weather: "cloudy",
+  starter: "person-circle",
   injuries: "medkit",
 };
 

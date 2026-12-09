@@ -149,6 +149,15 @@ export const api = {
   savePick: (body: Record<string, unknown>) => req<Pick>(`/picks`, { method: "POST", body: JSON.stringify(body) }),
   deletePick: (id: string) => req<{ ok: boolean }>(`/picks/${id}`, { method: "DELETE" }),
   slate: (league: League, refresh = false) => req<Slate>(`/slate/${league}${refresh ? "?refresh=true" : ""}`),
+  books: (league: string, id: string, stat: string) =>
+    req<Books>(`/books?league=${league}&player_id=${id}&stat_key=${stat}`),
+};
+
+export type Books = {
+  connected: boolean;
+  books: { book: string; line: number; over: number | null; under: number | null }[];
+  message: string | null;
+  credits_remaining?: string | null;
 };
 
 export const fmtOdds = (o: number | null | undefined) => (o == null ? "—" : o > 0 ? `+${o}` : String(o));

@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Analysis, api, lineLabel } from "@/src/api";
 import { Avatar } from "@/src/components/Avatar";
+import { BooksPanel } from "@/src/components/BooksPanel";
 import { CheckRow } from "@/src/components/CheckRow";
 import { Gauge } from "@/src/components/Gauge";
 import { OpponentPicker } from "@/src/components/OpponentPicker";
@@ -285,6 +286,16 @@ export default function PlayerScreen() {
             </View>
           </View>
         </View>
+
+        {stat ? (
+          <BooksPanel
+            league={league}
+            playerId={id}
+            stat={stat}
+            side={side}
+            onPick={(ln, price) => { setLine(String(ln)); setOdds(String(price)); reset(); }}
+          />
+        ) : null}
 
         {analyze.isError ? (
           <Text style={styles.errText} testID="analyze-error">{(analyze.error as Error).message}</Text>

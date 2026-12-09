@@ -1,0 +1,52 @@
+{
+  "summary": "Iteration 2: tested the new role, weather and starter checks, multi-book lines (The Odds API), and regressions. Backend: 7/7 new pytest tests pass, plus the 14 existing regression tests (21/21). Live results: NBA Curry threes gets role 'Minutes trend'. NHL McDavid points gets role 'Ice time trend' and a starter row 'vs Ukko-Pekka Luukkonen' (save% .899). NHL goalie 5571 saves shows 'Starting goalie: Confirmed as the probable starter'. NFL Josh Allen pass_yds gets 'Snap share' (nflverse) and a weather row (30°F, wind 10 mph, no real impact). /api/books for NFL returned connected=true with 5 books (FanDuel 217.5, BetRivers 220.5, DraftKings, BetOnline.ag and Bovada at 224.5), each with book/line/over/under, and credits_remaining=453. Frontend on a 390x844 viewport: NFL chip search for 'josh allen' opens the player screen. books-panel shows 5 book-row-* rows. Tapping rows sets line-input and odds-input correctly (BetRivers -> 220.5/-117, Bovada -> 224.5/-115, DraftKings under -> 224.5/-113). The star goes to FanDuel 217.5 for OVER and to DraftKings 224.5 (-113, best price) for UNDER, which is correct. check-row-role and check-row-weather render for NFL; check-row-role and check-row-starter render for NHL. Regressions pass: Edges tab (NFL slate cards with progress bar), search, the share card opens (share-card testIDs present), and the parlay on the Picks tab (31.9% for 2 legs, fair +213, book +320, +8.1% edge — all mathematically correct). Found and fixed one bug: the Open-Meteo geocoding parameter was misspelled, so Santa Clara resolved to Cuba.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/analyze (weather_check -> forecast)", "issue": "FIXED by testing agent: the geocoding URL used 'country_code=' but Open-Meteo expects 'countryCode='. The filter was ignored, so 'Santa Clara' (49ers stadium) geocoded to Santa Clara, Cuba (22.4,-79.97) and 49ers home games got Cuban weather. Fixed in server.py:829, verified: Purdy now gets 56°F from Santa Clara, CA (37.35,-121.95)."},
+      {"endpoint": "POST /api/analyze (forecast geocode)", "issue": "City-only geocoding with count=1 is still ambiguous for duplicate US city names (e.g. Arlington TX vs VA). Pass the state to disambiguate (filter results by admin1 == venue state), or keep a static stadium lat/lon map."},
+      {"endpoint": "GET /api/slate/{league}", "issue": "No de-duplication of identical external requests that are in flight at the same time. During a slate run the backend made about 39 identical geocode calls per city and 366 Open-Meteo forecast calls in total, because concurrent analyses miss the cache before the first response is stored. Add an in-flight request map (asyncio.Future per cache key) in espn()."},
+      {"endpoint": "nfl_snaps()", "issue": "If the nflverse CSV download fails, an empty dict is still cached for 12h (the _snap_cache assignment is outside suppress). One network hiccup turns off the NFL snap-share check for 12 hours. Only cache when rows were parsed."},
+      {"endpoint": "role_check (NFL)", "issue": "nflverse players are matched by normalized name only, so two players with the same name (e.g. Mike Williams, or Josh Allen QB vs the former Jaguars LB) can collide. Match on name + team or position as well."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Player screen - BooksPanel", "issues": [
+        "Book rows are 40px tall (minHeight 40), below the 44px minimum touch target. Reference: /app/frontend/src/components/BooksPanel.tsx:90",
+        "The header shows '453 credits left' to end users, which exposes the internal Odds API quota. Consider hiding it or showing it only in debug builds.",
+        "Line stays at 1.5 after switching to the Passing Yards market chip, so an unrealistic line is prefilled. Consider prefilling the consensus or best book line, or the player average."
+      ]},
+      {"screen": "Player screen - CheckRow for role/starter", "issues": [
+        "Starter row shows 'avg 0.9' after the detail 'saving 0.899'. The average is rounded to 2 decimals and repeats the detail; hide average for starter/role rows or format it as .899.",
+        "Role row detail 'Last 3: 99.7 % snaps' has a stray space before %, and 'avg 99.67' repeats the value."
+      ]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_propedge_checks_books.py", "/app/backend/tests/test_propedge_api.py", "/app/test_reports/pytest/pytest_iter2.xml"],
+  "action_items": [
+    "Geocode with the state as well (or a stadium coordinate map) to avoid same-name city mismatches",
+    "Add in-flight request de-duplication in espn() so slate runs don't fire dozens of identical Open-Meteo/ESPN calls",
+    "Don't cache empty nflverse snap data on download failure",
+    "Make the NFL snap-share name match stricter (name + team)",
+    "Raise BooksPanel row minHeight to 44; consider hiding the credits counter from users",
+    "Polish CheckRow average display for role/starter rows (avg 0.9 vs .899, duplicate info)",
+    "Split server.py (1290 lines) into modules (espn client, checks, books, slate, picks)"
+  ],
+  "critical_code_review_comments": [
+    "server.py is 1290 lines (>700); split into routers/services",
+    "The weather scale for NFL only applies to pass/rush stat groups; receptions are in PASS_GAME, which is fine",
+    "The MLB BvP/starter path could not be validated live (December is the MLB offseason, no probable pitchers); needs a check in-season",
+    "Picks have no user scoping (global collection); fine for an MVP but every user shares one picks list"
+  ],
+  "updated_files": ["/app/backend/server.py (line 829: country_code -> countryCode)", "/app/backend/tests/test_propedge_checks_books.py (new)"],
+  "success_rate": {"backend": "100% (21/21 after fix)", "frontend": "100% of requested flows"},
+  "seed_data_creation": "Created 2 TEST_ picks (ids 6b19984d52fa5f5aee72cd02, 6b19984e52fa5f5aee72cd03) for the parlay test and deleted both by id; picks collection back to 0.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Backend URL comes from EXPO_PUBLIC_BACKEND_URL in frontend/.env. Odds API credits ~453; /api/books responses are cached server-side (events 30 min, event odds 15 min per event+market), so repeated test calls within the window cost no credits. This run used about 2-3 uncached /books calls (NFL pass_yds, NHL McDavid points). Parlay lives on the Picks tab (parlay-toggle-button), not on Edges. Edges league chips are edges-league-chip-{league}; search chips are league-chip-{league}. Book row testIDs look like book-row-fanduel-217.5. The fixed bottom Calculate bar covers rows near the bottom of the viewport, so scroll rows to center before tapping.",
+  "rca_of_issue": "Wrong weather for Santa Clara: forecast() built the geocoding URL with 'country_code', which Open-Meteo ignores (the correct parameter is 'countryCode'). It returned the most populous 'Santa Clara' (Cuba). Reproduced with curl (country_code=US -> Cuba; countryCode=US -> California). Fixed and verified through /api/analyze for Brock Purdy (4361741)."
+}

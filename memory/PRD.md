@@ -20,6 +20,13 @@ Mobile app that combines public player & team data to give a % chance a player h
 - Parlay builder in Picks (combined %, fair odds, book odds, edge, same-game warning)
 - Shareable pick card (view-shot + expo-sharing; native only)
 
+## Iteration 3 (Dec 2026)
+- Role & minutes check (NBA min, NHL TOI, MLB AB/BF, NFL snap share via nflverse CSV)
+- Weather check for outdoor NFL/MLB (ESPN venue indoor flag + Open-Meteo forecast at game hour)
+- Starters: NHL probable goalies (ESPN) + opposing goalie save% adj; goalie/pitcher starter confirmation; MLB batter-vs-pitcher (MLB Stats API)
+- Multi-book comparison via The Odds API (ODDS_API_KEY), BooksPanel on player screen, tap to use line/odds
+- ESPN request de-dup for in-flight calls
+
 ## Backlog
 - P1: Today's slate (all games + top edges), parlay combined %, minutes/usage trends
 - P2: Linemate-like trend cards, opponent defense rank vs position, alerts on injury changes
