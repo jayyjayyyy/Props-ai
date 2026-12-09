@@ -18,10 +18,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** A parlay leg: one side of one checked prop. */
@@ -83,12 +86,15 @@ class PropsViewModel(app: Application) : AndroidViewModel(app) {
         val l = league
         job = viewModelScope.launch {
             try {
-                games = OddsApi.games(l, apiKey)
+                val list = OddsApi.games(l, apiKey)
+                games = list
                 credits = OddsApi.remaining
+            } catch (e: CancellationException) {
+                throw e // a newer league tap replaced this load; it shows its own result
             } catch (e: Exception) {
                 gamesError = e.message ?: "Couldn't load games."
             } finally {
-                loadingGames = false
+                if (isActive) loadingGames = false
             }
         }
     }
@@ -144,9 +150,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        CrashLog.install(this)
+        val lastCrash = CrashLog.take(this)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Sky, onPrimary = Ink, secondary = Gold, background = Ink, surface = Panel, surfaceContainer = Panel, onSurface = Text1)) {
                 Surface(color = Ink, modifier = Modifier.fillMaxSize()) { App(vm, ::openUrl) }
+                var crash by remember { mutableStateOf(lastCrash) }
+                crash?.let { text -> CrashDialog(text) { crash = null } }
             }
         }
     }
@@ -189,4 +199,39 @@ private fun App(vm: PropsViewModel, openUrl: (String) -> Unit) {
             }
         }
     }
+}
+
+/** If the app ever closes on its own, the error is saved and shown on the next open so it can be sent along. */
+object CrashLog {
+    fun install(ctx: Context) {
+        val prefs = ctx.applicationContext.getSharedPreferences("props", Context.MODE_PRIVATE)
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching { prefs.edit().putString("last_crash", e.stackTraceToString().take(4000)).commit() }
+            previous?.uncaughtException(t, e)
+        }
+    }
+
+    fun take(ctx: Context): String? {
+        val prefs = ctx.getSharedPreferences("props", Context.MODE_PRIVATE)
+        return prefs.getString("last_crash", null)?.also { prefs.edit().remove("last_crash").apply() }
+    }
+}
+
+@Composable
+private fun CrashDialog(text: String, onDismiss: () -> Unit) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Panel,
+        title = { Text("Props AI closed unexpectedly last time") },
+        text = {
+            androidx.compose.foundation.layout.Column {
+                Text("Screenshot this or tap Copy and send it over so it can be fixed.", color = Muted)
+                Text(text.lines().take(12).joinToString("\n"), color = Text1, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
+            }
+        },
+        confirmButton = { TextButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(text)); onDismiss() }) { Text("Copy") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }

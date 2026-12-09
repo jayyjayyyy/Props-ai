@@ -67,14 +67,17 @@ fun SlateScreen(vm: PropsViewModel, onSettings: () -> Unit) {
                 )
             }
         }
+        // Read the list once here. The list below draws its rows later, after a league switch may have cleared vm.games.
+        val games = vm.games
+        val error = vm.gamesError
         when {
             vm.apiKey.isBlank() -> Empty(Icons.Filled.Key, "Add your Odds API key", "Props AI needs your key from the-odds-api.com to pull lines.", "Open Settings", onSettings)
             vm.loadingGames -> Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Gold) }
-            vm.gamesError != null -> Empty(Icons.Filled.ErrorOutline, "Couldn't load games", vm.gamesError!!, "Try again") { vm.loadGames() }
-            vm.games.isNullOrEmpty() -> Empty(Icons.Filled.EventBusy, "No ${vm.league.label} games coming up", "Nothing on the board in the next ${vm.league.lookaheadDays} days.", "Refresh") { vm.loadGames() }
+            error != null -> Empty(Icons.Filled.ErrorOutline, "Couldn't load games", error, "Try again") { vm.loadGames() }
+            games.isNullOrEmpty() -> Empty(Icons.Filled.EventBusy, "No ${vm.league.label} games coming up", "Nothing on the board in the next ${vm.league.lookaheadDays} days.", "Refresh") { vm.loadGames() }
             else -> LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp)) {
                 item { Text("Listing games is free. Running the checks on a game uses about 9 credits.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp)) }
-                items(vm.games!!, key = { it.id }) { g -> GameRow(g, vm.reports[g.id]) { vm.open(g) } }
+                items(games.orEmpty(), key = { it.id }) { g -> GameRow(g, vm.reports[g.id]) { vm.open(g) } }
             }
         }
     }
