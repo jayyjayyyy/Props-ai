@@ -51,7 +51,7 @@ def known_keys(event_id):
 
 
 def main():
-    if not (core.ODDS_KEY and core.SB_ON):
+    if not (core.odds_key() and core.SB_ON):
         print("Missing ODDS_API_KEY / SUPABASE_URL / SUPABASE_KEY secrets — nothing to do.")
         return
     now = datetime.now(timezone.utc)
@@ -73,7 +73,7 @@ def main():
         # 1. Main lines for all of them at once (cheap) -> snapshots for line movement / CLV.
         if credits_ok(left):
             try:
-                games, left = core.get(f"{core.BASE}/{key}/odds", apiKey=core.ODDS_KEY,
+                games, left = core.get(f"{core.BASE}/{key}/odds", apiKey=core.odds_key(),
                                        regions=core.regions_for(SHARP, EXCH),
                                        markets="h2h,spreads,totals", oddsFormat="american")
                 rows = []

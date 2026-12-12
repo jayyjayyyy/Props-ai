@@ -46,7 +46,7 @@ if not st.session_state.get("unlocked"):
                 st.error("That passcode doesn't match.")
         st.stop()
 
-if not core.ODDS_KEY:
+if not core.odds_key() and not core.SB_ON:
     st.error("Add ODDS_API_KEY to the app's secrets.")
     st.stop()
 
@@ -1705,6 +1705,68 @@ def check_tab(sport):
         share_button(pseudo, f"chk_{pick['id']}_{mk}")
 
 
+# ---------- settings ----------
+def mask(k):
+    return f"••••••••{k[-4:]}" if k and len(k) > 4 else "—"
+
+
+def _save_key():
+    k = (st.session_state.get("new_odds_key") or "").strip()
+    ok, left, _, msg = core.check_odds_key(k)
+    if not ok:
+        st.session_state.key_msg = ("error", f"That key didn't work: {msg}. Nothing was changed.")
+        return
+    if not core.SB_ON:
+        st.session_state.key_msg = ("error", "Saving needs the database (SUPABASE_URL and SUPABASE_KEY) "
+                                             "in the server settings.")
+        return
+    try:
+        core.save_setting("odds_api_key", k)
+    except Exception as e:
+        st.session_state.key_msg = ("error", f"Couldn't save the key: {e}")
+        return
+    core.get.clear()
+    core.list_events.clear()
+    st.cache_data.clear()
+    st.session_state.new_odds_key = ""
+    st.session_state.key_msg = ("success", f"Saved. The app and the scheduled pulls now use the key ending {k[-4:]}"
+                                + (f" ({int(float(left)):,} credits left)." if left else "."))
+
+
+def _reset_key():
+    try:
+        core.clear_setting("odds_api_key")
+    except Exception as e:
+        st.session_state.key_msg = ("error", f"Couldn't remove it: {e}")
+        return
+    core.get.clear()
+    st.cache_data.clear()
+    st.session_state.key_msg = ("success", "Removed. Back to the key in the server settings.")
+
+
+def settings_tab():
+    st.subheader("Odds API key")
+    st.caption("The key from the-odds-api.com that pulls every sportsbook's prices. A key saved here "
+               "replaces the one in the server settings for the app and the scheduled pulls.")
+    saved = core.setting("odds_api_key")
+    current = core.odds_key()
+    src = "saved in the app" if saved else "from the server settings" if current else "none set"
+    ok, left, used, msg = core.check_odds_key(current) if current else (False, None, None, "No key yet")
+    status = '<b style="color:#2BD47D">● Working</b>' if ok else f'<b style="color:#FF5A5F">● {msg}</b>'
+    credits = f"{int(float(left)):,} credits left · {int(float(used)):,} used" if left not in (None, "") else ""
+    st.markdown(H(f"""<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>{mask(current)}</b>
+      <span style="color:#8A9BB0">({src})</span></div><div>{status}</div><div>{credits}</div></div>"""),
+                unsafe_allow_html=True)
+    kind, text = st.session_state.pop("key_msg", (None, None))
+    if kind:
+        (st.success if kind == "success" else st.error)(text)
+    st.text_input("New key", type="password", placeholder="Paste your new Odds API key", key="new_odds_key")
+    a, b = st.columns(2)
+    a.button("Test and save", type="primary", width="stretch", on_click=_save_key)
+    b.button("Use the server key", width="stretch", disabled=not saved, on_click=_reset_key,
+             help="Remove the key saved here and go back to the one in the server settings")
+    st.caption("Get or upgrade a key at the-odds-api.com. Testing a key doesn't use any credits.")
+
 # ---------- UI ----------
 SPORT_LABEL = {"NBA": "🏀 NBA", "NHL": "🏒 NHL", "NFL": "🏈 NFL", "NCAAB": "🏀 College BB", "NCAAF": "🏈 College FB",
                "MLB": "⚾ MLB"}
@@ -1770,7 +1832,12 @@ with st.sidebar:
     hide_flagged = st.toggle("Hide picks with alerts", value=False)
 
 
-tt, tck, tsc, tp, tr = st.tabs(["🏟️ Tonight", "🧮 Check a prop", "🔍 Scan", "🎰 Parlay", "📈 Record"])
+if not core.odds_key():  # no key anywhere yet: go straight to the place to add one
+    settings_tab()
+    st.stop()
+
+tt, tck, tsc, tp, tr, tset = st.tabs(["🏟️ Tonight", "🧮 Check a prop", "🔍 Scan", "🎰 Parlay", "📈 Record",
+                                      "⚙️ Settings"])
 with tt:
     game_rows = tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
 with tck:
@@ -1783,6 +1850,8 @@ with tp:
     parlay_tab(list(pool.values()), n_games)
 with tr:
     track_record()
+with tset:
+    settings_tab()
 
 st.divider()
 st.caption("Estimates only, not guarantees. Bet responsibly. 1-800-GAMBLER.")

@@ -266,6 +266,57 @@ def sb(method, table, params=None, json=None, prefer=None):
     return r.json() if r.text else None
 
 
+# ---------- settings you can change from the app (stored in Supabase) ----------
+_SETTINGS = {"t": 0.0, "v": {}}
+
+
+def setting(name):
+    """A value saved from the app's Settings tab (checked at most once a minute)."""
+    if not SB_ON:
+        return None
+    if time.time() - _SETTINGS["t"] > 60:
+        try:
+            _SETTINGS["v"] = {r["key"]: r["value"] for r in sb("GET", "props_settings",
+                                                                  params={"select": "key,value"}) or []}
+        except Exception:
+            pass
+        _SETTINGS["t"] = time.time()
+    return _SETTINGS["v"].get(name)
+
+
+def save_setting(name, value):
+    sb("POST", "props_settings", params={"on_conflict": "key"},
+       prefer="resolution=merge-duplicates,return=minimal",
+       json=[{"key": name, "value": value, "updated_at": datetime.now(timezone.utc).isoformat()}])
+    _SETTINGS["t"] = 0.0
+
+
+def clear_setting(name):
+    sb("DELETE", "props_settings", params={"key": f"eq.{name}"})
+    _SETTINGS["t"] = 0.0
+
+
+def odds_key():
+    """The Odds API key: the one saved in the app wins, otherwise the one in the server secrets."""
+    return setting("odds_api_key") or ODDS_KEY
+
+
+def check_odds_key(key):
+    """Test a key with The Odds API's free sports list. Returns (ok, credits left, credits used, message)."""
+    try:
+        r = requests.get(BASE, params={"apiKey": key}, timeout=15)
+    except Exception as e:
+        return False, None, None, f"Couldn't reach The Odds API: {e}"
+    left, used = r.headers.get("x-requests-remaining"), r.headers.get("x-requests-used")
+    if r.status_code == 200:
+        return True, left, used, "Key works"
+    try:
+        msg = r.json().get("message", r.text[:120])
+    except ValueError:
+        msg = r.text[:120]
+    return False, left, used, msg or f"HTTP {r.status_code}"
+
+
 # ---------- odds ----------
 def analyze(event, sport, stale_min):
     """Fair probability for every side at every line, from a weighted no-vig consensus.
@@ -1183,7 +1234,7 @@ def scan(sport, max_games, sharp, exchanges, stale_min):
     key, espn, prop_markets = SPORTS[sport]
     regions = regions_for(sharp, exchanges)
     markets = "h2h,spreads,totals"
-    games, credits = get(f"{BASE}/{key}/odds", apiKey=ODDS_KEY, regions=regions,
+    games, credits = get(f"{BASE}/{key}/odds", apiKey=odds_key(), regions=regions,
                          markets=markets, oddsFormat="american")
 
     now = datetime.now(timezone.utc)
@@ -1205,7 +1256,7 @@ def scan(sport, max_games, sharp, exchanges, stale_min):
         events = [g]
         if prop_markets:
             try:
-                ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=ODDS_KEY,
+                ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=odds_key(),
                                   regions=regions, markets=",".join(prop_markets),
                                   oddsFormat="american")
                 events.append(ev)
@@ -1361,7 +1412,7 @@ def calibrate(rows):
 @cache(300)
 def list_events(sport):
     """Upcoming games. The Odds API's events list is free (0 credits)."""
-    data, _ = get(f"{BASE}/{SPORTS[sport][0]}/events", apiKey=ODDS_KEY)
+    data, _ = get(f"{BASE}/{SPORTS[sport][0]}/events", apiKey=odds_key())
     return data
 
 
@@ -1385,7 +1436,7 @@ def load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=Fal
     g = dict(g, _start=ts(g["commence_time"]))
     props = with_alts(markets) if alts else list(markets)
     mk = ["h2h", "spreads", "totals"] + props
-    ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=ODDS_KEY,
+    ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=odds_key(),
                       regions=regions_for(sharp, exchanges), markets=",".join(mk),
                       oddsFormat="american")
     got, stale = analyze(ev, sport, stale_min)
