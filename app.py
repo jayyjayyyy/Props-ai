@@ -79,24 +79,55 @@ STAT_KEYS = {
 
 st.markdown("""
 <style>
-  .block-container {padding-top: 2rem; max-width: 1200px;}
-  h1 {font-weight: 800; letter-spacing: -0.02em;}
-  div[data-testid="stMetric"] {
-      background: rgba(127,127,127,0.08); border-radius: 12px; padding: 12px 16px;
+  .block-container {padding-top: 3.2rem; max-width: 1100px;}
+  @media (max-width: 640px) {
+    .block-container {padding-left: .8rem; padding-right: .8rem;}
+    .hero h1 {font-size: 1.6rem;}
+    .bars {grid-template-columns: 96px 1fr 58px;}
+    .pc-pick {font-size: 1rem;}
   }
-  .pick-card {
-      border: 1px solid rgba(127,127,127,0.25); border-radius: 12px;
-      padding: 14px 16px; margin-bottom: 10px;
-  }
-  .pick-card .top {font-size: 0.8rem; opacity: 0.7;}
-  .pick-card .main {font-size: 1.1rem; font-weight: 700; margin: 2px 0;}
-  .pick-card .sub {font-size: 0.85rem; margin-top: 6px; opacity: 0.85;}
-  .pick-card .tag {display: inline-block; padding: 2px 8px; border-radius: 999px;
-      font-size: 0.8rem; font-weight: 600; margin-right: 6px;}
-  .ev {background: rgba(34,197,94,0.18); color: #16a34a;}
-  .pr {background: rgba(59,130,246,0.18); color: #2563eb;}
-  .warn {background: rgba(245,158,11,0.18); color: #d97706;}
-  .good {background: rgba(16,185,129,0.15); color: #059669;}
+  .hero {padding: 18px 22px; border-radius: 18px; margin-bottom: 14px;
+      background: radial-gradient(120% 140% at 0% 0%, rgba(34,197,94,.22), transparent 55%),
+                  radial-gradient(120% 140% at 100% 0%, rgba(59,130,246,.22), transparent 55%), #111827;
+      border: 1px solid rgba(148,163,184,.15);}
+  .hero h1 {margin: 0; padding: 0; font-size: 2rem; font-weight: 900; letter-spacing: -.02em;}
+  .hero .grad {background: linear-gradient(90deg, #4ade80, #60a5fa); -webkit-background-clip: text;
+      background-clip: text; -webkit-text-fill-color: transparent;}
+  .hero p {margin: 4px 0 0; color: #94a3b8; font-size: .85rem;}
+  div[data-testid="stMetric"] {background: #131a26; border: 1px solid rgba(148,163,184,.12);
+      border-radius: 14px; padding: 12px 16px;}
+  div[data-testid="stMetricValue"] {font-weight: 800;}
+  .tiles {display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 8px;}
+  .tile {background: #131a26; border: 1px solid rgba(148,163,184,.12); border-radius: 14px;
+      padding: 10px 14px;}
+  .tl {font-size: .75rem; color: #94a3b8;}
+  .tv {font-size: 1.6rem; font-weight: 900; line-height: 1.2;}
+  @media (max-width: 640px) {.tiles {grid-template-columns: repeat(2, 1fr);} .tv {font-size: 1.3rem;}}
+  .pc-head {display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      font-size: .78rem; color: #94a3b8;}
+  .pc-body {display: flex; align-items: center; gap: 14px; margin: 6px 0 8px;}
+  .pc-g {flex: 0 0 auto;}
+  .pc-pick {font-size: 1.12rem; font-weight: 800; line-height: 1.25;}
+  .pc-odds {font-size: .9rem; color: #cbd5e1; margin-top: 2px;}
+  .pc-odds b {color: #f8fafc; font-size: 1rem;}
+  .pc-sub {font-size: .8rem; color: #94a3b8; margin-top: 4px;}
+  .pill {display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: .74rem;
+      font-weight: 700; margin: 4px 6px 0 0; white-space: nowrap;}
+  .p-ev {background: rgba(34,197,94,.16); color: #4ade80;}
+  .p-pr {background: rgba(59,130,246,.16); color: #60a5fa;}
+  .p-warn {background: rgba(245,158,11,.16); color: #fbbf24;}
+  .p-good {background: rgba(16,185,129,.16); color: #34d399;}
+  .bars {display: grid; grid-template-columns: 112px 1fr 64px; gap: 5px 10px; align-items: center;
+      font-size: .76rem; margin-top: 4px;}
+  .bars .l {color: #94a3b8;}
+  .bars .v {color: #e2e8f0; font-weight: 700; text-align: right;}
+  .bars .t {height: 8px; border-radius: 99px; background: rgba(148,163,184,.15); overflow: hidden;}
+  .bars .f {height: 100%; border-radius: 99px;}
+  .leg {display: flex; justify-content: space-between; gap: 10px; padding: 8px 0;
+      border-bottom: 1px solid rgba(148,163,184,.12); font-size: .9rem;}
+  .leg span {color: #94a3b8;}
+  .bigodds {text-align: center; font-size: .95rem; color: #cbd5e1; margin-top: -6px;}
+  .bigodds b {font-size: 1.6rem; color: #f8fafc;}
 </style>
 """, unsafe_allow_html=True)
 
@@ -230,10 +261,17 @@ def analyze(event, sport, stale_min):
             exact = [q for q in qs if q["point"] == P and q["book"] not in EXCHANGES]
             if len(per_book) < MIN_BOOKS or not exact:
                 continue
-            fair = sum(e * w for e, w, _ in per_book.values()) / sum(w for _, w, _ in per_book.values())
+            wavg = lambda d: sum(e * w for e, w, _ in d.values()) / sum(w for _, w, _ in d.values())
+            fair = wavg(per_book)
             best = max(exact, key=lambda q: q["price"])
+            # Judge the best price against the OTHER books, so an outlier can't vouch for itself.
+            others = {b: v for b, v in per_book.items() if b != best["book"]}
+            fair_ex = wavg(others) if len(others) >= 2 else fair
             raw = [e for e, _, _ in per_book.values()]
             spread = max(raw) - min(raw)
+            prices = {}
+            for q in exact:  # every sportsbook's price at this exact line (for parlay pricing)
+                prices[q["title"]] = max(q["price"], prices.get(q["title"], -10**6))
             market = MARKET_NAMES.get(mk, mk)
             rows.append({
                 "market": market,
@@ -242,12 +280,13 @@ def analyze(event, sport, stale_min):
                 "prob": round(fair * 100, 1),
                 "best odds": fmt_odds(best["price"]),
                 "book": best["title"],
-                "ev": round((fair * decimal(best["price"]) - 1) * 100, 1),
+                "ev": round((fair_ex * decimal(best["price"]) - 1) * 100, 1),
                 "books": len(per_book),
                 "agreement": "High" if spread < 0.03 else "Medium" if spread < 0.06 else "Low",
                 # raw fields for storage / grading
                 "selection": desc or side, "side": side, "point": P, "price": best["price"],
                 "book_probs": {b: round(v[0], 4) for b, v in per_book.items()},
+                "prices": prices, "spread_pp": round(spread * 100, 1), "move_pp": 0.0,
             })
     return rows, stale
 
@@ -431,6 +470,7 @@ def add_recent(picks, sport, ctx):
         if vals:
             hits = sum(v > r["point"] if r["side"] == "Over" else v < r["point"] for v in vals)
             r["recent"] = f"L{len(vals)}: {hits}/{len(vals)} · avg {sum(vals) / len(vals):.1f}"
+            r["recent_rate"], r["recent_n"] = hits / len(vals), len(vals)
 
 
 # ---------- line movement + tracking ----------
@@ -711,25 +751,99 @@ def describe(c):
     return bits
 
 
+def H(html):
+    """Flatten HTML onto one line so Markdown never mistakes it for a code block."""
+    return " ".join(line.strip() for line in html.splitlines() if line.strip())
+
+
+def level_color(p):
+    return "#ef4444" if p < 40 else "#f59e0b" if p < 55 else "#84cc16" if p < 66 else "#22c55e"
+
+
+GAUGE_N = [0]
+
+
+def gauge(pct, width=118, sub="to hit", big=False):
+    """Semicircle gauge: red → amber → green track, glowing end marker, big % in the middle."""
+    import math
+    GAUGE_N[0] += 1
+    gid = f"gg{GAUGE_N[0]}"
+    p = max(0.0, min(100.0, float(pct)))
+    col = level_color(p)
+    sw = 13 if big else 11
+    ang = math.pi * (1 - p / 100)
+    cx, cy = 60 + 48 * math.cos(ang), 62 - 48 * math.sin(ang)
+    arc = "M12 62 A48 48 0 0 1 108 62"
+    return H(f"""
+    <svg viewBox="0 0 120 76" width="{width}" height="{width * 76 / 120:.0f}">
+      <defs>
+        <linearGradient id="{gid}" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#ef4444"/><stop offset=".5" stop-color="#f59e0b"/>
+          <stop offset="1" stop-color="#22c55e"/>
+        </linearGradient>
+        <filter id="{gid}f"><feGaussianBlur stdDeviation="2.2"/></filter>
+      </defs>
+      <path d="{arc}" fill="none" stroke="rgba(148,163,184,.16)" stroke-width="{sw}" stroke-linecap="round"/>
+      <path d="{arc}" fill="none" stroke="url(#{gid})" stroke-width="{sw}" stroke-linecap="round"
+            pathLength="100" stroke-dasharray="{p:.1f} 100"/>
+      <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{sw / 2 + 2:.1f}" fill="{col}" filter="url(#{gid}f)" opacity=".9"/>
+      <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{sw / 2 - 1:.1f}" fill="#f8fafc"/>
+      <text x="60" y="{58 if big else 59}" text-anchor="middle" font-size="{25 if big else 23}"
+            font-weight="900" fill="{col}" font-family="system-ui,sans-serif">{p:.0f}%</text>
+      <text x="60" y="73" text-anchor="middle" font-size="8.5" fill="#94a3b8"
+            font-family="system-ui,sans-serif">{sub}</text>
+    </svg>""")
+
+
+def factors(r):
+    """(label, 0-100 bar, value text) for every signal behind a pick."""
+    clamp = lambda x: max(0.0, min(100.0, x))
+    out = [
+        ("Hit chance", r["prob"], f"{r['prob']:.0f}%"),
+        ("Edge vs fair", clamp(50 + r["ev"] * 5), f"{r['ev']:+.1f}%"),
+        ("Book agreement", clamp(100 - r.get("spread_pp", 0) * 10), r["agreement"]),
+        ("Market depth", clamp(r["books"] * 10), f"{r['books']} books"),
+    ]
+    if r.get("recent_n"):
+        out.append(("Recent form", r["recent_rate"] * 100,
+                    f"{round(r['recent_rate'] * r['recent_n'])}/{r['recent_n']}"))
+    mv = r.get("move_pp", 0) or 0
+    out.append(("Line movement", clamp(50 + mv * 8), f"{mv:+.0f} pts" if mv else "Steady"))
+    risks = [a for a in (r.get("alerts") or "").split(" · ") if a and "disagree" not in a]
+    out.append(("Risk check", clamp(100 - 34 * len(risks)), "Clear" if not risks else f"{len(risks)} flag"
+                + ("s" if len(risks) > 1 else "")))
+    return out
+
+
+def bars_html(r):
+    cells = "".join(
+        f'<div class="l">{lab}</div><div class="t"><div class="f" style="width:{max(val, 4):.0f}%;'
+        f'background:{level_color(val)}"></div></div><div class="v">{txt}</div>'
+        for lab, val, txt in factors(r))
+    return f'<div class="bars">{cells}</div>'
+
+
 def card(r, highlight):
-    tag = (f'<span class="tag ev">+{r["ev"]}% EV</span>' if highlight == "ev"
-           else f'<span class="tag pr">{r["prob"]:.0f}% to hit</span>')
-    extras = []
-    if r.get("move"):
-        cls = "good" if r.get("move_pp", 0) >= 3 else ""
-        extras.append(f'<span class="tag {cls}">📈 {r["move"]}</span>' if cls else f"📈 {r['move']}")
-    if r.get("recent"):
-        extras.append(f"📋 {r['recent']}")
-    sub = f'<div class="sub">{" · ".join(extras)}</div>' if extras else ""
-    warn = f'<div style="margin-top:6px"><span class="tag warn">{r["alerts"]}</span></div>' if r.get("alerts") else ""
+    pill = (f'<span class="pill p-ev">+{r["ev"]}% EV</span>' if highlight == "ev"
+            else f'<span class="pill p-pr">{r["agreement"]} agreement</span>')
     who = "" if r["pick"].startswith(r["player/team"]) else f"{r['player/team']} — "
-    return f"""
-    <div class="pick-card">
-      <div class="top">{r['game']} · {r['time']} · {r['market']}</div>
-      <div class="main">{who}{r['pick']} <span style="opacity:.7">{r['best odds']}</span></div>
-      {tag}<span style="font-size:.8rem;opacity:.7">at {r['book']} · {r['books']} books · {r['agreement']} agreement</span>
-      {sub}{warn}
-    </div>"""
+    sub = " · ".join(x for x in (f"📈 {r['move']}" if r.get("move") else "",
+                                 f"📋 {r['recent']}" if r.get("recent") else "") if x)
+    good = '<span class="pill p-good">Market backing it</span>' if r.get("move_pp", 0) >= 3 else ""
+    warns = "".join(f'<span class="pill p-warn">{a}</span>'
+                    for a in (r.get("alerts") or "").split(" · ") if a)
+    return H(f"""
+    <div class="pc-head"><span>{r['game']} · {r['time']} · {r['market']}</span>{pill}</div>
+    <div class="pc-body">
+      <div class="pc-g">{gauge(r['prob'])}</div>
+      <div>
+        <div class="pc-pick">{who}{r['pick']}</div>
+        <div class="pc-odds"><b>{r['best odds']}</b> at {r['book']}</div>
+        {f'<div class="pc-sub">{sub}</div>' if sub else ''}
+        <div>{good}{warns}</div>
+      </div>
+    </div>
+    {bars_html(r)}""")
 
 
 SHOW_COLS = ["game", "time", "market", "player/team", "pick", "prob", "best odds", "book",
@@ -741,12 +855,131 @@ COLS = {
 }
 
 
-def show(picks, highlight):
-    for r in picks[:6]:
-        st.markdown(card(r, highlight), unsafe_allow_html=True)
-    if len(picks) > 6:
-        st.dataframe([{k: r.get(k, "") for k in SHOW_COLS} for r in picks],
+# ---------- parlays ----------
+def pk(r):
+    return f"{r['event_id']}|{r['market']}|{r['selection']}|{r['side']}|{r['point']}"
+
+
+def toggle_leg(k, r):
+    legs = st.session_state.setdefault("parlay", {})
+    if k in legs:
+        del legs[k]
+    else:
+        legs[k] = r
+
+
+def american(dec):
+    return f"+{round((dec - 1) * 100)}" if dec >= 2 else f"{round(-100 / (dec - 1))}"
+
+
+def parlay_math(legs):
+    prob = 1.0
+    for l in legs:
+        prob *= l["prob"] / 100
+    common = set.intersection(*[set(l.get("prices", {})) for l in legs]) if legs else set()
+    best_book, best_dec = None, None
+    for b in common:  # a parlay has to be placed at ONE book
+        d = 1.0
+        for l in legs:
+            d *= decimal(l["prices"][b])
+        if best_dec is None or d > best_dec:
+            best_book, best_dec = b, d
+    return prob, best_book, best_dec
+
+
+def conflict(a, b):
+    """True if two legs can never both win."""
+    if a["event_id"] != b["event_id"] or a["market"] != b["market"]:
+        return False
+    if a["market"] == "Moneyline":
+        return a["side"] != b["side"]
+    if a["market"] == "Spread":
+        return a["side"] != b["side"] and (a["point"] or 0) + (b["point"] or 0) <= 0
+    if a["selection"] != b["selection"] or a["side"] == b["side"]:
+        return False
+    over, under = (a, b) if a["side"] == "Over" else (b, a)
+    return over["point"] is not None and under["point"] is not None and over["point"] >= under["point"]
+
+
+def auto_parlay(rows, n, by):
+    chosen, games = [], set()
+    pool = [r for r in rows if not r["alerts"] and (by == "prob" or r["ev"] > 0)]
+    for r in sorted(pool, key=lambda r: r[by], reverse=True):
+        if r["event_id"] in games:  # one leg per game keeps legs independent
+            continue
+        chosen.append(r)
+        games.add(r["event_id"])
+        if len(chosen) == n:
+            break
+    st.session_state.parlay = {pk(r): r for r in chosen}
+
+
+def show(picks, highlight, tab):
+    legs = st.session_state.setdefault("parlay", {})
+    for r in picks[:8]:
+        k = pk(r)
+        with st.container(border=True):
+            st.markdown(card(r, highlight), unsafe_allow_html=True)
+            st.button("✓ In parlay" if k in legs else "➕ Add to parlay", key=f"{tab}_{k}",
+                      on_click=toggle_leg, args=(k, r), type="primary" if k in legs else "secondary")
+    if len(picks) > 8:
+        st.caption(f"{len(picks) - 8} more:")
+        st.dataframe([{k: r.get(k, "") for k in SHOW_COLS} for r in picks[8:]],
                      column_config=COLS, hide_index=True, width="stretch")
+
+
+def parlay_tab(rows, n_games):
+    legs = list(st.session_state.get("parlay", {}).values())
+    st.caption("Add picks with ➕ on any card, or let the app build one. Each leg's chance comes "
+               "from the fair odds; the payout is priced at a single book that offers every leg.")
+    c1, c2, c3 = st.columns([2, 1, 1])
+    n = c1.slider("Legs", 2, 6, 3, help="Auto-build uses one leg per game so legs stay "
+                  f"independent, so it can use at most {n_games} (games scanned).")
+    c2.button("⚡ Best value", on_click=auto_parlay, args=(rows, n, "ev"), width="stretch")
+    c3.button("🛡️ Safest", on_click=auto_parlay, args=(rows, n, "prob"), width="stretch")
+    legs = list(st.session_state.get("parlay", {}).values())
+    if not legs:
+        st.info("No legs yet.")
+        return
+
+    prob, book, dec = parlay_math(legs)
+    g, m = st.columns([1.1, 1])
+    with g:
+        st.markdown(H(f'<div style="text-align:center">{gauge(prob * 100, width=300, sub=f"{len(legs)}-leg parlay hits", big=True)}</div>'),
+                    unsafe_allow_html=True)
+        st.markdown(H(f'<div class="bigodds">Fair odds <b>{american(1 / prob) if prob > 0 else "—"}</b></div>'),
+                    unsafe_allow_html=True)
+    with m:
+        if book:
+            ev = prob * dec - 1
+            st.metric(f"Best price ({book})", american(dec))
+            st.metric("$10 pays", f"${10 * dec:,.2f}")
+            st.metric("Edge", f"{ev:+.1%}", help="Fair chance × payout − 1. Positive = good price.")
+        else:
+            st.warning("No single sportsbook offers all of these legs at these lines, so there's "
+                       "no real price for this parlay.")
+    warn = []
+    for i, a in enumerate(legs):
+        for b in legs[i + 1:]:
+            if conflict(a, b):
+                warn.append(f"{a['player/team']} {a['pick']} and {b['player/team']} {b['pick']} "
+                            "can't both win.")
+    same = len(legs) - len({l["event_id"] for l in legs})
+    if same:
+        warn.append("Some legs are from the same game. Those results are linked, so the real chance "
+                    "can be higher or lower than shown, and books price same-game parlays differently.")
+    if any(l["alerts"] for l in legs):
+        warn.append("At least one leg has an alert (injury, weather, rest or books disagreeing).")
+    for w in warn:
+        st.warning(w)
+    st.markdown("**Legs**")
+    for l in legs:
+        a, b = st.columns([5, 1])
+        a.markdown(H(f'<div class="leg"><div><b>{l["player/team"]}</b> {l["pick"] if not l["pick"].startswith(l["player/team"]) else l["pick"][len(l["player/team"]):]} '
+                     f'<span>· {l["market"]} · {l["game"]}</span></div><div><b>{l["prob"]:.0f}%</b></div></div>'),
+                   unsafe_allow_html=True)
+        b.button("✕", key=f"rm_{pk(l)}", on_click=toggle_leg, args=(pk(l), l))
+    st.button("Clear parlay", on_click=lambda: st.session_state.update(parlay={}))
 
 
 def track_record():
@@ -849,9 +1082,10 @@ with st.sidebar:
                                   "the market moving against them")
     go = st.button("🔍 Find picks", type="primary", width="stretch")
 
-st.title("🎯 Props AI")
-st.caption("Fair odds from a sharp-weighted, no-vig consensus of sportsbooks and exchanges, "
-           "checked against injuries, weather, rest, line movement, recent form and live web research.")
+st.markdown(H("""<div class="hero"><h1><span class="emo">🎯</span> <span class="grad">Props AI</span></h1>
+<p>Fair odds from a sharp-weighted, no-vig consensus of sportsbooks and exchanges — checked against
+injuries, weather, rest, line movement, recent form and live web research.</p></div>"""),
+            unsafe_allow_html=True)
 
 if go:
     with st.spinner("Pulling odds, injuries, weather, news and line history…"):
@@ -882,28 +1116,33 @@ if not games:
 value, likely = filtered(res["rows"], min_ev, min_prob, hide_flagged)
 add_recent(value[:15] + likely[:15], res["sport"], ctx)
 
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Games scanned", len(games))
-c2.metric("Value bets", len(value))
-c3.metric("Best edge", f"+{value[0]['ev']}%" if value else "—")
-c4.metric("API credits left", res["credits"] or "—")
+tiles = [("Games scanned", len(games), ""), ("Value bets", len(value), "#4ade80"),
+         ("Best edge", f"+{value[0]['ev']}%" if value else "—", "#4ade80"),
+         ("API credits left", res["credits"] or "—", "")]
+st.markdown(H('<div class="tiles">' + "".join(
+    f'<div class="tile"><div class="tl">{a}</div><div class="tv" style="color:{c or "#f8fafc"}">{b}</div></div>'
+    for a, b, c in tiles) + "</div>"), unsafe_allow_html=True)
 if res["stale"]:
     st.caption(f"Dropped {res['stale']} stale price(s) older than {stale_min} min.")
 
-t1, t2, t3, t4, t5, t6 = st.tabs(["💰 Value bets", "🎯 Most likely", "🤖 AI breakdown",
-                                  "🏟️ Game info", "🩹 Injuries & news", "📈 Track record"])
+t1, t2, tp, t3, t4, t5, t6 = st.tabs(["💰 Value bets", "🎯 Most likely", "🎰 Parlay builder",
+                                      "🤖 AI breakdown", "🏟️ Game info", "🩹 Injuries & news",
+                                      "📈 Track record"])
 
 with t1:
     st.caption("Priced better than fair odds at one book. This is where long-run profit comes from.")
     if not value:
         st.info("No bets cleared the edge threshold. That's a valid result — no forced picks.")
-    show(value, "ev")
+    show(value, "ev", "v")
 
 with t2:
     st.caption("Highest chance to hit. Usually heavy favorites — often no edge at these prices.")
     if not likely:
         st.info("Nothing cleared the probability threshold.")
-    show(likely, "prob")
+    show(likely, "prob", "l")
+
+with tp:
+    parlay_tab([r for r in res["rows"] if not (hide_flagged and r["alerts"])], len(games))
 
 with t3:
     st.caption("Gemini searches the web for the latest lineups, injury reports, line movement, "
