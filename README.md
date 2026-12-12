@@ -1,16 +1,28 @@
 # Props AI
 Betting AI built with Streamlit.
 
-## Where the data comes from
-- **Odds** – The Odds API (US books + Pinnacle). No-vig fair odds from a sharp-weighted consensus, best price across books, and EV.
-- **Injuries** – ESPN injury reports for the teams you scan.
-- **Game info** – ESPN scoreboard: venue, indoor/outdoor, team records, probable pitchers.
-- **Weather** – Open-Meteo kickoff-hour forecast for outdoor NFL/MLB games (wind, rain, cold).
-- **Rest** – Back-to-back detection for NBA/NHL.
-- **News** – ESPN headlines mentioning the teams/players on your board.
-- **AI breakdown** – Gemini with Google Search: lineups, practice reports, line movement, form, matchups, refs/umps.
+## How the probabilities are built
+- **Odds** – The Odds API: US books, plus Pinnacle (toggle) and exchanges like Kalshi/Novig (toggle).
+- **Power no-vig** – removes the books' cut the way books actually charge it (more on longshots).
+- **Sharp weighting** – Pinnacle and exchanges count more in the consensus.
+- **Stale filter** – drops any book price that hasn't updated in N minutes.
+- **Line matching** – books hanging different lines (265.5 vs 270.5) are converted to the same line, so every book counts.
+- **EV** – fair probability vs the best available sportsbook price.
 
-Picks hit by injury, weather or back-to-back get an automatic ⚠️ alert.
+## What else it checks
+- Injuries, game info, back-to-backs and news (ESPN), weather at kickoff (Open-Meteo).
+- **Line movement** – opening vs current fair odds and lines (needs Supabase).
+- **Recent form** – each player's last 10 games vs the line (ESPN game logs).
+- **AI breakdown** – Gemini + Google Search for lineups, practice reports, sharp money, matchups.
+
+## Track record (needs Supabase)
+Every pick shown is logged, auto-graded from ESPN final scores/box scores, and scored for
+calibration (hit rate vs predicted, Brier score, ROI, per-market and per-book accuracy).
 
 ## Secrets
-`ODDS_API_KEY` and `GEMINI_API_KEY` in `.streamlit/secrets.toml` (or Streamlit Cloud secrets).
+```toml
+ODDS_API_KEY = "..."
+GEMINI_API_KEY = "..."
+SUPABASE_URL = "https://kklcefbfxhyuctpotipw.supabase.co"
+SUPABASE_KEY = "sb_secret_..."   # the SECRET key - never the publishable one
+```
