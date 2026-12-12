@@ -14,6 +14,21 @@ Betting AI built with Streamlit.
 3. ✅ PLAY = passes all 5. 🔥 HIGH % = high market chance and clears matchup + situation, but
    the price is short. Both are logged and graded in the track record (with closing line value).
 
+## Files
+- `core.py` – the engine: odds, fair prices, ESPN data, the 5 gates, tracking, alerts.
+- `app.py` – the Streamlit app (what the Android app opens).
+- `jobs/pull.py` + `.github/workflows/pull-odds.yml` – scheduled odds pulls every 30 min
+  (8 AM–1 AM ET): opening and pre-game boards for every game, line-movement snapshots,
+  push alerts for new PLAY / HIGH % bets, auto-grading.
+
+## Scheduled pulls + alerts setup
+GitHub → Settings → Secrets and variables → Actions → **Secrets**:
+`ODDS_API_KEY`, `SUPABASE_URL`, `SUPABASE_KEY` (secret key), `NTFY_TOPIC` (alerts, optional).
+Alerts: install the free **ntfy** app and subscribe to the same topic name.
+Optional **Variables**: `PULL_SPORTS` (default `NBA,NHL,NFL,NCAAB,NCAAF`), `PROPS_EVERY_MIN` (240),
+`PREGAME_MIN` (75), `MIN_CREDITS` (1500 – stops pulling below this), `MIN_PROB` (60),
+`ALERT_HIGH` (1), `PULL_SHARP` (1), `PULL_EXCHANGES` (0), `PULL_ALTS` (0).
+
 ## How the probabilities are built
 - **Odds** – The Odds API: US books, plus Pinnacle (toggle) and exchanges like Kalshi/Novig (toggle).
 - **Power no-vig** – removes the books' cut the way books actually charge it (more on longshots).
@@ -21,6 +36,12 @@ Betting AI built with Streamlit.
 - **Stale filter** – drops any book price that hasn't updated in N minutes.
 - **Line matching** – books hanging different lines (265.5 vs 270.5) are converted to the same line, so every book counts.
 - **EV** – fair probability vs the best available sportsbook price.
+- **Alt lines** (toggle) – every line books hang feeds one market projection per player.
+- **Learning** – after 150 graded picks books are re-weighted by accuracy; after 300 the
+  probabilities are corrected by how they've actually hit.
+- **Matchup extras** – splits without injured teammates, defense vs position (box scores),
+  pace (market total vs the teams' average).
+- **Parlays** – same-game legs are simulated together with estimated correlations.
 
 ## What else it checks
 - Injuries, game info, back-to-backs and news (ESPN), weather at kickoff (Open-Meteo).

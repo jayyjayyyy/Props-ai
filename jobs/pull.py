@@ -1,0 +1,129 @@
+"""Scheduled odds pulls (run by .github/workflows/pull-odds.yml every 30 minutes).
+
+Each run, for every sport in PULL_SPORTS:
+  1. Main lines for every upcoming game in one cheap call -> line-movement snapshots.
+  2. Full props board (all 5 gates) for today's games when it's due:
+       - the first time we see the game ("opening"),
+       - again inside the last PREGAME_MIN minutes before start ("closing" + lineup news),
+       - otherwise every PROPS_EVERY_MIN minutes.
+     Boards are saved to Supabase, so the app's home screen costs no credits.
+  3. Push alert (ntfy) for every bet that newly becomes PLAY or HIGH %.
+  4. Grades finished picks and your placed bets.
+
+Settings (GitHub repo -> Settings -> Secrets and variables -> Actions):
+  secrets:   ODDS_API_KEY, SUPABASE_URL, SUPABASE_KEY, NTFY_TOPIC (optional)
+  variables: PULL_SPORTS, PROPS_EVERY_MIN, PREGAME_MIN, MIN_CREDITS, MIN_PROB, ALERT_HIGH,
+             PULL_SHARP, PULL_EXCHANGES, PULL_ALTS
+"""
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import core  # noqa: E402
+
+env = lambda k, d: os.environ.get(k) or d
+SPORTS = [s.strip() for s in env("PULL_SPORTS", "NBA,NHL,NFL,NCAAB,NCAAF").split(",") if s.strip()]
+PROPS_EVERY_MIN = int(env("PROPS_EVERY_MIN", "240"))
+PREGAME_MIN = int(env("PREGAME_MIN", "75"))
+MIN_CREDITS = int(env("MIN_CREDITS", "1500"))
+MIN_PROB = int(env("MIN_PROB", "60"))
+ALERT_HIGH = env("ALERT_HIGH", "1") == "1"
+SHARP = env("PULL_SHARP", "1") == "1"
+EXCH = env("PULL_EXCHANGES", "0") == "1"
+ALTS = env("PULL_ALTS", "0") == "1"
+APP_URL = env("APP_URL", "https://props-ai-justin.streamlit.app")
+
+
+def credits_ok(left):
+    try:
+        return left is None or int(float(left)) >= MIN_CREDITS
+    except ValueError:
+        return True
+
+
+def known_keys(event_id):
+    try:
+        return {p["pick_key"] for p in core.sb("GET", "props_picks", params={
+            "select": "pick_key", "event_id": f"eq.{event_id}"}) or []}
+    except Exception:
+        return set()
+
+
+def main():
+    if not (core.ODDS_KEY and core.SB_ON):
+        print("Missing ODDS_API_KEY / SUPABASE_URL / SUPABASE_KEY secrets — nothing to do.")
+        return
+    now = datetime.now(timezone.utc)
+    left = None
+    for sport in SPORTS:
+        if sport not in core.SPORTS:
+            continue
+        key, espn, _ = core.SPORTS[sport]
+        try:
+            events = core.list_events(sport)
+        except Exception as e:
+            print(sport, "events failed:", e)
+            continue
+        soon = [e for e in events if now < core.ts(e["commence_time"]) < now + timedelta(hours=14)]
+        if not soon:
+            print(sport, "no games in the next 14h")
+            continue
+
+        # 1. Main lines for all of them at once (cheap) -> snapshots for line movement / CLV.
+        if credits_ok(left):
+            try:
+                games, left = core.get(f"{core.BASE}/{key}/odds", apiKey=core.ODDS_KEY,
+                                       regions=core.regions_for(SHARP, EXCH),
+                                       markets="h2h,spreads,totals", oddsFormat="american")
+                rows = []
+                for g in games:
+                    if g["id"] in {e["id"] for e in soon}:
+                        base = {"sport": sport, "event_id": g["id"]}
+                        rows += [{**base, **r} for r in core.analyze(g, sport, 30)[0]]
+                core.line_moves(rows)
+                print(sport, "main lines:", len(rows), "credits left:", left)
+            except Exception as e:
+                print(sport, "main lines failed:", e)
+
+        # 2. Props boards when due.
+        boards = core.load_boards(sport, [e["id"] for e in soon])
+        markets = core.PROP_MARKETS[sport][:core.DEFAULT_PROPS[sport]]
+        for g in soon:
+            mins_to_start = (core.ts(g["commence_time"]) - now).total_seconds() / 60
+            b = boards.get(g["id"])
+            age = core.board_age_min(b) if b else None
+            due = (b is None and mins_to_start <= 12 * 60) \
+                or (b is not None and mins_to_start <= PREGAME_MIN and age >= 30) \
+                or (b is not None and age >= PROPS_EVERY_MIN)
+            if not due:
+                continue
+            if not credits_ok(left):
+                print("Stopping props pulls: credits below", MIN_CREDITS)
+                break
+            before = known_keys(g["id"])
+            try:
+                gv = core.load_game(sport, g, markets, SHARP, EXCH, 30, MIN_PROB, alts=ALTS)
+            except Exception as e:
+                print(sport, g["id"], "board failed:", e)
+                continue
+            left = gv["credits"] or left
+            new = [r for r in gv["rows"] if r["verdict"] == "PLAY" or (ALERT_HIGH and r["verdict"] == "HIGH")]
+            new = [r for r in new if core.pk(r) not in before]
+            print(sport, gv["game"]["away_team"], "@", gv["game"]["home_team"], "rows:", len(gv["rows"]),
+                  "new alerts:", len(new), "credits left:", left)
+            for r in sorted(new, key=lambda r: (r["verdict"] != "PLAY", -r["prob"]))[:6]:
+                who = "" if r["pick"].startswith(r["player/team"]) else f"{r['player/team']} "
+                lab = "✅ PLAY" if r["verdict"] == "PLAY" else "🔥 HIGH %"
+                units = f" · {r['units']:g}u" if r["verdict"] == "PLAY" and r.get("units") else ""
+                core.notify(f"{lab}: {who}{r['pick']} {r['market']}",
+                            f"{r['prob']:.0f}% to hit · {r['best odds']} at {r['book']} · "
+                            f"{r['ev']:+.1f}% EV{units}\n{r['game']} · {r['time']}",
+                            tags="white_check_mark" if r["verdict"] == "PLAY" else "fire", click=APP_URL)
+
+    # 4. Grading.
+    print("graded picks:", core.grade_pending(300), "graded bets:", core.grade_bets())
+
+
+if __name__ == "__main__":
+    main()

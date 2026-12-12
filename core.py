@@ -1,0 +1,1630 @@
+"""Props AI engine: odds, fair prices, ESPN data, the 5 gates, tracking.
+
+Shared by the Streamlit app (app.py) and the scheduled odds job (jobs/pull.py), so it must
+not depend on a running Streamlit page. Secrets come from environment variables first, then
+Streamlit secrets.
+"""
+import copy
+import json
+import os
+import re
+import threading
+import time
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from statistics import NormalDist
+from zoneinfo import ZoneInfo
+
+import requests
+
+
+def secret(name, default=""):
+    v = os.environ.get(name)
+    if v:
+        return v
+    try:
+        import streamlit as st
+        return st.secrets.get(name, default)
+    except Exception:
+        return default
+
+
+def cache(ttl):
+    """Thread-safe time-limited cache that works with or without Streamlit. Returns copies,
+    so callers can't change what's cached."""
+    def deco(fn):
+        store, lock = {}, threading.Lock()
+
+        def wrapper(*args, **kw):
+            key = (args, tuple(sorted(kw.items())))
+            now = time.time()
+            with lock:
+                hit = store.get(key)
+            if hit and now - hit[0] < ttl:
+                return copy.deepcopy(hit[1])
+            val = fn(*args, **kw)
+            with lock:
+                store[key] = (now, val)
+                if len(store) > 4000:
+                    for k in sorted(store, key=lambda k: store[k][0])[:1000]:
+                        store.pop(k, None)
+            return copy.deepcopy(val)
+
+        wrapper.clear = store.clear
+        wrapper.__wrapped__ = fn
+        return wrapper
+    return deco
+
+
+ODDS_KEY = secret("ODDS_API_KEY")      # the-odds-api.com
+GEMINI_KEY = secret("GEMINI_API_KEY")  # aistudio.google.com
+SB_URL = secret("SUPABASE_URL")
+SB_KEY = secret("SUPABASE_KEY")        # the SECRET key (server-side only)
+SB_ON = bool(SB_URL and SB_KEY)
+
+BASE = "https://api.the-odds-api.com/v4/sports"
+ESPN = "https://site.api.espn.com/apis/site/v2/sports"
+ESPN_WEB = "https://site.web.api.espn.com/apis/common/v3/sports"
+LOCAL_TZ = ZoneInfo("America/New_York")
+MIN_BOOKS = 3
+N = NormalDist()
+
+_NBA_PROPS = ["player_points", "player_rebounds", "player_assists", "player_threes"]
+_NFL_PROPS = ["player_pass_yds", "player_rush_yds", "player_reception_yds", "player_anytime_td"]
+SPORTS = {  # (Odds API key, ESPN path, prop markets the multi-game scan pulls)
+    "NBA": ("basketball_nba", "basketball/nba", _NBA_PROPS),
+    "NHL": ("icehockey_nhl", "hockey/nhl", ["player_shots_on_goal", "player_points"]),
+    "NFL": ("americanfootball_nfl", "football/nfl", _NFL_PROPS),
+    "NCAAB": ("basketball_ncaab", "basketball/mens-college-basketball", ["player_points"]),
+    "NCAAF": ("americanfootball_ncaaf", "football/college-football", ["player_pass_yds"]),
+    "MLB": ("baseball_mlb", "baseball/mlb",
+            ["batter_hits", "pitcher_strikeouts", "batter_total_bases"]),
+}
+# Every prop market the single-game view can pull. Each one costs API credits per game,
+# so the sidebar lets you pick; the first ones listed are on by default.
+PROP_MARKETS = {
+    "NBA": _NBA_PROPS + ["player_points_rebounds_assists", "player_points_rebounds",
+                         "player_points_assists", "player_rebounds_assists", "player_blocks",
+                         "player_steals", "player_turnovers"],
+    "NHL": ["player_shots_on_goal", "player_points", "player_assists", "player_goals",
+            "player_total_saves", "player_blocked_shots", "player_power_play_points"],
+    "NFL": _NFL_PROPS + ["player_receptions", "player_rush_reception_yds", "player_pass_tds",
+                         "player_pass_completions"],
+    "NCAAB": ["player_points", "player_rebounds", "player_assists", "player_threes"],
+    "NCAAF": ["player_pass_yds", "player_rush_yds", "player_reception_yds", "player_anytime_td"],
+    "MLB": ["batter_hits", "pitcher_strikeouts", "batter_total_bases"],
+}
+DEFAULT_PROPS = {"NBA": 5, "NHL": 4, "NFL": 4, "NCAAB": 4, "NCAAF": 4, "MLB": 3}
+OUTDOOR_SPORTS = {"NFL", "MLB", "NCAAF"}
+B2B_SPORTS = {"NBA", "NHL", "NCAAB"}
+SPREAD_SPORTS = {"NFL", "NBA", "NCAAB", "NCAAF"}
+
+MARKET_NAMES = {
+    "h2h": "Moneyline", "spreads": "Spread", "totals": "Game Total",
+    "player_pass_yds": "Pass Yds", "player_rush_yds": "Rush Yds",
+    "player_reception_yds": "Rec Yds", "player_anytime_td": "Anytime TD",
+    "player_receptions": "Receptions", "player_rush_reception_yds": "Rush+Rec Yds",
+    "player_pass_tds": "Pass TDs", "player_pass_completions": "Completions",
+    "player_points": "Points", "player_rebounds": "Rebounds",
+    "player_assists": "Assists", "player_threes": "3PM",
+    "player_points_rebounds_assists": "Pts+Reb+Ast", "player_points_rebounds": "Pts+Reb",
+    "player_points_assists": "Pts+Ast", "player_rebounds_assists": "Reb+Ast",
+    "player_blocks": "Blocks", "player_steals": "Steals", "player_turnovers": "Turnovers",
+    "player_shots_on_goal": "Shots on Goal", "player_goals": "Goals",
+    "player_total_saves": "Saves", "player_blocked_shots": "Blocked Shots",
+    "player_power_play_points": "PP Points",
+    "batter_hits": "Hits", "pitcher_strikeouts": "Strikeouts",
+    "batter_total_bases": "Total Bases",
+}
+TEAM_MARKETS = {"Moneyline", "Spread", "Game Total"}
+WEATHER_MARKETS = {"Game Total", "Pass Yds", "Rec Yds", "Hits", "Total Bases"}
+
+# How much a stat swings game to game, used to compare books that hang different lines
+# (e.g. 265.5 vs 270.5). Player stats swing roughly with the square root of the line
+# (a 2.5-assist player varies far less than a 9.5-assist one); game lines use a fixed spread.
+SIGMA_K = {
+    "player_pass_yds": 4.0, "player_rush_yds": 2.6, "player_reception_yds": 3.0,
+    "player_points": 1.3, "player_rebounds": 1.3, "player_assists": 1.2, "player_threes": 1.0,
+    "player_points_rebounds_assists": 1.3, "player_points_rebounds": 1.3,
+    "player_points_assists": 1.3, "player_rebounds_assists": 1.2, "player_blocks": 0.9,
+    "player_steals": 0.9, "player_turnovers": 0.9, "player_shots_on_goal": 0.9,
+    "player_total_saves": 1.1, "player_blocked_shots": 0.9, "player_receptions": 0.9,
+    "player_rush_reception_yds": 3.0, "player_pass_tds": 0.8, "player_pass_completions": 1.0,
+    "pitcher_strikeouts": 0.9,
+}
+SIGMA_FIXED = {
+    "totals": {"NFL": 13, "NCAAF": 15, "NBA": 18, "NCAAB": 16, "MLB": 3.2, "NHL": 1.9},
+    "spreads": {"NFL": 13.5, "NCAAF": 15, "NBA": 12, "NCAAB": 11},
+}
+
+# Sharp books and exchanges set the most accurate lines, so they count more.
+BOOK_WEIGHT = {"pinnacle": 3.0, "betonlineag": 1.5, "lowvig": 1.5,
+               "kalshi": 2.0, "novig": 2.0, "prophetx": 2.0, "betopenly": 1.5, "limitless": 1.5}
+# Exchanges charge fees on top of the price, so they feed the fair odds but aren't
+# shown as the "best price".
+EXCHANGES = {"kalshi", "novig", "prophetx", "betopenly", "limitless", "polymarket"}
+LEARNED_WEIGHT = {}  # filled from the track record once enough picks are graded
+
+
+def book_weight(book):
+    return BOOK_WEIGHT.get(book, 1.0) * LEARNED_WEIGHT.get(book, 1.0)
+
+
+# Prop markets that also come as alternate lines (The Odds API "<market>_alternate").
+NO_ALTS = {"player_anytime_td", "player_pass_tds", "batter_hits", "pitcher_strikeouts",
+           "batter_total_bases"}
+
+
+def with_alts(markets):
+    return list(markets) + [f"{m}_alternate" for m in markets if m not in NO_ALTS]
+
+
+# Position groups for defense-vs-position (from ESPN position abbreviations).
+def pos_group(sport, pos):
+    p = (pos or "").upper()
+    if sport in ("NBA", "NCAAB"):
+        return "C" if p.startswith("C") or p in ("F-C",) else "G" if "G" in p else "F" if p else ""
+    if sport == "NHL":
+        return "G" if p == "G" else "D" if p == "D" else "F" if p else ""
+    return p  # football / baseball: QB, RB, WR, TE, SP...
+
+# Stat names used in ESPN box scores / game logs, per market. Alternatives are tried in
+# order; a "+" alternative only counts when every part of it is there.
+_REB = ("totalRebounds", "rebounds")
+STAT_KEYS = {
+    "Points": ["points", "goals+assists"], "Rebounds": ["rebounds", "totalRebounds"],
+    "Assists": ["assists"],
+    "3PM": ["threePointFieldGoalsMade-threePointFieldGoalsAttempted", "threePointFieldGoalsMade"],
+    "Pts+Reb+Ast": [f"points+{r}+assists" for r in _REB],
+    "Pts+Reb": [f"points+{r}" for r in _REB], "Pts+Ast": ["points+assists"],
+    "Reb+Ast": [f"{r}+assists" for r in _REB],
+    "Blocks": ["blocks"], "Steals": ["steals"], "Turnovers": ["turnovers"],
+    "Shots on Goal": ["shotsTotal", "shots"], "Goals": ["goals"], "Saves": ["saves"],
+    "Blocked Shots": ["blockedShots"], "PP Points": ["powerPlayGoals+powerPlayAssists"],
+    "Pass Yds": ["passingYards"], "Rush Yds": ["rushingYards"], "Rec Yds": ["receivingYards"],
+    "Receptions": ["receptions"], "Pass TDs": ["passingTouchdowns"],
+    "Completions": ["completions"],
+    "Rush+Rec Yds": ["rushingYards+receivingYards", "receivingYards", "rushingYards"],
+    "Anytime TD": ["rushingTouchdowns+receivingTouchdowns", "receivingTouchdowns",
+                   "rushingTouchdowns"],
+    "Hits": ["hits"], "Strikeouts": ["p_strikeouts"], "Total Bases": ["totalBases"],
+}
+
+
+# ---------- helpers ----------
+def implied(odds):
+    return 100 / (odds + 100) if odds > 0 else -odds / (-odds + 100)
+
+
+def decimal(odds):
+    return 1 + (odds / 100 if odds > 0 else 100 / -odds)
+
+
+def fmt_odds(odds):
+    return f"+{odds}" if odds > 0 else str(odds)
+
+
+def ts(s):
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def tkey(name):
+    """Team match key: The Odds API and ESPN spell some teams differently
+    ('Los Angeles Clippers' vs 'LA Clippers'), so match on the nickname."""
+    w = name.lower().replace(".", "").split()
+    if not w:
+        return ""
+    return " ".join(w[-2:]) if w[-1] == "sox" else w[-1]
+
+
+def pkey(name):
+    """Player match key: lowercase, no punctuation, no Jr./III suffixes."""
+    w = re.sub(r"[^a-z ]", "", name.lower()).split()
+    return " ".join(x for x in w if x not in {"jr", "sr", "ii", "iii", "iv", "v"})
+
+
+def devig(prices):
+    """Power method: raise both implied probs to the power k that makes them sum to 1.
+    Unlike splitting the vig evenly, this takes more of it from the longshot, which is
+    where books actually put it."""
+    raw = [implied(x) for x in prices]
+    lo, hi = 0.3, 4.0
+    for _ in range(60):
+        k = (lo + hi) / 2
+        if sum(p ** k for p in raw) > 1:
+            lo = k
+        else:
+            hi = k
+    return [p ** k for p in raw]
+
+
+def sigma_for(mk, sport, line):
+    if mk in SIGMA_K:
+        return max(0.8, SIGMA_K[mk] * max(line, 0.5) ** 0.5)
+    return SIGMA_FIXED.get(mk, {}).get(sport)
+
+
+@cache(300)
+def get(url, **params):
+    """Cached for 5 minutes so re-runs don't burn API credits."""
+    r = requests.get(url, params=params, timeout=30)
+    r.raise_for_status()
+    return r.json(), r.headers.get("x-requests-remaining")
+
+
+def sb(method, table, params=None, json=None, prefer=None):
+    """Tiny Supabase REST client."""
+    h = {"apikey": SB_KEY, "Content-Type": "application/json"}
+    if SB_KEY.startswith("eyJ"):  # legacy JWT-style keys also go in Authorization
+        h["Authorization"] = f"Bearer {SB_KEY}"
+    if prefer:
+        h["Prefer"] = prefer
+    r = requests.request(method, f"{SB_URL}/rest/v1/{table}", params=params, json=json,
+                         headers=h, timeout=20)
+    r.raise_for_status()
+    return r.json() if r.text else None
+
+
+# ---------- odds ----------
+def analyze(event, sport, stale_min):
+    """Fair probability for every side at every line, from a weighted no-vig consensus.
+    Books quoting a slightly different line are converted to this line. Stale quotes
+    are dropped. Returns (rows, stale_count)."""
+    books = event.get("bookmakers", [])
+    stamp = lambda bk, m: ts(m.get("last_update") or bk.get("last_update") or "2000-01-01T00:00:00Z")
+    fresh = {}
+    for bk in books:
+        for m in bk["markets"]:
+            t = stamp(bk, m)
+            fresh[m["key"]] = max(fresh.get(m["key"], t), t)
+
+    quotes, stale = defaultdict(list), 0
+    for bk in books:
+        w = book_weight(bk["key"])
+        for m in bk["markets"]:
+            if fresh[m["key"]] - stamp(bk, m) > timedelta(minutes=stale_min):
+                stale += 1
+                continue
+            mkey = m["key"].removesuffix("_alternate")  # alt lines feed the same market
+            groups = defaultdict(list)
+            for o in m["outcomes"]:
+                pt = o.get("point")
+                gpt = abs(pt) if (m["key"] == "spreads" and pt is not None) else pt
+                groups[(o.get("description", ""), gpt)].append(o)
+            for (desc, _), outs in groups.items():
+                if len(outs) != 2:
+                    continue
+                for o, p in zip(outs, devig([o["price"] for o in outs])):
+                    quotes[(mkey, desc, o["name"])].append(
+                        {"book": bk["key"], "title": bk["title"], "point": o.get("point"),
+                         "p": p, "price": o["price"], "w": w, "alt": mkey != m["key"]})
+
+    # Market projection: every book's over price at every line says where the market thinks
+    # the stat lands (line + sigma * z). Averaging those gives one consistent number per player.
+    proj = {}
+    for (mk, desc, side), qs in quotes.items():
+        if side != "Over":
+            continue
+        num = den = 0.0
+        for q in qs:
+            if q["point"] is None:
+                continue
+            sg = sigma_for(mk, sport, q["point"])
+            if not sg:
+                continue
+            num += (q["point"] + sg * N.inv_cdf(min(max(q["p"], 0.02), 0.98))) * q["w"]
+            den += q["w"]
+        if den:
+            proj[(mk, desc)] = num / den
+    main_pt = {}
+    for (mk, desc, side), qs in quotes.items():
+        cnt = defaultdict(int)
+        for q in [q for q in qs if not q["alt"]] or qs:  # the standard market sets the main line
+            cnt[q["point"]] += 1
+        main_pt[(mk, desc, side)] = max(cnt, key=cnt.get) if cnt else None
+
+    rows = []
+    for (mk, desc, side), qs in quotes.items():
+        d = -1 if side == "Over" else 1  # higher line hurts Over, helps Under / spread side
+        points = {q["point"] for q in qs}
+        for P in points:
+            per_book = {}
+            for q in qs:
+                if q["point"] == P:
+                    est, wt, dist = q["p"], q["w"], 0
+                elif P is not None and q["point"] is not None \
+                        and (sigma := sigma_for(mk, sport, abs(P + q["point"]) / 2)) \
+                        and abs(q["point"] - P) <= 0.5 * sigma:
+                    z = N.inv_cdf(min(max(q["p"], 0.01), 0.99))
+                    est = N.cdf(z + d * (P - q["point"]) / sigma)
+                    wt, dist = q["w"] * 0.7, abs(q["point"] - P)
+                else:
+                    continue
+                if q["book"] not in per_book or dist < per_book[q["book"]][2]:
+                    per_book[q["book"]] = (est, wt, dist, q)
+            exact = [q for q in qs if q["point"] == P and q["book"] not in EXCHANGES]
+            if len(per_book) < MIN_BOOKS or not exact:
+                continue
+            wavg = lambda d: sum(v[0] * v[1] for v in d.values()) / sum(v[1] for v in d.values())
+            fair = wavg(per_book)
+            best = max(exact, key=lambda q: q["price"])
+            # Judge the best price against the OTHER books, so an outlier can't vouch for itself.
+            others = {b: v for b, v in per_book.items() if b != best["book"]}
+            fair_ex = wavg(others) if len(others) >= 2 else fair
+            raw = [v[0] for v in per_book.values()]
+            spread = max(raw) - min(raw)
+            prices = {}
+            for q in exact:  # every sportsbook's price at this exact line (for parlay pricing)
+                prices[q["title"]] = max(q["price"], prices.get(q["title"], -10**6))
+            market = MARKET_NAMES.get(mk, mk)
+            rows.append({
+                "market": market,
+                "player/team": desc or side,
+                "pick": f"{side} {'' if P is None else (f'+{P}' if mk == 'spreads' and P > 0 else P)}".strip(),
+                "prob": round(fair * 100, 1),
+                "best odds": fmt_odds(best["price"]),
+                "book": best["title"],
+                "ev": round((fair_ex * decimal(best["price"]) - 1) * 100, 1),
+                "books": len(per_book),
+                "agreement": "High" if spread < 0.03 else "Medium" if spread < 0.06 else "Low",
+                # raw fields for storage / grading
+                "selection": desc or side, "side": side, "point": P, "price": best["price"],
+                "proj": round(proj[(mk, desc)], 1) if (mk, desc) in proj else None,
+                "alt": P != main_pt[(mk, desc, side)],
+                "book_probs": {b: round(v[0], 4) for b, v in per_book.items()},
+                "prices": prices, "spread_pp": round(spread * 100, 1), "move_pp": 0.0,
+                "book_lines": sorted(
+                    [{"book": v[3]["title"], "line": v[3]["point"], "price": v[3]["price"],
+                      "fair": round(v[0] * 100, 1), "converted": v[2] > 0,
+                      "sharp": BOOK_WEIGHT.get(b, 1) > 1} for b, v in per_book.items()],
+                    key=lambda x: (x["converted"], -x["price"])),
+            })
+    return rows, stale
+
+
+# ---------- everything else that moves a bet ----------
+@cache(900)
+def injuries(espn_path, team_keys):
+    try:
+        data, _ = get(f"{ESPN}/{espn_path}/injuries")
+        out = []
+        for team in data.get("injuries", []):
+            if team_keys and tkey(team.get("displayName", "")) not in team_keys:
+                continue
+            for i in team.get("injuries", []):
+                out.append({"team": team["displayName"],
+                            "player": i["athlete"]["displayName"],
+                            "status": i.get("status", ""),
+                            "detail": i.get("shortComment", "")[:140]})
+        return out
+    except Exception:
+        return []
+
+
+def espn_day(espn_path, day):
+    try:
+        data, _ = get(f"{ESPN}/{espn_path}/scoreboard", dates=day)
+        return data.get("events", [])
+    except Exception:
+        return []
+
+
+def espn_match(espn_path, start, home, away):
+    keys = {tkey(home), tkey(away)}
+    for e in espn_day(espn_path, start.astimezone(LOCAL_TZ).strftime("%Y%m%d")):
+        comp = (e.get("competitions") or [{}])[0]
+        if {tkey(c["team"]["displayName"]) for c in comp.get("competitors", [])} == keys:
+            return e, comp
+    return None, None
+
+
+@cache(1800)
+def weather(city, start_iso):
+    """Kickoff-hour forecast from Open-Meteo (free, no key)."""
+    try:
+        geo, _ = get("https://geocoding-api.open-meteo.com/v1/search", name=city, count=10)
+        res = [r for r in geo.get("results", []) if r.get("country_code") in ("US", "CA")]
+        if not res:
+            return None
+        loc = max(res, key=lambda r: r.get("population") or 0)
+        f, _ = get("https://api.open-meteo.com/v1/forecast", latitude=loc["latitude"],
+                   longitude=loc["longitude"], timezone="UTC", forecast_days=16,
+                   hourly="temperature_2m,precipitation_probability,wind_speed_10m,wind_gusts_10m",
+                   temperature_unit="fahrenheit", wind_speed_unit="mph")
+        h = f["hourly"]
+        target = datetime.fromisoformat(start_iso)
+        times = [datetime.fromisoformat(t).replace(tzinfo=timezone.utc) for t in h["time"]]
+        i = min(range(len(times)), key=lambda k: abs(times[k] - target))
+        return {"temp_f": round(h["temperature_2m"][i]), "rain_pct": h["precipitation_probability"][i],
+                "wind_mph": round(h["wind_speed_10m"][i]), "gust_mph": round(h["wind_gusts_10m"][i])}
+    except Exception:
+        return None
+
+
+def game_context(sport, espn_path, games):
+    """Venue, indoor/outdoor, records, probable pitchers, weather, back-to-backs, team ids."""
+    ctx = {}
+    for g in games:
+        info = {"venue": "", "indoor": None, "records": {}, "probables": {},
+                "weather": None, "b2b": [], "espn_weather": "", "team_ids": []}
+        e, comp = espn_match(espn_path, g["_start"], g["home_team"], g["away_team"])
+        if comp:
+            if e.get("date"):
+                info["listed"] = ts(e["date"]).astimezone(LOCAL_TZ).strftime("%a %-I:%M %p")
+            v = comp.get("venue", {})
+            info["venue"] = v.get("fullName", "")
+            info["indoor"] = v.get("indoor")
+            city = v.get("address", {}).get("city", "")
+            for c in comp.get("competitors", []):
+                nm = c["team"]["displayName"]
+                info["team_ids"].append(c["team"].get("id"))
+                info.setdefault("team_map", {})[tkey(nm)] = c["team"].get("id")
+                info.setdefault("abbr", {})[tkey(nm)] = c["team"].get("abbreviation", "")
+                info.setdefault("home_away", {})[tkey(nm)] = c.get("homeAway", "")
+                info.setdefault("logo", {})[tkey(nm)] = c["team"].get("logo", "")
+                info.setdefault("color", {})[tkey(nm)] = c["team"].get("color", "")
+                if c.get("records"):
+                    info["records"][nm] = c["records"][0].get("summary", "")
+                if c.get("probables"):
+                    info["probables"][nm] = c["probables"][0].get("athlete", {}).get("displayName", "")
+            info["espn_weather"] = (e.get("weather") or {}).get("displayValue", "")
+            if sport in OUTDOOR_SPORTS and info["indoor"] is False and city:
+                info["weather"] = weather(city, g["_start"].isoformat())
+        if sport in B2B_SPORTS:
+            prev = (g["_start"].astimezone(LOCAL_TZ) - timedelta(days=1)).strftime("%Y%m%d")
+            played = {tkey(c["team"]["displayName"]) for e2 in espn_day(espn_path, prev)
+                      for c in (e2.get("competitions") or [{}])[0].get("competitors", [])}
+            info["b2b"] = [t for t in (g["home_team"], g["away_team"]) if tkey(t) in played]
+        ctx[g["id"]] = info
+    return ctx
+
+
+@cache(900)
+def news(espn_path, words):
+    """Latest ESPN headlines that mention a team or player we're betting on."""
+    try:
+        data, _ = get(f"{ESPN}/{espn_path}/news", limit=50)
+    except Exception:
+        return []
+    out = []
+    for a in data.get("articles", []):
+        text = f"{a.get('headline', '')} {a.get('description', '')}"
+        if any(w.lower() in text.lower() for w in words):
+            out.append({"headline": a.get("headline", ""), "summary": a.get("description", ""),
+                        "published": a.get("published", "")[:16].replace("T", " "),
+                        "link": (a.get("links", {}).get("web") or {}).get("href", "")})
+    return out[:25]
+
+
+# ---------- player stats ----------
+def stat_value(d, market):
+    """Pull a market's stat out of a {statName: value} dict (box score or game log)."""
+    for k in STAT_KEYS.get(market, []):
+        total, ok = 0.0, True
+        for part in k.split("+"):
+            v = d.get(part)
+            if v is None and part.startswith("p_"):
+                v = d.get(part[2:])
+            try:
+                total += float(str(v).split("-")[0])
+            except (TypeError, ValueError):
+                ok = False  # a missing part would make the sum wrong, so try the next one
+                break
+        if ok:
+            return total
+    return None
+
+
+@cache(21600)
+def roster_info(espn_path, team_id):
+    """{player key: {id, pos, head}} for a team (head = ESPN headshot URL)."""
+    try:
+        data, _ = get(f"{ESPN}/{espn_path}/teams/{team_id}/roster")
+    except Exception:
+        return {}
+    ath = data.get("athletes", [])
+    if ath and "items" in ath[0]:  # NFL / MLB rosters are grouped by position
+        ath = [a for grp in ath for a in grp.get("items", [])]
+    return {pkey(a.get("displayName", "")): {
+        "id": a.get("id"), "pos": (a.get("position") or {}).get("abbreviation", ""),
+        "head": (a.get("headshot") or {}).get("href", "")} for a in ath}
+
+
+def roster(espn_path, team_id):
+    return {k: v["id"] for k, v in roster_info(espn_path, team_id).items()}
+
+
+@cache(10800)
+def gamelog(espn_path, athlete_id):
+    """Most recent regular-season games, newest first, as {statName: value} dicts."""
+    try:
+        data, _ = get(f"{ESPN_WEB}/{espn_path}/athletes/{athlete_id}/gamelog")
+    except Exception:
+        return []
+    names, evmap, seen, games = data.get("names", []), data.get("events", {}), set(), []
+    for stype in data.get("seasonTypes", []):
+        if "preseason" in stype.get("displayName", "").lower():
+            continue
+        for cat in stype.get("categories", []):
+            for e in cat.get("events", []):
+                if e["eventId"] in seen:
+                    continue
+                seen.add(e["eventId"])
+                meta = evmap.get(e["eventId"], {})
+                abbr = meta.get("opponent", {}).get("abbreviation", "")
+                games.append({"id": e["eventId"], "date": meta.get("gameDate", ""),
+                              "opp": f"{meta.get('atVs', '')} {abbr}".strip(),
+                              "away": meta.get("atVs") == "@", "opp_abbr": abbr,
+                              "stats": dict(zip(names, e.get("stats", [])))})
+    games.sort(key=lambda g: g["date"], reverse=True)
+    return games  # the whole season, newest first (for home/away and head-to-head splits)
+
+
+@cache(10800)
+def team_games(espn_path, team_id):
+    """A team's last 10 finished games, newest first: date, opponent, points for/against."""
+    try:
+        data, _ = get(f"{ESPN}/{espn_path}/teams/{team_id}/schedule")
+    except Exception:
+        return []
+    out = []
+    for e in data.get("events", []):
+        comp = (e.get("competitions") or [{}])[0]
+        if not comp.get("status", {}).get("type", {}).get("completed"):
+            continue
+        cs = comp.get("competitors", [])
+        me = next((c for c in cs if str(c.get("team", {}).get("id")) == str(team_id)), None)
+        opp = next((c for c in cs if c is not me), None)
+        if not me or not opp:
+            continue
+        sc = lambda c: float((c.get("score") or {}).get("value", 0) if isinstance(c.get("score"), dict)
+                             else c.get("score") or 0)
+        out.append({"id": e.get("id"), "date": e.get("date", ""),
+                    "opp_id": str(opp.get("team", {}).get("id", "")),
+                    "opp": ("@ " if me.get("homeAway") == "away" else "vs ")
+                           + opp.get("team", {}).get("abbreviation", ""),
+                    "for": sc(me), "against": sc(opp)})
+    out.sort(key=lambda g: g["date"], reverse=True)
+    return out[:10]
+
+
+def add_recent(picks, sport, ctx):
+    """Last-10-game results behind each pick: the player's stat, or the team's results."""
+    espn = SPORTS[sport][1]
+    for r in picks:
+        if "recent_games" in r:
+            continue
+        r["recent_games"], r["recent"] = [], ""
+        c = ctx.get(r["event_id"], {})
+        if r["market"] in TEAM_MARKETS:
+            tmap = c.get("team_map", {})
+            if r["market"] == "Game Total":
+                series = []
+                for t in (r["away"], r["home"]):
+                    tid = tmap.get(tkey(t))
+                    if tid:
+                        series.append((t.split()[-1], [(g["opp"], g["for"] + g["against"])
+                                                       for g in team_games(espn, tid)]))
+                r["recent_games"] = series
+                vals = [v for _, gs in series for _, v in gs]
+                line = r["point"]
+            else:
+                tid = tmap.get(tkey(r["side"]))
+                gs = [(g["opp"], g["for"] - g["against"]) for g in team_games(espn, tid)] if tid else []
+                r["recent_games"] = [(r["side"].split()[-1] + " margin", gs)] if gs else []
+                vals = [v for _, v in gs]
+                line = -(r["point"] or 0)  # margin needed to win / cover
+            if vals:
+                hits = sum(v > line if r["side"] != "Under" else v < line for v in vals)
+                r["recent_rate"], r["recent_n"] = hits / len(vals), len(vals)
+                r["recent"] = f"L{len(vals)}: {hits}/{len(vals)}"
+            continue
+        if r["point"] is None:
+            continue
+        ids = {}
+        for tid in c.get("team_ids", []):
+            ids.update(roster(espn, tid))
+        aid = ids.get(pkey(r["selection"]))
+        if not aid:
+            continue
+        gs = [(g["opp"], stat_value(g["stats"], r["market"])) for g in gamelog(espn, aid)]
+        gs = [(o, v) for o, v in gs if v is not None][:10]
+        if gs:
+            vals = [v for _, v in gs]
+            hits = sum(v > r["point"] if r["side"] == "Over" else v < r["point"] for v in vals)
+            r["recent"] = f"L{len(vals)}: {hits}/{len(vals)} · avg {sum(vals) / len(vals):.1f}"
+            r["recent_rate"], r["recent_n"] = hits / len(vals), len(vals)
+            r["recent_games"] = [(r["market"], gs)]
+
+
+# ---------- line movement + tracking ----------
+def line_moves(rows):
+    """Compare each line to the first time we saw it, then save this snapshot."""
+    if not SB_ON or not rows:
+        return
+    ids = sorted({r["event_id"] for r in rows})
+    try:
+        hist = sb("GET", "props_snapshots", params={
+            "select": "event_id,market,selection,side,point,fair_prob,taken_at",
+            "event_id": f"in.({','.join(ids)})", "order": "taken_at.asc", "limit": "20000"})
+    except Exception:
+        hist = []
+    num = lambda x: None if x is None else float(x)
+    first_at, first_any = {}, {}
+    for h in hist:
+        k = (h["event_id"], h["market"], h["selection"], h["side"])
+        first_any.setdefault(k, h)
+        first_at.setdefault(k + (num(h["point"]),), h)
+    current = defaultdict(set)
+    for r in rows:
+        current[(r["event_id"], r["market"], r["selection"], r["side"])].add(r["point"])
+    now = datetime.now(timezone.utc)
+    for r in rows:
+        k = (r["event_id"], r["market"], r["selection"], r["side"])
+        f = first_at.get(k + (r["point"],))
+        if f:  # same line as before: did the fair probability move?
+            if now - ts(f["taken_at"]) < timedelta(minutes=10):
+                continue
+            delta = r["prob"] - float(f["fair_prob"]) * 100
+            if abs(delta) >= 1:
+                r["move"] = f"Opened {float(f['fair_prob']) * 100:.0f}% → now {r['prob']:.0f}%"
+                r["move_pp"] = round(delta, 1)
+            continue
+        f = first_any.get(k)
+        fp = num(f["point"]) if f else None
+        # The line we first saw is gone entirely, so the market moved the number.
+        if f and fp is not None and r["point"] is not None and fp not in current[k]:
+            r["move"] = f"Line moved {fp:g} → {r['point']:g}"
+            # A line moving away from your side means the market is backing it.
+            r["move_pp"] = 3.0 if ((r["point"] > fp) == (r["side"] == "Over")) else -3.0
+    try:
+        sb("POST", "props_snapshots", json=[{
+            "sport": r["sport"], "event_id": r["event_id"], "market": r["market"],
+            "selection": r["selection"], "side": r["side"], "point": r["point"],
+            "fair_prob": round(r["prob"] / 100, 4), "best_price": r["price"],
+            "best_book": r["book"], "n_books": r["books"]} for r in rows], prefer="return=minimal")
+    except Exception:
+        pass
+
+
+def log_picks(picks):
+    if not SB_ON or not picks:
+        return
+    seen, payload = set(), []
+    for r in picks:
+        k = f"{r['event_id']}|{r['market']}|{r['selection']}|{r['side']}|{r['point']}"
+        if k in seen:
+            continue
+        seen.add(k)
+        payload.append({
+            "pick_key": k, "sport": r["sport"], "event_id": r["event_id"], "game": r["game"],
+            "home_team": r["home"], "away_team": r["away"], "commence_time": r["commence"],
+            "market": r["market"], "selection": r["selection"], "side": r["side"],
+            "point": r["point"], "prob": round(r["prob"] / 100, 4), "price": r["price"],
+            "book": r["book"], "ev": r["ev"], "alerts": r.get("alerts", ""),
+            "book_probs": r["book_probs"], "verdict": r.get("verdict"),
+            "units": r.get("units"), "team": r.get("team")})
+    try:
+        sb("POST", "props_picks", params={"on_conflict": "pick_key"}, json=payload,
+           prefer="resolution=ignore-duplicates,return=minimal")
+    except Exception as e:
+        return f"Couldn't save picks: {e}"
+
+
+def box_stats(espn_path, espn_event_id):
+    """{player key: {statName: value}} from an ESPN box score."""
+    try:
+        data, _ = get(f"{ESPN}/{espn_path}/summary", event=espn_event_id)
+    except Exception:
+        return {}
+    out = defaultdict(dict)
+    for team in data.get("boxscore", {}).get("players", []):
+        for entry in team.get("statistics", []):
+            keys = entry.get("keys") or entry.get("names") or []
+            pitching = "earnedRuns" in keys
+            for a in entry.get("athletes", []):
+                d = out[pkey(a.get("athlete", {}).get("displayName", ""))]
+                for k, v in zip(keys, a.get("stats", [])):
+                    d[("p_" + k) if pitching else k] = v
+    return out
+
+
+def grade_pending(limit=80):
+    """Auto-grade finished picks from ESPN final scores and box scores."""
+    if not SB_ON:
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=4)).isoformat()
+    try:
+        pend = sb("GET", "props_picks", params={
+            "select": "id,sport,home_team,away_team,commence_time,market,selection,side,point",
+            "result": "is.null", "commence_time": f"lt.{cutoff}", "limit": str(limit)})
+    except Exception:
+        return 0
+    graded = 0
+    for p in pend:
+        espn = SPORTS[p["sport"]][1]
+        e, comp = espn_match(espn, ts(p["commence_time"]), p["home_team"], p["away_team"])
+        status = ((comp or {}).get("status") or (e or {}).get("status") or {}).get("type", {})
+        if not comp or not status.get("completed"):
+            continue
+        pt = None if p["point"] is None else float(p["point"])
+        if p["market"] in TEAM_MARKETS:
+            sc = {tkey(c["team"]["displayName"]): float(c.get("score") or 0)
+                  for c in comp.get("competitors", [])}
+            if p["market"] == "Game Total":
+                val, line = sum(sc.values()), pt
+            else:
+                me = sc.get(tkey(p["side"]))
+                opp = next((v for k, v in sc.items() if k != tkey(p["side"])), None)
+                if me is None or opp is None:
+                    continue
+                val, line = me + (pt or 0), opp
+        else:
+            d = box_stats(espn, e["id"]).get(pkey(p["selection"]))
+            val = stat_value(d, p["market"]) if d else None
+            if val is None:
+                continue  # can't find the player - leave for manual grading
+            line = pt if pt is not None else 0.5
+        if p["side"] == "Under":
+            res = "win" if val < line else "loss" if val > line else "push"
+        else:
+            res = "win" if val > line else "loss" if val < line else "push"
+        try:
+            sb("PATCH", "props_picks", params={"id": f"eq.{p['id']}"},
+               json={"result": res, "graded_at": datetime.now(timezone.utc).isoformat()})
+            graded += 1
+        except Exception:
+            pass
+    return graded
+
+
+# ---------- the 5 gates ----------
+# 1 Lineup  - player confirmed (questionable = NO BET - PENDING NEWS; NHL goalies must be confirmed)
+# 2 Price   - at least +2.5% EV at the best price, and the market isn't moving against it
+# 3 Matchup - last 10, home/away split and this season vs tonight's opponent all clear break-even
+# 4 Situation - no back-to-back, no bad weather
+# 5 Risk    - devil's-advocate list + 0.25x Kelly sizing, capped at 2 units
+EV_MIN, KELLY_FRAC, MAX_UNITS = 2.5, 0.25, 2.0
+GATES = ["Lineup", "Price", "Matchup", "Situation", "Risk"]
+OUT_WORDS = ("out", "doubtful", "suspen", "injured reserve", "ir")
+PENDING_WORDS = ("questionable", "day-to-day", "game-time", "gtd")
+
+
+def status_kind(s):
+    s = (s or "").lower()
+    if any(w == s or s.startswith(w) for w in OUT_WORDS):
+        return "out"
+    if any(w in s for w in PENDING_WORDS):
+        return "pending"
+    return "ok"
+
+
+def kalshi_max_cents(p):
+    """Highest Kalshi price (cents) that still clears the EV gate after the taker fee."""
+    best = None
+    for c in range(1, 100):
+        cost = c / 100 + 0.07 * (c / 100) * (1 - c / 100)
+        if p / cost - 1 >= EV_MIN / 100:
+            best = c
+    return best
+
+
+def american(dec):
+    return f"+{round((dec - 1) * 100)}" if dec >= 2 else f"{round(-100 / (dec - 1))}"
+
+
+def player_index(espn, c):
+    """{player key: (ESPN athlete id, team key, position, headshot)} for both teams."""
+    out = {}
+    for tk, tid in (c.get("team_map") or {}).items():
+        if tid:
+            for p, a in roster_info(espn, tid).items():
+                out[p] = (a["id"], tk, a["pos"], a["head"])
+    return out
+
+
+@cache(21600)
+def team_box(espn_path, espn_event_id):
+    """{team id: [{pos, stats}]} for every player in a finished game."""
+    try:
+        data, _ = get(f"{ESPN}/{espn_path}/summary", event=espn_event_id)
+    except Exception:
+        return {}
+    out = defaultdict(list)
+    for team in data.get("boxscore", {}).get("players", []):
+        tid = str(team.get("team", {}).get("id", ""))
+        players = {}
+        for entry in team.get("statistics", []):
+            keys = entry.get("keys") or entry.get("names") or []
+            pitching = "earnedRuns" in keys
+            for a in entry.get("athletes", []):
+                ath = a.get("athlete", {})
+                pid = ath.get("id")
+                p = players.setdefault(pid, {"pos": (ath.get("position") or {}).get("abbreviation", ""),
+                                             "stats": {}})
+                for k, v in zip(keys, a.get("stats", [])):
+                    p["stats"][("p_" + k) if pitching else k] = v
+        out[tid] = list(players.values())
+    return dict(out)
+
+
+def allowed_by_pos(sport, espn, team_id):
+    """What each position group scored against this team in its last 10 games:
+    [(game id, {group: {player-stat dicts...}})] — raw, so any market can be summed."""
+    games = team_games(espn, team_id)
+    with ThreadPoolExecutor(8) as ex:
+        boxes = list(ex.map(lambda g: team_box(espn, g["id"]) if g.get("id") else {}, games))
+    out = []
+    for g, box in zip(games, boxes):
+        opp = box.get(g["opp_id"]) or next((v for k, v in box.items() if k != str(team_id)), [])
+        if opp:
+            out.append(opp)
+    return out
+
+
+def dvp(sport, espn, opp_id, own_id, market, pos):
+    """Defense vs position: how much the group at this position produced in this market against
+    tonight's opponent, compared with the same group against both teams' recent opponents.
+    Returns (ratio, games) — 1.10 = this defense gives up 10% more than the sample average."""
+    grp = pos_group(sport, pos)
+    if not grp or market in TEAM_MARKETS:
+        return None, 0
+
+    def per_game(boxes):
+        vals = []
+        for players in boxes:
+            tot, seen = 0.0, False
+            for p in players:
+                if pos_group(sport, p["pos"]) == grp:
+                    v = stat_value(p["stats"], market)
+                    if v is not None:
+                        tot += v
+                        seen = True
+            if seen:
+                vals.append(tot)
+        return vals
+
+    vs_opp = per_game(allowed_by_pos(sport, espn, opp_id))
+    vs_own = per_game(allowed_by_pos(sport, espn, own_id)) if own_id else []
+    pool = vs_opp + vs_own
+    if len(vs_opp) < 4 or not pool or not sum(pool):
+        return None, len(vs_opp)
+    base = sum(pool) / len(pool)
+    return (sum(vs_opp) / len(vs_opp)) / base, len(vs_opp)
+
+
+def pace_ratio(espn, c, total_line):
+    """Tonight's market total vs both teams' recent average game total (>1 = faster/higher)."""
+    tots = []
+    for tid in (c.get("team_map") or {}).values():
+        if tid:
+            tots += [g["for"] + g["against"] for g in team_games(espn, tid)]
+    if not tots or not total_line:
+        return None
+    return total_line / (sum(tots) / len(tots))
+
+
+def rate(vals, line, side):
+    if not vals:
+        return None, 0, 0
+    hits = sum(v > line if side != "Under" else v < line for v in vals)
+    return hits / len(vals), hits, len(vals)
+
+
+def fetch_logs(espn, ids):
+    """Pull many players' game logs at once (each is cached for 3 hours)."""
+    ids = list(ids)
+    with ThreadPoolExecutor(8) as ex:
+        return dict(zip(ids, ex.map(lambda a: gamelog(espn, a), ids)))
+
+
+def apply_checks(rows, sport, ctx, inj, min_prob):
+    """Run every row through the 5 gates. Adds gates, verdict, units, risks and form."""
+    espn = SPORTS[sport][1]
+    status = {pkey(i["player"]): i for i in inj}
+    by_team = defaultdict(list)
+    for i in inj:
+        by_team[tkey(i["team"])].append(i)
+    idx = {eid: player_index(espn, ctx.get(eid, {})) for eid in {r["event_id"] for r in rows}}
+    # Game logs: every player with a prop, plus teammates who are out or questionable
+    # (to split each player's games into "with him" / "without him").
+    need = set()
+    for r in rows:
+        ix = idx[r["event_id"]]
+        if r["market"] not in TEAM_MARKETS and pkey(r["selection"]) in ix:
+            need.add(ix[pkey(r["selection"])][0])
+    for eid, ix in idx.items():
+        for i in inj:
+            if status_kind(i["status"]) != "ok" and pkey(i["player"]) in ix:
+                need.add(ix[pkey(i["player"])][0])
+    logs = fetch_logs(espn, need) if need else {}
+    dvp_memo, pace_memo = {}, {}
+    totals = {r["event_id"]: r["point"] for r in rows if r["market"] == "Game Total" and not r.get("alt")}
+
+    for r in rows:
+        c = ctx.get(r["event_id"], {})
+        ix = idx[r["event_id"]]
+        gates, risks = {}, []
+        team_mk = r["market"] in TEAM_MARKETS
+        hit = None if team_mk else ix.get(pkey(r["selection"]))
+        tk = hit[1] if hit else (tkey(r["side"]) if r["market"] in ("Moneyline", "Spread") else None)
+        opp_tk = next((t for t in (c.get("abbr") or {}) if t != tk), None) if tk else None
+        r["team"] = (c.get("abbr") or {}).get(tk, "") if tk else ""
+        r["head"] = hit[3] if hit else ""
+        r["logo"] = (c.get("logo") or {}).get(tk, "") if tk else ""
+        r["color"] = (c.get("color") or {}).get(tk, "") if tk else ""
+        quest = [i for t in (c.get("abbr") or {}) for i in by_team.get(t, [])
+                 if status_kind(i["status"]) == "pending"]
+        over = r["side"] in ("Over", "Yes")
+
+        # 1. Lineup / injuries
+        if team_mk:
+            if sport == "NHL" and len(c.get("probables") or {}) < 2:
+                gates["Lineup"] = ("pending", "Starting goalies not confirmed yet")
+            elif quest:
+                gates["Lineup"] = ("pending", "Questionable: " + ", ".join(
+                    f"{i['player']} ({tkey(i['team']).title()})" for i in quest[:4]))
+            else:
+                gates["Lineup"] = ("pass", "No questionable players on either team")
+        else:
+            s_ = status.get(pkey(r["selection"]))
+            kind = status_kind(s_["status"]) if s_ else "ok"
+            if kind == "out":
+                gates["Lineup"] = ("fail", f"Listed {s_['status']}")
+            elif kind == "pending":
+                gates["Lineup"] = ("pending", f"{s_['status']}: {s_['detail'] or 'waiting on news'}")
+            elif r["market"] == "Saves" and pkey(r["selection"]) not in {
+                    pkey(x) for x in (c.get("probables") or {}).values()}:
+                gates["Lineup"] = ("pending", "Not confirmed as tonight's starting goalie")
+            else:
+                gates["Lineup"] = ("pass", "Not on the injury report" if not s_ else f"Listed {s_['status']}")
+
+        # 2. Price
+        p = r["prob"] / 100
+        r["price_needed"] = american((1 + EV_MIN / 100) / p) if p else ""
+        r["kalshi_max"] = kalshi_max_cents(p)
+        if r.get("move_pp", 0) <= -3:
+            gates["Price"] = ("fail", "Market moving against this side")
+        elif r["ev"] >= EV_MIN:
+            gates["Price"] = ("pass", f"{r['ev']:+.1f}% EV at {r['best odds']} ({r['book']})")
+        else:
+            gates["Price"] = ("fail", f"{r['ev']:+.1f}% EV — needs {r['price_needed']} or better"
+                              + (f" (Kalshi ≤ {r['kalshi_max']}¢)" if r["kalshi_max"] else ""))
+
+        # 3. Matchup / form
+        be = implied(r["price"])
+        form = {}
+        if hit and r["point"] is not None and hit[0] in logs:
+            vals = [(g, v) for g in logs[hit[0]] if (v := stat_value(g["stats"], r["market"])) is not None]
+            line, side = r["point"], r["side"]
+            l10 = vals[:10]
+            form["l10"] = rate([v for _, v in l10], line, side)
+            form["season"] = rate([v for _, v in vals], line, side)
+            away = (c.get("home_away") or {}).get(tk) == "away"
+            form["venue"] = rate([v for g, v in vals if g["away"] == away], line, side)
+            form["venue_lbl"] = "Away" if away else "Home"
+            opp_abbr = (c.get("abbr") or {}).get(opp_tk, "")
+            form["h2h"] = rate([v for g, v in vals if opp_abbr and g["opp_abbr"] == opp_abbr], line, side)
+            form["opp"] = opp_abbr
+            form["avg"] = sum(v for _, v in l10) / len(l10) if l10 else None
+            # Teammates out (or questionable): how did he do in games they missed?
+            for i in by_team.get(tk, []):
+                kind = status_kind(i["status"])
+                mate = ix.get(pkey(i["player"]))
+                if kind == "ok" or not mate or pkey(i["player"]) == pkey(r["selection"]):
+                    continue
+                played = {g["id"] for g in logs.get(mate[0], [])}
+                if len(played) < 3:
+                    continue  # out all season: already priced into every number above
+                without = [v for g, v in vals if g["id"] not in played]
+                if len(without) >= 2:
+                    rt = rate(without, line, side)
+                    form.setdefault("without", []).append(
+                        {"name": i["player"], "kind": kind, "rate": rt[0], "hits": rt[1], "n": rt[2],
+                         "avg": sum(without) / len(without)})
+            if l10:
+                r["recent_rate"], r["recent_n"] = form["l10"][0], form["l10"][2]
+                r["recent"] = f"L{len(l10)}: {form['l10'][1]}/{len(l10)} · avg {form['avg']:.1f}"
+                r["recent_games"] = [(r["market"], [(g["opp"], v) for g, v in l10])]
+                r["l10_marks"] = [(v > line) if side != "Under" else (v < line) for _, v in reversed(l10)]
+            # Defense vs position
+            key = (r["event_id"], opp_tk, hit[2], r["market"])
+            if key not in dvp_memo:
+                tm = c.get("team_map") or {}
+                dvp_memo[key] = dvp(sport, espn, tm.get(opp_tk), tm.get(tk), r["market"], hit[2])
+            ratio, n_dvp = dvp_memo[key]
+            if ratio:
+                form["dvp"] = {"ratio": ratio, "n": n_dvp, "grp": pos_group(sport, hit[2])}
+        elif team_mk and r.get("recent_n"):
+            form["l10"] = (r["recent_rate"], round(r["recent_rate"] * r["recent_n"]), r["recent_n"])
+        if r["event_id"] not in pace_memo:
+            pace_memo[r["event_id"]] = pace_ratio(espn, c, totals.get(r["event_id"]))
+        if pace_memo[r["event_id"]] and r["market"] != "Moneyline":
+            form["pace"] = pace_memo[r["event_id"]]
+        r["form"] = form
+
+        l10, ven, h2h = form.get("l10"), form.get("venue"), form.get("h2h")
+        if not l10 or not l10[2]:
+            gates["Matchup"] = ("na", "No game log to check against")
+        else:
+            bits = [f"L{l10[2]} {l10[1]}/{l10[2]}"]
+            ok = l10[0] >= be
+            if ven and ven[2]:
+                bits.append(f"{form['venue_lbl']} {ven[1]}/{ven[2]}")
+                ok &= ven[2] < 3 or ven[0] >= be - 0.05
+            if h2h and h2h[2]:
+                bits.append(f"vs {form['opp']} {h2h[1]}/{h2h[2]}")
+                ok &= h2h[2] < 2 or h2h[0] >= 0.34
+            for w in form.get("without", []):
+                if w["kind"] == "out":
+                    bits.append(f"without {w['name'].split()[-1]} {w['hits']}/{w['n']}")
+                    ok &= w["n"] < 3 or w["rate"] >= be - 0.05
+                else:
+                    risks.append(f"If {w['name']} sits: {w['hits']}/{w['n']}, avg {w['avg']:.1f}")
+            d = form.get("dvp")
+            if d:
+                pct = (d["ratio"] - 1) * 100
+                bits.append(f"{form['opp']} vs {d['grp']} {pct:+.0f}%")
+                if (pct <= -10 and over) or (pct >= 10 and not over):
+                    ok = False
+            pc = form.get("pace")
+            if pc and r["market"] not in ("Spread",):
+                bits.append(f"pace {(pc - 1) * 100:+.0f}%")
+                if (pc <= 0.96 and over) or (pc >= 1.04 and not over):
+                    risks.append(f"Game total points to a {'slower' if pc < 1 else 'faster'} game "
+                                 f"than these teams' average")
+            gates["Matchup"] = ("pass" if ok else "fail", " · ".join(bits) + f" (needs {be:.0%})")
+            if l10[2] < 5:
+                risks.append(f"Small sample: only {l10[2]} games")
+            if form.get("avg") is not None and r["point"] and abs(form["avg"] - r["point"]) <= 0.08 * r["point"]:
+                risks.append(f"Averaging {form['avg']:.1f}, right at the {r['point']:g} line")
+        if r.get("proj") is not None and r["point"] is not None and not team_mk:
+            if (over and r["proj"] < r["point"]) or (not over and r["proj"] > r["point"]):
+                risks.append(f"Market projects {r['proj']:g} — on the other side of {r['point']:g}")
+
+        # 4. Situation
+        tired = {tkey(t) for t in c.get("b2b", [])}
+        sit = []
+        if tired and (r["market"] == "Game Total" or (tk and tk in tired)):
+            sit.append("Back-to-back")
+            if "Back-to-back" not in (r.get("alerts") or ""):
+                r["alerts"] = " · ".join(x for x in (r.get("alerts"), "😴 Back-to-back") if x)
+        sit += [a for a in (r.get("alerts") or "").split(" · ") if a[:1] in ("🌬", "🌧", "🥶")]
+        gates["Situation"] = ("fail", ", ".join(sit)) if sit else ("pass", "Rested, no weather issues")
+
+        # 5. Risk + sizing (devil's advocate)
+        mates = [i["player"] for i in by_team.get(tk, []) if not team_mk
+                 and pkey(i["player"]) != pkey(r["selection"]) and status_kind(i["status"]) != "ok"]
+        if mates and not form.get("without"):
+            risks.append("Teammates out/questionable (role can change): " + ", ".join(mates[:3]))
+        if r["agreement"] == "Low":
+            risks.append(f"Books disagree ({r['spread_pp']:.0f} pts apart)")
+        if r["books"] < 4:
+            risks.append(f"Only {r['books']} books price it")
+        if r["price"] <= -200:
+            risks.append(f"Heavy juice ({r['best odds']}) — one loss erases two wins")
+        dd = decimal(r["price"])
+        kelly = (p * dd - 1) / (dd - 1) if dd > 1 else 0
+        r["units"] = round(min(MAX_UNITS, max(0.0, KELLY_FRAC * kelly * 100)) * 4) / 4
+        if r["units"] <= 0:
+            gates["Risk"] = ("fail", "Kelly says 0 units at this price")
+        else:
+            gates["Risk"] = ("pass" if len(risks) <= 1 else "caution",
+                             f"{r['units']:g}u (¼ Kelly, max {MAX_UNITS:g}u)")
+        r["risks"] = risks
+        r["gates"] = gates
+        set_verdict(r, min_prob)
+
+
+def set_verdict(r, min_prob):
+    st_ = {k: v[0] for k, v in r["gates"].items()}
+    if st_["Lineup"] == "pending":
+        r["verdict"] = "PENDING"
+    elif st_["Lineup"] == "fail":
+        r["verdict"] = "OUT"
+    elif all(st_[k] == "pass" for k in GATES[:4]) and st_["Risk"] != "fail":
+        r["verdict"] = "PLAY"
+    elif r["prob"] >= min_prob and st_["Matchup"] == "pass" and st_["Situation"] == "pass":
+        r["verdict"] = "HIGH"
+    else:
+        r["verdict"] = "NO"
+
+
+VERDICT = {"PLAY": ("✅ PLAY", "#22c55e"), "HIGH": ("🔥 HIGH %", "#f59e0b"),
+           "PENDING": ("⏳ NO BET – PENDING NEWS", "#a78bfa"), "OUT": ("🚫 OUT", "#ef4444"),
+           "NO": ("No bet", "#64748b")}
+GATE_ICON = {"pass": "✅", "fail": "❌", "pending": "⏳", "caution": "⚠️", "na": "➖"}
+
+
+# ---------- scan ----------
+def add_flags(rows, inj, ctx):
+    status = {pkey(i["player"]): i["status"] for i in inj}
+    for r in rows:
+        flags = []
+        s = status.get(pkey(r["player/team"]))
+        if s and s.lower() not in ("active", "probable"):
+            flags.append(f"🩹 {s}")
+        c = ctx.get(r["event_id"], {})
+        w = c.get("weather")
+        if w and r["market"] in WEATHER_MARKETS and r["side"] == "Over":  # bad weather hurts Overs
+            if max(w["wind_mph"], w["gust_mph"] * 0.7) >= 15:
+                flags.append(f"🌬️ Wind {w['wind_mph']} mph")
+            if (w["rain_pct"] or 0) >= 60:
+                flags.append(f"🌧️ Rain {w['rain_pct']}%")
+            if r["sport"] == "NFL" and w["temp_f"] <= 25:
+                flags.append(f"🥶 {w['temp_f']}°F")
+        tired = c.get("b2b", [])
+        if tired and (r["market"] == "Game Total" or tkey(r["player/team"]) in {tkey(t) for t in tired}):
+            flags.append("😴 Back-to-back: " + ", ".join(t.split()[-1] for t in tired))
+        if r["agreement"] == "Low":
+            flags.append("⚖️ Books disagree")
+        if r.get("move_pp", 0) <= -3:
+            flags.append("📉 Market moving against")
+        r["alerts"] = " · ".join(flags)
+
+
+def regions_for(sharp, exchanges):
+    return ",".join(["us"] + (["eu"] if sharp else []) + (["us_ex"] if exchanges else []))
+
+
+def scan(sport, max_games, sharp, exchanges, stale_min):
+    key, espn, prop_markets = SPORTS[sport]
+    regions = regions_for(sharp, exchanges)
+    markets = "h2h,spreads,totals"
+    games, credits = get(f"{BASE}/{key}/odds", apiKey=ODDS_KEY, regions=regions,
+                         markets=markets, oddsFormat="american")
+
+    now = datetime.now(timezone.utc)
+    upcoming = []
+    for g in games:  # skip games already in progress - live odds move too fast
+        start = ts(g["commence_time"])
+        if start > now:
+            g["_start"] = start
+            upcoming.append(g)
+    upcoming.sort(key=lambda g: g["_start"])
+    upcoming = upcoming[:max_games]
+
+    rows, stale_total = [], 0
+    for g in upcoming:
+        base = {"game": f"{g['away_team']} @ {g['home_team']}",
+                "time": g["_start"].astimezone(LOCAL_TZ).strftime("%a %-I:%M %p"),
+                "sport": sport, "event_id": g["id"], "home": g["home_team"],
+                "away": g["away_team"], "commence": g["commence_time"]}
+        events = [g]
+        if prop_markets:
+            try:
+                ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=ODDS_KEY,
+                                  regions=regions, markets=",".join(prop_markets),
+                                  oddsFormat="american")
+                events.append(ev)
+            except Exception:
+                pass
+        for ev in events:
+            got, stale = analyze(ev, sport, stale_min)
+            stale_total += stale
+            rows += [{**base, **r} for r in got]
+
+    team_keys = tuple(sorted({tkey(t) for g in upcoming for t in (g["home_team"], g["away_team"])}))
+    inj = injuries(espn, team_keys)
+    ctx = game_context(sport, espn, upcoming)
+    players = {r["selection"] for r in rows if r["market"] not in TEAM_MARKETS}
+    words = tuple(sorted({t.split()[-1] for g in upcoming for t in (g["home_team"], g["away_team"])}
+                         | {p.split()[-1] for p in players if len(p.split()[-1]) > 3}))
+    headlines = news(espn, words)
+    for r in rows:  # show the start time fans see (ESPN), not the books' exact tip time
+        r["time"] = ctx.get(r["event_id"], {}).get("listed") or r["time"]
+    line_moves(rows)
+    add_flags(rows, inj, ctx)
+    return {"pulled": datetime.now(LOCAL_TZ).strftime("%-I:%M %p ET"), "sport": sport, "games": upcoming, "rows": rows, "inj": inj, "credits": credits,
+            "ctx": ctx, "news": headlines, "stale": stale_total}
+
+
+def filtered(rows, min_ev, min_prob, hide_flagged):
+    pool = [r for r in rows if not (hide_flagged and r["alerts"])]
+    value = sorted([r for r in pool if r["ev"] >= min_ev], key=lambda r: -r["ev"])
+    likely = sorted([r for r in pool if r["prob"] >= min_prob], key=lambda r: -r["prob"])
+    return value, likely
+
+
+def ai_breakdown(sport, value, likely, inj, ctx_text, headlines):
+    keys = ("game", "market", "player/team", "pick", "prob", "best odds", "ev", "agreement",
+            "alerts", "move", "recent")
+    slim = lambda rs: [{k: r.get(k, "") for k in keys} for r in rs[:20]]
+    prompt = (
+        f"You are a careful {sport} betting analyst. Today is {datetime.now(LOCAL_TZ):%B %d, %Y}.\n"
+        "Below are picks from sportsbook data. 'prob' is the no-vig fair probability (%) from a "
+        "sharp-weighted consensus of books and exchanges; 'ev' is expected value (%) at the best "
+        "available price; 'alerts' are automatic flags (injury, weather, back-to-back, market "
+        "moving against); 'move' is line movement since we first saw it; 'recent' is the "
+        "player's hit rate vs this line over recent games.\n"
+        "Use Google Search to check everything that could move each bet RIGHT NOW: latest injury "
+        "and practice reports, confirmed starting lineups / starting pitchers / starting goalies, "
+        "beat-reporter news, line movement and sharp vs public money, recent form (last 5-10 "
+        "games), matchup vs this opponent's defense, pace, minutes/usage changes, rest and travel, "
+        "weather, and referee/umpire tendencies. Prefer sources from the last 48 hours. "
+        "Do not invent stats - if you can't verify something, say so.\n"
+        "For each pick give a one-line verdict (Keep / Caution / Drop) and the reason. Drop picks "
+        "that news makes unreliable, and point out any line that looks stale because news broke "
+        "after books set it. End with your top 3. Be clear these are estimates, not guarantees. "
+        "Keep it concise and use markdown.\n\n"
+        f"VALUE PICKS: {slim(value)}\n\nMOST LIKELY PICKS: {slim(likely)}\n\n"
+        f"GAME CONTEXT: {ctx_text}\n\nINJURIES: {inj[:80]}\n\n"
+        f"RECENT HEADLINES: {[h['headline'] + ' - ' + h['summary'] for h in headlines[:15]]}"
+    )
+    from google import genai
+    from google.genai import types
+    client = genai.Client(api_key=GEMINI_KEY)
+    try:
+        cfg = types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())])
+        resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt, config=cfg)
+    except Exception:  # search grounding unavailable on this key - fall back
+        resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+    return resp.text
+
+
+
+# ---------- learning from the track record ----------
+CALIBRATION = []  # [(lo, hi, shift)] — how far off our probabilities ran in each band
+
+
+@cache(21600)
+def _graded_picks():
+    if not SB_ON:
+        return []
+    try:
+        return sb("GET", "props_picks", params={
+            "select": "prob,result,book_probs", "result": "in.(win,loss)",
+            "order": "commence_time.desc", "limit": "5000"}) or []
+    except Exception:
+        return []
+
+
+def learn():
+    """Re-weight books by how accurate their own prices have been, and measure how far our
+    probabilities drift from what actually happens. Needs a few hundred graded picks; until
+    then everything stays at the defaults."""
+    done = _graded_picks()
+    LEARNED_WEIGHT.clear()
+    CALIBRATION.clear()
+    if len(done) < 150:
+        return len(done)
+    briers = defaultdict(list)
+    for p in done:
+        hit = 1.0 if p["result"] == "win" else 0.0
+        for b, q in (p.get("book_probs") or {}).items():
+            briers[b].append((float(q) - hit) ** 2)
+    scores = {b: sum(v) / len(v) for b, v in briers.items() if len(v) >= 40}
+    if len(scores) >= 3:
+        med = sorted(scores.values())[len(scores) // 2]
+        for b, sc in scores.items():
+            LEARNED_WEIGHT[b] = min(2.0, max(0.5, 1 + 20 * (med - sc) / med))
+    if len(done) >= 300:
+        for lo, hi in ((0, .4), (.4, .5), (.5, .55), (.55, .6), (.6, .65), (.65, .7), (.7, .8), (.8, 1)):
+            band = [p for p in done if lo <= float(p["prob"]) < hi]
+            if len(band) >= 30:
+                pred = sum(float(p["prob"]) for p in band) / len(band)
+                act = sum(p["result"] == "win" for p in band) / len(band)
+                shrink = len(band) / (len(band) + 150)  # trust it more as the sample grows
+                CALIBRATION.append((lo, hi, (act - pred) * shrink))
+    return len(done)
+
+
+def calibrate(rows):
+    if not CALIBRATION:
+        return
+    for r in rows:
+        p = r["prob"] / 100
+        shift = next((sh for lo, hi, sh in CALIBRATION if lo <= p < hi), 0.0)
+        if shift:
+            r["prob_market"] = r["prob"]
+            r["prob"] = round(min(99.0, max(1.0, (p + shift) * 100)), 1)
+            r["ev"] = round(r["ev"] + shift * decimal(r["price"]) * 100, 1)
+
+
+# ---------- tonight: game list → one game ----------
+@cache(300)
+def list_events(sport):
+    """Upcoming games. The Odds API's events list is free (0 credits)."""
+    data, _ = get(f"{BASE}/{SPORTS[sport][0]}/events", apiKey=ODDS_KEY)
+    return data
+
+
+def tonight_games(events):
+    """Games that haven't started, on today's date (ET); if none are left today, the next day."""
+    now = datetime.now(timezone.utc)
+    up = sorted((e for e in events if ts(e["commence_time"]) > now), key=lambda e: e["commence_time"])
+    if not up:
+        return None, []
+    day = lambda e: ts(e["commence_time"]).astimezone(LOCAL_TZ).date()
+    today = datetime.now(LOCAL_TZ).date()
+    first = today if any(day(e) == today for e in up) else day(up[0])
+    return first, [e for e in up if day(e) == first]
+
+
+def load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=False, save=True):
+    """Pull one game's odds and run everything: fair prices, context, the 5 gates. Saves the
+    result as this game's board so the home screen and other devices can use it for free."""
+    key, espn, _ = SPORTS[sport]
+    learn()
+    g = dict(g, _start=ts(g["commence_time"]))
+    props = with_alts(markets) if alts else list(markets)
+    mk = ["h2h", "spreads", "totals"] + props
+    ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=ODDS_KEY,
+                      regions=regions_for(sharp, exchanges), markets=",".join(mk),
+                      oddsFormat="american")
+    got, stale = analyze(ev, sport, stale_min)
+    base = {"game": f"{g['away_team']} @ {g['home_team']}",
+            "time": g["_start"].astimezone(LOCAL_TZ).strftime("%a %-I:%M %p"),
+            "sport": sport, "event_id": g["id"], "home": g["home_team"],
+            "away": g["away_team"], "commence": g["commence_time"]}
+    rows = [{**base, **r} for r in got]
+    ctx = game_context(sport, espn, [g])
+    inj = injuries(espn, tuple(sorted({tkey(g["home_team"]), tkey(g["away_team"])})))
+    for r in rows:
+        r["time"] = ctx.get(g["id"], {}).get("listed") or r["time"]
+    line_moves([r for r in rows if not r.get("alt")])
+    calibrate(rows)
+    add_flags(rows, inj, ctx)
+    add_recent([r for r in rows if r["market"] in TEAM_MARKETS], sport, ctx)
+    apply_checks(rows, sport, ctx, inj, min_prob)
+    log_picks([r for r in rows if r["verdict"] in ("PLAY", "HIGH")])
+    pulled = datetime.now(timezone.utc)
+    gv = {"id": g["id"], "sport": sport, "game": {k: v for k, v in g.items() if k != "_start"},
+          "rows": rows, "ctx": ctx, "inj": inj, "credits": credits, "stale": stale,
+          "pulled": pulled.isoformat(), "min_prob": min_prob, "markets": tuple(markets)}
+    if save:
+        save_board(gv)
+    return gv
+
+
+def save_board(gv):
+    if not SB_ON:
+        return
+    g = gv["game"]
+    try:
+        sb("POST", "props_board", params={"on_conflict": "event_id"}, prefer="resolution=merge-duplicates,return=minimal",
+           json=[{"event_id": gv["id"], "sport": gv["sport"], "game": f"{g['away_team']} @ {g['home_team']}",
+                  "home_team": g["home_team"], "away_team": g["away_team"],
+                  "commence_time": g["commence_time"], "pulled_at": gv["pulled"],
+                  "rows": json.loads(json.dumps(gv["rows"], default=str)),
+                  "ctx": json.loads(json.dumps({"ctx": gv["ctx"], "inj": gv["inj"],
+                                                "markets": list(gv["markets"])}, default=str))}])
+    except Exception:
+        pass
+
+
+def load_boards(sport, event_ids=None):
+    """Stored boards for upcoming games: {event_id: gv}."""
+    if not SB_ON:
+        return {}
+    params = {"select": "*", "sport": f"eq.{sport}",
+              "commence_time": f"gt.{datetime.now(timezone.utc).isoformat()}"}
+    if event_ids:
+        params["event_id"] = f"in.({','.join(event_ids)})"
+    try:
+        data = sb("GET", "props_board", params=params) or []
+    except Exception:
+        return {}
+    out = {}
+    for b in data:
+        extra = b.get("ctx") or {}
+        out[b["event_id"]] = {
+            "id": b["event_id"], "sport": b["sport"], "rows": b["rows"] or [],
+            "ctx": extra.get("ctx", {}), "inj": extra.get("inj", []), "credits": None, "stale": 0,
+            "pulled": b["pulled_at"], "markets": tuple(extra.get("markets", [])), "min_prob": None,
+            "game": {"id": b["event_id"], "home_team": b["home_team"], "away_team": b["away_team"],
+                     "commence_time": b["commence_time"]}}
+    return out
+
+
+def board_age_min(gv):
+    return (datetime.now(timezone.utc) - ts(gv["pulled"])).total_seconds() / 60
+
+
+def rejudge(gv, min_prob):
+    """Re-apply the highlight threshold to a stored board (the gates don't change)."""
+    for r in gv["rows"]:
+        if r.get("gates"):
+            set_verdict(r, min_prob)
+    gv["min_prob"] = min_prob
+    return gv
+
+
+# ---------- parlays (correlation-aware) ----------
+def pk(r):
+    return f"{r['event_id']}|{r['market']}|{r['selection']}|{r['side']}|{r['point']}"
+
+
+def conflict(a, b):
+    """True if two legs can never both win."""
+    if a["event_id"] != b["event_id"] or a["market"] != b["market"]:
+        return False
+    if a["market"] == "Moneyline":
+        return a["side"] != b["side"]
+    if a["market"] == "Spread":
+        return a["side"] != b["side"] and (a["point"] or 0) + (b["point"] or 0) <= 0
+    if a["selection"] != b["selection"] or a["side"] == b["side"]:
+        return False
+    over, under = (a, b) if a["side"] == "Over" else (b, a)
+    return over["point"] is not None and under["point"] is not None and over["point"] >= under["point"]
+
+
+SCORING = {"Points", "Pts+Reb+Ast", "Pts+Reb", "Pts+Ast", "3PM", "Pass Yds", "Rec Yds", "Rush Yds",
+           "Rush+Rec Yds", "Receptions", "Pass TDs", "Completions", "Goals", "Shots on Goal",
+           "PP Points", "Anytime TD", "Hits", "Total Bases"}
+PASS_CATCH = ({"Pass Yds", "Pass TDs", "Completions"}, {"Rec Yds", "Receptions", "Rush+Rec Yds"})
+
+
+def _dir(r):
+    return -1 if r["side"] in ("Under", "No") else 1
+
+
+def leg_corr(a, b):
+    """Rough correlation between two legs winning (same game only). Positive = they tend to
+    win together. Built from how the stats are related, not fitted — a sensible default."""
+    if a["event_id"] != b["event_id"]:
+        return 0.0
+    ta, tb = a["market"] in TEAM_MARKETS, b["market"] in TEAM_MARKETS
+    if ta and tb:
+        if {a["market"], b["market"]} == {"Moneyline", "Spread"}:
+            same = tkey(a["side"]) == tkey(b["side"])
+            return 0.8 if same else -0.8
+        return 0.0
+    if ta or tb:
+        team, pl = (a, b) if ta else (b, a)
+        if team["market"] == "Game Total":
+            rho = 0.3 if pl["market"] in SCORING else 0.1
+            return rho * _dir(team) * _dir(pl)
+        mine = pl.get("team") and tkey(team["side"]) == tkey(pl.get("team", ""))
+        rho = 0.15 if pl["market"] in SCORING else 0.05
+        return (rho if mine else -rho / 2) * _dir(pl)
+    if a["selection"] == b["selection"]:
+        ma, mb = a["market"], b["market"]
+        rho = 0.75 if (ma in mb or mb in ma or "+" in ma + mb) else 0.35
+        return rho * _dir(a) * _dir(b)
+    same_team = a.get("team") and a.get("team") == b.get("team")
+    if same_team and ((a["market"] in PASS_CATCH[0] and b["market"] in PASS_CATCH[1]) or
+                      (b["market"] in PASS_CATCH[0] and a["market"] in PASS_CATCH[1])):
+        return 0.45 * _dir(a) * _dir(b)
+    if same_team:
+        return (-0.08 if a["market"] == b["market"] else 0.03) * _dir(a) * _dir(b)
+    return 0.08 * _dir(a) * _dir(b)  # opponents: shared pace
+
+
+def parlay_math(legs, sims=40000):
+    """(chance all legs hit, best single book, its decimal odds, chance if independent)."""
+    import numpy as np
+    probs = [min(max(l["prob"] / 100, 0.001), 0.999) for l in legs]
+    indep = float(np.prod(probs)) if probs else 1.0
+    prob = indep
+    n = len(legs)
+    if n >= 2 and any(legs[i]["event_id"] == legs[j]["event_id"]
+                      for i in range(n) for j in range(i + 1, n)):
+        C = np.eye(n)
+        for i in range(n):
+            for j in range(i + 1, n):
+                C[i, j] = C[j, i] = leg_corr(legs[i], legs[j])
+        w, V = np.linalg.eigh(C)  # make sure it's a valid correlation matrix
+        C = V @ np.diag(np.clip(w, 1e-6, None)) @ V.T
+        d = np.sqrt(np.diag(C))
+        C = C / np.outer(d, d)
+        rng = np.random.default_rng(7)
+        z = rng.multivariate_normal(np.zeros(n), C, size=sims)
+        cut = np.array([N.inv_cdf(p) for p in probs])
+        prob = float((z < cut).all(axis=1).mean())
+    common = set.intersection(*[set(l.get("prices", {})) for l in legs]) if legs else set()
+    best_book, best_dec = None, None
+    for b in common:  # a parlay has to be placed at ONE book
+        dd = 1.0
+        for l in legs:
+            dd *= decimal(l["prices"][b])
+        if best_dec is None or dd > best_dec:
+            best_book, best_dec = b, dd
+    return prob, best_book, best_dec, indep
+
+
+# ---------- bets you actually placed ----------
+def place_bet(r, stake, price, book):
+    if not SB_ON:
+        return "Turn on Supabase to track bets."
+    log_picks([r])  # make sure the pick exists so it gets graded
+    try:
+        sb("POST", "props_bets", prefer="return=minimal", json=[{
+            "pick_key": pk(r), "sport": r["sport"], "event_id": r["event_id"], "game": r["game"],
+            "commence_time": r["commence"], "market": r["market"], "selection": r["selection"],
+            "side": r["side"], "point": r["point"], "price": int(price), "book": book,
+            "stake": float(stake)}])
+    except Exception as e:
+        return f"Couldn't save the bet: {e}"
+    return None
+
+
+def grade_bets():
+    """Copy each finished pick's result onto the bets placed on it."""
+    if not SB_ON:
+        return 0
+    try:
+        bets = sb("GET", "props_bets", params={"select": "id,pick_key", "result": "is.null",
+                                                "limit": "500"}) or []
+    except Exception:
+        return 0
+    if not bets:
+        return 0
+    keys = sorted({b["pick_key"] for b in bets})
+    res = {}
+    for i in range(0, len(keys), 40):
+        chunk = ",".join('"' + k.replace('"', '') + '"' for k in keys[i:i + 40])
+        try:
+            for p in sb("GET", "props_picks", params={"select": "pick_key,result",
+                                                      "pick_key": f"in.({chunk})",
+                                                      "result": "not.is.null"}) or []:
+                res[p["pick_key"]] = p["result"]
+        except Exception:
+            pass
+    n = 0
+    for b in bets:
+        if b["pick_key"] in res:
+            try:
+                sb("PATCH", "props_bets", params={"id": f"eq.{b['id']}"},
+                   json={"result": res[b["pick_key"]], "graded_at": datetime.now(timezone.utc).isoformat()})
+                n += 1
+            except Exception:
+                pass
+    return n
+
+
+def my_bets():
+    if not SB_ON:
+        return []
+    try:
+        return sb("GET", "props_bets", params={"select": "*", "order": "created_at.desc",
+                                                "limit": "1000"}) or []
+    except Exception:
+        return []
+
+
+# ---------- closing line value ----------
+def closing_line_value(done):
+    """Compare each pick's price with the last fair price seen before the game started."""
+    ids = sorted({p["event_id"] for p in done})
+    snaps = []
+    for i in range(0, len(ids), 40):
+        try:
+            snaps += sb("GET", "props_snapshots", params={
+                "select": "event_id,market,selection,side,point,fair_prob,taken_at",
+                "event_id": f"in.({','.join(ids[i:i + 40])})", "order": "taken_at.asc",
+                "limit": "20000"}) or []
+        except Exception:
+            return None
+    hist = defaultdict(list)
+    num = lambda x: None if x is None else float(x)
+    for s_ in snaps:
+        hist[(s_["event_id"], s_["market"], s_["selection"], s_["side"], num(s_["point"]))].append(s_)
+    vals = []
+    for p in done:
+        h = hist.get((p["event_id"], p["market"], p["selection"], p["side"], num(p["point"])), [])
+        before = [s_ for s_ in h if ts(s_["taken_at"]) < ts(p["commence_time"])]
+        if len(before) < 2:
+            continue  # only one look at the line = no closing price
+        vals.append((float(before[-1]["fair_prob"]) - implied(p["price"])) * 100)
+    if not vals:
+        return None
+    return {"avg": sum(vals) / len(vals), "beat": sum(v > 0 for v in vals) / len(vals), "n": len(vals)}
+
+
+# ---------- push alerts ----------
+NTFY_TOPIC = secret("NTFY_TOPIC")
+
+
+def notify(title, body, tags="dart", click=""):
+    """Phone push through ntfy.sh (free app; subscribe to your topic)."""
+    if not NTFY_TOPIC:
+        return False
+    try:
+        requests.post("https://ntfy.sh/", timeout=15, json={
+            "topic": NTFY_TOPIC, "title": title, "message": body, "tags": tags.split(","),
+            "priority": 4, **({"click": click} if click else {})})
+        return True
+    except Exception:
+        return False
