@@ -48,12 +48,15 @@ MARKET_NAMES = {
 TEAM_MARKETS = {"Moneyline", "Spread", "Game Total"}
 WEATHER_MARKETS = {"Game Total", "Pass Yds", "Rec Yds", "Hits", "Total Bases"}
 
-# Typical spread (standard deviation) of each stat. Used to compare books that hang
-# different lines (e.g. 265.5 vs 270.5) on the same prop. Discrete stats are left out.
-SIGMA = {
-    "player_pass_yds": 60, "player_rush_yds": 22, "player_reception_yds": 24,
-    "player_points": 6.5, "player_rebounds": 3.0, "player_assists": 2.5, "player_threes": 1.3,
-    "pitcher_strikeouts": 2.0,
+# How much a stat swings game to game, used to compare books that hang different lines
+# (e.g. 265.5 vs 270.5). Player stats swing roughly with the square root of the line
+# (a 2.5-assist player varies far less than a 9.5-assist one); game lines use a fixed spread.
+SIGMA_K = {
+    "player_pass_yds": 4.0, "player_rush_yds": 2.6, "player_reception_yds": 3.0,
+    "player_points": 1.3, "player_rebounds": 1.3, "player_assists": 1.2, "player_threes": 1.0,
+    "pitcher_strikeouts": 0.9,
+}
+SIGMA_FIXED = {
     "totals": {"NFL": 13, "NBA": 18, "MLB": 3.2, "NHL": 1.9},
     "spreads": {"NFL": 13.5, "NBA": 12},
 }
@@ -145,9 +148,10 @@ def devig(prices):
     return [p ** k for p in raw]
 
 
-def sigma_for(mk, sport):
-    s = SIGMA.get(mk)
-    return s.get(sport) if isinstance(s, dict) else s
+def sigma_for(mk, sport, line):
+    if mk in SIGMA_K:
+        return max(0.8, SIGMA_K[mk] * max(line, 0.5) ** 0.5)
+    return SIGMA_FIXED.get(mk, {}).get(sport)
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -206,7 +210,6 @@ def analyze(event, sport, stale_min):
 
     rows = []
     for (mk, desc, side), qs in quotes.items():
-        sigma = sigma_for(mk, sport)
         d = -1 if side == "Over" else 1  # higher line hurts Over, helps Under / spread side
         points = {q["point"] for q in qs}
         for P in points:
@@ -214,7 +217,8 @@ def analyze(event, sport, stale_min):
             for q in qs:
                 if q["point"] == P:
                     est, wt, dist = q["p"], q["w"], 0
-                elif sigma and P is not None and q["point"] is not None \
+                elif P is not None and q["point"] is not None \
+                        and (sigma := sigma_for(mk, sport, abs(P + q["point"]) / 2)) \
                         and abs(q["point"] - P) <= 0.5 * sigma:
                     z = N.inv_cdf(min(max(q["p"], 0.01), 0.99))
                     est = N.cdf(z + d * (P - q["point"]) / sigma)
@@ -589,6 +593,8 @@ def add_flags(rows, inj, ctx):
         tired = c.get("b2b", [])
         if tired and (r["market"] == "Game Total" or tkey(r["player/team"]) in {tkey(t) for t in tired}):
             flags.append("😴 Back-to-back: " + ", ".join(t.split()[-1] for t in tired))
+        if r["agreement"] == "Low":
+            flags.append("⚖️ Books disagree")
         if r.get("move_pp", 0) <= -3:
             flags.append("📉 Market moving against")
         r["alerts"] = " · ".join(flags)
