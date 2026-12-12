@@ -16,134 +16,221 @@ if not core.ODDS_KEY:
     st.error("Add ODDS_API_KEY to the app's secrets.")
     st.stop()
 
-st.markdown("""
-<style>
-  .block-container {padding-top: 3.2rem; max-width: 1100px;}
-  @media (max-width: 640px) {
-    .block-container {padding-left: .8rem; padding-right: .8rem;}
-    .hero h1 {font-size: 1.6rem;}
-    .bars {grid-template-columns: 96px 1fr 58px;}
-    .pc-pick {font-size: 1rem;}
+FONTS = "".join(
+    f"@font-face {{font-family: '{fam}'; font-weight: {w}; font-style: normal; font-display: swap; "
+    f"src: url('/app/static/fonts/{file}-latin-{w}-normal.woff2') format('woff2');}}\n"
+    for fam, file, ws in (("Big Shoulders Display", "big-shoulders-display", (700, 800, 900)),
+                          ("Barlow", "barlow", (400, 500, 600, 700))) for w in ws)
+
+st.markdown("<style>" + FONTS + """
+  :root {
+    --night: #0D1B2A; --rink: #15263A; --rink2: #1B2F48; --line: rgba(138,155,176,.18);
+    --chalk: #F2EFE6; --fog: #8A9BB0; --hit: #2BD47D; --miss: #FF5A5F; --heat: #FFB020;
+    --wait: #B9A6FF; --display: 'Big Shoulders Display', 'Arial Narrow', sans-serif;
+    --body: 'Barlow', system-ui, sans-serif;
   }
-  .hero {padding: 18px 22px; border-radius: 18px; margin-bottom: 14px;
-      background: radial-gradient(120% 140% at 0% 0%, rgba(34,197,94,.22), transparent 55%),
-                  radial-gradient(120% 140% at 100% 0%, rgba(59,130,246,.22), transparent 55%), #111827;
-      border: 1px solid rgba(148,163,184,.15);}
-  .hero h1 {margin: 0; padding: 0; font-size: 2rem; font-weight: 900; letter-spacing: -.02em;}
-  .hero .grad {background: linear-gradient(90deg, #4ade80, #60a5fa); -webkit-background-clip: text;
-      background-clip: text; -webkit-text-fill-color: transparent;}
-  .hero p {margin: 4px 0 0; color: #94a3b8; font-size: .85rem;}
-  div[data-testid="stMetric"] {background: #131a26; border: 1px solid rgba(148,163,184,.12);
-      border-radius: 14px; padding: 12px 16px;}
-  div[data-testid="stMetricValue"] {font-weight: 800;}
-  .tiles {display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 8px;}
-  .tile {background: #131a26; border: 1px solid rgba(148,163,184,.12); border-radius: 14px;
-      padding: 10px 14px;}
-  .tl {font-size: .75rem; color: #94a3b8;}
-  .tv {font-size: 1.6rem; font-weight: 900; line-height: 1.2;}
-  @media (max-width: 640px) {.tiles {grid-template-columns: repeat(2, 1fr);} .tv {font-size: 1.3rem;}}
-  .pc-head {display: flex; justify-content: space-between; align-items: center; gap: 8px;
-      font-size: .78rem; color: #94a3b8;}
-  .pc-body {display: flex; align-items: center; gap: 14px; margin: 6px 0 8px;}
-  .pc-g {flex: 0 0 auto;}
-  .pc-pick {font-size: 1.12rem; font-weight: 800; line-height: 1.25;}
-  .pc-odds {font-size: .9rem; color: #cbd5e1; margin-top: 2px;}
-  .pc-odds b {color: #f8fafc; font-size: 1rem;}
-  .pc-sub {font-size: .8rem; color: #94a3b8; margin-top: 4px;}
+  [data-testid="stAppViewContainer"] {
+    background:
+      radial-gradient(90% 38% at 50% -6%, rgba(255,214,140,.10), transparent 70%),
+      var(--night);
+  }
+  [data-testid="stAppViewContainer"] :where(p, div, span, label, button, input, li, summary, a, td, th):not([data-testid="stIconMaterial"]):not(.material-symbols-rounded) {
+    font-family: var(--body);
+  }
+  h1, h2, h3, [data-testid="stHeading"] * {font-family: var(--display) !important; letter-spacing: .01em;}
+  h2, h3 {font-weight: 800 !important;}
+  .block-container {padding-top: 2.6rem; padding-bottom: 6.5rem; max-width: 760px;}
+  @media (max-width: 640px) {.block-container {padding-left: .75rem; padding-right: .75rem;}}
+
+  /* masthead */
+  .mast {display: flex; align-items: flex-end; justify-content: space-between; gap: 12px;
+      padding: 4px 2px 14px; border-bottom: 2px solid var(--chalk); margin-bottom: 12px;}
+  .mast .wm {font-family: var(--display); font-weight: 900; font-size: 2.6rem; line-height: .9;
+      color: var(--chalk); letter-spacing: -.01em;}
+  .mast .wm i {font-style: normal; color: var(--hit);}
+  .mast .dt {text-align: right; color: var(--fog); font-size: .82rem; line-height: 1.3;}
+  .mast .dt b {display: block; color: var(--chalk); font-family: var(--display); font-weight: 800;
+      font-size: 1.15rem; letter-spacing: .02em;}
+
+  /* tabs */
+  [data-baseweb="tab-list"] {gap: 4px;}
+  [data-baseweb="tab"] p {font-family: var(--display) !important; font-weight: 800; font-size: 1.08rem;}
+  [data-baseweb="tab-highlight"] {background: var(--hit) !important; height: 3px !important;}
+
+  /* buttons */
+  .stButton button, [data-testid="stPopover"] button {border-radius: 10px; font-weight: 600;
+      border: 1px solid var(--line); background: var(--rink2); color: var(--chalk);}
+  .stButton button[kind="primary"] {background: var(--hit); color: var(--night); border-color: var(--hit);
+      font-weight: 700;}
+  .stButton button:focus-visible {outline: 2px solid var(--heat); outline-offset: 2px;}
+
+  /* scoreboard strip */
+  .tiles {display: grid; grid-template-columns: repeat(4, 1fr); margin: 4px 0 12px;
+      background: #0A1522; border: 1px solid var(--line); border-radius: 12px; overflow: hidden;}
+  .tile {padding: 8px 10px 9px; border-right: 1px solid var(--line); text-align: center;}
+  .tile:last-child {border-right: 0;}
+  .tl {font-size: .72rem; color: var(--fog); line-height: 1.2;}
+  .tv {font-family: var(--display); font-size: 2rem; font-weight: 900; line-height: 1.05;}
+  @media (max-width: 640px) {.tv {font-size: 1.7rem;} .tl {font-size: .66rem;}}
+
+  /* the ticket */
+  [data-testid="stHeader"] {background: rgba(13,27,42,.88); backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);}
+  div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk),
+  div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {
+      background: linear-gradient(180deg, var(--rink2), var(--rink) 70px);
+      border: 0 !important; border-radius: 14px; padding: 16px !important;
+      -webkit-mask: radial-gradient(circle 11px at 0 64px, #0000 96%, #000) 0 0 / 51% 100% no-repeat,
+                    radial-gradient(circle 11px at 100% 64px, #0000 96%, #000) 100% 0 / 51% 100% no-repeat;
+              mask: radial-gradient(circle 11px at 0 64px, #0000 96%, #000) 0 0 / 51% 100% no-repeat,
+                    radial-gradient(circle 11px at 100% 64px, #0000 96%, #000) 100% 0 / 51% 100% no-repeat;
+  }
+  .tk-head {display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      height: 32px; font-size: .78rem; color: var(--fog);}
+  .tk-head .gm {white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;}
+  .perf {border-top: 2px dashed rgba(138,155,176,.32); margin: 6px -4px 12px;}
+  .tk-body {display: grid; grid-template-columns: 104px 1fr; gap: 14px; align-items: center;}
+  .sb {text-align: center; padding: 6px 4px 8px; border-radius: 10px; background: #0A1522;
+      border: 1px solid var(--line);}
+  .sb .num {font-family: var(--display); font-weight: 900; font-size: 3.4rem; line-height: .9;
+      font-variant-numeric: tabular-nums;}
+  .sb .num span {font-size: 1.5rem; margin-left: 1px;}
+  .sb .lbl {font-size: .7rem; color: var(--fog); margin-top: 2px;}
+  .meter {height: 5px; border-radius: 9px; background: rgba(138,155,176,.18); margin: 6px 6px 0;
+      overflow: hidden;}
+  .meter i {display: block; height: 100%; border-radius: 9px;}
+  .tk-who {display: flex; align-items: center; gap: 10px; min-width: 0;}
+  .tk-name {font-size: .86rem; color: var(--fog); font-weight: 600;}
+  .tk-pick {font-family: var(--display); font-weight: 800; font-size: 1.65rem; line-height: 1;
+      color: var(--chalk);}
+  .tk-odds {margin-top: 6px; font-size: .88rem; color: var(--fog);}
+  .tk-odds b {font-family: var(--display); font-size: 1.25rem; color: var(--chalk); font-weight: 800;
+      margin-right: 3px;}
+  .pc-sub {font-size: .8rem; color: var(--fog); margin-top: 4px;}
+  .tk-foot {margin-top: 10px;}
+
   .pill {display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: .74rem;
-      font-weight: 700; margin: 4px 6px 0 0; white-space: nowrap;}
-  .p-ev {background: rgba(34,197,94,.16); color: #4ade80;}
-  .p-pr {background: rgba(59,130,246,.16); color: #60a5fa;}
-  .p-warn {background: rgba(245,158,11,.16); color: #fbbf24;}
-  .p-good {background: rgba(16,185,129,.16); color: #34d399;}
-  .bars {display: grid; grid-template-columns: 112px 1fr 64px; gap: 5px 10px; align-items: center;
-      font-size: .76rem; margin-top: 4px;}
-  .bars .l {color: #94a3b8;}
-  .bars .v {color: #e2e8f0; font-weight: 700; text-align: right;}
-  .bars .t {height: 8px; border-radius: 99px; background: rgba(148,163,184,.15); overflow: hidden;}
+      font-weight: 700; margin: 6px 6px 0 0; white-space: nowrap;}
+  .p-ev {background: rgba(43,212,125,.15); color: var(--hit);}
+  .p-pr {background: rgba(138,155,176,.16); color: var(--chalk);}
+  .p-warn {background: rgba(255,176,32,.14); color: var(--heat);}
+  .p-good {background: rgba(43,212,125,.15); color: var(--hit);}
+  .vd {display: inline-block; padding: 3px 10px; border-radius: 6px; font-family: var(--display);
+      font-weight: 800; font-size: .95rem; letter-spacing: .02em; white-space: nowrap; color: var(--night);}
+
+  .gates {display: flex; flex-wrap: wrap; gap: 5px; margin: 10px 0 4px;}
+  .gt {font-size: .74rem; padding: 3px 8px; border-radius: 6px; font-weight: 700;
+      background: rgba(138,155,176,.12); color: var(--fog);}
+  .g-pass {background: rgba(43,212,125,.14); color: var(--hit);}
+  .g-fail {background: rgba(255,90,95,.12); color: var(--miss);}
+  .g-pending {background: rgba(185,166,255,.14); color: var(--wait);}
+  .g-caution {background: rgba(255,176,32,.14); color: var(--heat);}
+  .gw {font-size: .82rem; color: var(--chalk); padding: 3px 0; opacity: .92;}
+  .gw b {color: var(--chalk);} .gw ul {margin: 2px 0 0 18px; padding: 0;}
+  .xl {font-size: .84rem; color: var(--chalk); padding: 3px 0; opacity: .9;}
+  .xl b {font-family: var(--display); font-size: 1rem;}
+
+  .bars {display: grid; grid-template-columns: 108px 1fr 60px; gap: 6px 10px; align-items: center;
+      font-size: .78rem; margin-top: 10px;}
+  .bars .l {color: var(--fog);}
+  .bars .v {color: var(--chalk); font-weight: 700; text-align: right;}
+  .bars .t {height: 6px; border-radius: 99px; background: rgba(138,155,176,.15); overflow: hidden;}
   .bars .f {height: 100%; border-radius: 99px;}
-  .hist {margin-top: 10px; padding: 8px 10px 4px; border-radius: 12px; background: rgba(148,163,184,.06);}
-  .hist-t {font-size: .76rem; color: #cbd5e1; margin-bottom: 2px;}
-  .hist-n {font-size: .66rem; color: #64748b; margin-top: 2px;}
-  .bks {margin-top: 8px; font-size: .8rem;}
-  .bks summary {cursor: pointer; color: #60a5fa; font-size: .78rem;}
+  .hist {margin-top: 12px; padding: 8px 10px 4px; border-radius: 10px; background: #0A1522;}
+  .hist-t {font-size: .78rem; color: var(--chalk); margin-bottom: 2px;}
+  .hist-n {font-size: .68rem; color: var(--fog); margin-top: 2px;}
+  .bks {margin-top: 8px; font-size: .82rem;}
+  .bks summary {cursor: pointer; color: var(--heat); font-size: .8rem; font-weight: 600;}
   .bk {display: grid; grid-template-columns: 1.3fr 1.3fr .8fr .8fr; gap: 6px; padding: 4px 0;
-      border-bottom: 1px solid rgba(148,163,184,.1); color: #cbd5e1;}
-  .leg {display: flex; justify-content: space-between; gap: 10px; padding: 8px 0;
-      border-bottom: 1px solid rgba(148,163,184,.12); font-size: .9rem;}
-  .leg span {color: #94a3b8;}
-  .bigodds {text-align: center; font-size: .95rem; color: #cbd5e1; margin-top: -6px;}
-  .bigodds b {font-size: 1.6rem; color: #f8fafc;}
-  .vd {display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: .74rem;
-      font-weight: 800; border: 1px solid; white-space: nowrap;}
-  .gates {display: flex; flex-wrap: wrap; gap: 5px; margin: 2px 0 6px;}
-  .gt {font-size: .72rem; padding: 2px 8px; border-radius: 8px; font-weight: 700;
-      background: rgba(148,163,184,.1); color: #cbd5e1;}
-  .g-pass {background: rgba(34,197,94,.14); color: #4ade80;}
-  .g-fail {background: rgba(239,68,68,.13); color: #f87171;}
-  .g-pending {background: rgba(167,139,250,.15); color: #c4b5fd;}
-  .g-caution {background: rgba(245,158,11,.15); color: #fbbf24;}
-  .gw {font-size: .8rem; color: #cbd5e1; padding: 3px 0;}
-  .gw b {color: #f8fafc;} .gw ul {margin: 2px 0 0 18px; padding: 0;}
-  .gh {padding: 14px 16px; border-radius: 16px; background: #131a26; margin-bottom: 10px;
-      border: 1px solid rgba(148,163,184,.12);}
-  .gh h3 {margin: 0 0 4px; font-size: 1.2rem;} .gh div {font-size: .82rem; color: #94a3b8;}
-  .pm {border-bottom: 1px solid rgba(148,163,184,.1);}
-  .pm summary {display: grid; grid-template-columns: 1.15fr 1fr 1fr; gap: 6px; padding: 7px 2px;
-      cursor: pointer; list-style: none; align-items: center;}
-  .pm summary::-webkit-details-marker {display: none;}
-  .pm .mk {font-size: .82rem; color: #cbd5e1;} .pm .mk b {color: #f8fafc;}
-  .sd {border-radius: 10px; padding: 4px 8px; background: rgba(148,163,184,.06); line-height: 1.25;}
-  .sd .pc {font-size: 1.05rem; font-weight: 900;} .sd .od {font-size: .72rem; color: #94a3b8;}
-  .sd.hi {outline: 2px solid #f59e0b; background: rgba(245,158,11,.1);}
-  .sd.play {outline: 2px solid #22c55e; background: rgba(34,197,94,.12);}
-  .sd .tg {font-size: .66rem; font-weight: 800;}
-  .pmb {padding: 4px 4px 10px;}
-  .gamebtn {font-size: .8rem; color: #94a3b8;}
-  .accent {height: 4px; border-radius: 4px; margin: -4px 0 8px; opacity: .85;}
+      border-bottom: 1px solid var(--line); color: var(--chalk);}
+
+  .dots {display: inline-flex; gap: 3px; vertical-align: middle;}
+  .dots i {width: 9px; height: 9px; border-radius: 2px; display: inline-block;}
+  .dots i.h {background: var(--hit);} .dots i.m {background: var(--miss); opacity: .7;}
+
   .im {display: inline-block; background-size: cover; background-position: center top;
       background-repeat: no-repeat;}
   .im.lg, .im.tlogo {background-size: contain; background-position: center;}
-  .lg {width: 18px; height: 18px; object-fit: contain; vertical-align: -4px; margin-right: 5px;}
-  .hs {width: 46px; height: 46px; border-radius: 50%; object-fit: cover; flex: 0 0 auto;
-      background: #1e293b; border: 2px solid rgba(148,163,184,.25);}
+  .lg {width: 18px; height: 18px; vertical-align: -4px; margin-right: 6px;}
+  .hs {width: 48px; height: 48px; border-radius: 50%; flex: 0 0 auto; background-color: var(--rink2);
+      border: 2px solid var(--line);}
   .hs.sm {width: 26px; height: 26px; vertical-align: -8px; margin-right: 6px; border-width: 1px;}
-  .pc-who {display: flex; align-items: center; gap: 10px;}
-  .pc-main {min-width: 0;}
-  .xl {font-size: .8rem; color: #cbd5e1; padding: 2px 0;}
-  .xl b {color: #f8fafc;}
-  .dots {display: inline-flex; gap: 3px; vertical-align: middle;}
-  .dots i {width: 8px; height: 8px; border-radius: 50%; display: inline-block;}
-  .dots i.h {background: #22c55e;} .dots i.m {background: #ef4444; opacity: .75;}
-  .sd .gi {letter-spacing: -1px; font-size: .62rem;}
-  .alt {display: grid; grid-template-columns: .6fr 1fr 1fr; gap: 6px; padding: 3px 0; font-size: .78rem;
-      color: #cbd5e1; border-bottom: 1px solid rgba(148,163,184,.08);}
-  details.pl {background: #131a26; border: 1px solid rgba(148,163,184,.12); border-radius: 14px;
+
+  /* matchup rows (game list) */
+  .mu {display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px;
+      padding: 12px 14px 10px; background: var(--rink); border: 1px solid var(--line);
+      border-radius: 14px 14px 0 0; border-bottom: 0;}
+  .mu .tm {display: flex; align-items: center; gap: 8px; min-width: 0;}
+  .mu .tm.r {flex-direction: row-reverse; text-align: right;}
+  .mu .tm .nm {font-family: var(--display); font-weight: 800; font-size: 1.35rem; line-height: 1;
+      color: var(--chalk);}
+  .mu .tm .rc {font-size: .72rem; color: var(--fog);}
+  .mu .tlogo {width: 40px; height: 40px; flex: 0 0 auto;}
+  .mu .mid {text-align: center;}
+  .mu .mid .t {font-family: var(--display); font-weight: 900; font-size: 1.3rem; color: var(--chalk);}
+  .mu .mid .s {font-size: .72rem; color: var(--fog); white-space: nowrap;}
+  .mu .mid .s b {color: var(--hit);} .mu .mid .s em {font-style: normal; color: var(--heat); font-weight: 700;}
+  div[data-testid="stElementContainer"]:has(.mu) + div[data-testid="stElementContainer"] .stButton button {
+      border-radius: 0 0 14px 14px; margin-top: -16px; background: var(--rink2);
+      border-color: var(--line); color: var(--hit); font-weight: 700;}
+
+  /* game header */
+  .gh {padding: 14px 16px 12px; border-radius: 14px; margin-bottom: 10px; border: 1px solid var(--line);}
+  .gh > div {font-size: .82rem; color: var(--fog);}
+  .ghm {display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; margin-bottom: 8px;}
+  .ghm .tm {display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center;
+      font-family: var(--display); font-weight: 800; color: var(--chalk); font-size: 1.2rem; line-height: 1;}
+  .ghm .at {font-family: var(--display); color: var(--fog); font-weight: 800; font-size: 1.4rem;}
+  .tlogo {width: 58px; height: 58px;}
+
+  /* every-player list */
+  details.pl {background: var(--rink); border: 1px solid var(--line); border-radius: 14px;
       margin-bottom: 8px; overflow: hidden;}
-  details.pl[open] {border-color: rgba(96,165,250,.35);}
+  details.pl[open] {border-color: rgba(255,176,32,.35);}
   .pl > summary {display: flex; align-items: center; gap: 10px; padding: 9px 12px; cursor: pointer;
       list-style: none;}
   .pl > summary::-webkit-details-marker {display: none;}
-  .pn {flex: 1; min-width: 0;} .pn b {font-size: .98rem; color: #f8fafc;}
-  .pn div {font-size: .74rem; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+  .pn {flex: 1; min-width: 0;}
+  .pn b {font-family: var(--display); font-weight: 800; font-size: 1.25rem; color: var(--chalk);}
+  .pn div {font-size: .76rem; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
   .chs {display: flex; gap: 4px;}
-  .ch {font-size: .72rem; font-weight: 800; padding: 2px 7px; border-radius: 99px;}
-  .c-play {background: rgba(34,197,94,.18); color: #4ade80;}
-  .c-hi {background: rgba(245,158,11,.18); color: #fbbf24;}
-  .c-pend {background: rgba(167,139,250,.18);}
+  .ch {font-family: var(--display); font-size: .95rem; font-weight: 800; padding: 1px 8px; border-radius: 6px;}
+  .c-play {background: var(--hit); color: var(--night);}
+  .c-hi {background: var(--heat); color: var(--night);}
+  .c-pend {background: rgba(185,166,255,.2);}
   .plb {padding: 0 10px 8px;}
-  .ghm {display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px;}
-  .ghm .tm {display: flex; flex-direction: column; align-items: center; gap: 4px; flex: 1;
-      font-weight: 800; color: #f8fafc; font-size: .9rem; text-align: center;}
-  .ghm .at {color: #94a3b8; font-weight: 800;}
-  .tlogo {width: 54px; height: 54px; object-fit: contain;}
+  .pm {border-top: 1px solid var(--line);}
+  .pm summary {display: grid; grid-template-columns: 1.05fr 1fr 1fr; gap: 6px; padding: 8px 2px;
+      cursor: pointer; list-style: none; align-items: center;}
+  .pm summary::-webkit-details-marker {display: none;}
+  .pm .mk {font-size: .82rem; color: var(--fog);}
+  .pm .mk b {font-family: var(--display); font-weight: 800; font-size: 1.05rem; color: var(--chalk);}
+  .sd {border-radius: 10px; padding: 5px 8px; background: #0A1522; line-height: 1.25;
+      border: 1px solid transparent;}
+  .sd .pc {font-family: var(--display); font-size: 1.6rem; font-weight: 900; line-height: 1;}
+  .sd .od {font-size: .72rem; color: var(--fog);} .sd .od b {color: var(--chalk);}
+  .sd.hi {border-color: var(--heat); background: rgba(255,176,32,.08);}
+  .sd.play {border-color: var(--hit); background: rgba(43,212,125,.1);}
+  .sd .tg {font-family: var(--display); font-size: .82rem; font-weight: 800; margin-top: 2px;}
+  .sd .gi {letter-spacing: -1px; font-size: .62rem;}
+  .pmb {padding: 4px 4px 10px;}
+  .alt {display: grid; grid-template-columns: .6fr 1fr 1fr; gap: 6px; padding: 3px 0; font-size: .8rem;
+      color: var(--chalk); border-bottom: 1px solid var(--line);}
+
+  .leg {display: flex; justify-content: space-between; gap: 10px; padding: 8px 0;
+      border-bottom: 1px solid var(--line); font-size: .9rem;}
+  .leg span {color: var(--fog);}
+  .bigodds {text-align: center; font-size: .95rem; color: var(--fog); margin-top: -6px;}
+  .bigodds b {font-family: var(--display); font-size: 2rem; color: var(--chalk);}
+
+  /* bet slip */
   .slip {position: fixed; left: 50%; transform: translateX(-50%); bottom: 14px; z-index: 999990;
       width: min(560px, calc(100% - 24px)); display: flex; justify-content: space-between; align-items: center;
-      gap: 8px; padding: 11px 16px; border-radius: 16px; font-size: .86rem; color: #e2e8f0;
-      background: rgba(17,24,39,.92); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
-      border: 1px solid rgba(34,197,94,.45); box-shadow: 0 10px 30px rgba(0,0,0,.45);}
-  .slip .go {color: #4ade80; font-weight: 700; font-size: .78rem;}
-  .block-container {padding-bottom: 6rem;}
+      gap: 10px; padding: 10px 16px; border-radius: 12px; font-size: .86rem; color: var(--night);
+      background: var(--chalk); box-shadow: 0 12px 30px rgba(0,0,0,.5);}
+  .slip b {font-family: var(--display); font-size: 1.3rem; font-weight: 900;}
+  .slip .go {font-weight: 700; font-size: .78rem; color: var(--night); opacity: .7;}
+  @media (prefers-reduced-motion: reduce) {* {transition: none !important; animation: none !important;}}
 </style>
 """, unsafe_allow_html=True)
 
@@ -174,7 +261,7 @@ def H(html):
 
 
 def level_color(p):
-    return "#ef4444" if p < 40 else "#f59e0b" if p < 55 else "#84cc16" if p < 66 else "#22c55e"
+    return "#FF5A5F" if p < 40 else "#FFB020" if p < 55 else "#B7E36B" if p < 66 else "#2BD47D"
 
 
 GAUGE_N = [0]
@@ -195,20 +282,20 @@ def gauge(pct, width=118, sub="to hit", big=False):
     <svg viewBox="0 0 120 76" width="{width}" height="{width * 76 / 120:.0f}">
       <defs>
         <linearGradient id="{gid}" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stop-color="#ef4444"/><stop offset=".5" stop-color="#f59e0b"/>
-          <stop offset="1" stop-color="#22c55e"/>
+          <stop offset="0" stop-color="#FF5A5F"/><stop offset=".5" stop-color="#FFB020"/>
+          <stop offset="1" stop-color="#2BD47D"/>
         </linearGradient>
         <filter id="{gid}f"><feGaussianBlur stdDeviation="2.2"/></filter>
       </defs>
-      <path d="{arc}" fill="none" stroke="rgba(148,163,184,.16)" stroke-width="{sw}" stroke-linecap="round"/>
+      <path d="{arc}" fill="none" stroke="rgba(138,155,176,.18)" stroke-width="{sw}" stroke-linecap="round"/>
       <path d="{arc}" fill="none" stroke="url(#{gid})" stroke-width="{sw}" stroke-linecap="round"
             pathLength="100" stroke-dasharray="{p:.1f} 100"/>
       <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{sw / 2 + 2:.1f}" fill="{col}" filter="url(#{gid}f)" opacity=".9"/>
-      <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{sw / 2 - 1:.1f}" fill="#f8fafc"/>
+      <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{sw / 2 - 1:.1f}" fill="#F2EFE6"/>
       <text x="60" y="{58 if big else 59}" text-anchor="middle" font-size="{25 if big else 23}"
-            font-weight="900" fill="{col}" font-family="system-ui,sans-serif">{p:.0f}%</text>
+            font-weight="900" fill="{col}" font-family="Big Shoulders Display,Arial Narrow,sans-serif">{p:.0f}%</text>
       <text x="60" y="73" text-anchor="middle" font-size="8.5" fill="#94a3b8"
-            font-family="system-ui,sans-serif">{sub}</text>
+            font-family="Barlow,sans-serif">{sub}</text>
     </svg>""")
 
 
@@ -312,7 +399,7 @@ def verdict_pill(r):
         return ""
     lab, col = VERDICT[r["verdict"]]
     units = f" · {r['units']:g}u" if r["verdict"] == "PLAY" and r.get("units") else ""
-    return f'<span class="vd" style="color:{col};border-color:{col}">{lab}{units}</span>'
+    return f'<span class="vd" style="background:{col}">{lab}{units}</span>'
 
 
 def gates_html(r, detail=True):
@@ -380,35 +467,38 @@ def extra_lines(r):
 
 def card(r, highlight, compact=False):
     pill = (verdict_pill(r) if highlight == "gate"
-            else f'<span class="pill p-ev">+{r["ev"]}% EV</span>' if highlight == "ev"
-            else f'<span class="pill p-pr">{r["agreement"]} agreement</span>')
-    who = "" if r["pick"].startswith(r["player/team"]) else f"{r['player/team']} — "
+            else f'<span class="vd" style="background:#2BD47D">+{r["ev"]}% EV</span>' if highlight == "ev"
+            else f'<span class="vd" style="background:#F2EFE6">{r["agreement"]} agreement</span>')
+    player = r["market"] not in TEAM_MARKETS
+    pick = r["pick"][len(r["player/team"]):].strip() if r["pick"].startswith(r["player/team"]) else r["pick"]
+    name = r["player/team"] if player else r["market"]
     sub = " · ".join(x for x in (f"📈 {r['move']}" if r.get("move") else "",
-                                 f"📋 {r['recent']}" if r.get("recent") else "") if x)
+                                 f"{r['recent']}" if r.get("recent") else "") if x)
     good = '<span class="pill p-good">Market backing it</span>' if r.get("move_pp", 0) >= 3 else ""
     warns = "".join(f'<span class="pill p-warn">{a}</span>'
                     for a in (r.get("alerts") or "").split(" · ") if a)
-    accent = f"#{r['color']}" if r.get("color") else "transparent"
-    extra = "".join(f'<div class="xl">{x}</div>' for x in extra_lines(r))
     alt = '<span class="pill p-pr">Alt line</span>' if r.get("alt") else ""
-    return H(f"""
-    <div class="accent" style="background:{accent}"></div>
-    <div class="pc-head"><span>{img(r.get('logo'), 'lg')}{r['game']} · {r['time']} · {r['market']}</span>{pill}</div>
-    <div class="pc-body">
-      <div class="pc-g">{gauge(r['prob'])}</div>
-      <div class="pc-main">
-        <div class="pc-who">{img(r.get('head'), 'hs')}<div class="pc-pick">{who}{r['pick']}</div></div>
-        <div class="pc-odds"><b>{r['best odds']}</b> at {r['book']}</div>
-        {f'<div class="pc-sub">{sub}</div>' if sub else ''}
-        {f'<div class="pc-sub">L10 {dots_html(r.get("l10_marks"))}</div>' if r.get("l10_marks") else ''}
-        <div>{alt}{good}{warns}</div>
+    extra = "".join(f'<div class="xl">{x}</div>' for x in extra_lines(r))
+    col = level_color(r["prob"])
+    when = r["time"].split(" ", 1)[-1] if r.get("time") else ""
+    mk = f"{r['market']} " if player else ""
+    return H(f"""<div class="tk">
+    <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
+    <div class="perf"></div>
+    <div class="tk-body">
+      <div class="sb"><div class="num" style="color:{col}">{r['prob']:.0f}<span>%</span></div>
+        <div class="lbl">to hit</div><div class="meter"><i style="width:{r['prob']:.0f}%;background:{col}"></i></div></div>
+      <div>
+        <div class="tk-who">{img(r.get('head'), 'hs') if player else ''}<div style="min-width:0">
+          <div class="tk-name">{name}</div><div class="tk-pick">{mk}{pick}</div></div></div>
+        <div class="tk-odds"><b>{r['best odds']}</b> at {r['book']}</div>
+        {f'<div class="pc-sub">{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
       </div>
     </div>
-    {extra}
-    {gates_html(r)}""" + ("" if compact else f"""
+    <div class="tk-foot">{alt}{good}{warns}{extra}{gates_html(r)}</div>""" + ("" if compact else f"""
     {bars_html(r)}
     {history_chart(r)}
-    {books_html(r)}"""))
+    {books_html(r)}""") + "</div>")
 
 
 SHOW_COLS = ["game", "time", "market", "player/team", "pick", "prob", "best odds", "book",
@@ -524,7 +614,7 @@ def slip_bar():
     prob, book, dec, _ = parlay_math(legs, sims=15000)
     price = f" · {american(dec)} at {book}" if book else ""
     st.markdown(H(f'<div class="slip"><span>🎰 <b>{len(legs)}</b> leg{"s" if len(legs) > 1 else ""}</span>'
-                  f'<span><b style="color:{level_color(prob * 100)}">{prob:.0%}</b> to hit{price}</span>'
+                  f'<span><b>{prob:.0%}</b> to hit{price}</span>'
                   f'<span class="go">Parlay tab ↑</span></div>'), unsafe_allow_html=True)
 
 
@@ -827,6 +917,30 @@ def boards_cached(sport):
     return load_boards(sport)
 
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def team_look(sport, games):
+    """{team key: (logo, record, abbreviation)} from ESPN's scoreboard for these games' dates."""
+    espn = SPORTS[sport][1]
+    out = {}
+    for day in sorted({ts(g["commence_time"]).astimezone(LOCAL_TZ).strftime("%Y%m%d") for g in games}):
+        for e in core.espn_day(espn, day):
+            for c in (e.get("competitions") or [{}])[0].get("competitors", []):
+                t = c.get("team", {})
+                out[tkey(t.get("displayName", ""))] = (t.get("logo", ""), (c.get("records") or [{}])[0].get("summary", ""),
+                                                       t.get("abbreviation", ""))
+    return out
+
+
+def matchup_html(g, look, status):
+    def side(name, right=False):
+        logo, rec, ab = look.get(tkey(name), ("", "", ""))
+        nick = name.split()[-1] if not name.endswith("Sox") else " ".join(name.split()[-2:])
+        return (f'<div class="tm{" r" if right else ""}">{img(logo, "tlogo")}'
+                f'<div><div class="nm">{nick}</div><div class="rc">{rec}</div></div></div>')
+    return H(f"""<div class="mu">{side(g['away_team'])}<div class="mid"><div class="t">{local_time(g['commence_time'])}</div>
+    <div class="s">{status}</div></div>{side(g['home_team'], True)}</div>""")
+
+
 def open_game(g, sport):
     st.session_state.game = {**g, "sport": sport}
     st.session_state.pop("gv", None)
@@ -844,7 +958,7 @@ def credits_per_game(markets, sharp, exchanges, alts):
 
 
 def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min):
-    st.subheader("🏆 Tonight's best")
+    st.subheader("Tonight's best bets")
     have = {g["id"]: rejudge(boards[g["id"]], min_prob) for g in games if g["id"] in boards}
     missing = [g for g in games if g["id"] not in have]
     rows = [r for gv in have.values() for r in gv["rows"]]
@@ -916,19 +1030,20 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         return []
     boards = boards_cached(sport)
     today = datetime.now(LOCAL_TZ).date()
-    st.subheader(("🏟️ Tonight's" if day == today else f"🏟️ {day:%A %b %-d}") + f" {sport} games")
+    st.subheader(("Tonight's games" if day == today else f"{day:%A, %b %-d}"))
+    look = team_look(sport, [{"commence_time": g["commence_time"]} for g in games])
     for g in games:
-        t = local_time(g["commence_time"])
         b = boards.get(g["id"])
-        tag = ""
         if b:
             rejudge(b, min_prob)
             p = sum(r.get("verdict") == "PLAY" for r in b["rows"])
             h = sum(r.get("verdict") == "HIGH" for r in b["rows"])
-            tag = "   ·   " + " ".join(x for x in (f"✅{p}" if p else "", f"🔥{h}" if h else "") if x) \
-                if p or h else "   ·   no plays"
-        st.button(f"{t}   ·   {g['away_team']} @ {g['home_team']}{tag}", key=f"g_{g['id']}",
-                  on_click=open_game, args=(g, sport), width="stretch")
+            status = " ".join(x for x in (f"<b>✅ {p}</b>" if p else "", f"<em>🔥 {h}</em>" if h else "") if x) \
+                or "no plays yet"
+        else:
+            status = "not pulled yet"
+        st.markdown(matchup_html(g, look, status), unsafe_allow_html=True)
+        st.button("Open game", key=f"g_{g['id']}", on_click=open_game, args=(g, sport), width="stretch")
     return best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min)
 def toggle_leg(k, r):
     legs = st.session_state.setdefault("parlay", {})
@@ -1120,9 +1235,8 @@ with st.sidebar:
     min_ev = st.slider("Min edge / EV (%)", 0.0, 10.0, 2.5, 0.5)
     hide_flagged = st.toggle("Hide picks with alerts", value=False)
 
-st.markdown(H("""<div class="hero"><h1><span class="emo">🎯</span> <span class="grad">Props AI</span></h1>
-<p>Tonight's games → every player's over/under chance from a sharp-weighted, no-vig market —
-run through your 5 gates: lineup, price, matchup, situation and risk.</p></div>"""),
+st.markdown(H(f"""<div class="mast"><div class="wm">Props <i>AI</i></div>
+<div class="dt"><b>{datetime.now(LOCAL_TZ):%A night}</b>{sport} · {datetime.now(LOCAL_TZ):%b %-d}</div></div>"""),
             unsafe_allow_html=True)
 
 tt, tsc, tp, tr = st.tabs(["🏟️ Tonight", "🔍 Multi-game scan", "🎰 Parlay", "📈 Track record"])
