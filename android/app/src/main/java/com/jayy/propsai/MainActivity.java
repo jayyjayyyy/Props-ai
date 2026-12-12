@@ -26,7 +26,7 @@ import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.Toast;
 
-/** Props AI: opens the Streamlit app full-screen. */
+/** Better Bets AI: opens the Streamlit app full-screen. */
 public class MainActivity extends Activity {
     private static final String PREFS = "props_ai";
     private static final String KEY_URL = "url";
@@ -129,7 +129,7 @@ public class MainActivity extends Activity {
         input.setText(appUrl.isEmpty() ? "https://" : appUrl);
         input.setSelection(input.getText().length());
         new AlertDialog.Builder(this)
-                .setTitle("Props AI link")
+                .setTitle("Better Bets AI link")
                 .setMessage("Paste a Streamlit app link.")
                 .setView(input)
                 .setCancelable(true)
@@ -145,7 +145,7 @@ public class MainActivity extends Activity {
 
     private void showMenu(String message) {
         new AlertDialog.Builder(this)
-                .setTitle("Props AI")
+                .setTitle("Better Bets AI")
                 .setMessage(message)
                 .setItems(new CharSequence[]{"Reload", "Change app link", "Reset to default link", "Exit"}, (d, which) -> {
                     if (which == 0) web.loadUrl(withPin(appUrl));

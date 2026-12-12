@@ -50,8 +50,8 @@ def card_png(*, title, pick, prob, odds, book, game, when, verdict="", verdict_c
     im = Image.new("RGB", (W, H_), NIGHT)
     d = ImageDraw.Draw(im)
     # masthead
-    d.text((70, 60), "Props", font=FONT("BigShoulders-Black", 92), fill=CHALK)
-    x = 70 + d.textlength("Props ", font=FONT("BigShoulders-Black", 92))
+    d.text((70, 60), "Better Bets", font=FONT("BigShoulders-Black", 92), fill=CHALK)
+    x = 70 + d.textlength("Better Bets ", font=FONT("BigShoulders-Black", 92))
     d.text((x, 60), "AI", font=FONT("BigShoulders-Black", 92), fill=HIT)
     d.text((W - 70, 88), when, font=FONT("Barlow-SemiBold", 34), fill=FOG, anchor="ra")
     d.rectangle((70, 178, W - 70, 182), fill=CHALK)

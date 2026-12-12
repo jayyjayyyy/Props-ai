@@ -1,13 +1,21 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <!-- target -->
-    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="5"
-        android:pathData="M54,30a24,24 0 1,0 0.01,0z" />
-    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="5"
-        android:pathData="M54,42a12,12 0 1,0 0.01,0z" />
-    <path android:fillColor="#22C55E" android:pathData="M54,49a5,5 0 1,0 0.01,0z" />
-    <!-- arrow -->
-    <path android:fillColor="#00000000" android:strokeColor="#22C55E" android:strokeWidth="5"
-        android:strokeLineCap="round" android:pathData="M56,52 L76,32" />
-    <path android:fillColor="#22C55E" android:pathData="M72,26 L82,26 L82,36 Z" />
+    <!-- Better Bets AI: a glossy bet ticket with gate lights and a rising line -->
+    <path android:pathData="M31,28 H77 A6,6 0 0 1 83,34 V43 A5,5 0 0 0 83,53 V76 A6,6 0 0 1 77,82 H31 A6,6 0 0 1 25,76 V53 A5,5 0 0 0 25,43 V34 A6,6 0 0 1 31,28 Z" android:strokeColor="#8CA9CBF5" android:strokeWidth="1.2">
+        <aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="0" android:startY="28" android:endX="0" android:endY="82"><item android:offset="0" android:color="#FF355C8C"/><item android:offset="1" android:color="#FF13263F"/></gradient></aapt:attr>
+    </path>
+    <path android:pathData="M31,28 H77 A6,6 0 0 1 83,34 V43 A5,5 0 0 0 82.2,45.6 L25.8,45.6 A5,5 0 0 0 25,43 V34 A6,6 0 0 1 31,28 Z">
+        <aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="0" android:startY="28" android:endX="0" android:endY="50"><item android:offset="0" android:color="#47FFFFFF"/><item android:offset="1" android:color="#00FFFFFF"/></gradient></aapt:attr>
+    </path>
+    <path android:fillColor="#80A9CBF5" android:pathData="M32.6,47.4 H35.4 A0.6,0.6 0 0 1 36,48.0 V48.0 A0.6,0.6 0 0 1 35.4,48.6 H32.6 A0.6,0.6 0 0 1 32,48.0 V48.0 A0.6,0.6 0 0 1 32.6,47.4 z M39.6,47.4 H42.4 A0.6,0.6 0 0 1 43,48.0 V48.0 A0.6,0.6 0 0 1 42.4,48.6 H39.6 A0.6,0.6 0 0 1 39,48.0 V48.0 A0.6,0.6 0 0 1 39.6,47.4 z M46.6,47.4 H49.4 A0.6,0.6 0 0 1 50,48.0 V48.0 A0.6,0.6 0 0 1 49.4,48.6 H46.6 A0.6,0.6 0 0 1 46,48.0 V48.0 A0.6,0.6 0 0 1 46.6,47.4 z M53.6,47.4 H56.4 A0.6,0.6 0 0 1 57,48.0 V48.0 A0.6,0.6 0 0 1 56.4,48.6 H53.6 A0.6,0.6 0 0 1 53,48.0 V48.0 A0.6,0.6 0 0 1 53.6,47.4 z M60.6,47.4 H63.4 A0.6,0.6 0 0 1 64,48.0 V48.0 A0.6,0.6 0 0 1 63.4,48.6 H60.6 A0.6,0.6 0 0 1 60,48.0 V48.0 A0.6,0.6 0 0 1 60.6,47.4 z M67.6,47.4 H70.4 A0.6,0.6 0 0 1 71,48.0 V48.0 A0.6,0.6 0 0 1 70.4,48.6 H67.6 A0.6,0.6 0 0 1 67,48.0 V48.0 A0.6,0.6 0 0 1 67.6,47.4 z M74.6,47.4 H76.4 A0.6,0.6 0 0 1 77,48.0 V48.0 A0.6,0.6 0 0 1 76.4,48.6 H74.6 A0.6,0.6 0 0 1 74,48.0 V48.0 A0.6,0.6 0 0 1 74.6,47.4 z" />
+    <path android:fillColor="#FF2BD47D" android:pathData="M32,37.5 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0 z M41,37.5 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0 z" />
+    <path android:fillColor="#FFFFB020" android:pathData="M50,37.5 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0 z" />
+    <path android:fillColor="#CCF2EFE6" android:pathData="M62.9,35.6 H74.1 A1.9,1.9 0 0 1 76,37.5 V37.5 A1.9,1.9 0 0 1 74.1,39.4 H62.9 A1.9,1.9 0 0 1 61,37.5 V37.5 A1.9,1.9 0 0 1 62.9,35.6 z" />
+    <path android:pathData="M33,73 L44,64 L53,68 L71,55" android:strokeColor="#472BD47D" android:strokeWidth="7"
+        android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" />
+    <path android:pathData="M33,73 L44,64 L53,68 L71,55" android:strokeWidth="3.6" android:strokeLineCap="round"
+        android:strokeLineJoin="round" android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor"><gradient android:type="linear" android:startX="30" android:startY="0" android:endX="80" android:endY="0"><item android:offset="0" android:color="#FF2BD47D"/><item android:offset="1" android:color="#FF8CFFC4"/></gradient></aapt:attr>
+    </path>
+    <path android:fillColor="#FF8CFFC4" android:pathData="M66.5,52.2 L76.5,51 L73.6,60.6 Z" />
 </vector>

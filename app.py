@@ -1,3 +1,4 @@
+import os
 import re
 import requests
 import pandas as pd
@@ -5,7 +6,8 @@ import streamlit as st
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-st.set_page_config(page_title="Props AI", page_icon="🎯", layout="wide")
+st.set_page_config(page_title="Better Bets AI", layout="wide",
+                   page_icon=os.path.join(os.path.dirname(__file__), "static", "icon.png"))
 
 import core  # noqa: E402
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
@@ -32,8 +34,8 @@ if not st.session_state.get("unlocked"):
     if pin_ok(st.query_params.get("pin")):
         st.session_state.unlocked = True
     else:
-        st.markdown("## Props AI is locked")
-        st.caption("Open it from the Props AI app on your phone, or enter the passcode.")
+        st.markdown("## Better Bets AI is locked")
+        st.caption("Open it from the Better Bets AI app on your phone, or enter the passcode.")
         code = st.text_input("Passcode", type="password")
         if st.button("Unlock", type="primary"):
             if pin_ok(code):
@@ -436,6 +438,8 @@ st.markdown("<style>" + FONTS + """
   .sd .dots {display: flex; width: 100%; gap: 2px;}
   .sd .dots i {flex: 1 1 0; max-width: 9px; width: auto; aspect-ratio: 1; height: auto;}
   .sd .od {white-space: nowrap;}
+  .mast .wm {font-size: clamp(1.9rem, 9.4vw, 2.6rem); white-space: nowrap;}
+  .mast .dt b {font-size: clamp(.95rem, 4vw, 1.15rem);}
   @media (prefers-reduced-motion: reduce) {* {transition: none !important; animation: none !important;}}
 </style>
 """, unsafe_allow_html=True)
@@ -1689,7 +1693,7 @@ def games_tonight(sp):
     return len(gs), day
 
 
-st.markdown(H(f"""<div class="mast"><div class="wm">Props <i>AI</i></div>
+st.markdown(H(f"""<div class="mast"><div class="wm">Better Bets <i>AI</i></div>
 <div class="dt"><b>{datetime.now(LOCAL_TZ):%A night}</b>{datetime.now(LOCAL_TZ):%b %-d}</div></div>"""),
             unsafe_allow_html=True)
 

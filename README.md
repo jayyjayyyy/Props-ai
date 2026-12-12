@@ -1,4 +1,4 @@
-# Props AI
+# Better Bets AI
 Betting AI built with Streamlit.
 
 ## How it works
