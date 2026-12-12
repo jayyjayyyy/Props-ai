@@ -370,6 +370,8 @@ def game_context(sport, espn_path, games):
                 "weather": None, "b2b": [], "espn_weather": "", "team_ids": []}
         e, comp = espn_match(espn_path, g["_start"], g["home_team"], g["away_team"])
         if comp:
+            if e.get("date"):
+                info["listed"] = ts(e["date"]).astimezone(LOCAL_TZ).strftime("%a %-I:%M %p")
             v = comp.get("venue", {})
             info["venue"] = v.get("fullName", "")
             info["indoor"] = v.get("indoor")
@@ -755,6 +757,8 @@ def scan(sport, max_games, sharp, exchanges, stale_min):
     words = tuple(sorted({t.split()[-1] for g in upcoming for t in (g["home_team"], g["away_team"])}
                          | {p.split()[-1] for p in players if len(p.split()[-1]) > 3}))
     headlines = news(espn, words)
+    for r in rows:  # show the start time fans see (ESPN), not the books' exact tip time
+        r["time"] = ctx.get(r["event_id"], {}).get("listed") or r["time"]
     line_moves(rows)
     add_flags(rows, inj, ctx)
     return {"pulled": datetime.now(LOCAL_TZ).strftime("%-I:%M %p ET"), "sport": sport, "games": upcoming, "rows": rows, "inj": inj, "credits": credits,
@@ -934,7 +938,7 @@ def history_chart(r):
                 "Game Total": f"{name}: total points in each game"}.get(r["market"], f"{r['market']} in each game")
         out.append(H(f"""
         <div class="hist"><div class="hist-t">{what} · last {len(games)} · <b style="color:{level_color(hits / len(games) * 100)}">
-        {hits}/{len(games)} would have hit</b> · <span style="color:#fbbf24">- - line {line:g}</span></div>
+        {hits}/{len(games)} would have hit</b> · <span style="color:#fbbf24">- - {"margin needed: above " if r["market"] in ("Moneyline", "Spread") else "line "}{line:g}</span></div>
         <svg viewBox="0 0 {W} {H_}" width="100%" style="max-width:560px;display:block">
           <line x1="0" x2="{W}" y1="{y(base):.1f}" y2="{y(base):.1f}" stroke="rgba(148,163,184,.25)" stroke-width="1"/>
           {''.join(bars)}
@@ -946,7 +950,7 @@ def history_chart(r):
 def books_html(r):
     rows = "".join(
         f'<div class="bk"><span>{b["book"]}{" ⭐" if b["sharp"] else ""}</span>'
-        f'<span>{r["side"] if r["market"] not in ("Moneyline", "Spread") else ""} {"" if b["line"] is None else b["line"]}'
+        f'<span>{r["side"] if r["market"] not in ("Moneyline", "Spread") else ""} {"" if b["line"] is None else (f"{b[\'line\']:+g}" if r["market"] == "Spread" else f"{b[\'line\']:g}")}'
         f'{" (converted)" if b["converted"] else ""}</span>'
         f'<b>{fmt_odds(b["price"])}</b><span>fair {b["fair"]:.0f}%</span></div>'
         for b in r.get("book_lines", []))
