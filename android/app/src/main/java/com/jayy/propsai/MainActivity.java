@@ -1,0 +1,138 @@
+package com.jayy.propsai;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.CookieManager;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ProgressBar;
+
+/** Props AI: opens the Streamlit app full-screen. */
+public class MainActivity extends Activity {
+    private static final String PREFS = "props_ai";
+    private static final String KEY_URL = "url";
+
+    private WebView web;
+    private ProgressBar bar;
+    private String appUrl;
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+
+        FrameLayout root = new FrameLayout(this);
+        web = new WebView(this);
+        root.addView(web, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        root.addView(bar, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 8, Gravity.TOP));
+        setContentView(root);
+
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);          // Streamlit is a JS app
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setLoadWithOverviewMode(true);
+        s.setUseWideViewPort(true);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
+
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onProgressChanged(WebView v, int p) {
+                bar.setProgress(p);
+                bar.setVisibility(p >= 100 ? View.GONE : View.VISIBLE);
+            }
+        });
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                Uri u = req.getUrl();
+                String host = u.getHost() == null ? "" : u.getHost();
+                // Keep the app and Streamlit's own sign-in pages inside; open news links etc. in the browser
+                if (host.equals(Uri.parse(appUrl).getHost()) || host.endsWith("streamlit.app")
+                        || host.endsWith("streamlit.io") || host.endsWith("github.com")) {
+                    return false;
+                }
+                startActivity(new Intent(Intent.ACTION_VIEW, u));
+                return true;
+            }
+            @Override public void onPageStarted(WebView v, String url, Bitmap icon) {
+                bar.setVisibility(View.VISIBLE);
+            }
+            @Override public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError err) {
+                if (req.isForMainFrame()) showMenu("Couldn't load the app. Check your connection.");
+            }
+        });
+
+        if (saved != null) {
+            web.restoreState(saved);
+            appUrl = prefs().getString(KEY_URL, "");
+        } else {
+            appUrl = prefs().getString(KEY_URL, "");
+            if (appUrl.isEmpty()) askForUrl(); else web.loadUrl(appUrl);
+        }
+    }
+
+    private SharedPreferences prefs() { return getSharedPreferences(PREFS, MODE_PRIVATE); }
+
+    private void askForUrl() {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        input.setHint("https://your-app.streamlit.app");
+        input.setText(appUrl.isEmpty() ? "https://" : appUrl);
+        input.setSelection(input.getText().length());
+        new AlertDialog.Builder(this)
+                .setTitle("Props AI link")
+                .setMessage("Paste your Streamlit app link. You can change it later from the back button menu.")
+                .setView(input)
+                .setCancelable(false)
+                .setPositiveButton("Open", (d, w) -> {
+                    String u = input.getText().toString().trim();
+                    if (!u.startsWith("http")) u = "https://" + u;
+                    appUrl = u;
+                    prefs().edit().putString(KEY_URL, u).apply();
+                    web.loadUrl(u);
+                })
+                .show();
+    }
+
+    private void showMenu(String message) {
+        new AlertDialog.Builder(this)
+                .setTitle("Props AI")
+                .setMessage(message)
+                .setItems(new CharSequence[]{"Reload", "Change app link", "Exit"}, (d, which) -> {
+                    if (which == 0) web.loadUrl(appUrl);
+                    else if (which == 1) askForUrl();
+                    else finish();
+                })
+                .show();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (web.canGoBack()) web.goBack();
+        else showMenu(null);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        web.saveState(out);
+    }
+}
