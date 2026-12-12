@@ -27,6 +27,8 @@ public class MainActivity extends Activity {
     private static final String PREFS = "props_ai";
     private static final String KEY_URL = "url";
     private static final String DEFAULT_URL = "https://props-ai-justin.streamlit.app";
+    /** Unlocks the app's passcode screen automatically. The repo is private; keep it that way. */
+    private static final String PIN = "glass-dime-puck-6056";
 
     private WebView web;
     private ProgressBar bar;
@@ -84,7 +86,15 @@ public class MainActivity extends Activity {
 
         appUrl = prefs().getString(KEY_URL, DEFAULT_URL);
         if (appUrl.isEmpty()) appUrl = DEFAULT_URL;
-        if (saved != null) web.restoreState(saved); else web.loadUrl(appUrl);
+        if (saved != null) web.restoreState(saved); else web.loadUrl(withPin(appUrl));
+    }
+
+    /** Add the passcode to Streamlit links so the app opens straight in. */
+    private static String withPin(String url) {
+        Uri u = Uri.parse(url);
+        String host = u.getHost() == null ? "" : u.getHost();
+        if (!host.endsWith("streamlit.app") || u.getQueryParameter("pin") != null) return url;
+        return u.buildUpon().appendQueryParameter("pin", PIN).build().toString();
     }
 
     private SharedPreferences prefs() { return getSharedPreferences(PREFS, MODE_PRIVATE); }
@@ -105,7 +115,7 @@ public class MainActivity extends Activity {
                     if (!u.startsWith("http")) u = "https://" + u;
                     appUrl = u;
                     prefs().edit().putString(KEY_URL, u).apply();
-                    web.loadUrl(u);
+                    web.loadUrl(withPin(u));
                 })
                 .show();
     }
@@ -115,12 +125,12 @@ public class MainActivity extends Activity {
                 .setTitle("Props AI")
                 .setMessage(message)
                 .setItems(new CharSequence[]{"Reload", "Change app link", "Reset to default link", "Exit"}, (d, which) -> {
-                    if (which == 0) web.loadUrl(appUrl);
+                    if (which == 0) web.loadUrl(withPin(appUrl));
                     else if (which == 1) askForUrl();
                     else if (which == 2) {
                         appUrl = DEFAULT_URL;
                         prefs().edit().putString(KEY_URL, DEFAULT_URL).apply();
-                        web.loadUrl(appUrl);
+                        web.loadUrl(withPin(appUrl));
                     }
                     else finish();
                 })

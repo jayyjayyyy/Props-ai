@@ -12,6 +12,35 @@ from core import (pk, conflict, parlay_math, american, list_events, tonight_game
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
                   grade_bets, closing_line_value)
 
+# Passcode lock. The Android app opens with ?pin=… so it unlocks itself; anyone else gets this
+# screen. Only a SHA-256 fingerprint of the passcode lives here.
+import hashlib  # noqa: E402
+import hmac  # noqa: E402
+
+PIN_HASH = "ea1d65051eacb4b9250829f17c474fa5e75c432efc20147f99176ab7fef05dce"
+
+
+def pin_ok(code):
+    code = (code or "").strip().lower()
+    return bool(code) and hmac.compare_digest(hashlib.sha256(code.encode()).hexdigest(), PIN_HASH)
+
+
+if not st.session_state.get("unlocked"):
+    if pin_ok(st.query_params.get("pin")):
+        st.session_state.unlocked = True
+    else:
+        st.markdown("## Props AI is locked")
+        st.caption("Open it from the Props AI app on your phone, or enter the passcode.")
+        code = st.text_input("Passcode", type="password")
+        if st.button("Unlock", type="primary"):
+            if pin_ok(code):
+                st.session_state.unlocked = True
+                st.query_params["pin"] = code.strip().lower()
+                st.rerun()
+            else:
+                st.error("That passcode doesn't match.")
+        st.stop()
+
 if not core.ODDS_KEY:
     st.error("Add ODDS_API_KEY to the app's secrets.")
     st.stop()
