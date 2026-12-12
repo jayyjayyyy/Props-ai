@@ -84,6 +84,8 @@ st.markdown("<style>" + FONTS + """
   .mast .dt b {display: block; color: var(--chalk); font-family: var(--display); font-weight: 800;
       font-size: 1.15rem; letter-spacing: .02em;}
 
+  /* sport chips */
+  div[data-testid="stElementContainer"]:has(> div[data-testid="stButtonGroup"]) button p {font-weight: 700;}
   /* tabs */
   [data-baseweb="tab-list"] {gap: 4px;}
   [data-baseweb="tab"] p {font-family: var(--display) !important; font-weight: 800; font-size: 1.08rem;}
@@ -1445,9 +1447,47 @@ def check_tab(sport):
 
 
 # ---------- UI ----------
+SPORT_LABEL = {"NBA": "🏀 NBA", "NHL": "🏒 NHL", "NFL": "🏈 NFL", "NCAAB": "🏀 College BB", "NCAAF": "🏈 College FB",
+               "MLB": "⚾ MLB"}
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def games_tonight(sp):
+    """How many games this sport has today (or on its next game day). Free call."""
+    try:
+        day, gs = tonight_games(list_events(sp))
+    except Exception:
+        return 0, None
+    return len(gs), day
+
+
+st.markdown(H(f"""<div class="mast"><div class="wm">Props <i>AI</i></div>
+<div class="dt"><b>{datetime.now(LOCAL_TZ):%A night}</b>{datetime.now(LOCAL_TZ):%b %-d}</div></div>"""),
+            unsafe_allow_html=True)
+
+counts = {sp: games_tonight(sp) for sp in SPORTS}
+today = datetime.now(LOCAL_TZ).date()
+if "sport" not in st.session_state:  # open on the sport with the most games tonight
+    st.session_state.sport = max(SPORTS, key=lambda sp: (counts[sp][1] == today, counts[sp][0]))
+
+
+def sport_chip(sp):
+    n, day = counts[sp]
+    if not n:
+        return f"{SPORT_LABEL[sp]} · off"
+    return f"{SPORT_LABEL[sp]} · {n}" + ("" if day == today else f" {day:%a}")
+
+
+picked = st.pills("Sport", list(SPORTS), format_func=sport_chip, key="sport_pills",
+                  default=st.session_state.sport, label_visibility="collapsed")
+if picked and picked != st.session_state.sport:
+    st.session_state.sport = picked
+    st.session_state.pop("game", None)
+    st.session_state.pop("gv", None)
+sport = st.session_state.sport
+
 with st.sidebar:
     st.header("Settings")
-    sport = st.selectbox("Sport", list(SPORTS))
     min_prob = st.slider("Highlight bets that hit at least (%)", 50, 85, 60,
                          help="🔥 HIGH % — the market's fair chance has to be at least this")
     markets = st.multiselect("Props to pull per game", PROP_MARKETS[sport],
@@ -1470,9 +1510,6 @@ with st.sidebar:
     min_ev = st.slider("Min edge / EV (%)", 0.0, 10.0, 2.5, 0.5)
     hide_flagged = st.toggle("Hide picks with alerts", value=False)
 
-st.markdown(H(f"""<div class="mast"><div class="wm">Props <i>AI</i></div>
-<div class="dt"><b>{datetime.now(LOCAL_TZ):%A night}</b>{sport} · {datetime.now(LOCAL_TZ):%b %-d}</div></div>"""),
-            unsafe_allow_html=True)
 
 tt, tck, tsc, tp, tr = st.tabs(["🏟️ Tonight", "🧮 Check a prop", "🔍 Scan", "🎰 Parlay", "📈 Record"])
 with tt:
