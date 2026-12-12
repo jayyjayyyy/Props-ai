@@ -36,6 +36,19 @@ CHECK_MARKETS["NCAAF"] = CHECK_MARKETS["NFL"]
 KIND = {"NBA": "nba", "NCAAB": "nba", "NHL": "nhl", "NFL": "nfl", "NCAAF": "nfl", "MLB": "mlb"}
 PASS_GAME = {"Pass Yds", "Pass TDs", "Completions", "Rec Yds", "Receptions"}
 RUSH_GAME = {"Rush Yds"}
+CHECK_W = {}  # learned multipliers per check (core.learn fills this from graded picks)
+ENV_MARKETS = {"Points", "Pts+Reb+Ast", "Pts+Reb", "Pts+Ast", "Assists", "3PM", "Pass Yds", "Pass TDs",
+               "Completions", "Rush Yds", "Rec Yds", "Receptions", "Rush+Rec Yds", "Goals", "Shots on Goal",
+               "PP Points", "Hits", "Total Bases"}
+BLOWOUT = {"NBA": 10, "NCAAB": 13, "NFL": 13, "NCAAF": 17}
+ALTITUDE = {"denver", "salt lake city", "mexico city"}
+VOLUME = {  # market: (attempts stat, makes stat, prior rate, prior attempts)
+    "3PM": ("threePointFieldGoalsMade-threePointFieldGoalsAttempted", None, 0.36, 120),
+    "Goals": ("shotsTotal", "goals", 0.10, 80),
+    "Receptions": ("receivingTargets", "receptions", 0.65, 30),
+}
+NFL_COVER = {"QB": {"DE", "DT", "LB", "OLB", "ILB", "CB", "S", "FS", "SS"}, "WR": {"CB", "S", "FS", "SS"},
+             "TE": {"LB", "OLB", "ILB", "S", "SS"}, "RB": {"DE", "DT", "LB", "OLB", "ILB", "NT"}}
 USAGE_STAT = {"nba": ("minutes", "min"), "nhl": ("timeOnIcePerGame", "TOI"), "mlb": ("atBats", "AB")}
 
 
@@ -100,10 +113,20 @@ def season_log(espn_path, pid):
                     home = str(meta.get("homeTeamId")) == team_id if team_id and meta.get("homeTeamId") \
                         else meta.get("atVs") == "vs"
                     abbr = (meta.get("opponent") or {}).get("abbreviation", "")
+                    tp = op = None
+                    hs, as_ = to_num(meta.get("homeTeamScore")), to_num(meta.get("awayTeamScore"))
+                    if hs is not None and as_ is not None:
+                        tp, op = (hs, as_) if home else (as_, hs)
+                    else:
+                        sc = re.findall(r"\d+", str(meta.get("score", "")))
+                        if len(sc) >= 2 and meta.get("gameResult") in ("W", "L"):
+                            hi_, lo_ = max(float(sc[0]), float(sc[1])), min(float(sc[0]), float(sc[1]))
+                            tp, op = (hi_, lo_) if meta.get("gameResult") == "W" else (lo_, hi_)
                     games[eid] = {"id": eid, "date": meta.get("gameDate", ""),
                                   "opp_id": str((meta.get("opponent") or {}).get("id", "")),
                                   "opp_abbr": abbr, "opp": ("vs " if home else "@ ") + abbr,
                                   "home": home, "away": not home, "result": meta.get("gameResult", ""),
+                                  "team_pts": tp, "opp_pts": op,
                                   "stats": raw, "nums": nums}
     return sorted(games.values(), key=lambda g: g["date"], reverse=True)
 
@@ -388,7 +411,8 @@ def nba_starters(espn_path, eid):
 # ---------- one prop ----------
 def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None, opp_id=None,
              opp_abbr="", status=None, mates_out=(), opp_out=(), weather=None, starters=None,
-             team_key="", opp_key="", espn_event=None, book_line_mu=None):
+             team_key="", opp_key="", espn_event=None, book_line_mu=None, team_total=None, spread=None,
+             game_time=None, city=None, key_def_out=(), mate_logs=()):
     """The stats model's chance for one prop. Returns a dict, or None without enough games."""
     kind = KIND.get(sport, "nba")
     espn_path = core.SPORTS[sport][1]
@@ -397,60 +421,176 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     if len(rows) < 3:
         return None
     vals = [v for _, v in rows]
-    checks, blend = [], []
+    checks, blend, notes = [], [], []
+    W = lambda key, w: w * CHECK_W.get(key, 1.0)
 
-    def add(label, sub, base_w, shrink, detail):
+    def add(key, label, sub, base_w, shrink, detail):
         if not sub:
             return
         p = hit_rate(sub, line, side)
-        w = base_w * len(sub) / (len(sub) + shrink)
+        w = W(key, base_w) * len(sub) / (len(sub) + shrink)
         blend.append((p, w))
-        checks.append({"label": label, "prob": p, "n": len(sub), "detail": detail,
+        checks.append({"key": key, "label": label, "prob": p, "n": len(sub), "detail": detail,
                        "avg": sum(sub) / len(sub)})
 
+    def scaled(key, label, scale, weight, detail, n=0):
+        p_x, _ = model_prob(vals[:20], line, side, market, scale)
+        blend.append((p_x, W(key, weight)))
+        checks.append({"key": key, "label": label, "prob": p_x, "n": n, "detail": detail})
+
     p_model, mu = model_prob(vals[:20], line, side, market)
-    blend.append((p_model, 0.30))
-    checks.append({"label": "Weighted projection", "prob": p_model, "n": min(len(vals), 20),
+    blend.append((p_model, W("proj", 0.30)))
+    checks.append({"key": "proj", "label": "Weighted projection", "prob": p_model, "n": min(len(vals), 20),
                    "detail": f"Recency-weighted projection of {mu:.1f}", "avg": mu})
-    add("Last 5 games", vals[:5], 0.12, 2, "Short-term form")
-    add("Last 10 games", vals[:10], 0.18, 3, "Recent form")
-    add("Season + last season", vals[:82], 0.12, 5, "Full sample hit rate")
+    add("l5", "Last 5 games", vals[:5], 0.12, 2, "Short-term form")
+    add("l10", "Last 10 games", vals[:10], 0.18, 3, "Recent form")
+    add("season", "Season + last season", vals[:82], 0.12, 5, "Full sample hit rate")
     if home is not None:
-        add("Home games" if home else "Away games", [v for g, v in rows if g["home"] == home][:20], 0.16, 4,
+        add("venue", "Home games" if home else "Away games", [v for g, v in rows if g["home"] == home][:20], 0.16, 4,
             "Split for this venue")
     if opp_id:
-        add(f"vs {opp_abbr or 'opponent'}", [v for g, v in rows if g["opp_id"] == str(opp_id)][:10], 0.12, 2,
+        add("h2h", f"vs {opp_abbr or 'opponent'}", [v for g, v in rows if g["opp_id"] == str(opp_id)][:10], 0.12, 2,
             "Head-to-head, last 2 seasons")
+
+    # Game environment: tonight's implied team total × his share of team scoring
+    if team_total and market in ENV_MARKETS:
+        pairs = [(v, g["team_pts"]) for g, v in rows[:20] if g.get("team_pts")]
+        if len(pairs) >= 5 and sum(t for _, t in pairs):
+            share = sum(v for v, _ in pairs) / sum(t for _, t in pairs)
+            how = f"{share:.1%} of team scoring"
+            for ml in mate_logs:  # a teammate is out: lean on games he missed
+                played = {g["id"] for g in (ml or [])}
+                if len(played) < 3:
+                    continue
+                wo = [(v, g["team_pts"]) for g, v in rows[:60] if g["id"] not in played and g.get("team_pts")]
+                if len(wo) >= 3 and sum(t for _, t in wo):
+                    s2 = sum(v for v, _ in wo) / sum(t for _, t in wo)
+                    share = 0.5 * share + 0.5 * s2
+                    how = f"{share:.1%} of team scoring (adjusted for who's out)"
+            env_proj = share * team_total
+            scale = max(0.7, min(1.35, env_proj / mu)) if mu else 1.0
+            scaled("env", "Game environment", scale, 0.25,
+                   f"Team implied {team_total:.1f} × {how} → {env_proj:.1f}", len(pairs))
+
+    # Volume: attempts × his (regressed) success rate — steadier than makes alone
+    if market in VOLUME:
+        att_k, mk_k, prior, k = VOLUME[market]
+        att, made = [], []
+        for g in games[:82]:
+            raw = g["stats"].get(att_k)
+            if raw is None:
+                continue
+            if mk_k is None and "-" in str(raw):  # "3-8" = makes-attempts
+                a_, b_ = (to_num(x) for x in str(raw).split("-", 1))
+                if a_ is not None and b_ is not None:
+                    made.append(a_)
+                    att.append(b_)
+            elif mk_k:
+                a_, b_ = to_num(raw), to_num(g["stats"].get(mk_k))
+                if a_ is not None and b_ is not None:
+                    att.append(a_)
+                    made.append(b_)
+        if len(att) >= 5 and sum(att):
+            w_ = [0.9 ** i for i in range(min(20, len(att)))]
+            att_mu = sum(a * b for a, b in zip(w_, att)) / sum(w_)
+            rate = (sum(made) + prior * k) / (sum(att) + k)
+            lam = att_mu * rate
+            whole = float(line).is_integer()
+            kk = int(math.ceil(line)) if whole else int(math.floor(line)) + 1
+            p_over = 1 - poisson_cdf(kk - 1, lam)
+            p_v = p_over if side == "Over" else 1 - p_over
+            blend.append((p_v, W("volume", 0.25)))
+            checks.append({"key": "volume", "label": "Volume model", "prob": p_v, "n": len(att),
+                           "detail": f"{att_mu:.1f} attempts × {rate:.0%} rate → {lam:.2f} expected"})
+
+    # Blowout risk: big spreads mean starters can sit late
+    thr = BLOWOUT.get(sport)
+    if thr and spread is not None and abs(spread) >= thr:
+        mins = [g["nums"].get("minutes") for g in games[:10] if g["nums"].get("minutes") is not None]
+        starter = kind != "nba" or (mins and sum(mins) / len(mins) >= 26)
+        if starter:
+            cut = min(0.08, 0.008 * (abs(spread) - thr + 3))
+            scaled("blowout", "Blowout risk", 1 - cut, 0.15,
+                   f"Spread {spread:+g}: starters may sit late (−{cut:.0%} to projection)")
+            notes.append(f"Blowout risk (spread {spread:+g})")
+
+    # Rest and travel
+    if game_time and games:
+        try:
+            gt = datetime.fromisoformat(str(game_time).replace("Z", "+00:00"))
+            past = [datetime.fromisoformat(g["date"].replace("Z", "+00:00")) for g in games[:6] if g.get("date")]
+        except ValueError:
+            past = []
+        if past:
+            days = (gt.date() - past[0].date()).days
+            dense = sum(1 for d in past if 0 < (gt.date() - d.date()).days <= 3)
+            scale, why = 1.0, []
+            if kind in ("nba", "nhl"):
+                if days <= 1:
+                    scale *= 0.96
+                    why.append("back-to-back")
+                elif dense >= 2:
+                    scale *= 0.97
+                    why.append("3rd game in 4 nights")
+                elif days >= 3:
+                    scale *= 1.01
+                    why.append(f"{days - 1} days of rest")
+                if home is False:
+                    trip = next((i for i, g in enumerate(games) if not g.get("away")), len(games))
+                    if trip >= 3:
+                        scale *= 0.985
+                        why.append(f"game {trip + 1} of a road trip")
+            if home is False and (city or "").lower() in ALTITUDE:
+                scale *= 0.98
+                why.append("altitude")
+            if why and abs(scale - 1) >= 0.005:
+                scaled("rest", "Rest & travel", scale, 0.10, ", ".join(why).capitalize()
+                       + f" → {(scale - 1) * 100:+.1f}% to projection")
+
+    # Opponent missing key defenders at his position
+    if key_def_out:
+        grp = group_of(kind, pos)
+        if kind == "nfl":
+            cover = NFL_COVER.get((pos or "").upper(), set())
+            hits_ = [d for d in key_def_out if (d.get("pos") or "").upper() in cover]
+        else:
+            floor = 24 if kind == "nba" else 16
+            hits_ = [d for d in key_def_out if group_of(kind, d.get("pos")) == grp and (d.get("min") or 0) >= floor]
+        if hits_:
+            boost = min(0.10, 0.04 * len(hits_))
+            scaled("defout", "Opponent missing defenders", 1 + boost, 0.12,
+                   "Out: " + ", ".join(d["name"] for d in hits_[:3]) + f" → +{boost:.0%} to projection")
+    if opp_id:
         dfn = defense_factor(espn_path, kind, str(opp_id), group_of(kind, pos), market)
         if dfn:
             scale = 1 + 0.6 * (dfn["factor"] - 1)
             p_def, _ = model_prob(vals[:20], line, side, market, scale)
-            blend.append((p_def, 0.18))
+            blend.append((p_def, W("defense", 0.18)))
             pct = (dfn["factor"] - 1) * 100
-            checks.append({"label": f"{opp_abbr or 'Opponent'} defense", "prob": p_def, "n": dfn["games"],
+            checks.append({"key": "defense", "label": f"{opp_abbr or 'Opponent'} defense", "prob": p_def, "n": dfn["games"],
                            "avg": dfn["allowed"], "detail": f"Allows {abs(pct):.0f}% {'more' if pct >= 0 else 'less'} "
                            f"than league average to this position ({dfn['allowed']:.1f} vs {dfn['baseline']:.1f}/gm)"})
-    notes = []
-    extras = [role_check(kind, name, pos, [g for g, _ in rows]), weather_check(kind, market, weather)]
+    extras = [("role", role_check(kind, name, pos, [g for g, _ in rows])),
+              ("weather", weather_check(kind, market, weather))]
     if kind in ("nhl", "mlb") and starters is not None:
-        extras.append(starter_check(kind, espn_path, name, pos, market, starters.get(opp_key),
-                                    starters.get(team_key), [g for g, _ in rows]))
+        extras.append(("starter", starter_check(kind, espn_path, name, pos, market, starters.get(opp_key),
+                                    starters.get(team_key), [g for g, _ in rows])))
     if kind == "nba" and espn_event:
         st = nba_starters(espn_path, espn_event)
         if st:
             starting = st.get(pkey(name))
-            extras.append({"label": "Starting lineup", "scale": None, "risk": starting is False,
+            extras.append(("lineup", {"label": "Starting lineup", "scale": None, "risk": starting is False,
                            "detail": "Confirmed in the starting five" if starting else "Coming off the bench tonight"
-                           if starting is False else "Not listed in tonight's box score"})
-    for x in extras:
+                           if starting is False else "Not listed in tonight's box score"}))
+    for key, x in extras:
         if not x:
             continue
         if x.get("scale") is not None:
             p_x, _ = model_prob(vals[:20], line, side, market, x["scale"])
-            blend.append((p_x, x["weight"]))
-            checks.append({"label": x["label"], "prob": p_x, "n": x.get("n", 0), "detail": x["detail"]})
+            blend.append((p_x, W(key, x["weight"])))
+            checks.append({"key": key, "label": x["label"], "prob": p_x, "n": x.get("n", 0), "detail": x["detail"]})
         else:
-            checks.append({"label": x["label"], "prob": None, "n": 0, "detail": x["detail"]})
+            checks.append({"key": key, "label": x["label"], "prob": None, "n": 0, "detail": x["detail"]})
         if x.get("risk"):
             notes.append(x["detail"])
 

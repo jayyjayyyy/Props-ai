@@ -657,6 +657,10 @@ def extra_lines(r):
     if f.get("defense"):
         out.append(f"🛡️ {f.get('opp', 'Opponent')}: {f['defense']}")
     m = r.get("model")
+    for c in (m or {}).get("checks", []):
+        if c.get("key") in ("env", "volume", "rest", "defout"):
+            icon = {"env": "🎯", "volume": "📦", "rest": "🧳", "defout": "🚑"}[c["key"]]
+            out.append(f"{icon} {c['label']}: {c['detail']}")
     if m and r["market"] not in TEAM_MARKETS:
         be = implied(r["price"]) * 100
         word = "agrees" if m["prob"] >= be else "disagrees"

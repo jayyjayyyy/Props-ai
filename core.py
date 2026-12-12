@@ -457,6 +457,7 @@ def game_context(sport, espn_path, games):
             info["venue"] = v.get("fullName", "")
             info["indoor"] = v.get("indoor")
             city = v.get("address", {}).get("city", "")
+            info["city"] = city
             for c in comp.get("competitors", []):
                 nm = c["team"]["displayName"]
                 info["team_ids"].append(c["team"].get("id"))
@@ -712,6 +713,9 @@ def log_picks(picks):
             "point": r["point"], "prob": round(r["prob"] / 100, 4), "price": r["price"],
             "book": r["book"], "ev": r["ev"], "alerts": r.get("alerts", ""),
             "book_probs": r["book_probs"], "verdict": r.get("verdict"),
+            "model_prob": round(r["model"]["prob"] / 100, 4) if r.get("model") else None,
+            "model_checks": {c["key"]: round(c["prob"], 4) for c in r["model"]["checks"]
+                             if c.get("key") and c.get("prob") is not None} if r.get("model") else None,
             "units": r.get("units"), "team": r.get("team")})
     try:
         sb("POST", "props_picks", params={"on_conflict": "pick_key"}, json=payload,
@@ -881,6 +885,56 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
     import model
     pace_memo = {}
     totals = {r["event_id"]: r["point"] for r in rows if r["market"] == "Game Total" and not r.get("alt")}
+    spreads = defaultdict(dict)
+    for r in rows:
+        if r["market"] == "Spread" and not r.get("alt") and r["point"] is not None:
+            spreads[r["event_id"]][tkey(r["side"])] = r["point"]
+    usage_key = {"NBA": "minutes", "NCAAB": "minutes", "NHL": "timeOnIcePerGame"}.get(sport)
+
+    def avg_usage(aid):
+        vals = [g["nums"].get(usage_key) for g in logs.get(aid, [])[:10]] if usage_key else []
+        vals = [v for v in vals if v is not None]
+        return sum(vals) / len(vals) if vals else None
+
+    for r in rows:  # second opinion: the stats model, before the gates use it
+        if r["market"] in TEAM_MARKETS or r["point"] is None:
+            continue
+        c = ctx.get(r["event_id"], {})
+        ix = idx[r["event_id"]]
+        hit = ix.get(pkey(r["selection"]))
+        if not hit or hit[0] not in logs:
+            continue
+        tk = hit[1]
+        opp_tk = next((t for t in (c.get("abbr") or {}) if t != tk), None)
+        tm = c.get("team_map") or {}
+        out_ = lambda team: [i for i in by_team.get(team, []) if status_kind(i["status"]) == "out"]
+        mates = [i for i in out_(tk) if pkey(i["player"]) != pkey(r["selection"])]
+        key_def = []
+        for i in out_(opp_tk):
+            o = ix.get(pkey(i["player"]))
+            if o:
+                key_def.append({"name": i["player"], "pos": o[2], "min": avg_usage(o[0])})
+        total, sp = totals.get(r["event_id"]), spreads[r["event_id"]].get(tk)
+        team_total = (total - sp) / 2 if total is not None and sp is not None else None
+        s_ = status.get(pkey(r["selection"]))
+        try:
+            r["model"] = model.evaluate(
+                sport, hit[0], r["selection"], hit[2], r["market"], r["point"], r["side"],
+                games=logs[hit[0]], home=(c.get("home_away") or {}).get(tk) != "away",
+                opp_id=tm.get(opp_tk), opp_abbr=(c.get("abbr") or {}).get(opp_tk, ""),
+                status=s_["status"] if s_ else None, mates_out=[i["player"] for i in mates],
+                opp_out=[i["player"] for i in out_(opp_tk)], weather=c.get("weather"),
+                starters=c.get("probable_ids") or {}, team_key=tk, opp_key=opp_tk,
+                espn_event=c.get("espn_id"), book_line_mu=r.get("proj"), team_total=team_total,
+                spread=sp, game_time=r.get("commence"), city=c.get("city"), key_def_out=key_def,
+                mate_logs=[logs.get(ix[pkey(i["player"])][0]) for i in mates if pkey(i["player"]) in ix])
+        except Exception:
+            r["model"] = None
+        if r.get("model") and BLEND_W:  # learned from results: blend the two opinions
+            r.setdefault("prob_market", r["prob"])
+            new = (1 - BLEND_W) * r["prob_market"] + BLEND_W * r["model"]["prob"]
+            r["ev"] = round(r["ev"] + (new - r["prob"]) / 100 * decimal(r["price"]) * 100, 1)
+            r["prob"] = round(new, 1)
 
     for r in rows:
         c = ctx.get(r["event_id"], {})
@@ -968,23 +1022,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 r["recent"] = f"L{len(l10)}: {form['l10'][1]}/{len(l10)} · avg {form['avg']:.1f}"
                 r["recent_games"] = [(r["market"], [(g["opp"], v) for g, v in l10])]
                 r["l10_marks"] = [(v > line) if side != "Under" else (v < line) for _, v in reversed(l10)]
-            # Second opinion: the stats model (player history, defense vs league, role, starters...)
-            tm = c.get("team_map") or {}
-            mates_out = [i["player"] for i in by_team.get(tk, []) if status_kind(i["status"]) == "out"
-                         and pkey(i["player"]) != pkey(r["selection"])]
-            opp_out = [i["player"] for i in by_team.get(opp_tk, []) if status_kind(i["status"]) == "out"]
-            s_ = status.get(pkey(r["selection"]))
-            try:
-                mres = model.evaluate(
-                    sport, hit[0], r["selection"], hit[2], r["market"], line, side,
-                    games=logs[hit[0]], home=not away, opp_id=tm.get(opp_tk), opp_abbr=opp_abbr,
-                    status=s_["status"] if s_ else None, mates_out=mates_out, opp_out=opp_out,
-                    weather=c.get("weather"), starters=c.get("probable_ids") or {}, team_key=tk,
-                    opp_key=opp_tk, espn_event=c.get("espn_id"), book_line_mu=r.get("proj"))
-            except Exception:
-                mres = None
+            mres = r.get("model")
             if mres:
-                r["model"] = mres
                 dfn = next((x for x in mres["checks"] if x["label"].endswith(" defense")), None)
                 if dfn:
                     form["defense"] = dfn["detail"]
@@ -1021,7 +1060,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 if mres["prob"] / 100 < be - 0.08:
                     risks.append(f"Stats model only gives {mres['prob']:.0f}% (projects {mres['proj']:g})")
                 for n_ in mres["notes"]:
-                    if "role change" in n_ or "instead" in n_ or "bench" in n_:
+                    if any(w in n_ for w in ("role change", "instead", "bench", "Blowout")):
                         risks.append(n_)
             pc = form.get("pace")
             if pc and r["market"] not in ("Spread",):
@@ -1221,6 +1260,7 @@ def ai_breakdown(sport, value, likely, inj, ctx_text, headlines):
 
 # ---------- learning from the track record ----------
 CALIBRATION = []  # [(lo, hi, shift)] — how far off our probabilities ran in each band
+BLEND_W = 0.0      # how much of the stats model to mix into the market %, learned from results
 
 
 @cache(21600)
@@ -1229,7 +1269,7 @@ def _graded_picks():
         return []
     try:
         return sb("GET", "props_picks", params={
-            "select": "prob,result,book_probs", "result": "in.(win,loss)",
+            "select": "prob,result,book_probs,model_prob,model_checks", "result": "in.(win,loss)",
             "order": "commence_time.desc", "limit": "5000"}) or []
     except Exception:
         return []
@@ -1239,11 +1279,34 @@ def learn():
     """Re-weight books by how accurate their own prices have been, and measure how far our
     probabilities drift from what actually happens. Needs a few hundred graded picks; until
     then everything stays at the defaults."""
+    global BLEND_W
+    import model
     done = _graded_picks()
     LEARNED_WEIGHT.clear()
     CALIBRATION.clear()
+    model.CHECK_W.clear()
+    BLEND_W = 0.0
     if len(done) < 150:
         return len(done)
+    # Which stats-model checks actually predict? Re-weight each by its accuracy.
+    per = defaultdict(list)
+    for p in done:
+        hit = 1.0 if p["result"] == "win" else 0.0
+        for k, q in (p.get("model_checks") or {}).items():
+            per[k].append((float(q) - hit) ** 2)
+    sc = {k: sum(v) / len(v) for k, v in per.items() if len(v) >= 60}
+    if len(sc) >= 3:
+        med = sorted(sc.values())[len(sc) // 2]
+        for k, v in sc.items():
+            model.CHECK_W[k] = min(2.0, max(0.4, 1 + 15 * (med - v) / med))
+    # How much should the stats model move the market number? Pick the mix with the best record.
+    both = [(float(p["prob"]), float(p["model_prob"]), 1.0 if p["result"] == "win" else 0.0)
+            for p in done if p.get("model_prob") is not None]
+    if len(both) >= 200:
+        brier = lambda w: sum(((1 - w) * a + w * b - h) ** 2 for a, b, h in both) / len(both)
+        best = min((w / 10 for w in range(0, 6)), key=brier)
+        if brier(0.0) - brier(best) > 0.001:
+            BLEND_W = best
     briers = defaultdict(list)
     for p in done:
         hit = 1.0 if p["result"] == "win" else 0.0

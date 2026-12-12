@@ -28,7 +28,13 @@ Betting AI built with Streamlit.
 - **Stats model** (model.py): recency-weighted projection, last 5/10/two seasons, home/away,
   vs this opponent, defense vs position against the league average, minutes/ice-time/NFL snap
   trend, weather, starting goalie/pitcher (MLB batter vs pitcher), NBA starting five, injuries.
-  The Matchup gate needs the model to clear break-even too. **Check a prop** runs it on any
+  Also: game environment (implied team total from spread + total × his share of team scoring,
+  adjusted for teammates out), volume models (3PA × 3P%, shots × shooting %, targets × catch
+  rate), blowout risk on big spreads, rest/travel (back-to-back, 3-in-4, road trips, altitude)
+  and key opposing defenders out. The Matchup gate needs the model to clear break-even too.
+- **Learning**: every pick stores each check's number. Once 150+ are graded, checks that predict
+  well get more weight and noisy ones less; at 200+ with model numbers, the market % and the
+  model % are blended in whatever mix has the best record. **Check a prop** runs it on any
   player and line.
 
 ## Scheduled pulls + alerts setup
