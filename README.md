@@ -1,6 +1,19 @@
 # Props AI
 Betting AI built with Streamlit.
 
+## How it works
+1. **Tonight** lists the day's games (free call, no API credits).
+2. Tap a game: every player's over/under fair chance, every book's best price, and each
+   side run through **the 5 gates**:
+   - **Lineup** – questionable = *NO BET – PENDING NEWS*; NHL goalies must be confirmed.
+   - **Price** – at least +2.5% EV and the market not moving against it (shows the price
+     needed, incl. max Kalshi cents after fees, when it fails).
+   - **Matchup** – last 10, home/away split and this season vs tonight's opponent vs break-even.
+   - **Situation** – back-to-backs, wind/rain/cold.
+   - **Risk** – devil's-advocate list + ¼ Kelly sizing capped at 2 units.
+3. ✅ PLAY = passes all 5. 🔥 HIGH % = high market chance and clears matchup + situation, but
+   the price is short. Both are logged and graded in the track record (with closing line value).
+
 ## How the probabilities are built
 - **Odds** – The Odds API: US books, plus Pinnacle (toggle) and exchanges like Kalshi/Novig (toggle).
 - **Power no-vig** – removes the books' cut the way books actually charge it (more on longshots).

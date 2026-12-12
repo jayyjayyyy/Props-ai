@@ -24,24 +24,50 @@ LOCAL_TZ = ZoneInfo("America/New_York")
 MIN_BOOKS = 3
 N = NormalDist()
 
-SPORTS = {
-    "NFL": ("americanfootball_nfl", "football/nfl",
-            ["player_pass_yds", "player_rush_yds", "player_reception_yds", "player_anytime_td"]),
-    "NBA": ("basketball_nba", "basketball/nba",
-            ["player_points", "player_rebounds", "player_assists", "player_threes"]),
+_NBA_PROPS = ["player_points", "player_rebounds", "player_assists", "player_threes"]
+_NFL_PROPS = ["player_pass_yds", "player_rush_yds", "player_reception_yds", "player_anytime_td"]
+SPORTS = {  # (Odds API key, ESPN path, prop markets the multi-game scan pulls)
+    "NBA": ("basketball_nba", "basketball/nba", _NBA_PROPS),
+    "NHL": ("icehockey_nhl", "hockey/nhl", ["player_shots_on_goal", "player_points"]),
+    "NFL": ("americanfootball_nfl", "football/nfl", _NFL_PROPS),
+    "NCAAB": ("basketball_ncaab", "basketball/mens-college-basketball", ["player_points"]),
+    "NCAAF": ("americanfootball_ncaaf", "football/college-football", ["player_pass_yds"]),
     "MLB": ("baseball_mlb", "baseball/mlb",
             ["batter_hits", "pitcher_strikeouts", "batter_total_bases"]),
-    "NHL": ("icehockey_nhl", "hockey/nhl", []),  # moneylines only
 }
-OUTDOOR_SPORTS = {"NFL", "MLB"}
-B2B_SPORTS = {"NBA", "NHL"}
+# Every prop market the single-game view can pull. Each one costs API credits per game,
+# so the sidebar lets you pick; the first ones listed are on by default.
+PROP_MARKETS = {
+    "NBA": _NBA_PROPS + ["player_points_rebounds_assists", "player_points_rebounds",
+                         "player_points_assists", "player_rebounds_assists", "player_blocks",
+                         "player_steals", "player_turnovers"],
+    "NHL": ["player_shots_on_goal", "player_points", "player_assists", "player_goals",
+            "player_total_saves", "player_blocked_shots", "player_power_play_points"],
+    "NFL": _NFL_PROPS + ["player_receptions", "player_rush_reception_yds", "player_pass_tds",
+                         "player_pass_completions"],
+    "NCAAB": ["player_points", "player_rebounds", "player_assists", "player_threes"],
+    "NCAAF": ["player_pass_yds", "player_rush_yds", "player_reception_yds", "player_anytime_td"],
+    "MLB": ["batter_hits", "pitcher_strikeouts", "batter_total_bases"],
+}
+DEFAULT_PROPS = {"NBA": 5, "NHL": 4, "NFL": 4, "NCAAB": 4, "NCAAF": 4, "MLB": 3}
+OUTDOOR_SPORTS = {"NFL", "MLB", "NCAAF"}
+B2B_SPORTS = {"NBA", "NHL", "NCAAB"}
+SPREAD_SPORTS = {"NFL", "NBA", "NCAAB", "NCAAF"}
 
 MARKET_NAMES = {
     "h2h": "Moneyline", "spreads": "Spread", "totals": "Game Total",
     "player_pass_yds": "Pass Yds", "player_rush_yds": "Rush Yds",
     "player_reception_yds": "Rec Yds", "player_anytime_td": "Anytime TD",
+    "player_receptions": "Receptions", "player_rush_reception_yds": "Rush+Rec Yds",
+    "player_pass_tds": "Pass TDs", "player_pass_completions": "Completions",
     "player_points": "Points", "player_rebounds": "Rebounds",
     "player_assists": "Assists", "player_threes": "3PM",
+    "player_points_rebounds_assists": "Pts+Reb+Ast", "player_points_rebounds": "Pts+Reb",
+    "player_points_assists": "Pts+Ast", "player_rebounds_assists": "Reb+Ast",
+    "player_blocks": "Blocks", "player_steals": "Steals", "player_turnovers": "Turnovers",
+    "player_shots_on_goal": "Shots on Goal", "player_goals": "Goals",
+    "player_total_saves": "Saves", "player_blocked_shots": "Blocked Shots",
+    "player_power_play_points": "PP Points",
     "batter_hits": "Hits", "pitcher_strikeouts": "Strikeouts",
     "batter_total_bases": "Total Bases",
 }
@@ -54,11 +80,16 @@ WEATHER_MARKETS = {"Game Total", "Pass Yds", "Rec Yds", "Hits", "Total Bases"}
 SIGMA_K = {
     "player_pass_yds": 4.0, "player_rush_yds": 2.6, "player_reception_yds": 3.0,
     "player_points": 1.3, "player_rebounds": 1.3, "player_assists": 1.2, "player_threes": 1.0,
+    "player_points_rebounds_assists": 1.3, "player_points_rebounds": 1.3,
+    "player_points_assists": 1.3, "player_rebounds_assists": 1.2, "player_blocks": 0.9,
+    "player_steals": 0.9, "player_turnovers": 0.9, "player_shots_on_goal": 0.9,
+    "player_total_saves": 1.1, "player_blocked_shots": 0.9, "player_receptions": 0.9,
+    "player_rush_reception_yds": 3.0, "player_pass_tds": 0.8, "player_pass_completions": 1.0,
     "pitcher_strikeouts": 0.9,
 }
 SIGMA_FIXED = {
-    "totals": {"NFL": 13, "NBA": 18, "MLB": 3.2, "NHL": 1.9},
-    "spreads": {"NFL": 13.5, "NBA": 12},
+    "totals": {"NFL": 13, "NCAAF": 15, "NBA": 18, "NCAAB": 16, "MLB": 3.2, "NHL": 1.9},
+    "spreads": {"NFL": 13.5, "NCAAF": 15, "NBA": 12, "NCAAB": 11},
 }
 
 # Sharp books and exchanges set the most accurate lines, so they count more.
@@ -68,12 +99,25 @@ BOOK_WEIGHT = {"pinnacle": 3.0, "betonlineag": 1.5, "lowvig": 1.5,
 # shown as the "best price".
 EXCHANGES = {"kalshi", "novig", "prophetx", "betopenly", "limitless", "polymarket"}
 
-# Stat names used in ESPN box scores / game logs, per market.
+# Stat names used in ESPN box scores / game logs, per market. Alternatives are tried in
+# order; a "+" alternative only counts when every part of it is there.
+_REB = ("totalRebounds", "rebounds")
 STAT_KEYS = {
-    "Points": ["points"], "Rebounds": ["rebounds", "totalRebounds"], "Assists": ["assists"],
-    "3PM": ["threePointFieldGoalsMade-threePointFieldGoalsAttempted"],
+    "Points": ["points", "goals+assists"], "Rebounds": ["rebounds", "totalRebounds"],
+    "Assists": ["assists"],
+    "3PM": ["threePointFieldGoalsMade-threePointFieldGoalsAttempted", "threePointFieldGoalsMade"],
+    "Pts+Reb+Ast": [f"points+{r}+assists" for r in _REB],
+    "Pts+Reb": [f"points+{r}" for r in _REB], "Pts+Ast": ["points+assists"],
+    "Reb+Ast": [f"{r}+assists" for r in _REB],
+    "Blocks": ["blocks"], "Steals": ["steals"], "Turnovers": ["turnovers"],
+    "Shots on Goal": ["shotsTotal", "shots"], "Goals": ["goals"], "Saves": ["saves"],
+    "Blocked Shots": ["blockedShots"], "PP Points": ["powerPlayGoals+powerPlayAssists"],
     "Pass Yds": ["passingYards"], "Rush Yds": ["rushingYards"], "Rec Yds": ["receivingYards"],
-    "Anytime TD": ["rushingTouchdowns+receivingTouchdowns"],
+    "Receptions": ["receptions"], "Pass TDs": ["passingTouchdowns"],
+    "Completions": ["completions"],
+    "Rush+Rec Yds": ["rushingYards+receivingYards", "receivingYards", "rushingYards"],
+    "Anytime TD": ["rushingTouchdowns+receivingTouchdowns", "receivingTouchdowns",
+                   "rushingTouchdowns"],
     "Hits": ["hits"], "Strikeouts": ["p_strikeouts"], "Total Bases": ["totalBases"],
 }
 
@@ -135,6 +179,32 @@ st.markdown("""
   .leg span {color: #94a3b8;}
   .bigodds {text-align: center; font-size: .95rem; color: #cbd5e1; margin-top: -6px;}
   .bigodds b {font-size: 1.6rem; color: #f8fafc;}
+  .vd {display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: .74rem;
+      font-weight: 800; border: 1px solid; white-space: nowrap;}
+  .gates {display: flex; flex-wrap: wrap; gap: 5px; margin: 2px 0 6px;}
+  .gt {font-size: .72rem; padding: 2px 8px; border-radius: 8px; font-weight: 700;
+      background: rgba(148,163,184,.1); color: #cbd5e1;}
+  .g-pass {background: rgba(34,197,94,.14); color: #4ade80;}
+  .g-fail {background: rgba(239,68,68,.13); color: #f87171;}
+  .g-pending {background: rgba(167,139,250,.15); color: #c4b5fd;}
+  .g-caution {background: rgba(245,158,11,.15); color: #fbbf24;}
+  .gw {font-size: .8rem; color: #cbd5e1; padding: 3px 0;}
+  .gw b {color: #f8fafc;} .gw ul {margin: 2px 0 0 18px; padding: 0;}
+  .gh {padding: 14px 16px; border-radius: 16px; background: #131a26; margin-bottom: 10px;
+      border: 1px solid rgba(148,163,184,.12);}
+  .gh h3 {margin: 0 0 4px; font-size: 1.2rem;} .gh div {font-size: .82rem; color: #94a3b8;}
+  .pm {border-bottom: 1px solid rgba(148,163,184,.1);}
+  .pm summary {display: grid; grid-template-columns: 1.15fr 1fr 1fr; gap: 6px; padding: 7px 2px;
+      cursor: pointer; list-style: none; align-items: center;}
+  .pm summary::-webkit-details-marker {display: none;}
+  .pm .mk {font-size: .82rem; color: #cbd5e1;} .pm .mk b {color: #f8fafc;}
+  .sd {border-radius: 10px; padding: 4px 8px; background: rgba(148,163,184,.06); line-height: 1.25;}
+  .sd .pc {font-size: 1.05rem; font-weight: 900;} .sd .od {font-size: .72rem; color: #94a3b8;}
+  .sd.hi {outline: 2px solid #f59e0b; background: rgba(245,158,11,.1);}
+  .sd.play {outline: 2px solid #22c55e; background: rgba(34,197,94,.12);}
+  .sd .tg {font-size: .66rem; font-weight: 800;}
+  .pmb {padding: 4px 4px 10px;}
+  .gamebtn {font-size: .8rem; color: #94a3b8;}
 </style>
 """, unsafe_allow_html=True)
 
@@ -380,6 +450,8 @@ def game_context(sport, espn_path, games):
                 nm = c["team"]["displayName"]
                 info["team_ids"].append(c["team"].get("id"))
                 info.setdefault("team_map", {})[tkey(nm)] = c["team"].get("id")
+                info.setdefault("abbr", {})[tkey(nm)] = c["team"].get("abbreviation", "")
+                info.setdefault("home_away", {})[tkey(nm)] = c.get("homeAway", "")
                 if c.get("records"):
                     info["records"][nm] = c["records"][0].get("summary", "")
                 if c.get("probables"):
@@ -417,19 +489,17 @@ def news(espn_path, words):
 def stat_value(d, market):
     """Pull a market's stat out of a {statName: value} dict (box score or game log)."""
     for k in STAT_KEYS.get(market, []):
-        total, found = 0.0, False
+        total, ok = 0.0, True
         for part in k.split("+"):
             v = d.get(part)
             if v is None and part.startswith("p_"):
                 v = d.get(part[2:])
-            if v in (None, "", "--"):
-                continue
             try:
                 total += float(str(v).split("-")[0])
-                found = True
-            except ValueError:
-                pass
-        if found:
+            except (TypeError, ValueError):
+                ok = False  # a missing part would make the sum wrong, so try the next one
+                break
+        if ok:
             return total
     return None
 
@@ -463,11 +533,13 @@ def gamelog(espn_path, athlete_id):
                     continue
                 seen.add(e["eventId"])
                 meta = evmap.get(e["eventId"], {})
+                abbr = meta.get("opponent", {}).get("abbreviation", "")
                 games.append({"date": meta.get("gameDate", ""),
-                              "opp": f"{meta.get('atVs', '')} {meta.get('opponent', {}).get('abbreviation', '')}".strip(),
+                              "opp": f"{meta.get('atVs', '')} {abbr}".strip(),
+                              "away": meta.get("atVs") == "@", "opp_abbr": abbr,
                               "stats": dict(zip(names, e.get("stats", [])))})
     games.sort(key=lambda g: g["date"], reverse=True)
-    return games[:10]
+    return games  # the whole season, newest first (for home/away and head-to-head splits)
 
 
 @st.cache_data(ttl=10800, show_spinner=False)
@@ -537,7 +609,7 @@ def add_recent(picks, sport, ctx):
         if not aid:
             continue
         gs = [(g["opp"], stat_value(g["stats"], r["market"])) for g in gamelog(espn, aid)]
-        gs = [(o, v) for o, v in gs if v is not None]
+        gs = [(o, v) for o, v in gs if v is not None][:10]
         if gs:
             vals = [v for _, v in gs]
             hits = sum(v > r["point"] if r["side"] == "Over" else v < r["point"] for v in vals)
@@ -686,6 +758,226 @@ def grade_pending(limit=80):
     return graded
 
 
+# ---------- the 5 gates ----------
+# 1 Lineup  - player confirmed (questionable = NO BET - PENDING NEWS; NHL goalies must be confirmed)
+# 2 Price   - at least +2.5% EV at the best price, and the market isn't moving against it
+# 3 Matchup - last 10, home/away split and this season vs tonight's opponent all clear break-even
+# 4 Situation - no back-to-back, no bad weather
+# 5 Risk    - devil's-advocate list + 0.25x Kelly sizing, capped at 2 units
+EV_MIN, KELLY_FRAC, MAX_UNITS = 2.5, 0.25, 2.0
+GATES = ["Lineup", "Price", "Matchup", "Situation", "Risk"]
+OUT_WORDS = ("out", "doubtful", "suspen", "injured reserve", "ir")
+PENDING_WORDS = ("questionable", "day-to-day", "game-time", "gtd")
+
+
+def status_kind(s):
+    s = (s or "").lower()
+    if any(w == s or s.startswith(w) for w in OUT_WORDS):
+        return "out"
+    if any(w in s for w in PENDING_WORDS):
+        return "pending"
+    return "ok"
+
+
+def kalshi_max_cents(p):
+    """Highest Kalshi price (cents) that still clears the EV gate after the taker fee."""
+    best = None
+    for c in range(1, 100):
+        cost = c / 100 + 0.07 * (c / 100) * (1 - c / 100)
+        if p / cost - 1 >= EV_MIN / 100:
+            best = c
+    return best
+
+
+def american(dec):
+    return f"+{round((dec - 1) * 100)}" if dec >= 2 else f"{round(-100 / (dec - 1))}"
+
+
+def player_index(espn, c):
+    """{player key: (ESPN athlete id, team key)} for both teams in a game."""
+    out = {}
+    for tk, tid in (c.get("team_map") or {}).items():
+        if tid:
+            for p, aid in roster(espn, tid).items():
+                out[p] = (aid, tk)
+    return out
+
+
+def rate(vals, line, side):
+    if not vals:
+        return None, 0, 0
+    hits = sum(v > line if side != "Under" else v < line for v in vals)
+    return hits / len(vals), hits, len(vals)
+
+
+def fetch_logs(espn, ids):
+    """Pull many players' game logs at once (each is cached for 3 hours)."""
+    from concurrent.futures import ThreadPoolExecutor
+    from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
+    run_ctx = get_script_run_ctx()
+
+    def one(aid):
+        import threading
+        add_script_run_ctx(threading.current_thread(), run_ctx)
+        return gamelog(espn, aid)
+
+    ids = list(ids)
+    with ThreadPoolExecutor(8) as ex:
+        return dict(zip(ids, ex.map(one, ids)))
+
+
+def apply_checks(rows, sport, ctx, inj, min_prob):
+    """Run every row through the 5 gates. Adds gates, verdict, units, risks and form."""
+    espn = SPORTS[sport][1]
+    status = {pkey(i["player"]): i for i in inj}
+    by_team = defaultdict(list)
+    for i in inj:
+        by_team[tkey(i["team"])].append(i)
+    idx = {}
+    for eid in {r["event_id"] for r in rows}:
+        idx[eid] = player_index(espn, ctx.get(eid, {}))
+    need = {idx[r["event_id"]][pkey(r["selection"])][0] for r in rows
+            if r["market"] not in TEAM_MARKETS and pkey(r["selection"]) in idx[r["event_id"]]}
+    logs = fetch_logs(espn, need) if need else {}
+
+    for r in rows:
+        c = ctx.get(r["event_id"], {})
+        gates, risks = {}, []
+        team_mk = r["market"] in TEAM_MARKETS
+        hit = None if team_mk else idx[r["event_id"]].get(pkey(r["selection"]))
+        tk = hit[1] if hit else (tkey(r["side"]) if r["market"] in ("Moneyline", "Spread") else None)
+        opp_tk = next((t for t in (c.get("abbr") or {}) if t != tk), None) if tk else None
+        r["team"] = (c.get("abbr") or {}).get(tk, "") if tk else ""
+        quest = [i for t in (c.get("abbr") or {}) for i in by_team.get(t, [])
+                 if status_kind(i["status"]) == "pending"]
+
+        # 1. Lineup / injuries
+        if team_mk:
+            if sport == "NHL" and len(c.get("probables") or {}) < 2:
+                gates["Lineup"] = ("pending", "Starting goalies not confirmed yet")
+            elif quest:
+                gates["Lineup"] = ("pending", "Questionable: " + ", ".join(
+                    f"{i['player']} ({tkey(i['team']).title()})" for i in quest[:4]))
+            else:
+                gates["Lineup"] = ("pass", "No questionable players on either team")
+        else:
+            s = status.get(pkey(r["selection"]))
+            kind = status_kind(s["status"]) if s else "ok"
+            if kind == "out":
+                gates["Lineup"] = ("fail", f"Listed {s['status']}")
+            elif kind == "pending":
+                gates["Lineup"] = ("pending", f"{s['status']}: {s['detail'] or 'waiting on news'}")
+            elif r["market"] == "Saves" and pkey(r["selection"]) not in {
+                    pkey(x) for x in (c.get("probables") or {}).values()}:
+                gates["Lineup"] = ("pending", "Not confirmed as tonight's starting goalie")
+            else:
+                gates["Lineup"] = ("pass", "Not on the injury report" if not s else f"Listed {s['status']}")
+            mates = [i["player"] for i in by_team.get(tk, []) if pkey(i["player"]) != pkey(r["selection"])
+                     and status_kind(i["status"]) != "ok"]
+            if mates:
+                risks.append("Teammates out/questionable (role can change): " + ", ".join(mates[:3]))
+
+        # 2. Price
+        p = r["prob"] / 100
+        r["price_needed"] = american((1 + EV_MIN / 100) / p) if p else ""
+        r["kalshi_max"] = kalshi_max_cents(p)
+        if r.get("move_pp", 0) <= -3:
+            gates["Price"] = ("fail", "Market moving against this side")
+        elif r["ev"] >= EV_MIN:
+            gates["Price"] = ("pass", f"{r['ev']:+.1f}% EV at {r['best odds']} ({r['book']})")
+        else:
+            gates["Price"] = ("fail", f"{r['ev']:+.1f}% EV — needs {r['price_needed']} or better"
+                              + (f" (Kalshi ≤ {r['kalshi_max']}¢)" if r["kalshi_max"] else ""))
+
+        # 3. Matchup / form
+        be = implied(r["price"])
+        form = {}
+        if hit and r["point"] is not None and hit[0] in logs:
+            vals = [(g, v) for g in logs[hit[0]] if (v := stat_value(g["stats"], r["market"])) is not None]
+            line, side = r["point"], r["side"]
+            l10 = vals[:10]
+            form["l10"] = rate([v for _, v in l10], line, side)
+            form["season"] = rate([v for _, v in vals], line, side)
+            away = (c.get("home_away") or {}).get(tk) == "away"
+            form["venue"] = rate([v for g, v in vals if g["away"] == away], line, side)
+            form["venue_lbl"] = "Away" if away else "Home"
+            opp_abbr = (c.get("abbr") or {}).get(opp_tk, "")
+            form["h2h"] = rate([v for g, v in vals if opp_abbr and g["opp_abbr"] == opp_abbr], line, side)
+            form["opp"] = opp_abbr
+            form["avg"] = sum(v for _, v in l10) / len(l10) if l10 else None
+            if l10:
+                r["recent_rate"], r["recent_n"] = form["l10"][0], form["l10"][2]
+                r["recent"] = f"L{len(l10)}: {form['l10'][1]}/{len(l10)} · avg {form['avg']:.1f}"
+                r["recent_games"] = [(r["market"], [(g["opp"], v) for g, v in l10])]
+        elif team_mk and r.get("recent_n"):
+            form["l10"] = (r["recent_rate"], round(r["recent_rate"] * r["recent_n"]), r["recent_n"])
+        r["form"] = form
+        l10, ven, h2h = form.get("l10"), form.get("venue"), form.get("h2h")
+        if not l10 or not l10[2]:
+            gates["Matchup"] = ("na", "No game log to check against")
+        else:
+            bits = [f"L{l10[2]} {l10[1]}/{l10[2]}"]
+            ok = l10[0] >= be
+            if ven and ven[2]:
+                bits.append(f"{form['venue_lbl']} {ven[1]}/{ven[2]}")
+                ok &= ven[2] < 3 or ven[0] >= be - 0.05
+            if h2h and h2h[2]:
+                bits.append(f"vs {form['opp']} {h2h[1]}/{h2h[2]}")
+                ok &= h2h[2] < 2 or h2h[0] >= 0.34
+            note = " · ".join(bits) + f" (needs {be:.0%})"
+            gates["Matchup"] = ("pass" if ok else "fail", note)
+            if l10[2] < 5:
+                risks.append(f"Small sample: only {l10[2]} games")
+            if form.get("avg") is not None and r["point"] and abs(form["avg"] - r["point"]) <= 0.08 * r["point"]:
+                risks.append(f"Averaging {form['avg']:.1f}, right at the {r['point']:g} line")
+
+        # 4. Situation
+        tired = {tkey(t) for t in c.get("b2b", [])}
+        sit = []
+        if tired and (r["market"] == "Game Total" or (tk and tk in tired)):
+            sit.append("Back-to-back")
+            if "Back-to-back" not in (r.get("alerts") or ""):
+                r["alerts"] = " · ".join(x for x in (r.get("alerts"), "😴 Back-to-back") if x)
+        sit += [a for a in (r.get("alerts") or "").split(" · ") if a[:1] in ("🌬", "🌧", "🥶")]
+        gates["Situation"] = ("fail", ", ".join(sit)) if sit else ("pass", "Rested, no weather issues")
+
+        # 5. Risk + sizing (devil's advocate)
+        if r["agreement"] == "Low":
+            risks.append(f"Books disagree ({r['spread_pp']:.0f} pts apart)")
+        if r["books"] < 4:
+            risks.append(f"Only {r['books']} books price it")
+        if r["price"] <= -200:
+            risks.append(f"Heavy juice ({r['best odds']}) — one loss erases two wins")
+        d = decimal(r["price"])
+        kelly = (p * d - 1) / (d - 1) if d > 1 else 0
+        r["units"] = round(min(MAX_UNITS, max(0.0, KELLY_FRAC * kelly * 100)) * 4) / 4
+        if r["units"] <= 0:
+            gates["Risk"] = ("fail", "Kelly says 0 units at this price")
+        else:
+            gates["Risk"] = ("pass" if len(risks) <= 1 else "caution",
+                             f"{r['units']:g}u (¼ Kelly, max {MAX_UNITS:g}u)")
+        r["risks"] = risks
+
+        st_ = {k: v[0] for k, v in gates.items()}
+        if st_["Lineup"] == "pending":
+            r["verdict"] = "PENDING"
+        elif st_["Lineup"] == "fail":
+            r["verdict"] = "OUT"
+        elif all(st_[k] == "pass" for k in GATES[:4]) and st_["Risk"] != "fail":
+            r["verdict"] = "PLAY"
+        elif r["prob"] >= min_prob and st_["Matchup"] == "pass" and st_["Situation"] == "pass":
+            r["verdict"] = "HIGH"
+        else:
+            r["verdict"] = "NO"
+        r["gates"] = gates
+
+
+VERDICT = {"PLAY": ("✅ PLAY", "#22c55e"), "HIGH": ("🔥 HIGH %", "#f59e0b"),
+           "PENDING": ("⏳ NO BET – PENDING NEWS", "#a78bfa"), "OUT": ("🚫 OUT", "#ef4444"),
+           "NO": ("No bet", "#64748b")}
+GATE_ICON = {"pass": "✅", "fail": "❌", "pending": "⏳", "caution": "⚠️", "na": "➖"}
+
+
 # ---------- scan ----------
 def add_flags(rows, inj, ctx):
     status = {pkey(i["player"]): i["status"] for i in inj}
@@ -713,10 +1005,14 @@ def add_flags(rows, inj, ctx):
         r["alerts"] = " · ".join(flags)
 
 
+def regions_for(sharp, exchanges):
+    return ",".join(["us"] + (["eu"] if sharp else []) + (["us_ex"] if exchanges else []))
+
+
 def scan(sport, max_games, sharp, exchanges, stale_min):
     key, espn, prop_markets = SPORTS[sport]
-    regions = ",".join(["us"] + (["eu"] if sharp else []) + (["us_ex"] if exchanges else []))
-    markets = "h2h" if sport == "NHL" else "h2h,spreads,totals"
+    regions = regions_for(sharp, exchanges)
+    markets = "h2h,spreads,totals"
     games, credits = get(f"{BASE}/{key}/odds", apiKey=ODDS_KEY, regions=regions,
                          markets=markets, oddsFormat="american")
 
@@ -814,7 +1110,7 @@ def describe(c):
     if c.get("records"):
         bits.append("📊 " + " · ".join(f"{k.split()[-1]} {v}" for k, v in c["records"].items()))
     if c.get("probables"):
-        bits.append("⚾ Probables: " + " vs ".join(c["probables"].values()))
+        bits.append("🧤 Probable starters: " + " vs ".join(c["probables"].values()))
     w = c.get("weather")
     if w:
         bits.append(f"🌤️ {w['temp_f']}°F · wind {w['wind_mph']} mph (gusts {w['gust_mph']}) · "
@@ -965,8 +1261,33 @@ def books_html(r):
             f'different line, adjusted to this one · fair = that book\'s chance with its cut removed</div></details>')
 
 
+def verdict_pill(r):
+    if "verdict" not in r:
+        return ""
+    lab, col = VERDICT[r["verdict"]]
+    units = f" · {r['units']:g}u" if r["verdict"] == "PLAY" and r.get("units") else ""
+    return f'<span class="vd" style="color:{col};border-color:{col}">{lab}{units}</span>'
+
+
+def gates_html(r, detail=True):
+    """The 5 gates as chips, plus the reason behind each one and the devil's-advocate list."""
+    if "gates" not in r:
+        return ""
+    chips = "".join(f'<span class="gt g-{r["gates"][g][0]}">{GATE_ICON[r["gates"][g][0]]} {g}</span>'
+                    for g in GATES)
+    if not detail:
+        return f'<div class="gates">{chips}</div>'
+    why = "".join(f'<div class="gw"><b>{GATE_ICON[r["gates"][g][0]]} {g}</b> {r["gates"][g][1]}</div>'
+                  for g in GATES)
+    risks = "".join(f"<li>{x}</li>" for x in r.get("risks", []))
+    risks = f'<div class="gw"><b>😈 Devil\'s advocate</b><ul>{risks}</ul></div>' if risks else ""
+    return (f'<div class="gates">{chips}</div><details class="bks"><summary>Why — every check</summary>'
+            f'{why}{risks}</details>')
+
+
 def card(r, highlight):
-    pill = (f'<span class="pill p-ev">+{r["ev"]}% EV</span>' if highlight == "ev"
+    pill = (verdict_pill(r) if highlight == "gate"
+            else f'<span class="pill p-ev">+{r["ev"]}% EV</span>' if highlight == "ev"
             else f'<span class="pill p-pr">{r["agreement"]} agreement</span>')
     who = "" if r["pick"].startswith(r["player/team"]) else f"{r['player/team']} — "
     sub = " · ".join(x for x in (f"📈 {r['move']}" if r.get("move") else "",
@@ -985,6 +1306,7 @@ def card(r, highlight):
         <div>{good}{warns}</div>
       </div>
     </div>
+    {gates_html(r)}
     {bars_html(r)}
     {history_chart(r)}
     {books_html(r)}""")
@@ -1010,10 +1332,6 @@ def toggle_leg(k, r):
         del legs[k]
     else:
         legs[k] = r
-
-
-def american(dec):
-    return f"+{round((dec - 1) * 100)}" if dec >= 2 else f"{round(-100 / (dec - 1))}"
 
 
 def parlay_math(legs):
@@ -1084,6 +1402,8 @@ green bars would have won, red would have lost.
 
 def show(picks, highlight, tab):
     legs = st.session_state.setdefault("parlay", {})
+    seen = set()
+    picks = [r for r in picks if not (pk(r) in seen or seen.add(pk(r)))]
     for r in picks[:8]:
         k = pk(r)
         with st.container(border=True):
@@ -1150,6 +1470,34 @@ def parlay_tab(rows, n_games):
     st.button("Clear parlay", on_click=lambda: st.session_state.update(parlay={}))
 
 
+def closing_line_value(done):
+    """Compare each pick's price with the last fair price we saw before the game started."""
+    ids = sorted(set(done["event_id"]))
+    snaps = []
+    for i in range(0, len(ids), 40):
+        try:
+            snaps += sb("GET", "props_snapshots", params={
+                "select": "event_id,market,selection,side,point,fair_prob,taken_at",
+                "event_id": f"in.({','.join(ids[i:i + 40])})", "order": "taken_at.asc",
+                "limit": "20000"}) or []
+        except Exception:
+            return None
+    last = {}
+    num = lambda x: None if x is None else float(x)
+    for s in snaps:
+        last.setdefault((s["event_id"], s["market"], s["selection"], s["side"], num(s["point"])), []).append(s)
+    vals = []
+    for _, p in done.iterrows():
+        hist = last.get((p["event_id"], p["market"], p["selection"], p["side"], num(p["point"])), [])
+        before = [s for s in hist if ts(s["taken_at"]) < ts(p["commence_time"])]
+        if len(before) < 2:
+            continue  # only one look at the line = no closing price
+        vals.append((float(before[-1]["fair_prob"]) - implied(p["price"])) * 100)
+    if not vals:
+        return None
+    return {"avg": sum(vals) / len(vals), "beat": sum(v > 0 for v in vals) / len(vals), "n": len(vals)}
+
+
 def track_record():
     if not SB_ON:
         st.info("Add `SUPABASE_URL` and `SUPABASE_KEY` to your Streamlit secrets to turn on "
@@ -1181,6 +1529,17 @@ def track_record():
         c2.metric("Hit rate", f"{done['hit'].mean():.0%}", f"expected {done['prob'].mean():.0%}")
         c3.metric("ROI (1u flat)", f"{done['profit'].mean():+.1%}")
         c4.metric("Brier score", f"{brier:.3f}", help="Lower = more accurate. 0.25 = coin flip.")
+
+        clv = closing_line_value(done.head(400))
+        if clv:
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Avg closing line value", f"{clv['avg']:+.1f} pts",
+                      help="Fair chance at the last odds pull before the game, minus the chance "
+                           "implied by the price you got. Positive = you beat the closing line, "
+                           "the best long-run sign a system is real.")
+            c2.metric("Beat the close", f"{clv['beat']:.0%}")
+            c3.metric("Picks with a closing price", clv["n"],
+                      help="Only picks whose game was pulled again close to start time.")
 
         st.subheader("Calibration")
         st.caption("If the probabilities are accurate, each bar pair should be about equal.")
@@ -1232,131 +1591,377 @@ def track_record():
         st.toast(f"Saved {n} grades")
 
 
+# ---------- tonight: game list → one game → every player ----------
+@st.cache_data(ttl=300, show_spinner=False)
+def list_events(sport):
+    """Upcoming games. The Odds API's events list is free (0 credits)."""
+    data, _ = get(f"{BASE}/{SPORTS[sport][0]}/events", apiKey=ODDS_KEY)
+    return data
+
+
+def tonight_games(events):
+    """Games that haven't started, on today's date (ET); if none are left today, the next day."""
+    now = datetime.now(timezone.utc)
+    up = sorted((e for e in events if ts(e["commence_time"]) > now), key=lambda e: e["commence_time"])
+    if not up:
+        return None, []
+    day = lambda e: ts(e["commence_time"]).astimezone(LOCAL_TZ).date()
+    today = datetime.now(LOCAL_TZ).date()
+    first = today if any(day(e) == today for e in up) else day(up[0])
+    return first, [e for e in up if day(e) == first]
+
+
+def load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob):
+    key, espn, _ = SPORTS[sport]
+    g = dict(g, _start=ts(g["commence_time"]))
+    mk = ["h2h", "spreads", "totals"] + list(markets)
+    ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=ODDS_KEY,
+                      regions=regions_for(sharp, exchanges), markets=",".join(mk),
+                      oddsFormat="american")
+    got, stale = analyze(ev, sport, stale_min)
+    base = {"game": f"{g['away_team']} @ {g['home_team']}",
+            "time": g["_start"].astimezone(LOCAL_TZ).strftime("%a %-I:%M %p"),
+            "sport": sport, "event_id": g["id"], "home": g["home_team"],
+            "away": g["away_team"], "commence": g["commence_time"]}
+    rows = [{**base, **r} for r in got]
+    ctx = game_context(sport, espn, [g])
+    inj = injuries(espn, tuple(sorted({tkey(g["home_team"]), tkey(g["away_team"])})))
+    for r in rows:
+        r["time"] = ctx.get(g["id"], {}).get("listed") or r["time"]
+    line_moves(rows)
+    add_flags(rows, inj, ctx)
+    add_recent([r for r in rows if r["market"] in TEAM_MARKETS], sport, ctx)
+    apply_checks(rows, sport, ctx, inj, min_prob)
+    log_picks([r for r in rows if r["verdict"] in ("PLAY", "HIGH")])
+    return {"id": g["id"], "sport": sport, "game": g, "rows": rows, "ctx": ctx, "inj": inj,
+            "credits": credits, "stale": stale, "pulled": datetime.now(LOCAL_TZ).strftime("%-I:%M %p ET"),
+            "min_prob": min_prob, "markets": tuple(markets)}
+
+
+def side_label(r):
+    if r["market"] == "Spread":
+        return f"{r['side'].split()[-1]} {fmt_line(r['point'], 'Spread')}"
+    return r["side"].split()[-1] if r["market"] == "Moneyline" else r["side"]
+
+
+def side_cell(r):
+    if not r:
+        return '<div class="sd"><div class="od">—</div></div>'
+    cls = {"PLAY": " play", "HIGH": " hi"}.get(r.get("verdict"), "")
+    lab, col = VERDICT[r.get("verdict", "NO")]
+    tag = f'<div class="tg" style="color:{col}">{lab if r.get("verdict") != "NO" else ""}</div>'
+    dots = "".join(GATE_ICON[r["gates"][g][0]] for g in GATES) if r.get("gates") else ""
+    return H(f"""<div class="sd{cls}"><div class="pc" style="color:{level_color(r['prob'])}">{r['prob']:.0f}%</div>
+    <div class="od">{side_label(r)} · {r['best odds']} {r['book']}</div><div class="od">{dots}</div>{tag}</div>""")
+
+
+def side_detail(r):
+    if not r:
+        return ""
+    f = r.get("form") or {}
+    extra = f" · season {f['season'][1]}/{f['season'][2]}" if f.get("season") and f["season"][2] else ""
+    return H(f"""<div class="gw" style="margin-top:6px"><b>{r['pick']} —
+    {r['prob']:.0f}% fair · {r['ev']:+.1f}% EV at {r['best odds']}</b>{extra}</div>{gates_html(r)}""")
+
+
+def market_rows(rows):
+    """Pair each over with its under (or team A with team B) at the line most books hang."""
+    by = defaultdict(lambda: defaultdict(dict))
+    for r in rows:
+        key = abs(r["point"]) if (r["market"] == "Spread" and r["point"] is not None) else r["point"]
+        by[r["market"]][key][r["side"]] = r
+    out = []
+    for mk, lines in by.items():
+        key, sides = max(lines.items(), key=lambda kv: sum(x["books"] for x in kv[1].values()))
+        out.append((mk, key, sides))
+    return sorted(out, key=lambda x: list(MARKET_NAMES.values()).index(x[0]) if x[0] in MARKET_NAMES.values() else 99)
+
+
+def market_block(mk, line, sides, team_names=None):
+    if team_names:  # moneyline / spread: one column per team
+        a, b = (next((s for k, s in sides.items() if tkey(k) == tkey(t)), None) for t in team_names)
+    else:
+        a, b = sides.get("Over") or sides.get("Yes"), sides.get("Under") or sides.get("No")
+    lab = f"<b>{mk}</b>" + (f"<br>{fmt_line(line, mk)}" if line is not None and mk != "Spread" else "")
+    return H(f"""<details class="pm"><summary><div class="mk">{lab}</div>{side_cell(a)}{side_cell(b)}</summary>
+    <div class="pmb">{side_detail(a)}{side_detail(b)}</div></details>""")
+
+
+def best_verdict(rs):
+    order = {"PLAY": 0, "HIGH": 1, "PENDING": 2, "NO": 3, "OUT": 4}
+    return min((order[r["verdict"]] for r in rs), default=3)
+
+
+def game_view(gv, only_hl, search):
+    g, rows, c = gv["game"], gv["rows"], gv["ctx"].get(gv["id"], {})
+    when = ts(g["commence_time"]).astimezone(LOCAL_TZ).strftime("%a %-I:%M %p")
+    bits = describe(c)
+    st.markdown(H(f'<div class="gh"><h3>{g["away_team"]} @ {g["home_team"]}</h3><div>{c.get("listed") or when}'
+                  f' · odds pulled {gv["pulled"]}</div><div>{" · ".join(bits)}</div></div>'),
+                unsafe_allow_html=True)
+    props = [r for r in rows if r["market"] not in TEAM_MARKETS]
+    count = lambda v: sum(r["verdict"] == v for r in rows)
+    tiles = [("Bets priced", len(rows), ""), ("✅ Pass all 5 gates", count("PLAY"), "#4ade80"),
+             (f"🔥 {gv['min_prob']}%+ to hit", count("HIGH"), "#fbbf24"),
+             ("⏳ Pending news", count("PENDING"), "#c4b5fd")]
+    st.markdown(H('<div class="tiles">' + "".join(
+        f'<div class="tile"><div class="tl">{a}</div><div class="tv" style="color:{col or "#f8fafc"}">{b}</div></div>'
+        for a, b, col in tiles) + "</div>"), unsafe_allow_html=True)
+    if not rows:
+        st.warning("No books have odds up for this game yet. Props usually post the morning of the game.")
+        return
+
+    hl = sorted([r for r in rows if r["verdict"] in ("PLAY", "HIGH")],
+                key=lambda r: (r["verdict"] != "PLAY", -r["prob"]))
+    st.subheader("Highlighted bets")
+    st.caption("✅ PLAY = passes all 5 gates (lineup, price, matchup, situation, risk). "
+               f"🔥 HIGH % = {gv['min_prob']}%+ to hit by the market and clears the matchup and "
+               "situation checks, but the price is short of +2.5% EV.")
+    if hl:
+        show(hl, "gate", "g")
+    else:
+        st.info("Nothing passes the checks in this game right now — no forced picks. "
+                "Tap any bet below to see what price it would need.")
+
+    with st.expander("ℹ️ What the gates and numbers mean"):
+        st.markdown(GATE_LEGEND + LEGEND)
+
+    st.subheader("Every player")
+    st.caption("% = the market's fair chance (no-vig, sharp books weighted). Icons = the 5 gates in "
+               "order. Tap a row for the reasons.")
+    players = defaultdict(list)
+    for r in props:
+        players[(r.get("team", ""), r["selection"])].append(r)
+    shown = 0
+    for (team, name), rs in sorted(players.items(), key=lambda kv: (best_verdict(kv[1]), -max(r["prob"] for r in kv[1]))):
+        if search and search.lower() not in name.lower():
+            continue
+        if only_hl and best_verdict(rs) > 1:
+            continue
+        flags = sum(r["verdict"] in ("PLAY", "HIGH") for r in rs)
+        pend = any(r["verdict"] == "PENDING" for r in rs)
+        label = f"{name}{' · ' + team if team else ''}" + (f"  ·  🔥 {flags}" if flags else "") + ("  ·  ⏳" if pend else "")
+        with st.expander(label, expanded=bool(flags) and shown < 3):
+            st.markdown("".join(market_block(mk, line, sides) for mk, line, sides in market_rows(rs)),
+                        unsafe_allow_html=True)
+        shown += 1
+    if not shown:
+        st.caption("No players match." if (search or only_hl) else "No player props posted yet for this game.")
+
+    team_rows = [r for r in rows if r["market"] in TEAM_MARKETS]
+    if team_rows:
+        st.subheader("Game lines")
+        teams = (g["away_team"], g["home_team"])
+        st.markdown("".join(market_block(mk, line, sides, teams if mk != "Game Total" else None)
+                            for mk, line, sides in market_rows(team_rows)), unsafe_allow_html=True)
+
+    inj = [i for i in gv["inj"] if status_kind(i["status"]) != "ok"]
+    if inj:
+        with st.expander(f"🩹 Injury report ({len(inj)})"):
+            st.dataframe(inj, hide_index=True, width="stretch")
+
+
+GATE_LEGEND = """
+**The 5 gates** (✅ pass · ❌ fail · ⏳ waiting on news · ⚠️ caution · ➖ no data)
+1. **Lineup** — player isn't questionable or out. Questionable = *NO BET – PENDING NEWS*. NHL goalies
+   (and saves props) need a confirmed starter.
+2. **Price** — at least **+2.5% EV** at the best sportsbook price, and the market isn't moving
+   against it. When it fails, it tells you the odds you'd need (and the max Kalshi price after fees).
+3. **Matchup** — last 10 games, home/away split and this season vs tonight's opponent all have to
+   clear the break-even % of the price.
+4. **Situation** — no back-to-back, no wind/rain/cold for outdoor games.
+5. **Risk** — the devil's-advocate list (thin margin, small sample, books disagreeing, heavy juice,
+   teammates out) and the bet size: ¼ Kelly, capped at 2 units.
+
+"""
+
+
+def open_game(g, sport):
+    st.session_state.game = {**g, "sport": sport}
+    st.session_state.pop("gv", None)
+
+
+def close_game():
+    st.session_state.pop("game", None)
+    st.session_state.pop("gv", None)
+
+
+def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob):
+    sel = st.session_state.get("game")
+    if sel and sel["sport"] == sport:
+        a, b, _ = st.columns([1, 1, 2])
+        a.button("← All games", on_click=close_game, width="stretch")
+        refresh = b.button("🔄 Refresh odds", width="stretch")
+        gv = st.session_state.get("gv")
+        stale_view = gv and (gv["id"] != sel["id"] or gv["markets"] != tuple(markets)
+                             or gv["min_prob"] != min_prob)
+        if refresh or not gv or stale_view:
+            if refresh:
+                get.clear()
+            with st.spinner("Pulling every book's odds, injuries, game logs and running the 5 gates…"):
+                try:
+                    gv = st.session_state.gv = load_game(sport, sel, markets, sharp, exchanges,
+                                                         stale_min, min_prob)
+                except requests.HTTPError as e:
+                    st.error(f"Odds API error: {e}. Check your key or remaining credits.")
+                    return []
+        c1, c2 = st.columns([1, 1])
+        only_hl = c1.toggle("Only highlighted players", value=False)
+        search = c2.text_input("Find a player", placeholder="Search", label_visibility="collapsed")
+        game_view(gv, only_hl, search)
+        if gv.get("credits"):
+            st.caption(f"API credits left: {gv['credits']}")
+        return gv["rows"]
+
+    try:
+        day, games = tonight_games(list_events(sport))
+    except requests.HTTPError as e:
+        st.error(f"Odds API error: {e}. Check your key.")
+        return []
+    if not games:
+        st.info(f"No upcoming {sport} games on the board.")
+        return []
+    today = datetime.now(LOCAL_TZ).date()
+    st.subheader(("Tonight's" if day == today else f"{day:%A %b %-d}") + f" {sport} games")
+    st.caption("Tap a game to see every player's over/under chances and which bets pass your checks.")
+    for g in games:
+        t = ts(g["commence_time"]).astimezone(LOCAL_TZ).strftime("%-I:%M %p")
+        st.button(f"{t}   ·   {g['away_team']} @ {g['home_team']}", key=f"g_{g['id']}",
+                  on_click=open_game, args=(g, sport), width="stretch")
+    return []
+
+
+def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hide_flagged):
+    st.caption("Scans several games at once and ranks the best value and most likely bets "
+               "across all of them. Uses more API credits than opening one game.")
+    if st.button("🔍 Scan games", type="primary"):
+        with st.spinner("Pulling odds, injuries, weather, news and line history…"):
+            try:
+                res = scan(sport, max_games, sharp, exchanges, stale_min)
+            except requests.HTTPError as e:
+                st.error(f"Odds API error: {e}. Check your key or remaining credits.")
+                return []
+            v, l = filtered(res["rows"], min_ev, min_prob, hide_flagged)
+            add_recent(v[:15] + l[:15], res["sport"], res["ctx"])
+            apply_checks(v[:15] + l[:15], res["sport"], res["ctx"], res["inj"], min_prob)
+            log_picks(v + l)
+            grade_pending(40)
+            st.session_state.res = res
+            st.session_state.pop("ai", None)
+
+    res = st.session_state.get("res")
+    if not res or res["sport"] != sport:
+        return []
+    games, ctx = res["games"], res["ctx"]
+    if not games:
+        st.warning("No upcoming games found.")
+        return []
+
+    value, likely = filtered(res["rows"], min_ev, min_prob, hide_flagged)
+    add_recent(value[:15] + likely[:15], res["sport"], ctx)
+    unchecked = [r for r in value[:15] + likely[:15] if "gates" not in r]
+    if unchecked:
+        apply_checks(unchecked, res["sport"], ctx, res["inj"], min_prob)
+
+    tiles = [("Games scanned", len(games), ""), ("Value bets", len(value), "#4ade80"),
+             ("Best edge", f"+{value[0]['ev']}%" if value else "—", "#4ade80"),
+             ("API credits left", res["credits"] or "—", "")]
+    st.markdown(H('<div class="tiles">' + "".join(
+        f'<div class="tile"><div class="tl">{a}</div><div class="tv" style="color:{c or "#f8fafc"}">{b}</div></div>'
+        for a, b, c in tiles) + "</div>"), unsafe_allow_html=True)
+    if res["stale"]:
+        st.caption(f"Dropped {res['stale']} stale price(s) older than {stale_min} min.")
+
+    t1, t2, t3, t4, t5 = st.tabs(["💰 Value bets", "🎯 Most likely", "🤖 AI breakdown",
+                                  "🏟️ Game info", "🩹 Injuries & news"])
+    with t1:
+        st.caption(f"Priced better than fair odds at one book. Odds pulled {res.get('pulled', '')}.")
+        with st.expander("ℹ️ What every number means"):
+            st.markdown(GATE_LEGEND + LEGEND)
+        if not value:
+            st.info("No bets cleared the edge threshold. That's a valid result — no forced picks.")
+        show(value, "ev", "v")
+    with t2:
+        st.caption(f"Highest chance to hit. Usually heavy favorites — often no edge at these prices. "
+                   f"Odds pulled {res.get('pulled', '')}.")
+        if not likely:
+            st.info("Nothing cleared the probability threshold.")
+        show(likely, "prob", "l")
+    with t3:
+        st.caption("Gemini searches the web for the latest lineups, injury reports, line movement, "
+                   "form and matchups for each pick.")
+        if st.button("Run AI breakdown", disabled=not (value or likely)):
+            ctx_text = {f"{g['away_team']} @ {g['home_team']}": describe(ctx.get(g["id"], {}))
+                        for g in games}
+            with st.spinner("Researching picks…"):
+                try:
+                    st.session_state.ai = ai_breakdown(res["sport"], value, likely, res["inj"],
+                                                       ctx_text, res["news"])
+                except Exception as e:
+                    st.error(f"Gemini error: {e}")
+        if "ai" in st.session_state:
+            st.markdown(st.session_state.ai)
+    with t4:
+        for g in games:
+            with st.expander(f"{g['away_team']} @ {g['home_team']} · "
+                             f"{g['_start'].astimezone(LOCAL_TZ):%a %-I:%M %p}", expanded=True):
+                bits = describe(ctx.get(g["id"], {}))
+                st.markdown("\n\n".join(bits) if bits else "No extra info from ESPN for this game.")
+    with t5:
+        st.subheader("Injuries")
+        if res["inj"]:
+            st.dataframe(res["inj"], hide_index=True, width="stretch")
+        else:
+            st.info("No injuries listed for these teams (or ESPN didn't respond).")
+        st.subheader("Latest news")
+        if res["news"]:
+            for h in res["news"]:
+                link = f" [→]({h['link']})" if h["link"] else ""
+                st.markdown(f"**{h['headline']}**{link}  \n{h['summary']}  \n"
+                            f"<span style='opacity:.6;font-size:.8rem'>{h['published']}</span>",
+                            unsafe_allow_html=True)
+        else:
+            st.info("No recent headlines about these teams or players.")
+    return [r for r in res["rows"] if not (hide_flagged and r["alerts"])]
+
+
 # ---------- UI ----------
 with st.sidebar:
     st.header("Settings")
     sport = st.selectbox("Sport", list(SPORTS))
-    max_games = st.slider("Games to scan", 1, 8, 3, help="Fewer games = fewer API credits used")
-    min_prob = st.slider("Min hit probability (%)", 50, 85, 65)
-    min_ev = st.slider("Min edge / EV (%)", 0.0, 10.0, 1.5, 0.5)
+    min_prob = st.slider("Highlight bets that hit at least (%)", 50, 85, 60,
+                         help="🔥 HIGH % — the market's fair chance has to be at least this")
+    markets = st.multiselect("Props to pull per game", PROP_MARKETS[sport],
+                             default=PROP_MARKETS[sport][:DEFAULT_PROPS[sport]],
+                             format_func=lambda k: MARKET_NAMES.get(k, k), key=f"mk_{sport}",
+                             help="Each prop type costs API credits per game opened")
     sharp = st.toggle("Include Pinnacle (sharpest odds)", value=True,
-                      help="Most accurate line in the market. +1x credits per scan.")
+                      help="Most accurate line in the market. +1x credits per pull.")
     exchanges = st.toggle("Include exchanges (Kalshi, Novig…)", value=False,
-                          help="Exchanges are sharp and add accuracy. +1x credits per scan.")
+                          help="Exchanges are sharp and add accuracy. +1x credits per pull.")
     stale_min = st.slider("Drop prices older than (min)", 5, 120, 30,
                           help="A book that hasn't updated since news broke can show fake value")
-    hide_flagged = st.toggle("Hide picks with alerts", value=False,
-                             help="Drop picks flagged for injury, weather, back-to-back or "
-                                  "the market moving against them")
-    go = st.button("🔍 Find picks", type="primary", width="stretch")
+    st.divider()
+    st.caption("Multi-game scan")
+    max_games = st.slider("Games to scan", 1, 8, 3, help="Fewer games = fewer API credits used")
+    min_ev = st.slider("Min edge / EV (%)", 0.0, 10.0, 2.5, 0.5)
+    hide_flagged = st.toggle("Hide picks with alerts", value=False)
 
 st.markdown(H("""<div class="hero"><h1><span class="emo">🎯</span> <span class="grad">Props AI</span></h1>
-<p>Fair odds from a sharp-weighted, no-vig consensus of sportsbooks and exchanges — checked against
-injuries, weather, rest, line movement, recent form and live web research.</p></div>"""),
+<p>Every game tonight → every player's over/under chance from a sharp-weighted, no-vig market —
+run through your 5 gates: lineup, price, matchup, situation and risk.</p></div>"""),
             unsafe_allow_html=True)
 
-if go:
-    with st.spinner("Pulling odds, injuries, weather, news and line history…"):
-        try:
-            res = scan(sport, max_games, sharp, exchanges, stale_min)
-        except requests.HTTPError as e:
-            st.error(f"Odds API error: {e}. Check your key or remaining credits.")
-            st.stop()
-        v, l = filtered(res["rows"], min_ev, min_prob, hide_flagged)
-        add_recent(v[:15] + l[:15], res["sport"], res["ctx"])
-        log_picks(v + l)
-        grade_pending(40)
-        st.session_state.res = res
-        st.session_state.pop("ai", None)
-
-if "res" not in st.session_state:
-    st.info("Pick a sport in the sidebar and tap **Find picks**.")
-    with st.expander("📈 Track record", expanded=False):
-        track_record()
-    st.stop()
-
-res = st.session_state.res
-games, ctx = res["games"], res["ctx"]
-if not games:
-    st.warning("No upcoming games found.")
-    st.stop()
-
-value, likely = filtered(res["rows"], min_ev, min_prob, hide_flagged)
-add_recent(value[:15] + likely[:15], res["sport"], ctx)
-
-tiles = [("Games scanned", len(games), ""), ("Value bets", len(value), "#4ade80"),
-         ("Best edge", f"+{value[0]['ev']}%" if value else "—", "#4ade80"),
-         ("API credits left", res["credits"] or "—", "")]
-st.markdown(H('<div class="tiles">' + "".join(
-    f'<div class="tile"><div class="tl">{a}</div><div class="tv" style="color:{c or "#f8fafc"}">{b}</div></div>'
-    for a, b, c in tiles) + "</div>"), unsafe_allow_html=True)
-if res["stale"]:
-    st.caption(f"Dropped {res['stale']} stale price(s) older than {stale_min} min.")
-
-t1, t2, tp, t3, t4, t5, t6 = st.tabs(["💰 Value bets", "🎯 Most likely", "🎰 Parlay builder",
-                                      "🤖 AI breakdown", "🏟️ Game info", "🩹 Injuries & news",
-                                      "📈 Track record"])
-
-with t1:
-    st.caption(f"Priced better than fair odds at one book. This is where long-run profit comes from. "
-               f"Odds pulled {res.get('pulled', '')}.")
-    with st.expander("ℹ️ What every number means"):
-        st.markdown(LEGEND)
-    if not value:
-        st.info("No bets cleared the edge threshold. That's a valid result — no forced picks.")
-    show(value, "ev", "v")
-
-with t2:
-    st.caption(f"Highest chance to hit. Usually heavy favorites — often no edge at these prices. "
-               f"Odds pulled {res.get('pulled', '')}.")
-    with st.expander("ℹ️ What every number means"):
-        st.markdown(LEGEND)
-    if not likely:
-        st.info("Nothing cleared the probability threshold.")
-    show(likely, "prob", "l")
-
+tt, tsc, tp, tr = st.tabs(["🏟️ Tonight", "🔍 Multi-game scan", "🎰 Parlay", "📈 Track record"])
+with tt:
+    game_rows = tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob)
+with tsc:
+    scan_rows = scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hide_flagged)
 with tp:
-    parlay_tab([r for r in res["rows"] if not (hide_flagged and r["alerts"])], len(games))
-
-with t3:
-    st.caption("Gemini searches the web for the latest lineups, injury reports, line movement, "
-               "form and matchups for each pick.")
-    if st.button("Run AI breakdown", disabled=not (value or likely)):
-        ctx_text = {f"{g['away_team']} @ {g['home_team']}": describe(ctx.get(g["id"], {}))
-                    for g in games}
-        with st.spinner("Researching picks…"):
-            try:
-                st.session_state.ai = ai_breakdown(res["sport"], value, likely, res["inj"],
-                                                   ctx_text, res["news"])
-            except Exception as e:
-                st.error(f"Gemini error: {e}")
-    if "ai" in st.session_state:
-        st.markdown(st.session_state.ai)
-
-with t4:
-    for g in games:
-        with st.expander(f"{g['away_team']} @ {g['home_team']} · "
-                         f"{g['_start'].astimezone(LOCAL_TZ):%a %-I:%M %p}", expanded=True):
-            bits = describe(ctx.get(g["id"], {}))
-            st.markdown("\n\n".join(bits) if bits else "No extra info from ESPN for this game.")
-
-with t5:
-    st.subheader("Injuries")
-    if res["inj"]:
-        st.dataframe(res["inj"], hide_index=True, width="stretch")
-    else:
-        st.info("No injuries listed for these teams (or ESPN didn't respond).")
-    st.subheader("Latest news")
-    if res["news"]:
-        for h in res["news"]:
-            link = f" [→]({h['link']})" if h["link"] else ""
-            st.markdown(f"**{h['headline']}**{link}  \n{h['summary']}  \n"
-                        f"<span style='opacity:.6;font-size:.8rem'>{h['published']}</span>",
-                        unsafe_allow_html=True)
-    else:
-        st.info("No recent headlines about these teams or players.")
-
-with t6:
+    pool = {pk(r): r for r in (game_rows or []) + (scan_rows or [])}
+    n_games = len({r["event_id"] for r in pool.values()}) or 1
+    parlay_tab(list(pool.values()), n_games)
+with tr:
     track_record()
 
 st.divider()
