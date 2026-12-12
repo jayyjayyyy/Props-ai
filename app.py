@@ -123,6 +123,13 @@ st.markdown("""
   .bars .v {color: #e2e8f0; font-weight: 700; text-align: right;}
   .bars .t {height: 8px; border-radius: 99px; background: rgba(148,163,184,.15); overflow: hidden;}
   .bars .f {height: 100%; border-radius: 99px;}
+  .hist {margin-top: 10px; padding: 8px 10px 4px; border-radius: 12px; background: rgba(148,163,184,.06);}
+  .hist-t {font-size: .76rem; color: #cbd5e1; margin-bottom: 2px;}
+  .hist-n {font-size: .66rem; color: #64748b; margin-top: 2px;}
+  .bks {margin-top: 8px; font-size: .8rem;}
+  .bks summary {cursor: pointer; color: #60a5fa; font-size: .78rem;}
+  .bk {display: grid; grid-template-columns: 1.3fr 1.3fr .8fr .8fr; gap: 6px; padding: 4px 0;
+      border-bottom: 1px solid rgba(148,163,184,.1); color: #cbd5e1;}
   .leg {display: flex; justify-content: space-between; gap: 10px; padding: 8px 0;
       border-bottom: 1px solid rgba(148,163,184,.12); font-size: .9rem;}
   .leg span {color: #94a3b8;}
@@ -257,17 +264,17 @@ def analyze(event, sport, stale_min):
                 else:
                     continue
                 if q["book"] not in per_book or dist < per_book[q["book"]][2]:
-                    per_book[q["book"]] = (est, wt, dist)
+                    per_book[q["book"]] = (est, wt, dist, q)
             exact = [q for q in qs if q["point"] == P and q["book"] not in EXCHANGES]
             if len(per_book) < MIN_BOOKS or not exact:
                 continue
-            wavg = lambda d: sum(e * w for e, w, _ in d.values()) / sum(w for _, w, _ in d.values())
+            wavg = lambda d: sum(v[0] * v[1] for v in d.values()) / sum(v[1] for v in d.values())
             fair = wavg(per_book)
             best = max(exact, key=lambda q: q["price"])
             # Judge the best price against the OTHER books, so an outlier can't vouch for itself.
             others = {b: v for b, v in per_book.items() if b != best["book"]}
             fair_ex = wavg(others) if len(others) >= 2 else fair
-            raw = [e for e, _, _ in per_book.values()]
+            raw = [v[0] for v in per_book.values()]
             spread = max(raw) - min(raw)
             prices = {}
             for q in exact:  # every sportsbook's price at this exact line (for parlay pricing)
@@ -287,6 +294,11 @@ def analyze(event, sport, stale_min):
                 "selection": desc or side, "side": side, "point": P, "price": best["price"],
                 "book_probs": {b: round(v[0], 4) for b, v in per_book.items()},
                 "prices": prices, "spread_pp": round(spread * 100, 1), "move_pp": 0.0,
+                "book_lines": sorted(
+                    [{"book": v[3]["title"], "line": v[3]["point"], "price": v[3]["price"],
+                      "fair": round(v[0] * 100, 1), "converted": v[2] > 0,
+                      "sharp": BOOK_WEIGHT.get(b, 1) > 1} for b, v in per_book.items()],
+                    key=lambda x: (x["converted"], -x["price"])),
             })
     return rows, stale
 
@@ -365,6 +377,7 @@ def game_context(sport, espn_path, games):
             for c in comp.get("competitors", []):
                 nm = c["team"]["displayName"]
                 info["team_ids"].append(c["team"].get("id"))
+                info.setdefault("team_map", {})[tkey(nm)] = c["team"].get("id")
                 if c.get("records"):
                     info["records"][nm] = c["records"][0].get("summary", "")
                 if c.get("probables"):
@@ -447,30 +460,88 @@ def gamelog(espn_path, athlete_id):
                 if e["eventId"] in seen:
                     continue
                 seen.add(e["eventId"])
-                games.append((evmap.get(e["eventId"], {}).get("gameDate", ""),
-                              dict(zip(names, e.get("stats", [])))))
-    games.sort(key=lambda x: x[0], reverse=True)
-    return [g for _, g in games[:10]]
+                meta = evmap.get(e["eventId"], {})
+                games.append({"date": meta.get("gameDate", ""),
+                              "opp": f"{meta.get('atVs', '')} {meta.get('opponent', {}).get('abbreviation', '')}".strip(),
+                              "stats": dict(zip(names, e.get("stats", [])))})
+    games.sort(key=lambda g: g["date"], reverse=True)
+    return games[:10]
+
+
+@st.cache_data(ttl=10800, show_spinner=False)
+def team_games(espn_path, team_id):
+    """A team's last 10 finished games, newest first: date, opponent, points for/against."""
+    try:
+        data, _ = get(f"{ESPN}/{espn_path}/teams/{team_id}/schedule")
+    except Exception:
+        return []
+    out = []
+    for e in data.get("events", []):
+        comp = (e.get("competitions") or [{}])[0]
+        if not comp.get("status", {}).get("type", {}).get("completed"):
+            continue
+        cs = comp.get("competitors", [])
+        me = next((c for c in cs if str(c.get("team", {}).get("id")) == str(team_id)), None)
+        opp = next((c for c in cs if c is not me), None)
+        if not me or not opp:
+            continue
+        sc = lambda c: float((c.get("score") or {}).get("value", 0) if isinstance(c.get("score"), dict)
+                             else c.get("score") or 0)
+        out.append({"date": e.get("date", ""),
+                    "opp": ("@ " if me.get("homeAway") == "away" else "vs ")
+                           + opp.get("team", {}).get("abbreviation", ""),
+                    "for": sc(me), "against": sc(opp)})
+    out.sort(key=lambda g: g["date"], reverse=True)
+    return out[:10]
 
 
 def add_recent(picks, sport, ctx):
-    """Last-10-games hit rate for player props (shown as a sanity check)."""
+    """Last-10-game results behind each pick: the player's stat, or the team's results."""
     espn = SPORTS[sport][1]
     for r in picks:
-        if r["market"] in TEAM_MARKETS or r["point"] is None or "recent" in r:
+        if "recent_games" in r:
             continue
-        r["recent"] = ""
+        r["recent_games"], r["recent"] = [], ""
+        c = ctx.get(r["event_id"], {})
+        if r["market"] in TEAM_MARKETS:
+            tmap = c.get("team_map", {})
+            if r["market"] == "Game Total":
+                series = []
+                for t in (r["away"], r["home"]):
+                    tid = tmap.get(tkey(t))
+                    if tid:
+                        series.append((t.split()[-1], [(g["opp"], g["for"] + g["against"])
+                                                       for g in team_games(espn, tid)]))
+                r["recent_games"] = series
+                vals = [v for _, gs in series for _, v in gs]
+                line = r["point"]
+            else:
+                tid = tmap.get(tkey(r["side"]))
+                gs = [(g["opp"], g["for"] - g["against"]) for g in team_games(espn, tid)] if tid else []
+                r["recent_games"] = [(r["side"].split()[-1] + " margin", gs)] if gs else []
+                vals = [v for _, v in gs]
+                line = -(r["point"] or 0)  # margin needed to win / cover
+            if vals:
+                hits = sum(v > line if r["side"] != "Under" else v < line for v in vals)
+                r["recent_rate"], r["recent_n"] = hits / len(vals), len(vals)
+                r["recent"] = f"L{len(vals)}: {hits}/{len(vals)}"
+            continue
+        if r["point"] is None:
+            continue
         ids = {}
-        for tid in ctx.get(r["event_id"], {}).get("team_ids", []):
+        for tid in c.get("team_ids", []):
             ids.update(roster(espn, tid))
         aid = ids.get(pkey(r["selection"]))
         if not aid:
             continue
-        vals = [v for v in (stat_value(g, r["market"]) for g in gamelog(espn, aid)) if v is not None]
-        if vals:
+        gs = [(g["opp"], stat_value(g["stats"], r["market"])) for g in gamelog(espn, aid)]
+        gs = [(o, v) for o, v in gs if v is not None]
+        if gs:
+            vals = [v for _, v in gs]
             hits = sum(v > r["point"] if r["side"] == "Over" else v < r["point"] for v in vals)
             r["recent"] = f"L{len(vals)}: {hits}/{len(vals)} · avg {sum(vals) / len(vals):.1f}"
             r["recent_rate"], r["recent_n"] = hits / len(vals), len(vals)
+            r["recent_games"] = [(r["market"], gs)]
 
 
 # ---------- line movement + tracking ----------
@@ -686,7 +757,7 @@ def scan(sport, max_games, sharp, exchanges, stale_min):
     headlines = news(espn, words)
     line_moves(rows)
     add_flags(rows, inj, ctx)
-    return {"sport": sport, "games": upcoming, "rows": rows, "inj": inj, "credits": credits,
+    return {"pulled": datetime.now(LOCAL_TZ).strftime("%-I:%M %p ET"), "sport": sport, "games": upcoming, "rows": rows, "inj": inj, "credits": credits,
             "ctx": ctx, "news": headlines, "stale": stale_total}
 
 
@@ -823,6 +894,67 @@ def bars_html(r):
     return f'<div class="bars">{cells}</div>'
 
 
+def history_chart(r):
+    """Bar chart of the real results behind a pick: each of the last 10 games (oldest → newest),
+    a dashed line at the betting line, green where the pick would have won."""
+    if not r.get("recent_games"):
+        return ""
+    team = r["market"] in TEAM_MARKETS
+    line = (-(r["point"] or 0) if r["market"] in ("Moneyline", "Spread") else r["point"])
+    out = []
+    for name, games in r["recent_games"]:
+        games = list(reversed(games))  # oldest on the left
+        if not games:
+            continue
+        vals = [v for _, v in games]
+        lo, hi = min(vals + [line, 0]), max(vals + [line, 0])
+        base = 0.0
+        mn, mx = min(vals + [line]), max(vals + [line])
+        if not team and mn > 0.4 * mx:  # e.g. 250-295 yards: zoom in so differences show
+            base = lo = max(0.0, mn - 0.6 * (mx - mn) - 1)
+        hi += (hi - lo) * .18 or 1
+        W, H_, top, bot = 320, 124, 14, 26
+        y = lambda v: top + (hi - v) / (hi - lo) * (H_ - top - bot)
+        bw = (W - 8) / len(games)
+        hits = 0
+        bars = []
+        for i, (opp, v) in enumerate(games):
+            win = v > line if r["side"] != "Under" else v < line
+            hits += win
+            x = 4 + i * bw + bw * .14
+            y0, y1 = sorted((y(base), y(v)))
+            col = "#22c55e" if win else "#ef4444"
+            lab = f"{v:+.0f}" if team and r["market"] != "Game Total" else f"{v:g}"
+            bars.append(
+                f'<rect x="{x:.1f}" y="{y0:.1f}" width="{bw * .72:.1f}" height="{max(y1 - y0, 1.5):.1f}" rx="2" fill="{col}" opacity=".9"/>'
+                f'<text x="{x + bw * .36:.1f}" y="{(y(v) - 3) if v >= 0 else (y(v) + 9):.1f}" font-size="8" text-anchor="middle" fill="#e2e8f0">{lab}</text>'
+                f'<text x="{x + bw * .36:.1f}" y="{H_ - 8}" font-size="6.5" text-anchor="middle" fill="#94a3b8">{opp}</text>')
+        what = {"Moneyline": "Final margin (win if above 0)",
+                "Spread": f"Final margin (covers {r['pick'].split()[-1]} if above the line)",
+                "Game Total": f"{name}: total points in each game"}.get(r["market"], f"{r['market']} in each game")
+        out.append(H(f"""
+        <div class="hist"><div class="hist-t">{what} · last {len(games)} · <b style="color:{level_color(hits / len(games) * 100)}">
+        {hits}/{len(games)} would have hit</b> · <span style="color:#fbbf24">- - line {line:g}</span></div>
+        <svg viewBox="0 0 {W} {H_}" width="100%" style="max-width:560px;display:block">
+          <line x1="0" x2="{W}" y1="{y(base):.1f}" y2="{y(base):.1f}" stroke="rgba(148,163,184,.25)" stroke-width="1"/>
+          {''.join(bars)}
+          <line x1="0" x2="{W}" y1="{y(line):.1f}" y2="{y(line):.1f}" stroke="#fbbf24" stroke-width="1.3" stroke-dasharray="4 3"/>
+        </svg><div class="hist-n">older ← → newest · source: ESPN</div></div>"""))
+    return "".join(out)
+
+
+def books_html(r):
+    rows = "".join(
+        f'<div class="bk"><span>{b["book"]}{" ⭐" if b["sharp"] else ""}</span>'
+        f'<span>{r["side"] if r["market"] not in ("Moneyline", "Spread") else ""} {"" if b["line"] is None else b["line"]}'
+        f'{" (converted)" if b["converted"] else ""}</span>'
+        f'<b>{fmt_odds(b["price"])}</b><span>fair {b["fair"]:.0f}%</span></div>'
+        for b in r.get("book_lines", []))
+    return (f'<details class="bks"><summary>See every book\'s price ({len(r.get("book_lines", []))})</summary>'
+            f'{rows}<div class="hist-n">⭐ = sharp book, counts extra · "converted" = book uses a '
+            f'different line, adjusted to this one · fair = that book\'s chance with its cut removed</div></details>')
+
+
 def card(r, highlight):
     pill = (f'<span class="pill p-ev">+{r["ev"]}% EV</span>' if highlight == "ev"
             else f'<span class="pill p-pr">{r["agreement"]} agreement</span>')
@@ -843,7 +975,9 @@ def card(r, highlight):
         <div>{good}{warns}</div>
       </div>
     </div>
-    {bars_html(r)}""")
+    {bars_html(r)}
+    {history_chart(r)}
+    {books_html(r)}""")
 
 
 SHOW_COLS = ["game", "time", "market", "player/team", "pick", "prob", "best odds", "book",
@@ -912,6 +1046,30 @@ def auto_parlay(rows, n, by):
         if len(chosen) == n:
             break
     st.session_state.parlay = {pk(r): r for r in chosen}
+
+
+LEGEND = """
+**The gauge** — the chance this pick wins. It's the *fair* probability: every sportsbook's odds
+with their built-in cut removed, then averaged (sharp books like Pinnacle count extra). Source: The Odds API.
+
+**Best odds** — the best price any sportsbook is offering at exactly this line, and which book.
+
+**The bars**
+- **Hit chance** — same number as the gauge.
+- **Edge vs fair** — how much the best price pays above fair odds, compared against the *other* books.
+  +5% means you'd win about $5 per $100 bet over the long run. Center of the bar = 0.
+- **Book agreement** — how close the books are to each other. High = within 3 points, Medium = within 6, Low = further apart (less certain).
+- **Market depth** — how many books price this bet. More books = more reliable fair odds.
+- **Recent form** — how often this pick would have won in the last 10 games (ESPN box scores).
+- **Line movement** — how the fair chance has moved since your first scan of this game. Center = no change.
+- **Risk check** — full when nothing's flagged. Drops for injury (ESPN), bad weather (Open-Meteo),
+  back-to-back games (ESPN schedule) or the market moving against the pick.
+
+**The chart** — the real results of the last 10 games, oldest to newest. The dashed yellow line is the betting line;
+green bars would have won, red would have lost.
+
+**See every book's price** — each sportsbook's actual odds so you can check them against your sportsbook app.
+"""
 
 
 def show(picks, highlight, tab):
@@ -1130,13 +1288,19 @@ t1, t2, tp, t3, t4, t5, t6 = st.tabs(["💰 Value bets", "🎯 Most likely", "�
                                       "📈 Track record"])
 
 with t1:
-    st.caption("Priced better than fair odds at one book. This is where long-run profit comes from.")
+    st.caption(f"Priced better than fair odds at one book. This is where long-run profit comes from. "
+               f"Odds pulled {res.get('pulled', '')}.")
+    with st.expander("ℹ️ What every number means"):
+        st.markdown(LEGEND)
     if not value:
         st.info("No bets cleared the edge threshold. That's a valid result — no forced picks.")
     show(value, "ev", "v")
 
 with t2:
-    st.caption("Highest chance to hit. Usually heavy favorites — often no edge at these prices.")
+    st.caption(f"Highest chance to hit. Usually heavy favorites — often no edge at these prices. "
+               f"Odds pulled {res.get('pulled', '')}.")
+    with st.expander("ℹ️ What every number means"):
+        st.markdown(LEGEND)
     if not likely:
         st.info("Nothing cleared the probability threshold.")
     show(likely, "prob", "l")
