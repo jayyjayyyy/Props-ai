@@ -896,6 +896,21 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         vals = [v for v in vals if v is not None]
         return sum(vals) / len(vals) if vals else None
 
+    # Teammates back tonight after missing 3+ games (they have props, so they're playing)
+    returning = defaultdict(list)
+    for eid in {r["event_id"] for r in rows}:
+        ix, tm = idx[eid], (ctx.get(eid, {}).get("team_map") or {})
+        seen = set()
+        for r in rows:
+            if r["event_id"] != eid or r["market"] in TEAM_MARKETS or pkey(r["selection"]) in seen:
+                continue
+            seen.add(pkey(r["selection"]))
+            h = ix.get(pkey(r["selection"]))
+            if h and h[0] in logs and tm.get(h[1]):
+                missed, since = model.absence(logs[h[0]], team_games(espn, tm[h[1]]))
+                if missed >= 3 and since == 0:
+                    returning[(eid, h[1])].append((r["selection"], logs[h[0]]))
+
     for r in rows:  # second opinion: the stats model, before the gates use it
         if r["market"] in TEAM_MARKETS or r["point"] is None:
             continue
@@ -927,7 +942,9 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 starters=c.get("probable_ids") or {}, team_key=tk, opp_key=opp_tk,
                 espn_event=c.get("espn_id"), book_line_mu=r.get("proj"), team_total=team_total,
                 spread=sp, game_time=r.get("commence"), city=c.get("city"), key_def_out=key_def,
-                mate_logs=[logs.get(ix[pkey(i["player"])][0]) for i in mates if pkey(i["player"]) in ix])
+                mate_logs=[logs.get(ix[pkey(i["player"])][0]) for i in mates if pkey(i["player"]) in ix],
+                team_id=tm.get(tk), returning=[x for x in returning[(r["event_id"], tk)]
+                                               if pkey(x[0]) != pkey(r["selection"])])
         except Exception:
             r["model"] = None
         if r.get("model") and BLEND_W:  # learned from results: blend the two opinions

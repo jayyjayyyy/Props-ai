@@ -31,7 +31,9 @@ Betting AI built with Streamlit.
   Also: game environment (implied team total from spread + total × his share of team scoring,
   adjusted for teammates out), volume models (3PA × 3P%, shots × shooting %, targets × catch
   rate), blowout risk on big spreads, rest/travel (back-to-back, 3-in-4, road trips, altitude)
-  and key opposing defenders out. The Matchup gate needs the model to clear break-even too.
+  and key opposing defenders out, back-from-injury minutes limits, teammates returning, shooting
+  luck (true shooting vs normal), NHL power-play unit and line (from box-score ice time) and NFL
+  target share / air yards (nflverse weekly stats). The Matchup gate needs the model to clear break-even too.
 - **Learning**: every pick stores each check's number. Once 150+ are graded, checks that predict
   well get more weight and noisy ones less; at 200+ with model numbers, the market % and the
   model % are blended in whatever mix has the best record. **Check a prop** runs it on any

@@ -658,8 +658,10 @@ def extra_lines(r):
         out.append(f"🛡️ {f.get('opp', 'Opponent')}: {f['defense']}")
     m = r.get("model")
     for c in (m or {}).get("checks", []):
-        if c.get("key") in ("env", "volume", "rest", "defout"):
-            icon = {"env": "🎯", "volume": "📦", "rest": "🧳", "defout": "🚑"}[c["key"]]
+        icons = {"env": "🎯", "volume": "📦", "rest": "🧳", "defout": "🚑", "return": "🩹", "mateback": "👥",
+                 "luck": "🎲", "nhlrole": "🏒", "targets": "📡"}
+        if c.get("key") in icons:
+            icon = icons[c["key"]]
             out.append(f"{icon} {c['label']}: {c['detail']}")
     if m and r["market"] not in TEAM_MARKETS:
         be = implied(r["price"]) * 100
@@ -1635,7 +1637,8 @@ def check_tab(sport):
                              opp_abbr=opp["abbr"] if opp else "", status=prof.get("status"), mates_out=mates_out,
                              opp_out=opp_out, starters=probables, team_key="me", opp_key="opp",
                              espn_event=(nxt or {}).get("event_id") if sport in ("NBA", "NCAAB") else None,
-                             book_line_mu=line if mr else None)
+                             book_line_mu=line if mr else None, team_id=prof.get("team_id") or None,
+                             game_time=(nxt or {}).get("date"))
     if not res:
         st.warning("Not enough games with this stat to run the model.")
         return

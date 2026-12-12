@@ -408,11 +408,113 @@ def nba_starters(espn_path, eid):
     return out
 
 
+# ---------- usage data: NHL power play / lines, NFL target share ----------
+@cache(21600)
+def nhl_usage(espn_path, team_id):
+    """Each skater's average power-play and even-strength ice time over the team's last 5 games,
+    with his rank on the team: {player key: {pp, es, pp_rank, es_rank, grp}}."""
+    games = [g["id"] for g in core.team_games(espn_path, team_id)][:5]
+    per = {}
+    for eid in games:
+        try:
+            s, _ = get(f"{ESPN}/{espn_path}/summary", event=eid)
+        except Exception:
+            continue
+        for team in s.get("boxscore", {}).get("players", []):
+            if str(team.get("team", {}).get("id")) != str(team_id):
+                continue
+            for cat in team.get("statistics", []):
+                grp = {"forwards": "F", "defenses": "D"}.get((cat.get("name") or "").lower())
+                if not grp:
+                    continue
+                keys = cat.get("keys") or []
+                for a in cat.get("athletes", []):
+                    st = dict(zip(keys, a.get("stats", [])))
+                    name = pkey(a.get("athlete", {}).get("displayName", ""))
+                    p = per.setdefault(name, {"grp": grp, "pp": [], "es": []})
+                    for k, dst in (("powerPlayTimeOnIce", "pp"), ("evenStrengthTimeOnIce", "es")):
+                        v = to_num(st.get(k))
+                        if v is not None:
+                            p[dst].append(v)
+    out = {k: {"grp": v["grp"], "pp": sum(v["pp"]) / len(v["pp"]) if v["pp"] else 0.0,
+               "es": sum(v["es"]) / len(v["es"]) if v["es"] else 0.0} for k, v in per.items() if v["es"]}
+    for key in ("pp", "es"):
+        for grp in ("F", "D"):
+            ranked = sorted((k for k in out if out[k]["grp"] == grp), key=lambda k: -out[k][key])
+            for i, k in enumerate(ranked):
+                out[k][f"{key}_rank"] = i + 1
+    pp_all = sorted(out, key=lambda k: -out[k]["pp"])
+    for i, k in enumerate(pp_all):
+        out[k]["pp_unit"] = 1 if i < 5 and out[k]["pp"] >= 1.0 else 2 if i < 10 and out[k]["pp"] >= 0.5 else 0
+    return out
+
+
+@cache(43200)
+def nfl_usage():
+    """nflverse weekly player stats: {player key: [(week, target share, air-yards share, targets,
+    air yards)], newest first}."""
+    now = datetime.now(timezone.utc)
+    season = now.year if now.month >= 8 else now.year - 1
+    urls = [f"https://github.com/nflverse/nflverse-data/releases/download/stats_player/stats_player_week_{season}.csv",
+            f"https://github.com/nflverse/nflverse-data/releases/download/player_stats/player_stats_{season}.csv"]
+    out = {}
+    for url in urls:
+        try:
+            r = requests.get(url, timeout=40)
+            if r.status_code != 200 or not r.text.startswith(("player", "season", '"')):
+                continue
+            for row in csv.DictReader(io.StringIO(r.text)):
+                if row.get("season_type") not in ("REG", "POST", None):
+                    continue
+                ts_ = to_num(row.get("target_share"))
+                if ts_ is None:
+                    continue
+                name = row.get("player_display_name") or row.get("player_name") or ""
+                wk = int(to_num(row.get("week")) or 0) + (30 if row.get("season_type") == "POST" else 0)
+                out.setdefault(pkey(name), []).append(
+                    (wk, ts_, to_num(row.get("air_yards_share")) or 0.0, to_num(row.get("targets")) or 0.0,
+                     to_num(row.get("receiving_air_yards")) or 0.0))
+            if out:
+                break
+        except Exception:
+            continue
+    for v in out.values():
+        v.sort(reverse=True)
+    return out
+
+
+def absence(games, team_games_):
+    """(team games he missed most recently, games played since that absence, games before it).
+    Uses ESPN game ids, so it only counts games his team actually played."""
+    played = {g["id"] for g in games}
+    ids = [g["id"] for g in team_games_ if g.get("id")]
+    lead = 0
+    for gid in ids:
+        if gid in played:
+            break
+        lead += 1
+    if lead:
+        return lead, 0
+    # Back recently? Find a 3+ game gap inside the last 10 team games.
+    since, gap = 0, 0
+    for i, gid in enumerate(ids):
+        if gid in played:
+            if gap >= 3:
+                return gap, since
+            if gap == 0:
+                since += 1
+            else:
+                return 0, 0
+        else:
+            gap += 1
+    return (gap, since) if gap >= 3 else (0, 0)
+
+
 # ---------- one prop ----------
 def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None, opp_id=None,
              opp_abbr="", status=None, mates_out=(), opp_out=(), weather=None, starters=None,
              team_key="", opp_key="", espn_event=None, book_line_mu=None, team_total=None, spread=None,
-             game_time=None, city=None, key_def_out=(), mate_logs=()):
+             game_time=None, city=None, key_def_out=(), mate_logs=(), team_id=None, returning=()):
     """The stats model's chance for one prop. Returns a dict, or None without enough games."""
     kind = KIND.get(sport, "nba")
     espn_path = core.SPORTS[sport][1]
@@ -467,6 +569,12 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                     s2 = sum(v for v, _ in wo) / sum(t for _, t in wo)
                     share = 0.5 * share + 0.5 * s2
                     how = f"{share:.1%} of team scoring (adjusted for who's out)"
+            for name_, ml in returning:  # a teammate is back: lean on games he played
+                played = {g["id"] for g in (ml or [])}
+                w_ = [(v, g["team_pts"]) for g, v in rows[:60] if g["id"] in played and g.get("team_pts")]
+                if len(w_) >= 3 and sum(t for _, t in w_):
+                    share = 0.5 * share + 0.5 * sum(v for v, _ in w_) / sum(t for _, t in w_)
+                    how = f"{share:.1%} of team scoring (with {name_.split()[-1]} back)"
             env_proj = share * team_total
             scale = max(0.7, min(1.35, env_proj / mu)) if mu else 1.0
             scaled("env", "Game environment", scale, 0.25,
@@ -546,6 +654,100 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             if why and abs(scale - 1) >= 0.005:
                 scaled("rest", "Rest & travel", scale, 0.10, ", ".join(why).capitalize()
                        + f" → {(scale - 1) * 100:+.1f}% to projection")
+
+    # Back from injury: minutes are often limited in the first games back
+    if team_id:
+        missed, since = absence(games, core.team_games(espn_path, team_id))
+        if missed >= 3 and since == 0:
+            cut = {"nba": 0.12, "nhl": 0.08}.get(kind, 0.06)
+            scaled("return", "Back from injury", 1 - cut, 0.15,
+                   f"First game back after missing {missed} — minutes often limited (−{cut:.0%})")
+            notes.append(f"Returning from a {missed}-game absence")
+        elif missed >= 3 and since <= 3:
+            mins_key = {"nba": "minutes", "nhl": "timeOnIcePerGame"}.get(kind)
+            if mins_key:
+                now_ = [g["nums"].get(mins_key) for g in games[:since]]
+                before = [g["nums"].get(mins_key) for g in games[since:since + 10]]
+                now_, before = [x for x in now_ if x], [x for x in before if x]
+                if now_ and before:
+                    ratio = (sum(now_) / len(now_)) / (sum(before) / len(before))
+                    if ratio < 0.92:
+                        scale = max(0.75, min(1.0, 1 + 0.8 * (ratio - 1)))
+                        scaled("return", "Back from injury", scale, 0.15,
+                               f"Game {since + 1} back after missing {missed}: playing {ratio:.0%} of his usual "
+                               f"minutes → {(scale - 1) * 100:+.0f}%")
+
+    # A teammate returning tonight usually takes some of his share
+    if returning and market not in ("Saves",):
+        with_ = []
+        for _, ml in returning:
+            played = {g["id"] for g in (ml or [])}
+            with_ += [v for g, v in rows[:60] if g["id"] in played]
+        allv = vals[:60]
+        if len(with_) >= 3 and allv and sum(allv):
+            ratio = (sum(with_) / len(with_)) / (sum(allv) / len(allv))
+            scale = max(0.85, min(1.1, ratio))
+            if abs(scale - 1) >= 0.02:
+                names = ", ".join(n for n, _ in returning[:2])
+                scaled("mateback", "Teammate returning", scale, 0.12,
+                       f"{names} back tonight: he averages {sum(with_) / len(with_):.1f} with him vs "
+                       f"{sum(allv) / len(allv):.1f} overall")
+
+    # Shooting luck: hot or cold shooting tends to drift back to normal
+    if kind == "nba" and market in ("Points", "Pts+Reb+Ast", "Pts+Reb", "Pts+Ast"):
+        def ts_parts(gs):
+            pts = fga = fta = 0.0
+            for g in gs:
+                fg = str(g["stats"].get("fieldGoalsMade-fieldGoalsAttempted", ""))
+                ft = str(g["stats"].get("freeThrowsMade-freeThrowsAttempted", ""))
+                p_ = g["nums"].get("points")
+                if "-" not in fg or p_ is None:
+                    continue
+                pts += p_
+                fga += to_num(fg.split("-")[1]) or 0
+                fta += (to_num(ft.split("-")[1]) or 0) if "-" in ft else 0
+            return pts, fga + 0.44 * fta
+        rp, ra = ts_parts(games[:10])
+        sp_, sa = ts_parts(games[:82])
+        if ra > 40 and sa > 150:
+            recent_ts, normal_ts = rp / (2 * ra), sp_ / (2 * sa)
+            if abs(recent_ts - normal_ts) >= 0.03:
+                scale = max(0.88, min(1.12, 1 + 0.6 * (normal_ts / recent_ts - 1)))
+                word = "hot" if recent_ts > normal_ts else "cold"
+                scaled("luck", "Shooting luck", scale, 0.15,
+                       f"Shooting {recent_ts:.0%} true shooting last 10 vs {normal_ts:.0%} normal — {word} streak, "
+                       f"expect {(scale - 1) * 100:+.0f}%")
+
+    # NHL: power-play unit and line
+    if kind == "nhl" and team_id and pos != "G":
+        u = nhl_usage(espn_path, team_id).get(pkey(name))
+        if u:
+            unit = {1: "PP1", 2: "PP2"}.get(u.get("pp_unit"), "no PP time")
+            line_ = (u.get("es_rank", 99) - 1) // (3 if u["grp"] == "F" else 2) + 1
+            lab = f"{'line' if u['grp'] == 'F' else 'pair'} {line_}"
+            boost = {1: 1.06, 2: 1.0}.get(u.get("pp_unit"), 0.95) * (1.04 if line_ == 1 else 1.0 if line_ <= 2 else 0.96)
+            pp_mk = market in ("Points", "Goals", "Assists", "PP Points", "Shots on Goal")
+            if pp_mk and abs(boost - 1) >= 0.02:
+                scaled("nhlrole", "Ice role", boost, 0.12,
+                       f"{unit} ({u['pp']:.1f} min/gm on the PP) · {lab} ({u['es']:.1f} min even strength) "
+                       f"→ {(boost - 1) * 100:+.0f}%", 5)
+            else:
+                checks.append({"key": "nhlrole", "label": "Ice role", "prob": None, "n": 5,
+                               "detail": f"{unit} · {lab} ({u['es']:.1f} min even strength)"})
+
+    # NFL: target share and air yards (receiving props)
+    if kind == "nfl" and sport == "NFL" and market in ("Rec Yds", "Receptions", "Rush+Rec Yds"):
+        wk = nfl_usage().get(pkey(name))
+        if wk and len(wk) >= 4:
+            recent = sum(w[1] for w in wk[:4]) / 4
+            season_ = sum(w[1] for w in wk) / len(wk)
+            ays = sum(w[2] for w in wk[:4]) / 4
+            tg = sum(w[3] for w in wk[:4])
+            adot = (sum(w[4] for w in wk[:4]) / tg) if tg else 0
+            scale = max(0.8, min(1.25, 1 + 0.7 * (recent / season_ - 1))) if season_ else 1.0
+            scaled("targets", "Target share", scale, 0.15,
+                   f"{recent:.0%} of targets last 4 (season {season_:.0%}) · {ays:.0%} of air yards · "
+                   f"aDOT {adot:.1f} → {(scale - 1) * 100:+.0f}%", len(wk))
 
     # Opponent missing key defenders at his position
     if key_def_out:
