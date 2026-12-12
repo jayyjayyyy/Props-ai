@@ -5,6 +5,9 @@ import os
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
+import time as _time
+LOADED_AT = _time.time()  # app.py reloads this file when it changes on disk
+
 HERE = os.path.dirname(__file__)
 FONT = lambda name, size: ImageFont.truetype(os.path.join(HERE, "static", "fonts", f"{name}.ttf"), size)
 NIGHT, RINK, RINK2, CHALK, FOG = "#0D1B2A", "#15263A", "#1B2F48", "#F2EFE6", "#8A9BB0"

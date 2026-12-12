@@ -21,6 +21,9 @@ import requests
 import core
 from core import ESPN, ESPN_WEB, LOCAL_TZ, cache, get, pkey, stat_value
 
+import time as _time
+LOADED_AT = _time.time()  # app.py reloads this file when it changes on disk
+
 # Big, smooth stats get a normal curve; small counts (threes, shots, TDs...) get Poisson.
 CONTINUOUS = {"Points", "Pts+Reb+Ast", "Pts+Reb", "Pts+Ast", "Pass Yds", "Rush Yds", "Rec Yds",
               "Rush+Rec Yds", "Completions", "Saves"}

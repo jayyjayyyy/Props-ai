@@ -10,9 +10,19 @@ st.set_page_config(page_title="Better Bets AI", layout="wide",
                    page_icon=os.path.join(os.path.dirname(__file__), "static", "icon.png"))
 
 import core  # noqa: E402
-from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 import model  # noqa: E402
 import share  # noqa: E402
+
+# Streamlit re-runs this page on every update but keeps imported files in memory, so after a
+# deploy the engine could be an older version than the page. Reload any file that changed.
+import importlib  # noqa: E402
+for _mod in (core, model, share):
+    try:
+        if os.path.getmtime(_mod.__file__) > getattr(_mod, "LOADED_AT", 0):
+            importlib.reload(_mod)
+    except Exception:
+        pass
+from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, parlay_math, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
                   grade_bets, closing_line_value)

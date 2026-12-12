@@ -18,6 +18,9 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+import time as _time
+LOADED_AT = _time.time()  # app.py reloads this file when it changes on disk
+
 
 def secret(name, default=""):
     v = os.environ.get(name)
