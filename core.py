@@ -1717,3 +1717,221 @@ def notify(title, body, tags="dart", click=""):
         return True
     except Exception:
         return False
+
+
+# ---------- historical odds (paid plans) ----------
+# Every call costs 10 × markets returned × regions, so the app shows the cost first and caches
+# results (in memory for a day, and player line histories in Supabase for good).
+HIST = "https://api.the-odds-api.com/v4/historical/sports"
+NAME_TO_KEY = {v: k for k, v in MARKET_NAMES.items() if k.startswith(("player_", "batter_", "pitcher_"))}
+
+
+def iso(dt):
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@cache(86400)
+def hist_get(path, **params):
+    r = requests.get(f"{HIST}/{path}", params={"apiKey": odds_key(), **params}, timeout=40)
+    r.raise_for_status()
+    return r.json(), r.headers.get("x-requests-remaining"), r.headers.get("x-requests-last")
+
+
+def n_regions(sharp, exchanges):
+    return 1 + int(bool(sharp)) + int(bool(exchanges))
+
+
+def save_snapshots(rows, taken_at):
+    if not SB_ON or not rows:
+        return
+    payload = [{"sport": r["sport"], "event_id": r["event_id"], "market": r["market"],
+                "selection": r["selection"], "side": r["side"], "point": r["point"],
+                "fair_prob": round(r["prob"] / 100, 4), "best_price": r["price"],
+                "best_book": r["book"], "n_books": r["books"], "taken_at": taken_at} for r in rows]
+    for i in range(0, len(payload), 500):
+        try:
+            sb("POST", "props_snapshots", json=payload[i:i + 500], prefer="return=minimal")
+        except Exception:
+            pass
+
+
+def opening_cost(markets, sharp, exchanges):
+    return 10 * (3 + len(markets)) * n_regions(sharp, exchanges)
+
+
+def opening_lines(sport, g, markets, sharp, exchanges):
+    """Pull how the market looked early: main lines about 18 hours before start, props about 6
+    hours before (they usually post the morning of the game). Saved as the first snapshots, so
+    line movement compares against the true opener."""
+    key = SPORTS[sport][0]
+    start = ts(g["commence_time"])
+    regions = regions_for(sharp, exchanges)
+    got, used, left, when = 0, 0, None, None
+    plan = [(["h2h", "spreads", "totals"], 18)] + ([(list(markets), 6)] if markets else [])
+    for mk, hrs in plan:
+        try:
+            data, left, last = hist_get(f"{key}/events/{g['id']}/odds", regions=regions, markets=",".join(mk),
+                                        oddsFormat="american", date=iso(start - timedelta(hours=hrs)))
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code in (401, 403):
+                raise
+            continue
+        used += int(float(last or 0))
+        ev = data.get("data") or {}
+        if not ev.get("bookmakers"):
+            continue
+        rows, _ = analyze(ev, sport, 100000)
+        rows = [{"sport": sport, "event_id": g["id"], **r} for r in rows if not r.get("alt")]
+        save_snapshots(rows, data.get("timestamp") or iso(start - timedelta(hours=hrs)))
+        got += len(rows)
+        when = when or data.get("timestamp")
+    return {"rows": got, "used": used, "left": left, "when": when}
+
+
+def refresh_moves(gv, min_prob):
+    """Re-run line movement and the gates on a loaded game (after openers were added)."""
+    rows = gv["rows"]
+    for r in rows:
+        r.pop("move", None)
+        r.pop("move_pp", None)
+    line_moves([r for r in rows if not r.get("alt")])
+    apply_checks(rows, gv["sport"], gv["ctx"], gv["inj"], min_prob)
+    save_board(gv)
+    return gv
+
+
+# ---- a player's closing lines in past games vs what he did
+def _closing_line(event, name, market_key):
+    """Fair over % and the most common line for one player at one book snapshot."""
+    pairs = defaultdict(dict)
+    for bk in event.get("bookmakers", []):
+        for m in bk.get("markets", []):
+            if m["key"].removesuffix("_alternate") != market_key:
+                continue
+            for o in m.get("outcomes", []):
+                if pkey(o.get("description", "")) == pkey(name) and o.get("point") is not None:
+                    pairs[(bk["key"], float(o["point"]))][o["name"]] = o["price"]
+    lines = defaultdict(list)
+    for (book, pt), sides in pairs.items():
+        if "Over" in sides and "Under" in sides:
+            po, pu = implied(sides["Over"]), implied(sides["Under"])
+            lines[pt].append((po / (po + pu), sides["Over"], sides["Under"], book))
+    if not lines:
+        return None
+    pt, qs = max(lines.items(), key=lambda kv: len(kv[1]))
+    return {"line": pt, "fair_over": sum(q[0] for q in qs) / len(qs),
+            "best_over": max(q[1] for q in qs), "best_under": max(q[2] for q in qs), "books": len(qs)}
+
+
+def line_history_cost(n_games, regions=1):
+    return n_games * (1 + 10 * regions)
+
+
+def line_history(sport, name, team_name, market, games, n=8, sharp=False):
+    """The books' closing line for this player in each of his last n games, next to what he did.
+    Cached forever in Supabase; only games not already saved cost credits."""
+    import model
+    mkey = NAME_TO_KEY.get(market)
+    if not mkey:
+        return [], 0
+    key = SPORTS[sport][0]
+    pk_ = pkey(name)
+    recent = [g for g in games if (v := model.value(market, g["stats"])) is not None][:n]
+    have = {}
+    if SB_ON and recent:
+        try:
+            for h in sb("GET", "props_hist_lines", params={
+                    "select": "*", "sport": f"eq.{sport}", "player": f"eq.{pk_}", "market": f"eq.{market}",
+                    "game_id": f"in.({','.join(g['id'] for g in recent)})"}) or []:
+                have[h["game_id"]] = h
+        except Exception:
+            pass
+    out, used, new_rows = [], 0, []
+    for g in recent:
+        actual = model.value(market, g["stats"])
+        h = have.get(g["id"])
+        if h is None:
+            day = datetime.fromisoformat(g["date"].replace("Z", "+00:00"))
+            try:
+                evs, _, last = hist_get(f"{key}/events", date=iso(day - timedelta(hours=2)),
+                                        commenceTimeFrom=iso(day - timedelta(hours=14)),
+                                        commenceTimeTo=iso(day + timedelta(hours=14)))
+                used += int(float(last or 0))
+                mine = tkey(team_name)
+                ev = next((e for e in evs.get("data") or []
+                           if mine in (tkey(e["home_team"]), tkey(e["away_team"]))), None)
+                found = None
+                if ev:
+                    data, _, last = hist_get(f"{key}/events/{ev['id']}/odds", markets=mkey,
+                                             regions="us,eu" if sharp else "us", oddsFormat="american",
+                                             date=iso(ts(ev["commence_time"]) - timedelta(minutes=10)))
+                    used += int(float(last or 0))
+                    found = _closing_line(data.get("data") or {}, name, mkey)
+            except requests.HTTPError as e:
+                if e.response is not None and e.response.status_code in (401, 403):
+                    raise
+                found = None
+            h = {"sport": sport, "player": pk_, "market": market, "game_id": g["id"], "game_date": g["date"],
+                 "opp": g.get("opp", ""), "actual": actual, **(found or {"line": None, "fair_over": None,
+                                                                         "best_over": None, "best_under": None,
+                                                                         "books": 0})}
+            new_rows.append(h)
+        out.append(h)
+    if new_rows and SB_ON:
+        try:
+            sb("POST", "props_hist_lines", params={"on_conflict": "sport,player,market,game_id"},
+               prefer="resolution=merge-duplicates,return=minimal", json=new_rows)
+        except Exception:
+            pass
+    return out, used
+
+
+# ---- train on past games: closing lines graded against results
+def backfill_cost(n_games, markets, sharp, exchanges):
+    return n_games * 10 * len(markets) * n_regions(sharp, exchanges) + 2
+
+
+def past_games(sport, day):
+    """Odds API events that started on this ET date (1 credit)."""
+    key = SPORTS[sport][0]
+    start = datetime(day.year, day.month, day.day, 6, tzinfo=LOCAL_TZ)
+    data, _, _ = hist_get(f"{key}/events", date=iso(start + timedelta(hours=6)),
+                          commenceTimeFrom=iso(start), commenceTimeTo=iso(start + timedelta(hours=24)))
+    return data.get("data") or []
+
+
+def backfill_game(sport, ev, markets, sharp, exchanges):
+    """Closing prices for one finished game, saved as training picks (verdict HIST, one side per
+    line) for grading. Returns (rows saved, credits used)."""
+    key = SPORTS[sport][0]
+    data, _, last = hist_get(f"{key}/events/{ev['id']}/odds", regions=regions_for(sharp, exchanges),
+                             markets=",".join(markets), oddsFormat="american",
+                             date=iso(ts(ev["commence_time"]) - timedelta(minutes=10)))
+    used = int(float(last or 0))
+    event = data.get("data") or {}
+    if not event.get("bookmakers"):
+        return 0, used
+    rows, _ = analyze(event, sport, 100000)
+    keep = [r for r in rows if not r.get("alt") and r["side"] in ("Over", "Yes", ev["home_team"])]
+    payload = [{"pick_key": "hist|" + f"{ev['id']}|{r['market']}|{r['selection']}|{r['side']}|{r['point']}",
+                "sport": sport, "event_id": ev["id"], "game": f"{ev['away_team']} @ {ev['home_team']}",
+                "home_team": ev["home_team"], "away_team": ev["away_team"], "commence_time": ev["commence_time"],
+                "market": r["market"], "selection": r["selection"], "side": r["side"], "point": r["point"],
+                "prob": round(r["prob"] / 100, 4), "price": r["price"], "book": r["book"], "ev": r["ev"],
+                "book_probs": r["book_probs"], "verdict": "HIST"} for r in keep]
+    if payload and SB_ON:
+        for i in range(0, len(payload), 300):
+            sb("POST", "props_picks", params={"on_conflict": "pick_key"},
+               prefer="resolution=ignore-duplicates,return=minimal", json=payload[i:i + 300])
+    return len(payload), used
+
+
+def backfilled_events(sport):
+    if not SB_ON:
+        return set()
+    try:
+        rows = sb("GET", "props_picks", params={"select": "event_id", "sport": f"eq.{sport}",
+                                                 "verdict": "eq.HIST", "limit": "20000"}) or []
+    except Exception:
+        return set()
+    return {r["event_id"] for r in rows}

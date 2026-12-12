@@ -466,6 +466,49 @@ st.markdown("<style>" + FONTS + """
   .mc2 {font-size: .78rem; color: var(--fog); padding: 4px 0; border-bottom: 1px solid var(--line);}
   .mc2 b {color: var(--chalk); font-weight: 600; margin-right: 4px;}
   @media (max-width: 380px) {.gz {grid-template-columns: repeat(3, 1fr);} .gzc .ring {width: 78px; height: 78px;}}
+
+  /* ================= pop ================= */
+  @property --spin {syntax: "<angle>"; inherits: false; initial-value: 0deg;}
+  /* gauges sweep in, then the end light and number pop */
+  .ring .ga {animation: sweep 1.15s cubic-bezier(.2, .85, .25, 1) both;}
+  .ring .gk {animation: pop .45s .9s both; transform-box: fill-box; transform-origin: center;}
+  .ring .rv {animation: rise .55s .25s both;}
+  @keyframes sweep {from {stroke-dasharray: 0 100;}}
+  @keyframes pop {from {opacity: 0; transform: scale(.2);} 70% {transform: scale(1.25);} to {opacity: 1; transform: scale(1);}}
+  @keyframes rise {from {opacity: 0; transform: translateY(4px);} to {opacity: 1; transform: none;}}
+
+  /* PLAY tickets: a rotating neon border; HIGH: a warm static one */
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-play) {
+      border: 2px solid transparent !important;
+      background: var(--gloss) padding-box, linear-gradient(160deg, rgba(40,66,100,.96), rgba(18,33,53,.97) 55%, rgba(12,23,38,.98)) padding-box,
+                  conic-gradient(from var(--spin), #2BD47D, #40AAFF, #B9A6FF, #8CFFC4, #2BD47D) border-box !important;
+      animation: spin 5s linear infinite;}
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-high) {
+      border: 2px solid transparent !important;
+      background: var(--gloss) padding-box, linear-gradient(160deg, rgba(40,66,100,.96), rgba(18,33,53,.97) 55%, rgba(12,23,38,.98)) padding-box,
+                  linear-gradient(120deg, #FFB020, #FF6A3D, #FFD27A) border-box !important;}
+  @keyframes spin {to {--spin: 360deg;}}
+  .tk.v-play .vd {animation: pulse 2.2s ease-in-out infinite;}
+  @keyframes pulse {0%, 100% {box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 0 10px rgba(43,212,125,.45);}
+                    50% {box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 0 26px rgba(43,212,125,.95), 0 0 2px #fff;}}
+
+  /* game rows glow in each team's color, with a colored edge on each side */
+  .mu {background: radial-gradient(50% 150% at 0% 50%, var(--ga, transparent), transparent 72%),
+                   radial-gradient(50% 150% at 100% 50%, var(--gb, transparent), transparent 72%),
+                   var(--gloss), linear-gradient(145deg, rgba(33,56,86,.78), rgba(15,28,46,.7)) !important;
+       box-shadow: inset 4px 0 0 var(--ca, transparent), inset -4px 0 0 var(--cb, transparent),
+                   inset 0 1px 0 rgba(255,255,255,.22), 0 12px 28px rgba(0,0,0,.32) !important;}
+
+  /* wordmark: the AI shimmers */
+  .mast .wm i {background: linear-gradient(90deg, #2BD47D, #8CFFC4, #40AAFF, #2BD47D); background-size: 300% 100%;
+      -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; text-shadow: none;
+      filter: drop-shadow(0 0 12px rgba(43,212,125,.55)); animation: shimmer 6s linear infinite;}
+  @keyframes shimmer {to {background-position: 300% 0;}}
+
+  /* section headings get a neon underline */
+  [data-testid="stHeading"] h3 {position: relative; padding-bottom: 6px;}
+  [data-testid="stHeading"] h3::after {content: ""; position: absolute; left: 0; bottom: 0; width: 56px; height: 3px;
+      border-radius: 3px; background: linear-gradient(90deg, #2BD47D, #40AAFF); box-shadow: 0 0 12px rgba(43,212,125,.6);}
   @media (prefers-reduced-motion: reduce) {* {transition: none !important; animation: none !important;}}
 </style>
 """, unsafe_allow_html=True)
@@ -539,9 +582,9 @@ def ring(pct, value=None, sub="", size=104, color=None, big=False):
       {''.join(ticks)}
       <path d="{arc}" fill="none" stroke="rgba(160,195,240,.14)" stroke-width="{9 if big else 8}" stroke-linecap="round"/>
       <path d="{arc}" fill="none" stroke="url(#{gid}g)" stroke-width="{9 if big else 8}" stroke-linecap="round"
-            pathLength="100" stroke-dasharray="{max(p, 0.5):.1f} 100" filter="url(#{gid}f)"/>
-      <circle cx="{kx:.2f}" cy="{ky:.2f}" r="5.2" fill="{col}" filter="url(#{gid}f)"/>
-      <circle cx="{kx:.2f}" cy="{ky:.2f}" r="2.4" fill="#F2EFE6"/>
+            pathLength="100" stroke-dasharray="{max(p, 0.5):.1f} 100" filter="url(#{gid}f)" class="ga"/>
+      <g class="gk"><circle cx="{kx:.2f}" cy="{ky:.2f}" r="5.2" fill="{col}" filter="url(#{gid}f)"/>
+      <circle cx="{kx:.2f}" cy="{ky:.2f}" r="2.4" fill="#F2EFE6"/></g>
       <text x="50" y="{58 if not tail else 55}" text-anchor="middle" font-size="{fs}" font-weight="900" fill="{col}"
             font-family="Big Shoulders Display,Arial Narrow,sans-serif" class="rv">{head}</text>
       {f'<text x="50" y="67" text-anchor="middle" font-size="8.5" fill="#C9D6E6" font-family="Barlow,sans-serif">{tail}</text>' if tail else ''}
@@ -966,6 +1009,12 @@ def track_record():
         return
     df = pd.DataFrame(data)
     df["prob"] = df["prob"].astype(float)
+    if "verdict" in df:
+        hist = df[df["verdict"] == "HIST"]
+        if len(hist):
+            st.caption(f"🧠 {hist['result'].isin(['win', 'loss']).sum():,} past closing lines are used for "
+                       "learning only — not counted below.")
+        df = df[df["verdict"] != "HIST"]
     done = df[df["result"].isin(["win", "loss"])].copy()
 
     if len(done):
@@ -1173,9 +1222,36 @@ def game_header(gv):
 VIEW_OPTS = ["All", "🔥 + ✅", "✅ only"]
 
 
+def openers_button(gv, min_prob):
+    cfg = st.session_state.get("pull_cfg", {})
+    markets, sharp, exchanges = cfg.get("markets", []), cfg.get("sharp", True), cfg.get("exchanges", False)
+    if gv.get("openers"):
+        st.caption(f"📜 Opening lines loaded (from {local_time(gv['openers'])}). Movement is measured from them.")
+        return
+    cost = core.opening_cost(markets, sharp, exchanges)
+    if st.button(f"📜 Add opening lines (up to ~{cost} credits)", width="stretch", key=f"open_{gv['id']}",
+                 help="Uses historical odds to see where every line opened, so line movement and "
+                      "reverse-line-movement flags work right away."):
+        with st.spinner("Pulling the opening market from historical odds…"):
+            try:
+                res = core.opening_lines(gv["sport"], gv["game"], markets, sharp, exchanges)
+            except requests.HTTPError as e:
+                st.error(f"Historical odds error: {e}. Your plan may not include historical data.")
+                return
+            if not res["rows"]:
+                st.warning("No early odds found for this game.")
+                return
+            core.refresh_moves(gv, min_prob)
+            gv["openers"] = res["when"] or datetime.now(timezone.utc).isoformat()
+            st.session_state.gv = gv
+            st.toast(f"Opening lines added · {res['used']} credits used")
+            st.rerun()
+
+
 def game_view(gv, min_prob):
     rows = gv["rows"]
     st.markdown(game_header(gv), unsafe_allow_html=True)
+    openers_button(gv, min_prob)
     count = lambda v: sum(r.get("verdict") == v for r in rows)
     tiles = [("Bets priced", len(rows), ""), ("✅ Pass all 5 gates", count("PLAY"), "#4ade80"),
              (f"🔥 {min_prob}%+ to hit", count("HIGH"), "#fbbf24"),
@@ -1255,20 +1331,25 @@ def team_look(sport, games):
             for c in (e.get("competitions") or [{}])[0].get("competitors", []):
                 t = c.get("team", {})
                 out[tkey(t.get("displayName", ""))] = (t.get("logo", ""), (c.get("records") or [{}])[0].get("summary", ""),
-                                                       t.get("abbreviation", ""))
+                                                       t.get("abbreviation", ""), t.get("color", ""))
     return out
 
 
 def matchup_html(g, look, status):
     def side(name, right=False):
-        logo, rec, ab = look.get(tkey(name), ("", "", ""))
+        logo, rec, ab = look.get(tkey(name), ("", "", "", ""))[:3]
         nick = name.split()[-1] if not name.endswith("Sox") else " ".join(name.split()[-2:])
         return (f'<div class="tm{" r" if right else ""}">{img(logo, "tlogo")}'
                 f'<div class="tx"><div class="nm {fit(nick, 8, 11)}">{nick}</div><div class="rc">{rec}</div></div></div>')
     mins = (ts(g["commence_time"]) - datetime.now(timezone.utc)).total_seconds() / 60
     soon = (f'<div class="cd">starts in {int(mins)}m</div>' if mins < 60 else
             f'<div class="cd">starts in {int(mins // 60)}h {int(mins % 60)}m</div>' if mins < 180 else "")
-    return H(f"""<div class="mu">{side(g['away_team'])}<div class="mid">{soon}<div class="t">{local_time(g['commence_time'])}</div>
+    def glow(name):
+        c = (look.get(tkey(name), ("", "", "", ""))[3:4] or [""])[0] or "334155"
+        r_, g_, b_ = (int(c[i:i + 2], 16) for i in (0, 2, 4)) if len(c) == 6 else (51, 65, 85)
+        return f"rgba({r_},{g_},{b_},.42)", f"rgb({r_},{g_},{b_})"
+    (ga, ca), (gb, cb) = glow(g["away_team"]), glow(g["home_team"])
+    return H(f"""<div class="mu" style="--ga:{ga};--gb:{gb};--ca:{ca};--cb:{cb}">{side(g['away_team'])}<div class="mid">{soon}<div class="t">{local_time(g['commence_time'])}</div>
     <div class="s">{status}</div></div>{side(g['home_team'], True)}</div>""")
 
 
@@ -1713,6 +1794,79 @@ def check_tab(sport):
               "l10_marks": [g["hit"] for g in reversed(res["log"][:10])], "model": res}
     with box:
         share_button(pseudo, f"chk_{pick['id']}_{mk}")
+    line_history_block(sport, prof, pick, mk, games, line, side)
+
+
+def line_history_html(hist, side):
+    """His closing line vs what he did in each game, oldest → newest."""
+    rows = [h for h in reversed(hist) if h.get("line") is not None and h.get("actual") is not None]
+    if not rows:
+        return ""
+    W, H_, top, bot = 330, 140, 16, 26
+    hi = max([float(h["actual"]) for h in rows] + [float(h["line"]) for h in rows]) * 1.18 or 1
+    y = lambda v: top + (hi - v) / hi * (H_ - top - bot)
+    bw = (W - 8) / len(rows)
+    parts = []
+    beat = 0
+    for i, h in enumerate(rows):
+        a, ln = float(h["actual"]), float(h["line"])
+        over = a > ln
+        won = over if side == "Over" else a < ln
+        beat += won
+        col = "#2BD47D" if won else "#FF5A5F"
+        x = 4 + i * bw
+        parts.append(f'<rect x="{x + bw * .18:.1f}" y="{y(a):.1f}" width="{bw * .64:.1f}" height="{max(y(0) - y(a), 1.5):.1f}" '
+                     f'rx="2" fill="{col}" fill-opacity=".9"/>'
+                     f'<line x1="{x + bw * .06:.1f}" x2="{x + bw * .94:.1f}" y1="{y(ln):.1f}" y2="{y(ln):.1f}" '
+                     f'stroke="#FFB020" stroke-width="2.2" stroke-linecap="round"/>'
+                     f'<text x="{x + bw / 2:.1f}" y="{y(max(a, ln)) - 4:.1f}" font-size="8" text-anchor="middle" '
+                     f'fill="#F2EFE6">{a:g}</text>'
+                     f'<text x="{x + bw / 2:.1f}" y="{H_ - 14}" font-size="6.5" text-anchor="middle" fill="#FFB020">{ln:g}</text>'
+                     f'<text x="{x + bw / 2:.1f}" y="{H_ - 5}" font-size="6.2" text-anchor="middle" fill="#8A9BB0">{h.get("opp", "")}</text>')
+    n = len(rows)
+    avg_line = sum(float(h["line"]) for h in rows) / n
+    avg_act = sum(float(h["actual"]) for h in rows) / n
+    fo = [float(h["fair_over"]) for h in rows if h.get("fair_over") is not None]
+    priced = (sum(fo) / len(fo)) if fo else None
+    priced_side = (priced if side == "Over" else 1 - priced) if priced is not None else None
+    verdict = ("the books have been setting him too low" if avg_act > avg_line * 1.04 else
+               "the books have been setting him too high" if avg_act < avg_line * 0.96 else
+               "the books have had him about right")
+    return H(f"""<div class="hist"><div class="hist-t"><b style="color:{level_color(beat / n * 100)}">{side} beat his
+      closing line {beat} of {n}</b> · books' avg line {avg_line:.1f} vs his avg {avg_act:.1f} — {verdict}
+      {f" · books priced the {side.lower()} at {priced_side:.0%}" if priced_side is not None else ""}</div>
+      <svg viewBox="0 0 {W} {H_}" width="100%" style="max-width:560px;display:block">{"".join(parts)}</svg>
+      <div class="hist-n">Bars = what he did · amber dash = the books' closing line that game</div></div>""")
+
+
+def line_history_block(sport, prof, pick, mk, games, line, side):
+    if mk not in core.NAME_TO_KEY:
+        return
+    st.markdown("##### 📜 Against the books' closing lines")
+    key = f"lh_{sport}_{pick['id']}_{mk}"
+    if key not in st.session_state:
+        n = st.select_slider("Games", [4, 6, 8, 10], value=6, key=f"lhn_{key}", label_visibility="collapsed")
+        cost = core.line_history_cost(n)
+        if st.button(f"Load his last {n} closing lines (up to ~{cost} credits · saved games are free)",
+                     key=f"lhb_{key}", width="stretch"):
+            with st.spinner("Pulling closing lines from historical odds…"):
+                try:
+                    hist, used = core.line_history(sport, prof["name"] or pick["name"],
+                                                   prof.get("team_name") or pick.get("team_name", ""), mk, games, n=n)
+                except requests.HTTPError as e:
+                    st.error(f"Historical odds error: {e}. Your plan may not include historical data.")
+                    return
+            st.session_state[key] = hist
+            if used:
+                st.toast(f"{used} credits used")
+            st.rerun()
+        return
+    hist = st.session_state[key]
+    html = line_history_html(hist, side)
+    if html:
+        st.markdown(html, unsafe_allow_html=True)
+    else:
+        st.caption("The books didn't have lines for him in those games.")
 
 
 # ---------- settings ----------
@@ -1776,6 +1930,52 @@ def settings_tab():
     b.button("Use the server key", width="stretch", disabled=not saved, on_click=_reset_key,
              help="Remove the key saved here and go back to the one in the server settings")
     st.caption("Get or upgrade a key at the-odds-api.com. Testing a key doesn't use any credits.")
+
+def train_section(sport):
+    st.subheader("🧠 Train on past games")
+    st.caption("Pulls the closing lines from recent finished games, grades them against box scores and "
+               "feeds them to the learning: which books are most accurate, and how far the probabilities "
+               "drift. These don't count toward your record.")
+    c1, c2 = st.columns(2)
+    days = c1.slider("Days back", 1, 14, 3, key="tr_days")
+    per_day = c2.slider("Max games per day", 1, 20, 8, key="tr_per_day")
+    opts = PROP_MARKETS.get(sport, [])
+    tmk = st.multiselect("Markets", opts + ["h2h", "spreads", "totals"],
+                         default=opts[:3], format_func=lambda k: MARKET_NAMES.get(k, k), key=f"tr_mk_{sport}")
+    sharp = st.toggle("Include Pinnacle (sharpest — doubles the cost)", value=False, key="tr_sharp")
+    if not tmk:
+        return
+    est = days * per_day * 10 * len(tmk) * (2 if sharp else 1) + days
+    st.caption(f"Up to ≈ {est:,} credits for {sport}. Games already trained on are skipped.")
+    if st.button(f"Train on the last {days} day{'s' if days > 1 else ''} of {sport}", type="primary", width="stretch"):
+        done_ids = core.backfilled_events(sport)
+        today = datetime.now(LOCAL_TZ).date()
+        bar = st.progress(0.0, "Finding games…")
+        saved = used = 0
+        for d in range(1, days + 1):
+            day = today - timedelta(days=d)
+            try:
+                evs = [e for e in core.past_games(sport, day) if e["id"] not in done_ids][:per_day]
+            except requests.HTTPError as e:
+                st.error(f"Historical odds error: {e}. Your plan may not include historical data.")
+                return
+            for i, ev in enumerate(evs):
+                bar.progress(min(1.0, (d - 1 + (i + 1) / max(len(evs), 1)) / days),
+                             f"{day:%b %-d}: {ev['away_team']} @ {ev['home_team']}")
+                try:
+                    n, u = core.backfill_game(sport, ev, tmk, sharp, False)
+                except requests.HTTPError as e:
+                    st.warning(f"Skipped a game: {e}")
+                    continue
+                saved += n
+                used += u
+        bar.progress(1.0, "Grading against box scores…")
+        graded = core.grade_pending(5000)
+        core._graded_picks.clear()
+        n_all = core.learn()
+        st.success(f"Saved {saved:,} closing lines ({used:,} credits) and graded {graded:,}. "
+                   f"The learning now has {n_all:,} graded lines to work with.")
+
 
 # ---------- UI ----------
 SPORT_LABEL = {"NBA": "🏀 NBA", "NHL": "🏒 NHL", "NFL": "🏈 NFL", "NCAAB": "🏀 College BB", "NCAAF": "🏈 College FB",
@@ -1846,6 +2046,7 @@ if not core.odds_key():  # no key anywhere yet: go straight to the place to add 
     settings_tab()
     st.stop()
 
+st.session_state.pull_cfg = {"markets": markets, "sharp": sharp, "exchanges": exchanges}
 tt, tck, tsc, tp, tr, tset = st.tabs(["🏟️ Tonight", "🧮 Check a prop", "🔍 Scan", "🎰 Parlay", "📈 Record",
                                       "⚙️ Settings"])
 with tt:
@@ -1862,6 +2063,8 @@ with tr:
     track_record()
 with tset:
     settings_tab()
+    st.divider()
+    train_section(sport)
 
 st.divider()
 st.caption("Estimates only, not guarantees. Bet responsibly. 1-800-GAMBLER.")
