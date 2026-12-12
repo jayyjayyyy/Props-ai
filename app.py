@@ -440,6 +440,22 @@ st.markdown("<style>" + FONTS + """
   .sd .od {white-space: nowrap;}
   .mast .wm {font-size: clamp(1.9rem, 9.4vw, 2.6rem); white-space: nowrap;}
   .mast .dt b {font-size: clamp(.95rem, 4vw, 1.15rem);}
+
+  /* ================= ring gauges ================= */
+  .ring {display: block; margin: 0 auto; overflow: visible;}
+  .ring .rv {paint-order: stroke; stroke: rgba(0,0,0,.25); stroke-width: .6px;}
+  .sb.rg {padding: 2px !important; display: flex; align-items: center; justify-content: center;}
+  .tk-body {grid-template-columns: 116px minmax(0, 1fr) !important;}
+  @media (max-width: 380px) {.tk-body {grid-template-columns: 104px minmax(0, 1fr) !important;}
+      .sb.rg .ring {width: 100px; height: 100px;}}
+  .gz {display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; margin: 12px 0 4px;}
+  .gzc {text-align: center; padding: 6px 2px 8px; border-radius: 8px;
+      background: linear-gradient(180deg, rgba(255,255,255,.07), rgba(255,255,255,0) 50%), rgba(8,17,29,.6);
+      border: 1px solid rgba(160,195,240,.14); box-shadow: inset 0 1px 0 rgba(255,255,255,.1);}
+  .gzl {font-size: .72rem; color: var(--chalk); opacity: .85; line-height: 1.2; margin-top: -4px; padding: 0 4px;}
+  .mc2 {font-size: .78rem; color: var(--fog); padding: 4px 0; border-bottom: 1px solid var(--line);}
+  .mc2 b {color: var(--chalk); font-weight: 600; margin-right: 4px;}
+  @media (max-width: 380px) {.gz {grid-template-columns: repeat(3, 1fr);} .gzc .ring {width: 78px; height: 78px;}}
   @media (prefers-reduced-motion: reduce) {* {transition: none !important; animation: none !important;}}
 </style>
 """, unsafe_allow_html=True)
@@ -477,36 +493,54 @@ def level_color(p):
 GAUGE_N = [0]
 
 
-def gauge(pct, width=118, sub="to hit", big=False):
-    """Semicircle gauge: red → amber → green track, glowing end marker, big % in the middle."""
+def ring(pct, value=None, sub="", size=104, color=None, big=False):
+    """Futuristic ring gauge: a 270° arc with tick marks, a glowing gradient fill and a lit end
+    point, with the value bold in the middle."""
     import math
     GAUGE_N[0] += 1
-    gid = f"gg{GAUGE_N[0]}"
+    gid = f"rg{GAUGE_N[0]}"
     p = max(0.0, min(100.0, float(pct)))
-    col = level_color(p)
-    sw = 13 if big else 11
-    ang = math.pi * (1 - p / 100)
-    cx, cy = 60 + 48 * math.cos(ang), 62 - 48 * math.sin(ang)
-    arc = "M12 62 A48 48 0 0 1 108 62"
-    return H(f"""
-    <svg viewBox="0 0 120 76" width="{width}" height="{width * 76 / 120:.0f}">
+    col = color or level_color(p)
+    value = f"{p:.0f}%" if value is None else str(value)
+    head, _, tail = value.partition(" ")
+    ang = math.radians(135 + 270 * p / 100)
+    kx, ky = 50 + 38 * math.cos(ang), 52 + 38 * math.sin(ang)
+    ticks = []
+    for i in range(28):
+        t = math.radians(135 + i * 10)
+        lit = i * 10 <= 270 * p / 100
+        ticks.append(f'<line x1="{50 + 44.5 * math.cos(t):.2f}" y1="{52 + 44.5 * math.sin(t):.2f}" '
+                     f'x2="{50 + 47.5 * math.cos(t):.2f}" y2="{52 + 47.5 * math.sin(t):.2f}" '
+                     f'stroke="{col if lit else "rgba(160,195,240,.22)"}" stroke-width="{1.6 if i % 3 == 0 else 1}" '
+                     f'stroke-linecap="round"/>')
+    arc = "M23.13,78.87 A38,38 0 1 1 76.87,78.87"
+    fs = 25 if len(head) <= 4 else 20 if len(head) <= 6 else 15
+    return H(f"""<svg class="ring" viewBox="0 0 100 100" width="{size}" height="{size}">
       <defs>
-        <linearGradient id="{gid}" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stop-color="#FF5A5F"/><stop offset=".5" stop-color="#FFB020"/>
-          <stop offset="1" stop-color="#2BD47D"/>
-        </linearGradient>
-        <filter id="{gid}f"><feGaussianBlur stdDeviation="2.2"/></filter>
+        <linearGradient id="{gid}g" x1="0" y1="1" x2="1" y2="0">
+          <stop offset="0" stop-color="{col}" stop-opacity=".55"/><stop offset="1" stop-color="{col}"/></linearGradient>
+        <radialGradient id="{gid}c" cx="50%" cy="45%" r="55%">
+          <stop offset="0" stop-color="{col}" stop-opacity=".18"/><stop offset="1" stop-color="{col}" stop-opacity="0"/></radialGradient>
+        <filter id="{gid}f" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="2.4" result="b"/>
+          <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
       </defs>
-      <path d="{arc}" fill="none" stroke="rgba(138,155,176,.18)" stroke-width="{sw}" stroke-linecap="round"/>
-      <path d="{arc}" fill="none" stroke="url(#{gid})" stroke-width="{sw}" stroke-linecap="round"
-            pathLength="100" stroke-dasharray="{p:.1f} 100"/>
-      <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{sw / 2 + 2:.1f}" fill="{col}" filter="url(#{gid}f)" opacity=".9"/>
-      <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{sw / 2 - 1:.1f}" fill="#F2EFE6"/>
-      <text x="60" y="{58 if big else 59}" text-anchor="middle" font-size="{25 if big else 23}"
-            font-weight="900" fill="{col}" font-family="Big Shoulders Display,Arial Narrow,sans-serif">{p:.0f}%</text>
-      <text x="60" y="73" text-anchor="middle" font-size="8.5" fill="#94a3b8"
-            font-family="Barlow,sans-serif">{sub}</text>
+      <circle cx="50" cy="52" r="30" fill="url(#{gid}c)"/>
+      <circle cx="50" cy="52" r="31.5" fill="none" stroke="rgba(160,195,240,.12)" stroke-width=".8"/>
+      {''.join(ticks)}
+      <path d="{arc}" fill="none" stroke="rgba(160,195,240,.14)" stroke-width="{9 if big else 8}" stroke-linecap="round"/>
+      <path d="{arc}" fill="none" stroke="url(#{gid}g)" stroke-width="{9 if big else 8}" stroke-linecap="round"
+            pathLength="100" stroke-dasharray="{max(p, 0.5):.1f} 100" filter="url(#{gid}f)"/>
+      <circle cx="{kx:.2f}" cy="{ky:.2f}" r="5.2" fill="{col}" filter="url(#{gid}f)"/>
+      <circle cx="{kx:.2f}" cy="{ky:.2f}" r="2.4" fill="#F2EFE6"/>
+      <text x="50" y="{58 if not tail else 55}" text-anchor="middle" font-size="{fs}" font-weight="900" fill="{col}"
+            font-family="Big Shoulders Display,Arial Narrow,sans-serif" class="rv">{head}</text>
+      {f'<text x="50" y="67" text-anchor="middle" font-size="8.5" fill="#C9D6E6" font-family="Barlow,sans-serif">{tail}</text>' if tail else ''}
+      {f'<text x="50" y="94" text-anchor="middle" font-size="8.5" fill="#8A9BB0" font-family="Barlow,sans-serif">{sub}</text>' if sub else ''}
     </svg>""")
+
+
+def gauge(pct, width=118, sub="to hit", big=False):
+    return ring(pct, sub=sub, size=width, big=big)
 
 
 def factors(r):
@@ -530,11 +564,9 @@ def factors(r):
 
 
 def bars_html(r):
-    cells = "".join(
-        f'<div class="l">{lab}</div><div class="t"><div class="f" style="width:{max(val, 4):.0f}%;'
-        f'background:{level_color(val)}"></div></div><div class="v">{txt}</div>'
-        for lab, val, txt in factors(r))
-    return f'<div class="bars">{cells}</div>'
+    cells = "".join(f'<div class="gzc">{ring(val, txt, size=86)}<div class="gzl">{lab}</div></div>'
+                    for lab, val, txt in factors(r) if lab != "Hit chance")
+    return f'<div class="gz">{cells}</div>'
 
 
 def history_chart(r):
@@ -712,15 +744,13 @@ def card(r, highlight, compact=False):
     alt = '<span class="pill p-pr">Alt line</span>' if r.get("alt") else ""
     alt += streak_pill(r)
     extra = "".join(f'<div class="xl">{x}</div>' for x in extra_lines(r))
-    col = level_color(r["prob"])
     when = r["time"].split(" ", 1)[-1] if r.get("time") else ""
     mk = f"{r['market']} " if player else ""
     return H(f"""<div class="tk v-{(r.get('verdict') or 'no').lower()}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
     <div class="perf"></div>
     <div class="tk-body">
-      <div class="sb"><div class="num" style="color:{col}">{r['prob']:.0f}<span>%</span></div>
-        <div class="lbl">to hit</div><div class="meter"><i style="width:{r['prob']:.0f}%;background:{col}"></i></div></div>
+      <div class="sb rg">{ring(r['prob'], sub="to hit", size=112, big=True)}</div>
       <div>
         <div class="tk-who">{img(r.get('head'), 'hs') if player else ''}<div style="min-width:0">
           <div class="tk-name">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
@@ -1026,12 +1056,11 @@ def model_table(m):
     """The stats model's checks, PropEdge-style."""
     if not m:
         return ""
-    rows = "".join(
-        f'<div class="mc"><span>{c["label"]}</span>'
-        + (f'<span class="mcb"><i style="width:{c["prob"] * 100:.0f}%;background:{level_color(c["prob"] * 100)}"></i></span>'
-           f'<b style="color:{level_color(c["prob"] * 100)}">{c["prob"] * 100:.0f}%</b>' if c["prob"] is not None
-           else '<span class="mcb"></span><b>—</b>')
-        + f'<em>{c["detail"]}</em></div>' for c in m["checks"])
+    scored = [c for c in m["checks"] if c["prob"] is not None]
+    rows = '<div class="gz">' + "".join(
+        f'<div class="gzc">{ring(c["prob"] * 100, size=86)}<div class="gzl">{c["label"]}</div></div>'
+        for c in scored) + "</div>"
+    rows += "".join(f'<div class="mc2"><b>{c["label"]}</b> {c["detail"]}</div>' for c in m["checks"])
     notes = "".join(f"<li>{n}</li>" for n in m.get("notes", []))
     return (f'<details class="bks"><summary>Stats model breakdown ({m["prob"]:.0f}%, {len(m["checks"])} checks)</summary>'
             f'{rows}{f"<ul class=mn>{notes}</ul>" if notes else ""}</details>')
@@ -1649,7 +1678,6 @@ def check_tab(sport):
     price = parse_odds(odds_txt)
     be = implied(price) * 100 if price else None
     edge = res["prob"] - be if be else None
-    col = level_color(res["prob"])
     market_bit = ""
     if mr:
         agree = (res["prob"] >= be) == (mr["prob"] >= be) if be else True
@@ -1660,8 +1688,7 @@ def check_tab(sport):
     box = st.container(border=True)
     box.markdown(H(f"""<div class="tk"><div class="tk-head"><span class="gm">{game_line}</span>{edge_bit}</div>
       <div class="perf"></div><div class="tk-body">
-      <div class="sb"><div class="num" style="color:{col}">{res['prob']:.0f}<span>%</span></div><div class="lbl">model</div>
-      <div class="meter"><i style="width:{res['prob']:.0f}%;background:{col}"></i></div></div>
+      <div class="sb rg">{ring(res['prob'], sub="model", size=112, big=True)}</div>
       <div><div class="tk-name">{prof['name'] or pick['name']}</div><div class="tk-pick">{mk} {side} {line:g}</div>
       <div class="tk-odds"><b>{model.fair_odds(res['prob'])}</b> fair odds · projects {res['proj']:g}</div>
       <div class="pc-sub">{res['confidence']} confidence · {res['n']} games</div></div></div>
