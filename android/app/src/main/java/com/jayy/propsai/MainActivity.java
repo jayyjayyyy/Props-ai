@@ -26,6 +26,7 @@ import android.widget.ProgressBar;
 public class MainActivity extends Activity {
     private static final String PREFS = "props_ai";
     private static final String KEY_URL = "url";
+    private static final String DEFAULT_URL = "https://props-ai-justin.streamlit.app";
 
     private WebView web;
     private ProgressBar bar;
@@ -81,13 +82,9 @@ public class MainActivity extends Activity {
             }
         });
 
-        if (saved != null) {
-            web.restoreState(saved);
-            appUrl = prefs().getString(KEY_URL, "");
-        } else {
-            appUrl = prefs().getString(KEY_URL, "");
-            if (appUrl.isEmpty()) askForUrl(); else web.loadUrl(appUrl);
-        }
+        appUrl = prefs().getString(KEY_URL, DEFAULT_URL);
+        if (appUrl.isEmpty()) appUrl = DEFAULT_URL;
+        if (saved != null) web.restoreState(saved); else web.loadUrl(appUrl);
     }
 
     private SharedPreferences prefs() { return getSharedPreferences(PREFS, MODE_PRIVATE); }
@@ -100,9 +97,9 @@ public class MainActivity extends Activity {
         input.setSelection(input.getText().length());
         new AlertDialog.Builder(this)
                 .setTitle("Props AI link")
-                .setMessage("Paste your Streamlit app link. You can change it later from the back button menu.")
+                .setMessage("Paste a Streamlit app link.")
                 .setView(input)
-                .setCancelable(false)
+                .setCancelable(true)
                 .setPositiveButton("Open", (d, w) -> {
                     String u = input.getText().toString().trim();
                     if (!u.startsWith("http")) u = "https://" + u;
@@ -117,9 +114,14 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("Props AI")
                 .setMessage(message)
-                .setItems(new CharSequence[]{"Reload", "Change app link", "Exit"}, (d, which) -> {
+                .setItems(new CharSequence[]{"Reload", "Change app link", "Reset to default link", "Exit"}, (d, which) -> {
                     if (which == 0) web.loadUrl(appUrl);
                     else if (which == 1) askForUrl();
+                    else if (which == 2) {
+                        appUrl = DEFAULT_URL;
+                        prefs().edit().putString(KEY_URL, DEFAULT_URL).apply();
+                        web.loadUrl(appUrl);
+                    }
                     else finish();
                 })
                 .show();
