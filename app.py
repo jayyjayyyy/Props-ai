@@ -3,7 +3,7 @@ import requests
 import pandas as pd
 import streamlit as st
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 st.set_page_config(page_title="Props AI", page_icon="🎯", layout="wide")
 
@@ -271,6 +271,103 @@ st.markdown("<style>" + FONTS + """
   .mcb {height: 5px; border-radius: 9px; background: rgba(138,155,176,.16); overflow: hidden;}
   .mcb i {display: block; height: 100%;}
   ul.mn {margin: 6px 0 0 18px; padding: 0; font-size: .78rem; color: var(--heat);}
+
+  /* ================= v3: glass, glow, light ================= */
+  [data-testid="stAppViewContainer"] {
+    background:
+      radial-gradient(60% 40% at 12% -4%, rgba(43,212,125,.16), transparent 70%),
+      radial-gradient(55% 38% at 92% 2%, rgba(64,170,255,.16), transparent 70%),
+      radial-gradient(70% 50% at 50% 110%, rgba(255,176,32,.07), transparent 70%),
+      linear-gradient(rgba(13,27,42,.0), rgba(13,27,42,.0)),
+      repeating-linear-gradient(0deg, rgba(148,190,255,.035) 0 1px, transparent 1px 48px),
+      repeating-linear-gradient(90deg, rgba(148,190,255,.035) 0 1px, transparent 1px 48px),
+      var(--night);
+    background-attachment: fixed;
+  }
+  .mast {border-bottom: 0; position: relative;}
+  .mast::after {content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+      background: linear-gradient(90deg, transparent, var(--hit) 20%, #40AAFF 60%, transparent);
+      box-shadow: 0 0 14px rgba(43,212,125,.55);}
+  .mast .wm {background: linear-gradient(180deg, #ffffff 0%, #dfe7f1 42%, #8fa2b8 52%, #f6f3ea 100%);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+      filter: drop-shadow(0 2px 10px rgba(120,170,255,.18));}
+  .mast .wm i {-webkit-text-fill-color: var(--hit); color: var(--hit);
+      text-shadow: 0 0 18px rgba(43,212,125,.65), 0 0 2px rgba(43,212,125,.9);}
+
+  /* glass surfaces */
+  .mu, details.pl, .tiles, .gh, .rstrip, .hist, .sb {
+      background: linear-gradient(145deg, rgba(31,52,79,.72), rgba(16,30,48,.62)) !important;
+      backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(160,195,240,.16) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 10px 30px rgba(0,0,0,.25);}
+  .mu .tlogo, .ghm .tlogo {filter: drop-shadow(0 0 10px rgba(255,255,255,.18));}
+  .mu .cd {font-size: .68rem; font-weight: 700; color: var(--heat); letter-spacing: .02em;
+      text-shadow: 0 0 10px rgba(255,176,32,.5);}
+
+  /* LED numbers */
+  .sb .num, .tv, .sd .pc, .slip b, .mc b {text-shadow: 0 0 16px currentColor, 0 0 2px currentColor;}
+  .meter i, .bars .f, .mcb i {box-shadow: 0 0 10px currentColor;}
+  .sb {box-shadow: inset 0 0 24px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.06) !important;}
+
+  /* tickets: glass + lit edge + verdict glow + one holographic sweep on the best ones */
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) {
+      position: relative; overflow: hidden;
+      background: linear-gradient(160deg, rgba(36,60,92,.92), rgba(18,33,53,.94) 55%, rgba(14,26,42,.96)) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.12), inset 0 0 0 1px rgba(160,195,240,.14);}
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-play) {
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.14), inset 0 0 0 1px rgba(43,212,125,.55),
+                  inset 0 0 38px rgba(43,212,125,.16);}
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-high) {
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.14), inset 0 0 0 1px rgba(255,176,32,.5),
+                  inset 0 0 38px rgba(255,176,32,.12);}
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-play)::after,
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-high)::after {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background: linear-gradient(105deg, transparent 38%, rgba(255,255,255,.10) 46%, rgba(140,220,255,.12) 50%,
+                  rgba(255,230,170,.08) 54%, transparent 62%);
+      background-size: 250% 100%; animation: sheen 7s ease-in-out infinite;}
+  @keyframes sheen {0%, 55% {background-position: 160% 0;} 100% {background-position: -60% 0;}}
+  .vd {box-shadow: 0 0 18px rgba(255,255,255,.12);}
+  .tk.v-play .vd {box-shadow: 0 0 20px rgba(43,212,125,.6);}
+  .tk.v-high .vd {box-shadow: 0 0 20px rgba(255,176,32,.55);}
+  .perf {border-top-color: rgba(160,195,240,.28);}
+  .p-hot {background: linear-gradient(90deg, rgba(255,90,95,.22), rgba(255,176,32,.22)); color: #FFD27A;
+      box-shadow: 0 0 12px rgba(255,140,60,.25);}
+
+  /* chips, segmented controls, buttons */
+  [data-testid="stButtonGroup"] button {background: rgba(27,47,72,.6); backdrop-filter: blur(8px);
+      border: 1px solid rgba(160,195,240,.18); transition: box-shadow .2s, border-color .2s;}
+  [data-testid="stButtonGroup"] button[kind*="Active"], [data-testid="stButtonGroup"] button[aria-checked="true"],
+  [data-testid="stButtonGroup"] button[aria-pressed="true"] {
+      border-color: var(--hit) !important; background: rgba(43,212,125,.14) !important;
+      box-shadow: 0 0 0 1px rgba(43,212,125,.5), 0 0 18px rgba(43,212,125,.35);}
+  .stButton button, [data-testid="stPopover"] button, .stDownloadButton button {
+      background: linear-gradient(180deg, rgba(40,66,99,.75), rgba(24,42,66,.75)); backdrop-filter: blur(8px);
+      border: 1px solid rgba(160,195,240,.2); box-shadow: inset 0 1px 0 rgba(255,255,255,.08);}
+  .stButton button[kind="primary"] {background: linear-gradient(180deg, #4BE89A, #22B868); color: #062014;
+      border-color: #4BE89A; box-shadow: 0 0 22px rgba(43,212,125,.45), inset 0 1px 0 rgba(255,255,255,.4);}
+  [data-baseweb="tab-highlight"] {box-shadow: 0 0 12px rgba(43,212,125,.8);}
+  [data-baseweb="tab"][aria-selected="true"] p {text-shadow: 0 0 12px rgba(43,212,125,.55);}
+
+  /* every-player rows */
+  .sd {background: rgba(9,19,32,.7); box-shadow: inset 0 1px 0 rgba(255,255,255,.04);}
+  .sd.play {box-shadow: 0 0 0 1px var(--hit), 0 0 18px rgba(43,212,125,.25); border-color: transparent;}
+  .sd.hi {box-shadow: 0 0 0 1px var(--heat), 0 0 18px rgba(255,176,32,.22); border-color: transparent;}
+  .c-play {box-shadow: 0 0 14px rgba(43,212,125,.55);} .c-hi {box-shadow: 0 0 14px rgba(255,176,32,.5);}
+  .hs {box-shadow: 0 0 0 2px rgba(160,195,240,.25), 0 0 16px rgba(64,170,255,.25);}
+
+  /* record strip */
+  .rstrip {display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 14px; margin: 2px 0 12px;}
+  .rstrip .rt {font-size: .72rem; color: var(--fog); flex: 0 0 auto;}
+  .rs {flex: 1; display: flex; flex-direction: column; align-items: center; line-height: 1.15;}
+  .rs span {font-size: .72rem; color: var(--fog);}
+  .rs b {font-family: var(--display); font-size: 1.5rem; font-weight: 900; text-shadow: 0 0 14px currentColor;}
+  .rs em {font-style: normal; font-size: .72rem; color: var(--chalk);}
+
+  /* bet slip: glass with a neon edge */
+  .slip {background: rgba(242,239,230,.94); box-shadow: 0 0 0 1px rgba(43,212,125,.7), 0 0 26px rgba(43,212,125,.35),
+      0 12px 30px rgba(0,0,0,.5);}
+  .slip b {text-shadow: none;}
   @media (prefers-reduced-motion: reduce) {* {transition: none !important; animation: none !important;}}
 </style>
 """, unsafe_allow_html=True)
@@ -506,6 +603,16 @@ def extra_lines(r):
     return out
 
 
+def streak_pill(r):
+    m = r.get("l10_marks") or []
+    if len(m) >= 5 and all(m[-5:]):
+        run = next((i for i, x in enumerate(reversed(m)) if not x), len(m))
+        return f'<span class="pill p-hot">🔥 {run} straight</span>'
+    if len(m) >= 10 and sum(m[-10:]) >= 8:
+        return f'<span class="pill p-hot">Hot {sum(m[-10:])}/10</span>'
+    return ""
+
+
 def card(r, highlight, compact=False):
     pill = (verdict_pill(r) if highlight == "gate"
             else f'<span class="vd" style="background:#2BD47D">+{r["ev"]}% EV</span>' if highlight == "ev"
@@ -519,11 +626,12 @@ def card(r, highlight, compact=False):
     warns = "".join(f'<span class="pill p-warn">{a}</span>'
                     for a in (r.get("alerts") or "").split(" · ") if a)
     alt = '<span class="pill p-pr">Alt line</span>' if r.get("alt") else ""
+    alt += streak_pill(r)
     extra = "".join(f'<div class="xl">{x}</div>' for x in extra_lines(r))
     col = level_color(r["prob"])
     when = r["time"].split(" ", 1)[-1] if r.get("time") else ""
     mk = f"{r['market']} " if player else ""
-    return H(f"""<div class="tk">
+    return H(f"""<div class="tk v-{(r.get('verdict') or 'no').lower()}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
     <div class="perf"></div>
     <div class="tk-body">
@@ -1034,7 +1142,10 @@ def matchup_html(g, look, status):
         nick = name.split()[-1] if not name.endswith("Sox") else " ".join(name.split()[-2:])
         return (f'<div class="tm{" r" if right else ""}">{img(logo, "tlogo")}'
                 f'<div><div class="nm">{nick}</div><div class="rc">{rec}</div></div></div>')
-    return H(f"""<div class="mu">{side(g['away_team'])}<div class="mid"><div class="t">{local_time(g['commence_time'])}</div>
+    mins = (ts(g["commence_time"]) - datetime.now(timezone.utc)).total_seconds() / 60
+    soon = (f'<div class="cd">starts in {int(mins)}m</div>' if mins < 60 else
+            f'<div class="cd">starts in {int(mins // 60)}h {int(mins % 60)}m</div>' if mins < 180 else "")
+    return H(f"""<div class="mu">{side(g['away_team'])}<div class="mid">{soon}<div class="t">{local_time(g['commence_time'])}</div>
     <div class="s">{status}</div></div>{side(g['home_team'], True)}</div>""")
 
 
@@ -1056,10 +1167,18 @@ def credits_per_game(markets, sharp, exchanges, alts):
 
 def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min):
     st.subheader("Tonight's best bets")
+    scope = st.segmented_control("Scope", [f"{SPORT_LABEL.get(sport, sport)} only", "⭐ Every sport"],
+                                 default=f"{SPORT_LABEL.get(sport, sport)} only", key="best_scope",
+                                 label_visibility="collapsed")
     have = {g["id"]: rejudge(boards[g["id"]], min_prob) for g in games if g["id"] in boards}
     missing = [g for g in games if g["id"] not in have]
     rows = [r for gv in have.values() for r in gv["rows"]]
-    best = sorted([r for r in rows if r.get("verdict") in ("PLAY", "HIGH")],
+    pool = rows
+    if scope and scope.startswith("⭐"):
+        cutoff = datetime.now(timezone.utc) + timedelta(hours=30)
+        pool = [r for sp in SPORTS for gv in boards_cached(sp).values()
+                if ts(gv["game"]["commence_time"]) < cutoff for r in rejudge(gv, min_prob)["rows"]]
+    best = sorted([r for r in pool if r.get("verdict") in ("PLAY", "HIGH")],
                   key=lambda r: (r["verdict"] != "PLAY", -r["prob"]))
     if have:
         newest = max(have.values(), key=lambda gv: gv["pulled"])["pulled"]
@@ -1085,6 +1204,31 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
             boards_cached.clear()
             st.rerun()
     return rows
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def record_strip():
+    """How the app's own highlights have done over the last 30 days."""
+    if not SB_ON:
+        return ""
+    since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    try:
+        done = sb("GET", "props_picks", params={"select": "verdict,result,price", "result": "in.(win,loss)",
+                                                 "commence_time": f"gt.{since}", "limit": "3000"}) or []
+    except Exception:
+        return ""
+    cells = []
+    for v, lab, col in (("PLAY", "✅ PLAY", "#2BD47D"), ("HIGH", "🔥 HIGH %", "#FFB020")):
+        rs = [p for p in done if p.get("verdict") == v]
+        if len(rs) < 3:
+            continue
+        w = sum(p["result"] == "win" for p in rs)
+        roi = sum((decimal(p["price"]) - 1) if p["result"] == "win" else -1 for p in rs) / len(rs)
+        cells.append(f'<div class="rs"><span>{lab}</span><b style="color:{col}">{w}-{len(rs) - w}</b>'
+                     f'<em>{roi:+.0%} ROI</em></div>')
+    if not cells:
+        return ""
+    return H(f'<div class="rstrip"><div class="rt">Last 30 days</div>{"".join(cells)}</div>')
 
 
 def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
@@ -1126,6 +1270,9 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         st.info(f"No upcoming {sport} games on the board.")
         return []
     boards = boards_cached(sport)
+    strip = record_strip()
+    if strip:
+        st.markdown(strip, unsafe_allow_html=True)
     today = datetime.now(LOCAL_TZ).date()
     st.subheader(("Tonight's games" if day == today else f"{day:%A, %b %-d}"))
     look = team_look(sport, [{"commence_time": g["commence_time"]} for g in games])
