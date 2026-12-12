@@ -368,6 +368,74 @@ st.markdown("<style>" + FONTS + """
   .slip {background: rgba(242,239,230,.94); box-shadow: 0 0 0 1px rgba(43,212,125,.7), 0 0 26px rgba(43,212,125,.35),
       0 12px 30px rgba(0,0,0,.5);}
   .slip b {text-shadow: none;}
+
+  /* ================= v4: sharper, glossier, names that fit ================= */
+  :root {--gloss: linear-gradient(180deg, rgba(255,255,255,.13) 0%, rgba(255,255,255,.04) 38%,
+                                  rgba(255,255,255,0) 50%, rgba(255,255,255,0) 100%);
+         --edge: rgba(190,215,250,.26);}
+  /* sharper corners everywhere */
+  .mu {border-radius: 10px 10px 0 0 !important;}
+  div[data-testid="stElementContainer"]:has(.mu) + div[data-testid="stElementContainer"] .stButton button {border-radius: 0 0 10px 10px !important;}
+  details.pl, .tiles, .gh, .rstrip, .hist {border-radius: 10px !important;}
+  .sb, .sd, .alt, .mc {border-radius: 6px !important;}
+  .stButton button, [data-testid="stPopover"] button, .stDownloadButton button,
+  [data-testid="stButtonGroup"] button, .stTextInput input, [data-baseweb="input"], [data-baseweb="select"] > div {border-radius: 7px !important;}
+  .gt, .vd, .ch, .pill {border-radius: 4px !important;}
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) {border-radius: 10px !important;}
+
+  /* gloss: a glassy top highlight on every surface, crisp bright top edge */
+  .mu, details.pl, .tiles, .gh, .rstrip, .hist {
+      background: var(--gloss), linear-gradient(145deg, rgba(33,56,86,.78), rgba(15,28,46,.7)) !important;
+      border-color: var(--edge) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.22), inset 0 -1px 0 rgba(0,0,0,.35), 0 12px 28px rgba(0,0,0,.32) !important;}
+  .sb {background: linear-gradient(180deg, rgba(255,255,255,.09), rgba(255,255,255,0) 46%), #07111D !important;
+      border-color: rgba(190,215,250,.2) !important;}
+  .sd {background: linear-gradient(180deg, rgba(255,255,255,.07), rgba(255,255,255,0) 50%), rgba(8,17,29,.78) !important;}
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) {
+      background: var(--gloss), linear-gradient(160deg, rgba(40,66,100,.94), rgba(18,33,53,.96) 55%, rgba(12,23,38,.97)) !important;}
+  .stButton button, [data-testid="stPopover"] button, .stDownloadButton button {
+      background: linear-gradient(180deg, rgba(255,255,255,.14), rgba(255,255,255,.03) 48%, rgba(0,0,0,.08) 52%),
+                  linear-gradient(180deg, #24405F, #172B44) !important;
+      border: 1px solid var(--edge) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,.25), 0 2px 8px rgba(0,0,0,.3) !important;}
+  .stButton button[kind="primary"] {
+      background: linear-gradient(180deg, rgba(255,255,255,.45), rgba(255,255,255,.08) 48%, rgba(0,0,0,.06) 52%),
+                  linear-gradient(180deg, #45E596, #1FAE62) !important; border-color: #6CF0AE !important;
+      box-shadow: 0 0 22px rgba(43,212,125,.45), inset 0 1px 0 rgba(255,255,255,.55) !important;}
+  .vd {background-image: linear-gradient(180deg, rgba(255,255,255,.45), rgba(255,255,255,.05) 50%, rgba(0,0,0,.05) 52%) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 0 18px rgba(255,255,255,.12);}
+  .ch, .c-play, .c-hi {background-image: linear-gradient(180deg, rgba(255,255,255,.4), rgba(255,255,255,0) 55%);}
+  .gt {box-shadow: inset 0 1px 0 rgba(255,255,255,.1);}
+  .tk-head, .perf {position: relative;}
+
+  /* sharper type */
+  .tk-pick, .mu .tm .nm, .ghm .tm, .pn b, .sb .num, .tv, .sd .pc, .mast .wm {letter-spacing: -.005em;
+      -webkit-font-smoothing: antialiased; text-rendering: geometricPrecision;}
+  .tk-pick {text-shadow: 0 1px 0 rgba(0,0,0,.35);}
+
+  /* long names: shrink, then trim — never spill out of the card */
+  .tk-body > div:last-child, .tk-who > div, .pn, .mu .tm .tx, .ghm .tm {min-width: 0;}
+  .tk-name, .pn b, .pn div {display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+  .tk-pick {overflow-wrap: anywhere; hyphens: auto;}
+  .tk-pick.fit-m {font-size: 1.38rem;} .tk-pick.fit-s {font-size: 1.16rem; line-height: 1.05;}
+  .pn b.fit-m {font-size: 1.08rem;} .pn b.fit-s {font-size: .98rem;}
+  .mu .tm .nm {white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+  .mu .tm .nm.fit-m {font-size: 1.12rem;} .mu .tm .nm.fit-s {font-size: .98rem;}
+  .mu {grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) !important; gap: 6px !important;}
+  .mu .tm {gap: 6px !important;} .mu .tlogo {width: 34px; height: 34px;}
+  .ghm {grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) !important;}
+  .ghm .tm span {display: block; max-width: 100%; overflow-wrap: anywhere;}
+  .ghm .tm span.fit-m {font-size: 1.02rem;} .ghm .tm span.fit-s {font-size: .9rem;}
+  .sd .od {overflow: hidden; text-overflow: ellipsis;}
+  .tk-body {grid-template-columns: 96px minmax(0, 1fr) !important; gap: 12px !important;}
+  .sb .num {font-size: 3.1rem;}
+  @media (max-width: 380px) {.tk-body {grid-template-columns: 84px minmax(0, 1fr) !important;} .sb .num {font-size: 2.7rem;}}
+
+  .pm summary {grid-template-columns: minmax(0, .78fr) minmax(0, 1fr) minmax(0, 1fr) !important;}
+  .pm .mk b {overflow-wrap: anywhere; font-size: .98rem;}
+  .sd {min-width: 0; overflow: hidden;}
+  .sd .dots {display: flex; width: 100%; gap: 2px;}
+  .sd .dots i {flex: 1 1 0; max-width: 9px; width: auto; aspect-ratio: 1; height: auto;}
+  .sd .od {white-space: nowrap;}
   @media (prefers-reduced-motion: reduce) {* {transition: none !important; animation: none !important;}}
 </style>
 """, unsafe_allow_html=True)
@@ -603,6 +671,12 @@ def extra_lines(r):
     return out
 
 
+def fit(text, mid, long):
+    """Size class so long names and picks shrink instead of spilling out of the card."""
+    n = len(text)
+    return "fit-s" if n > long else "fit-m" if n > mid else ""
+
+
 def streak_pill(r):
     m = r.get("l10_marks") or []
     if len(m) >= 5 and all(m[-5:]):
@@ -639,7 +713,7 @@ def card(r, highlight, compact=False):
         <div class="lbl">to hit</div><div class="meter"><i style="width:{r['prob']:.0f}%;background:{col}"></i></div></div>
       <div>
         <div class="tk-who">{img(r.get('head'), 'hs') if player else ''}<div style="min-width:0">
-          <div class="tk-name">{name}</div><div class="tk-pick">{mk}{pick}</div></div></div>
+          <div class="tk-name">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
         <div class="tk-odds"><b>{r['best odds']}</b> at {r['book']}</div>
         {f'<div class="pc-sub">{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
       </div>
@@ -961,7 +1035,7 @@ def side_cell(r):
     tag = f'<div class="tg" style="color:{col}">{lab if r.get("verdict") != "NO" else ""}</div>'
     icons = "".join(GATE_ICON[r["gates"][g][0]] for g in GATES) if r.get("gates") else ""
     return H(f"""<div class="sd{cls}"><div class="pc" style="color:{level_color(r['prob'])}">{r['prob']:.0f}%</div>
-    <div class="od">{side_label(r)} · <b>{r['best odds']}</b> {r['book']}</div>
+    <div class="od">{side_label(r)} · <b>{r['best odds']}</b></div><div class="od">{r['book']}</div>
     <div class="od">{dots_html(r.get('l10_marks'))}</div>{model_tag(r)}<div class="od gi">{icons}</div>{tag}</div>""")
 
 
@@ -1008,7 +1082,7 @@ def market_block(mk, line, sides, alts=None, team_names=None):
         a, b = (next((s for k, s in sides.items() if tkey(k) == tkey(t)), None) for t in team_names)
     else:
         a, b = sides.get("Over") or sides.get("Yes"), sides.get("Under") or sides.get("No")
-    lab = f"<b>{mk}</b>" + (f"<br>{fmt_line(line, mk)}" if line is not None and mk != "Spread" else "")
+    lab = f"<b>{mk.replace('+', '+&#8203;')}</b>" + (f"<br>{fmt_line(line, mk)}" if line is not None and mk != "Spread" else "")
     return H(f"""<details class="pm"><summary><div class="mk">{lab}</div>{side_cell(a)}{side_cell(b)}</summary>
     <div class="pmb">{side_detail(a)}{side_detail(b)}{alt_table(mk, alts)}</div></details>""")
 
@@ -1029,7 +1103,7 @@ def player_html(name, rs, open_):
             ('<span class="ch c-pend">⏳</span>' if pend else "")
     body = "".join(market_block(mk, line, sides, alts) for mk, line, sides, alts in market_rows(rs))
     return H(f"""<details class="pl"{" open" if open_ else ""}><summary>
-      {img(r0.get('head'), 'hs')}<div class="pn"><b>{name}</b><div>{img(r0.get('logo'), 'lg')}{r0.get('team', '')}
+      {img(r0.get('head'), 'hs')}<div class="pn"><b class="{fit(name, 16, 21)}">{name}</b><div>{img(r0.get('logo'), 'lg')}{r0.get('team', '')}
       · best: {top['market']} {top['side']} <span style="color:{level_color(top['prob'])}">{top['prob']:.0f}%</span></div></div>
       <div class="chs">{chips}</div></summary><div class="plb">{body}</div></details>""")
 
@@ -1041,8 +1115,8 @@ def game_header(gv):
     col = lambda t: (c.get("color") or {}).get(tkey(t), "334155")
     src = "auto-pull" if gv.get("credits") is None else "live"
     return H(f"""<div class="gh" style="background:linear-gradient(110deg, #{col(g['away_team'])}55, #131a26 45%, #131a26 55%, #{col(g['home_team'])}55)">
-      <div class="ghm"><div class="tm">{logo(g['away_team'])}<span>{g['away_team']}</span></div><div class="at">@</div>
-      <div class="tm">{logo(g['home_team'])}<span>{g['home_team']}</span></div></div>
+      <div class="ghm"><div class="tm">{logo(g['away_team'])}<span class="{fit(g['away_team'], 16, 21)}">{g['away_team']}</span></div><div class="at">@</div>
+      <div class="tm">{logo(g['home_team'])}<span class="{fit(g['home_team'], 16, 21)}">{g['home_team']}</span></div></div>
       <div>{c.get('listed') or when} · odds from {local_time(gv['pulled'])} ({src})</div>
       <div>{" · ".join(describe(c))}</div></div>""")
 
@@ -1141,7 +1215,7 @@ def matchup_html(g, look, status):
         logo, rec, ab = look.get(tkey(name), ("", "", ""))
         nick = name.split()[-1] if not name.endswith("Sox") else " ".join(name.split()[-2:])
         return (f'<div class="tm{" r" if right else ""}">{img(logo, "tlogo")}'
-                f'<div><div class="nm">{nick}</div><div class="rc">{rec}</div></div></div>')
+                f'<div class="tx"><div class="nm {fit(nick, 8, 11)}">{nick}</div><div class="rc">{rec}</div></div></div>')
     mins = (ts(g["commence_time"]) - datetime.now(timezone.utc)).total_seconds() / 60
     soon = (f'<div class="cd">starts in {int(mins)}m</div>' if mins < 60 else
             f'<div class="cd">starts in {int(mins // 60)}h {int(mins % 60)}m</div>' if mins < 180 else "")
