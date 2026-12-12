@@ -947,10 +947,16 @@ def history_chart(r):
     return "".join(out)
 
 
+def fmt_line(x, market):
+    if x is None:
+        return ""
+    return f"{x:+g}" if market == "Spread" else f"{x:g}"
+
+
 def books_html(r):
     rows = "".join(
         f'<div class="bk"><span>{b["book"]}{" ⭐" if b["sharp"] else ""}</span>'
-        f'<span>{r["side"] if r["market"] not in ("Moneyline", "Spread") else ""} {"" if b["line"] is None else (f"{b[\'line\']:+g}" if r["market"] == "Spread" else f"{b[\'line\']:g}")}'
+        f'<span>{r["side"] if r["market"] not in ("Moneyline", "Spread") else ""} {fmt_line(b["line"], r["market"])}'
         f'{" (converted)" if b["converted"] else ""}</span>'
         f'<b>{fmt_odds(b["price"])}</b><span>fair {b["fair"]:.0f}%</span></div>'
         for b in r.get("book_lines", []))
