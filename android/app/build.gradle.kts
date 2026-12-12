@@ -12,8 +12,8 @@ android {
         applicationId = "com.propsai.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
         // Built in at build time from the ODDS_API_KEY GitHub secret, so the app works with no setup.
         buildConfigField("String", "ODDS_API_KEY", "\"${System.getenv("ODDS_API_KEY") ?: ""}\"")
     }
