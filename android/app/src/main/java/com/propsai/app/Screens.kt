@@ -349,18 +349,20 @@ fun ParlayScreen(vm: PropsViewModel) {
 
 @Composable
 fun SettingsScreen(vm: PropsViewModel, openUrl: (String) -> Unit) {
-    var key by remember { mutableStateOf(vm.apiKey) }
+    var key by remember { mutableStateOf(if (vm.usingBuiltInKey) "" else vm.apiKey) }
     var saved by remember { mutableStateOf(false) }
     LazyColumn(Modifier.fillMaxSize()) {
         item { Hero("PROPS AI", "Settings", null) }
         item {
             Column(Modifier.padding(16.dp)) {
                 Section("Odds API key")
-                Text("Lines come from The Odds API. Get a key at the-odds-api.com (free plan: 500 credits a month, about 55 games checked).", color = Muted, fontSize = 13.sp)
+                if (vm.usingBuiltInKey) Text("Using the key built into this app, so there's nothing to set up. " +
+                    "Only paste a key here if you want to use a different one.", color = Green, fontSize = 13.sp)
+                Text("Lines come from The Odds API (free plan: 500 credits a month, about 55 games checked).", color = Muted, fontSize = 13.sp)
                 OutlinedTextField(key, { key = it; saved = false }, singleLine = true, label = { Text("API key") },
                     visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
                 Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = { vm.saveKey(key); saved = true }, enabled = key.isNotBlank(), colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Ink)) { Text("Save key", fontWeight = FontWeight.Bold) }
+                    Button(onClick = { vm.saveKey(key); saved = true }, enabled = key.isNotBlank() || !vm.usingBuiltInKey, colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Ink)) { Text("Save key", fontWeight = FontWeight.Bold) }
                     OutlinedButton(onClick = { openUrl("https://the-odds-api.com/#get-access") }) { Text("Get a key") }
                 }
                 if (saved) Text("Saved. Head to Slate to load games.", color = Green, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
@@ -372,9 +374,14 @@ fun SettingsScreen(vm: PropsViewModel, openUrl: (String) -> Unit) {
                     "This season" to "Hit rate for the whole season so far.",
                     "Home / road" to "Hit rate in games at the same kind of venue as tonight.",
                     "Head-to-head" to "Hit rate against tonight's opponent, this season and last.",
-                    "Fair odds" to "Each book's price with its cut removed, averaged across books. This is what the market thinks.",
+                    "Fair odds (the anchor)" to "Each book's price with its cut removed (power method), averaged across books with " +
+                        "sharp books like Pinnacle counting 3x. Prices that haven't updated in 30+ minutes are dropped. " +
+                        "The % is built on this, and the checks above can only nudge it a few points, because over " +
+                        "thousands of bets the market predicts far better than a player's last few games.",
                     "Line shopping" to "The best price across every book, since a better price lowers the break-even.",
-                    "Expected value (EV)" to "Our chance times the payout at the best price. Positive EV means the price is better than the chance.",
+                    "Expected value (EV)" to "Our chance times the payout at the best price, with the fair odds taken from the " +
+                        "OTHER books so an off-market book can't vouch for itself. Real edges are usually 1–8%; " +
+                        "anything far above that means the books disagree, so double-check the line.",
                     "Parlay" to "Multiplies each leg's chance and price. It assumes legs don't affect each other, which isn't true within one game.",
                 ).forEach { (t, d) ->
                     Text(t, color = Text1, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))

@@ -8,7 +8,10 @@ import java.time.Instant
 data class Game(val id: String, val league: League, val start: Instant, val home: String, val away: String)
 
 /** One price at one sportsbook. [description] is the player (props) or team (team totals); [name] is Over/Under or a team. */
-data class Quote(val book: String, val market: String, val name: String, val description: String, val price: Int, val point: Double?)
+data class Quote(
+    val book: String, val market: String, val name: String, val description: String, val price: Int, val point: Double?,
+    val updated: Instant? = null,
+)
 
 class OddsKeyException(message: String) : Exception(message)
 
@@ -18,6 +21,13 @@ class OddsKeyException(message: String) : Exception(message)
  */
 object OddsApi {
     private const val BASE = "https://api.the-odds-api.com/v4/sports"
+
+    // Ten books cost the same credits as one region. Pinnacle is the sharpest book in the world, and LowVig /
+    // BetOnline are sharp too; the rest are the big US books you'd actually bet at.
+    private const val BOOKS = "pinnacle,draftkings,fanduel,betmgm,betrivers,bovada,betonlineag,lowvig,mybookieag,betus"
+
+    // A book that hasn't updated a market in this long, while others have, is probably stale (e.g. news broke).
+    private const val STALE_MINUTES = 30L
     var remaining: String? = null
         private set
     var used: String? = null
@@ -54,7 +64,7 @@ object OddsApi {
     /** Odds for one game. A market a sport doesn't offer is skipped rather than failing the whole request. */
     suspend fun odds(game: Game, key: String, markets: List<String>): List<Quote> {
         if (markets.isEmpty()) return emptyList()
-        val url = "$BASE/${game.league.oddsKey}/events/${game.id}/odds?apiKey=${enc(key)}&regions=us&oddsFormat=american&markets=" +
+        val url = "$BASE/${game.league.oddsKey}/events/${game.id}/odds?apiKey=${enc(key)}&bookmakers=$BOOKS&oddsFormat=american&markets=" +
             enc(markets.joinToString(","))
         val body = try {
             call(url, cacheMinutes = 5)
@@ -70,10 +80,12 @@ object OddsApi {
         for (i in 0 until books.length()) {
             val b = books.getJSONObject(i)
             val bookTitle = b.optString("title", b.optString("key"))
+            val bookUpdated = runCatching { Instant.parse(b.optString("last_update")) }.getOrNull()
             val ms = b.optJSONArray("markets") ?: continue
             for (j in 0 until ms.length()) {
                 val m = ms.getJSONObject(j)
                 val outs = m.optJSONArray("outcomes") ?: continue
+                val updated = runCatching { Instant.parse(m.optString("last_update")) }.getOrNull() ?: bookUpdated
                 for (k in 0 until outs.length()) {
                     val o = outs.getJSONObject(k)
                     out += Quote(
@@ -83,10 +95,16 @@ object OddsApi {
                         description = o.optString("description"),
                         price = o.optInt("price"),
                         point = if (o.has("point") && !o.isNull("point")) o.getDouble("point") else null,
+                        updated = updated,
                     )
                 }
             }
         }
-        return out
+        // Drop stale quotes: anything well behind the freshest update for the same market.
+        val freshest = out.groupBy { it.market }.mapValues { (_, q) -> q.mapNotNull { it.updated }.maxOrNull() }
+        return out.filter { q ->
+            val f = freshest[q.market]
+            f == null || q.updated == null || !q.updated.isBefore(f.minusSeconds(STALE_MINUTES * 60))
+        }
     }
 }

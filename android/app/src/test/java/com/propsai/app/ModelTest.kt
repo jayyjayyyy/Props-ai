@@ -20,8 +20,9 @@ class ModelTest {
 
     @Test fun noVigSplitsEvenMarketInHalf() {
         assertEquals(0.5, Odds.noVig(-110, -110), eps)
-        // -150 / +130: 60% vs 43.5% raw, 58% fair
-        assertEquals(0.5798, Odds.noVig(-150, 130), eps)
+        // -150 / +130: 60% vs 43.5% raw. The power method leaves more of the cut on the longshot,
+        // so the favorite's fair chance (58.4%) is a bit above the even split (58.0%).
+        assertEquals(0.584, Odds.noVig(-150, 130), eps)
     }
 
     private fun games(vararg v: Double, home: Boolean = true, opp: String = "1"): List<Sample> {
@@ -44,9 +45,18 @@ class ModelTest {
         val s = games(*DoubleArray(15) { 30.0 })
         val a = Model.analyze(s, 25.5, true, LocalDate.of(2026, 10, 1), true, "1", "LAL", 0.55, -110, "dk")
         assertNotNull(a.statsProb)
-        assertTrue(a.finalProb > 0.75)
-        assertTrue(a.ev > 0.05)
+        // Perfect recent stats can only nudge the market's 55% up by the cap.
+        assertEquals(0.55 + Model.MAX_NUDGE, a.finalProb, eps)
+        assertTrue(a.ev > 0.04)
         assertEquals(Grade.A, a.grade)
+    }
+
+    @Test fun statsNeverRunAwayFromTheMarket() {
+        // 4 straight unders can't turn a 45% market price into a huge edge.
+        val s = games(1.0, 2.0, 1.0, 2.0)
+        val a = Model.analyze(s, 3.5, false, LocalDate.of(2026, 10, 1), true, "1", "LAL", 0.45, 115, "mgm")
+        assertTrue(a.finalProb <= 0.45 + Model.MAX_NUDGE + eps)
+        assertTrue(a.ev < 0.10)
     }
 
     @Test fun weakSideIsPass() {

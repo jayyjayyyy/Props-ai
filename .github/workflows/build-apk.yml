@@ -23,7 +23,11 @@ jobs:
         run: gradle testDebugUnitTest --no-daemon
       - name: Build installable APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+        run: |
+          if [ -z "$ODDS_API_KEY" ]; then echo "::warning::No ODDS_API_KEY secret set - the app will ask for a key in Settings."; fi
+          gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: Props-AI-apk

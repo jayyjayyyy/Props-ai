@@ -133,10 +133,27 @@ object Engine {
 
     private fun bestOf(q: List<Quote>): Quote? = q.maxByOrNull { Odds.decimal(it.price) }
 
-    /** Fair chance of side A, averaging each book that prices both sides. */
-    private fun consensus(a: List<Quote>, b: List<Quote>): Double? {
-        val fair = a.mapNotNull { qa -> b.firstOrNull { it.book == qa.book }?.let { Odds.noVig(qa.price, it.price) } }
-        return fair.takeIf { it.isNotEmpty() }?.average()
+    /** How much each book counts toward the fair price: sharp books set the most accurate lines. */
+    private fun weight(book: String): Double {
+        val b = book.lowercase()
+        return when {
+            "pinnacle" in b -> 3.0
+            "lowvig" in b || "betonline" in b -> 1.5
+            else -> 1.0
+        }
+    }
+
+    /**
+     * Fair chance of side A: each book that prices both sides, with its cut removed, weighted toward sharp books.
+     * [exclude] leaves one book out, so the book offering the best price is judged against the others
+     * (otherwise an off-market book helps vouch for its own price).
+     */
+    private fun consensus(a: List<Quote>, b: List<Quote>, exclude: String? = null): Double? {
+        val fair = a.filter { it.book != exclude }.mapNotNull { qa ->
+            b.firstOrNull { it.book == qa.book }?.let { Odds.noVig(qa.price, it.price) to weight(qa.book) }
+        }
+        if (fair.isEmpty() || (exclude != null && fair.size < 2)) return if (exclude != null) consensus(a, b) else null
+        return fair.sumOf { it.first * it.second } / fair.sumOf { it.second }
     }
 
     private fun books(a: List<Quote>, b: List<Quote>): List<BookPrice> =
@@ -156,13 +173,15 @@ object Engine {
         val bo = bestOf(overs)
         val bu = bestOf(unders)
         if (bo == null && bu == null) return null
-        val pOver = consensus(overs, unders)
         val oppId = oppIdOverride ?: opp?.id
         val oppLabel = opp?.abbreviation?.ifBlank { null } ?: "opponent"
-        fun run(over: Boolean, best: Quote) = Model.analyze(
-            samples, line, over, seasonStart, tonightHome, oppId, oppLabel,
-            pOver?.let { if (over) it else 1 - it }, best.price, best.book, venueLabel,
-        )
+        fun run(over: Boolean, best: Quote): Analysis {
+            val pOver = consensus(overs, unders, exclude = best.book)
+            return Model.analyze(
+                samples, line, over, seasonStart, tonightHome, oppId, oppLabel,
+                pOver?.let { if (over) it else 1 - it }, best.price, best.book, venueLabel,
+            )
+        }
         val o = bo?.let { run(true, it) }
         val u = bu?.let { run(false, it) }
         val overFirst = u == null || (o != null && o.ev >= u.ev)
@@ -186,10 +205,9 @@ object Engine {
         val aq = q.filter { it.name == game.away }
         val bh = bestOf(hq) ?: return null
         val ba = bestOf(aq) ?: return null
-        val pHome = consensus(hq, aq)
         // A win means the margin is above 0.
-        val h = Model.analyze(teamSamples(homeGames) { (it.score - it.oppScore).toDouble() }, 0.0, true, seasonStart, true, awayT?.id, awayT?.abbreviation ?: "opp", pHome, bh.price, bh.book)
-        val a = Model.analyze(teamSamples(awayGames) { (it.score - it.oppScore).toDouble() }, 0.0, true, seasonStart, false, homeT?.id, homeT?.abbreviation ?: "opp", pHome?.let { 1 - it }, ba.price, ba.book)
+        val h = Model.analyze(teamSamples(homeGames) { (it.score - it.oppScore).toDouble() }, 0.0, true, seasonStart, true, awayT?.id, awayT?.abbreviation ?: "opp", consensus(hq, aq, bh.book), bh.price, bh.book)
+        val a = Model.analyze(teamSamples(awayGames) { (it.score - it.oppScore).toDouble() }, 0.0, true, seasonStart, false, homeT?.id, homeT?.abbreviation ?: "opp", consensus(hq, aq, ba.book)?.let { 1 - it }, ba.price, ba.book)
         val homeFirst = h.ev >= a.ev
         return PropPick(
             "${game.id}|ml", game, Kind.TEAM, "${game.away} @ ${game.home}", "", "Moneyline",
@@ -207,10 +225,9 @@ object Engine {
         val aq = q.filter { it.name == game.away && it.point == -homePoint }
         val bh = bestOf(hq) ?: return null
         val ba = bestOf(aq) ?: return null
-        val pHome = consensus(hq, aq)
         // Covering means margin + spread > 0, so compare the margin against minus the spread.
-        val h = Model.analyze(teamSamples(homeGames) { (it.score - it.oppScore).toDouble() }, -homePoint, true, seasonStart, true, awayT?.id, awayT?.abbreviation ?: "opp", pHome, bh.price, bh.book)
-        val a = Model.analyze(teamSamples(awayGames) { (it.score - it.oppScore).toDouble() }, homePoint, true, seasonStart, false, homeT?.id, homeT?.abbreviation ?: "opp", pHome?.let { 1 - it }, ba.price, ba.book)
+        val h = Model.analyze(teamSamples(homeGames) { (it.score - it.oppScore).toDouble() }, -homePoint, true, seasonStart, true, awayT?.id, awayT?.abbreviation ?: "opp", consensus(hq, aq, bh.book), bh.price, bh.book)
+        val a = Model.analyze(teamSamples(awayGames) { (it.score - it.oppScore).toDouble() }, homePoint, true, seasonStart, false, homeT?.id, homeT?.abbreviation ?: "opp", consensus(hq, aq, ba.book)?.let { 1 - it }, ba.price, ba.book)
         fun sp(p: Double) = (if (p > 0) "+" else "") + fmt(p)
         val homeFirst = h.ev >= a.ev
         return PropPick(

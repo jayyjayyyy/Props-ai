@@ -12,8 +12,10 @@ android {
         applicationId = "com.propsai.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
+        // Built in at build time from the ODDS_API_KEY GitHub secret, so the app works with no setup.
+        buildConfigField("String", "ODDS_API_KEY", "\"${System.getenv("ODDS_API_KEY") ?: ""}\"")
     }
 
     buildTypes {
@@ -26,7 +28,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 }
 
 dependencies {

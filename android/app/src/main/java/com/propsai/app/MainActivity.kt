@@ -36,8 +36,10 @@ data class Leg(
 class PropsViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("props", Context.MODE_PRIVATE)
 
-    var apiKey by mutableStateOf(prefs.getString("odds_key", "").orEmpty())
+    /** Your own key if you saved one in Settings, otherwise the key built into the app. */
+    var apiKey by mutableStateOf(prefs.getString("odds_key", "").orEmpty().ifBlank { BuildConfig.ODDS_API_KEY })
         private set
+    val usingBuiltInKey get() = prefs.getString("odds_key", "").isNullOrBlank() && BuildConfig.ODDS_API_KEY.isNotBlank()
     var league by mutableStateOf(League.NBA)
         private set
     var games by mutableStateOf<List<Game>?>(null)
@@ -65,8 +67,8 @@ class PropsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun saveKey(k: String) {
-        apiKey = k.trim()
-        prefs.edit().putString("odds_key", apiKey).apply()
+        prefs.edit().putString("odds_key", k.trim()).apply()
+        apiKey = k.trim().ifBlank { BuildConfig.ODDS_API_KEY }
         Net.clear()
         loadGames()
     }

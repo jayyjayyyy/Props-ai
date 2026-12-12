@@ -26,11 +26,21 @@ object Odds {
     fun american(decimal: Double): Int =
         if (decimal >= 2.0) ((decimal - 1) * 100).roundToInt() else (-100 / (decimal - 1)).roundToInt()
 
-    /** Removes the book's cut from a two-sided market. Returns the fair chance of side A. */
+    /**
+     * Removes the book's cut from a two-sided market and returns the fair chance of side A.
+     * Power method: raise both implied chances to the power k that makes them add up to 1. Books put more of
+     * their cut on the longshot, and this takes more of it from there (splitting it evenly overrates longshots).
+     */
     fun noVig(priceA: Int, priceB: Int): Double {
         val a = implied(priceA)
         val b = implied(priceB)
-        return a / (a + b)
+        var lo = 0.3
+        var hi = 4.0
+        repeat(60) {
+            val k = (lo + hi) / 2
+            if (Math.pow(a, k) + Math.pow(b, k) > 1) lo = k else hi = k
+        }
+        return Math.pow(a, (lo + hi) / 2)
     }
 
     fun format(american: Int): String = if (american > 0) "+$american" else "$american"
@@ -75,8 +85,13 @@ object Model {
     // Small samples get pulled toward the market's fair price, worth this many games.
     private const val PRIOR_GAMES = 3.0
 
-    // Final probability = this share from the stats, the rest from the market's fair (no-vig) probability.
-    const val STATS_SHARE = 0.6
+    // The sportsbooks' fair (no-vig) price is the anchor: across thousands of bets it predicts results far better
+    // than a player's last few games. The stats can nudge it by at most this share of their gap...
+    const val STATS_SHARE = 0.2
+    // ...scaled down for small samples (full weight needs about this many games)...
+    private const val FULL_WEIGHT_GAMES = 20.0
+    // ...and never by more than this many percentage points.
+    const val MAX_NUDGE = 0.05
 
     /**
      * Runs every check for one side of a prop.
@@ -125,8 +140,12 @@ object Model {
         val statsProb = if (weighted.isEmpty()) null else
             weighted.sumOf { (c, w) -> w * (c.hits + PRIOR_GAMES * prior) / (c.n + PRIOR_GAMES) } / weighted.sumOf { it.second }
 
+        val games = seasonCheck.n.coerceAtLeast(l10.n).toDouble()
         val final = when {
-            statsProb != null && marketProb != null -> STATS_SHARE * statsProb + (1 - STATS_SHARE) * marketProb
+            statsProb != null && marketProb != null -> {
+                val share = STATS_SHARE * (games / (games + FULL_WEIGHT_GAMES)) * 2
+                marketProb + (share.coerceAtMost(STATS_SHARE) * (statsProb - marketProb)).coerceIn(-MAX_NUDGE, MAX_NUDGE)
+            }
             statsProb != null -> statsProb
             marketProb != null -> marketProb
             else -> 0.5
@@ -138,7 +157,7 @@ object Model {
         val counted = checks.filter { it.n >= 3 }
         val passed = counted.count { (it.rate ?: 0.0) > breakEven }
         val grade = when {
-            ev >= 0.05 && counted.isNotEmpty() && passed >= maxOf(2, ceil(counted.size * 0.75).toInt()).coerceAtMost(counted.size) -> Grade.A
+            ev >= 0.04 && counted.isNotEmpty() && passed >= maxOf(2, ceil(counted.size * 0.75).toInt()).coerceAtMost(counted.size) -> Grade.A
             ev >= 0.02 && passed * 2 >= counted.size -> Grade.B
             ev > 0 -> Grade.C
             else -> Grade.PASS
