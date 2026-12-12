@@ -1,0 +1,568 @@
+"""Stats model — a second opinion that doesn't look at the betting market.
+
+Ported from the PropEdge app: a recency-weighted projection from the player's own games
+(Poisson for count stats, normal for big continuous ones), blended with hit rates over the last
+5 / last 10 / two seasons, home-away split, history vs this opponent, defense vs position compared
+with the league average, and adjustments for role (minutes, ice time, NFL snap share), weather,
+starting goalies / pitchers, confirmed lineups and injuries.
+
+core.py's fair price says what the market thinks; this says what the player's history thinks.
+When both agree, the bet is stronger.
+"""
+import csv
+import io
+import math
+import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+
+import requests
+
+import core
+from core import ESPN, ESPN_WEB, LOCAL_TZ, cache, get, pkey, stat_value
+
+# Big, smooth stats get a normal curve; small counts (threes, shots, TDs...) get Poisson.
+CONTINUOUS = {"Points", "Pts+Reb+Ast", "Pts+Reb", "Pts+Ast", "Pass Yds", "Rush Yds", "Rec Yds",
+              "Rush+Rec Yds", "Completions", "Saves"}
+CHECK_MARKETS = {  # what the "Check any prop" tab offers per sport
+    "NBA": ["Points", "Rebounds", "Assists", "3PM", "Pts+Reb+Ast", "Pts+Reb", "Pts+Ast", "Reb+Ast",
+            "Steals", "Blocks", "Turnovers"],
+    "NHL": ["Shots on Goal", "Points", "Goals", "Assists", "Saves", "Blocked Shots", "PP Points"],
+    "NFL": ["Pass Yds", "Pass TDs", "Completions", "Rush Yds", "Receptions", "Rec Yds", "Rush+Rec Yds"],
+    "MLB": ["Hits", "Total Bases", "Strikeouts"],
+}
+CHECK_MARKETS["NCAAB"] = CHECK_MARKETS["NBA"]
+CHECK_MARKETS["NCAAF"] = CHECK_MARKETS["NFL"]
+KIND = {"NBA": "nba", "NCAAB": "nba", "NHL": "nhl", "NFL": "nfl", "NCAAF": "nfl", "MLB": "mlb"}
+PASS_GAME = {"Pass Yds", "Pass TDs", "Completions", "Rec Yds", "Receptions"}
+RUSH_GAME = {"Rush Yds"}
+USAGE_STAT = {"nba": ("minutes", "min"), "nhl": ("timeOnIcePerGame", "TOI"), "mlb": ("atBats", "AB")}
+
+
+def to_num(raw):
+    if raw is None:
+        return None
+    s = str(raw)
+    if re.match(r"^\d+:\d\d$", s):  # mm:ss ice time -> minutes
+        mm, ss = s.split(":")
+        return int(mm) + int(ss) / 60
+    if re.match(r"^\d+-\d+$", s):
+        s = s.split("-")[0]
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def value(market, stats):
+    v = stat_value(stats, market)
+    if v is None and market == "Total Bases" and stats.get("hits") is not None:
+        h, d, t, hr = (stats.get(k) or 0 for k in ("hits", "doubles", "triples", "homeRuns"))
+        v = float(h) + float(d) + 2 * float(t) + 3 * float(hr)
+    return v
+
+
+@cache(10800)
+def season_log(espn_path, pid):
+    """This season + last season (regular + playoffs), newest first, without games he didn't
+    really play (0 minutes / an all-zero line)."""
+    base = f"{ESPN_WEB}/{espn_path}/athletes/{pid}/gamelog"
+    docs = []
+    try:
+        first, _ = get(base)
+        docs.append(first)
+        season = next((f.get("value") for f in first.get("filters", []) if f.get("name") == "season"), None)
+        if season:
+            try:
+                docs.append(get(base, season=int(season) - 1)[0])
+            except Exception:
+                pass
+    except Exception:
+        return []
+    games = {}
+    for d in docs:
+        names, evmap = d.get("names", []), d.get("events", {})
+        for stype in d.get("seasonTypes", []):
+            if "preseason" in stype.get("displayName", "").lower():
+                continue
+            for cat in stype.get("categories", []):
+                for e in cat.get("events", []):
+                    eid = e.get("eventId")
+                    meta = evmap.get(eid)
+                    if not meta or eid in games:
+                        continue
+                    raw = dict(zip(names, e.get("stats", [])))
+                    nums = {k: to_num(v) for k, v in raw.items()}
+                    if not any(v for k, v in nums.items() if v and "pct" not in k.lower() and "rating" not in k.lower()) \
+                            or nums.get("minutes") == 0:
+                        continue
+                    team_id = str((meta.get("team") or {}).get("id", ""))
+                    home = str(meta.get("homeTeamId")) == team_id if team_id and meta.get("homeTeamId") \
+                        else meta.get("atVs") == "vs"
+                    abbr = (meta.get("opponent") or {}).get("abbreviation", "")
+                    games[eid] = {"id": eid, "date": meta.get("gameDate", ""),
+                                  "opp_id": str((meta.get("opponent") or {}).get("id", "")),
+                                  "opp_abbr": abbr, "opp": ("vs " if home else "@ ") + abbr,
+                                  "home": home, "away": not home, "result": meta.get("gameResult", ""),
+                                  "stats": raw, "nums": nums}
+    return sorted(games.values(), key=lambda g: g["date"], reverse=True)
+
+
+# ---------- the core math ----------
+def poisson_cdf(k, lam):
+    if lam <= 0:
+        return 1.0
+    term, total = math.exp(-lam), 0.0
+    for i in range(k + 1):
+        if i:
+            term *= lam / i
+        total += term
+    return min(total, 1.0)
+
+
+def normal_cdf(x, mu, sd):
+    return 0.5 * (1 + math.erf((x - mu) / (sd * math.sqrt(2))))
+
+
+def model_prob(vals, line, side, market, scale=1.0):
+    """Recency-weighted mean -> chance of the side. Returns (prob, projected mean)."""
+    w = [0.9 ** i for i in range(len(vals))]
+    mu = sum(a * b for a, b in zip(w, vals)) / sum(w)
+    whole = float(line).is_integer()
+    if market in CONTINUOUS:
+        var = sum(a * (v - mu) ** 2 for a, v in zip(w, vals)) / sum(w)
+        sd = max(math.sqrt(var), 1.0) * scale
+        mu *= scale
+        p_over = 1 - normal_cdf(line - 0.5 if whole else line, mu, sd)
+    else:
+        mu *= scale
+        k = int(math.ceil(line)) if whole else int(math.floor(line)) + 1
+        p_over = 1 - poisson_cdf(k - 1, mu)
+    return (p_over if side == "Over" else 1 - p_over), mu
+
+
+def hit(v, line, side):
+    over = v >= line if float(line).is_integer() else v > line
+    return over if side == "Over" else not over
+
+
+def hit_rate(vals, line, side):
+    return sum(hit(v, line, side) for v in vals) / len(vals) if vals else None
+
+
+# ---------- defense vs position, against the league average ----------
+BOX_RENAME = {"rebounds": "totalRebounds"}
+
+
+def group_of(kind, pos):
+    p = (pos or "").upper()
+    if kind == "nba":
+        return "C" if p == "C" else "F" if "F" in p else "G"
+    if kind == "nhl":
+        return "GK" if p == "G" else "D" if p == "D" else "F"
+    if kind == "mlb":
+        return "P" if p in ("P", "SP", "RP") else "B"
+    return "ALL"
+
+
+@cache(21600)
+def box_lines(espn_path, kind, eid):
+    """[(team id, group, stats)] for every player in a finished game."""
+    try:
+        s, _ = get(f"{ESPN}/{espn_path}/summary", event=eid)
+    except Exception:
+        return []
+    out = {}
+    for team in s.get("boxscore", {}).get("players", []):
+        tid = str(team.get("team", {}).get("id", ""))
+        for cat in team.get("statistics", []):
+            keys = cat.get("keys") or cat.get("names") or []
+            cname = (cat.get("name") or "").lower()
+            for a in cat.get("athletes", []):
+                if not a.get("stats"):
+                    continue
+                aid = str(a.get("athlete", {}).get("id", ""))
+                if kind == "nhl":
+                    grp = {"forwards": "F", "defenses": "D", "goalies": "GK"}.get(cname)
+                    if not grp:
+                        continue
+                elif kind == "mlb":
+                    grp = "P" if "pitch" in cname else "B"
+                elif kind == "nba":
+                    grp = group_of("nba", a.get("athlete", {}).get("position", {}).get("abbreviation", ""))
+                else:
+                    grp = "ALL"
+                entry = out.setdefault((tid, aid + grp), (tid, grp, {}))
+                for k, v in zip(keys, a["stats"]):
+                    entry[2][BOX_RENAME.get(k, k)] = str(v).split("/")[0]
+    rows = list(out.values())
+    for _, _, st in rows:
+        if kind == "nhl" and st.get("points") is None and "goals" in st and "assists" in st:
+            st["points"] = str((to_num(st["goals"]) or 0) + (to_num(st["assists"]) or 0))
+    return rows
+
+
+def allowed(espn_path, kind, eid, defending, grp, market):
+    totals = {}
+    for tid, g, st in box_lines(espn_path, kind, eid):
+        if g != grp or (defending and tid == defending):
+            continue
+        v = value(market, st)
+        if v is not None:
+            totals[tid] = totals.get(tid, 0) + v
+    return list(totals.values())
+
+
+@cache(21600)
+def league_events(espn_path, kind):
+    days = 14 if kind == "nfl" else 4
+    now = datetime.now(LOCAL_TZ)
+    done = []
+    for d in range(1, days + 1):
+        for e in core.espn_day(espn_path, (now - timedelta(days=d)).strftime("%Y%m%d")):
+            if (e.get("status") or {}).get("type", {}).get("completed") or \
+                    ((e.get("competitions") or [{}])[0].get("status") or {}).get("type", {}).get("completed"):
+                done.append(e["id"])
+    return done[:24]
+
+
+@cache(21600)
+def defense_factor(espn_path, kind, opp_id, grp, market):
+    games = [g["id"] for g in core.team_games(espn_path, opp_id)][:6] if opp_id else []
+    lg = league_events(espn_path, kind)
+    if not games or not lg:
+        return None
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(lambda e: box_lines(espn_path, kind, e), set(games + lg)))
+    a = [v for e in games for v in allowed(espn_path, kind, e, str(opp_id), grp, market)]
+    b = [v for e in lg for v in allowed(espn_path, kind, e, None, grp, market)]
+    if len(a) < 3 or len(b) < 6 or not sum(b):
+        return None
+    aa, bb = sum(a) / len(a), sum(b) / len(b)
+    return {"factor": max(0.6, min(1.5, aa / bb)), "allowed": aa, "baseline": bb, "games": len(a)}
+
+
+# ---------- role, starters, lineups ----------
+@cache(43200)
+def nfl_snaps():
+    now = datetime.now(timezone.utc)
+    season = now.year if now.month >= 8 else now.year - 1
+    out = {}
+    try:
+        r = requests.get("https://github.com/nflverse/nflverse-data/releases/download/snap_counts/"
+                         f"snap_counts_{season}.csv", timeout=30)
+        for row in csv.DictReader(io.StringIO(r.text)):
+            if row.get("game_type") not in ("REG", "POST"):
+                continue
+            pct = to_num(row.get("offense_pct"))
+            if pct is None or row.get("offense_snaps") in ("", "0", None):
+                continue
+            wk = int(row.get("week") or 0) + (30 if row.get("game_type") == "POST" else 0)
+            out.setdefault(pkey(row["player"]), []).append((wk, pct))
+        for v in out.values():
+            v.sort(reverse=True)
+    except Exception:
+        return {}
+    return out
+
+
+def role_check(kind, name, pos, games):
+    if kind == "nfl":
+        snaps = nfl_snaps().get(pkey(name))
+        if not snaps or len(snaps) < 4:
+            return None
+        usage, unit, label = [p * 100 for _, p in snaps[:12]], "% snaps", "Snap share"
+    else:
+        if kind == "nhl" and pos == "G":
+            return None
+        stat, unit = USAGE_STAT[kind]
+        if kind == "mlb" and pos in ("P", "SP", "RP"):
+            stat, unit = "battersFaced", "BF"
+        usage = [g["nums"].get(stat) for g in games[:15] if g["nums"].get(stat) is not None]
+        label = {"nba": "Minutes trend", "nhl": "Ice time trend", "mlb": "Playing time"}[kind]
+    if len(usage) < 4:
+        return None
+    recent, base = sum(usage[:3]) / 3, sum(usage) / len(usage)
+    if base <= 0:
+        return None
+    ratio = recent / base
+    change = (ratio - 1) * 100
+    trend = "steady role" if abs(change) < 6 else ("role growing" if change > 0 else "role shrinking")
+    return {"label": label, "scale": max(0.6, min(1.5, 1 + 0.7 * (ratio - 1))), "weight": 0.15,
+            "n": len(usage), "detail": f"Last 3: {recent:.1f} {unit} vs {base:.1f} avg ({change:+.0f}%) — {trend}"}
+
+
+def weather_check(kind, market, w):
+    if kind not in ("nfl", "mlb") or not w:
+        return None
+    wind, temp, rain = w["wind_mph"], w["temp_f"], (w.get("rain_pct") or 0) >= 50
+    scale = 1.0
+    if kind == "nfl":
+        dent = min(0.15, 0.01 * max(0, wind - 10)) + (0.05 if rain else 0) + (0.03 if temp < 25 else 0)
+        scale = 1 - dent if market in PASS_GAME else 1 + dent * 0.5 if market in RUSH_GAME else 1.0
+    elif market in ("Hits", "Total Bases"):
+        scale = max(0.85, min(1.12, 1 + 0.003 * (temp - 70)))
+    desc = f"{temp}°F, wind {wind} mph, rain {w.get('rain_pct') or 0}%"
+    if abs(scale - 1) < 0.01:
+        return {"label": "Weather", "scale": None, "detail": f"{desc} — no real impact"}
+    return {"label": "Weather", "scale": scale, "weight": 0.12,
+            "detail": f"{desc} → {(scale - 1) * 100:+.0f}% to projection"}
+
+
+def starter_check(kind, espn_path, name, pos, market, opp_starter, my_starter, games):
+    """NHL: opposing goalie's save % (for goals/points/assists). MLB: hitter vs probable pitcher.
+    Goalies/pitchers themselves: are they the confirmed starter?"""
+    word = "goalie" if kind == "nhl" else "pitcher"
+    if (kind == "nhl" and pos == "G") or (kind == "mlb" and pos in ("P", "SP", "RP")):
+        if not my_starter:
+            return {"label": f"Starting {word}", "scale": None, "detail": "Starter not announced yet"}
+        if pkey(my_starter["name"]) == pkey(name):
+            return {"label": f"Starting {word}", "scale": None, "detail": "Confirmed as the probable starter"}
+        return {"label": f"Starting {word}", "scale": None, "risk": True,
+                "detail": f"{my_starter['name']} is listed to start instead"}
+    if not opp_starter:
+        return {"label": f"Opposing {word}", "scale": None, "detail": "Probable starter not announced yet"}
+    if kind == "nhl":
+        if market not in ("Goals", "Points", "Assists", "PP Points"):
+            return {"label": f"vs {opp_starter['name']}", "scale": None,
+                    "detail": "Probable opposing goalie (shots aren't affected by goalie quality)"}
+        glog = season_log(espn_path, opp_starter["id"])[:10] if opp_starter.get("id") else []
+        sa = sum(g["nums"].get("shotsAgainst") or 0 for g in glog)
+        sv = sum(g["nums"].get("saves") or 0 for g in glog)
+        if sa < 50:
+            return None
+        pct = sv / sa
+        return {"label": f"vs {opp_starter['name']}", "scale": max(0.75, min(1.3, 1 + 0.6 * ((1 - pct) / 0.1 - 1))),
+                "weight": 0.12, "detail": f"Probable goalie saving {pct:.3f} over last 10 (league ≈ .900)"}
+    if kind == "mlb":
+        try:
+            ids = []
+            for nm in (name, opp_starter["name"]):
+                d, _ = get("https://statsapi.mlb.com/api/v1/people/search", names=nm)
+                ids.append((d.get("people") or [{}])[0].get("id"))
+            if not all(ids):
+                return None
+            d, _ = get(f"https://statsapi.mlb.com/api/v1/people/{ids[0]}/stats", stats="vsPlayer",
+                       opposingPlayerId=ids[1], group="hitting")
+        except Exception:
+            return None
+        tot = {}
+        for st in d.get("stats", []):
+            if "total" not in (st.get("type", {}).get("displayName", "") or "").lower() and len(d.get("stats", [])) > 1:
+                continue
+            for sp in st.get("splits", []):
+                for k in ("atBats", "hits", "totalBases", "homeRuns", "strikeOuts"):
+                    tot[k] = tot.get(k, 0) + float(sp.get("stat", {}).get(k, 0) or 0)
+        ab = tot.get("atBats", 0)
+        line = f"{int(tot.get('hits', 0))}-for-{int(ab)}, {int(tot.get('homeRuns', 0))} HR career"
+        if ab < 5 or market not in ("Hits", "Total Bases"):
+            return {"label": f"vs {opp_starter['name']}", "scale": None, "detail": line}
+        key = "hits" if market == "Hits" else "totalBases"
+        my_ab = sum(g["nums"].get("atBats") or 0 for g in games[:60])
+        my_v = sum(value(market, g["stats"]) or 0 for g in games[:60])
+        if my_ab <= 0 or my_v <= 0:
+            return None
+        ratio = (tot.get(key, 0) / ab) / (my_v / my_ab)
+        trust = ab / (ab + 40)
+        scale = max(0.7, min(1.4, 1 + trust * (ratio - 1)))
+        return {"label": f"vs {opp_starter['name']} (BvP)", "scale": scale, "weight": 0.12,
+                "detail": f"{line} → {(scale - 1) * 100:+.0f}% to projection"}
+    return None
+
+
+@cache(300)
+def nba_starters(espn_path, eid):
+    """{player key: starter?} once ESPN posts tonight's box score (about 30 min before tip)."""
+    try:
+        s, _ = get(f"{ESPN}/{espn_path}/summary", event=eid)
+    except Exception:
+        return {}
+    out = {}
+    for team in s.get("boxscore", {}).get("players", []):
+        for cat in team.get("statistics", []):
+            for a in cat.get("athletes", []):
+                out[pkey(a.get("athlete", {}).get("displayName", ""))] = bool(a.get("starter"))
+    return out
+
+
+# ---------- one prop ----------
+def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None, opp_id=None,
+             opp_abbr="", status=None, mates_out=(), opp_out=(), weather=None, starters=None,
+             team_key="", opp_key="", espn_event=None, book_line_mu=None):
+    """The stats model's chance for one prop. Returns a dict, or None without enough games."""
+    kind = KIND.get(sport, "nba")
+    espn_path = core.SPORTS[sport][1]
+    games = games if games is not None else season_log(espn_path, pid)
+    rows = [(g, v) for g in games if (v := value(market, g["stats"])) is not None]
+    if len(rows) < 3:
+        return None
+    vals = [v for _, v in rows]
+    checks, blend = [], []
+
+    def add(label, sub, base_w, shrink, detail):
+        if not sub:
+            return
+        p = hit_rate(sub, line, side)
+        w = base_w * len(sub) / (len(sub) + shrink)
+        blend.append((p, w))
+        checks.append({"label": label, "prob": p, "n": len(sub), "detail": detail,
+                       "avg": sum(sub) / len(sub)})
+
+    p_model, mu = model_prob(vals[:20], line, side, market)
+    blend.append((p_model, 0.30))
+    checks.append({"label": "Weighted projection", "prob": p_model, "n": min(len(vals), 20),
+                   "detail": f"Recency-weighted projection of {mu:.1f}", "avg": mu})
+    add("Last 5 games", vals[:5], 0.12, 2, "Short-term form")
+    add("Last 10 games", vals[:10], 0.18, 3, "Recent form")
+    add("Season + last season", vals[:82], 0.12, 5, "Full sample hit rate")
+    if home is not None:
+        add("Home games" if home else "Away games", [v for g, v in rows if g["home"] == home][:20], 0.16, 4,
+            "Split for this venue")
+    if opp_id:
+        add(f"vs {opp_abbr or 'opponent'}", [v for g, v in rows if g["opp_id"] == str(opp_id)][:10], 0.12, 2,
+            "Head-to-head, last 2 seasons")
+        dfn = defense_factor(espn_path, kind, str(opp_id), group_of(kind, pos), market)
+        if dfn:
+            scale = 1 + 0.6 * (dfn["factor"] - 1)
+            p_def, _ = model_prob(vals[:20], line, side, market, scale)
+            blend.append((p_def, 0.18))
+            pct = (dfn["factor"] - 1) * 100
+            checks.append({"label": f"{opp_abbr or 'Opponent'} defense", "prob": p_def, "n": dfn["games"],
+                           "avg": dfn["allowed"], "detail": f"Allows {abs(pct):.0f}% {'more' if pct >= 0 else 'less'} "
+                           f"than league average to this position ({dfn['allowed']:.1f} vs {dfn['baseline']:.1f}/gm)"})
+    notes = []
+    extras = [role_check(kind, name, pos, [g for g, _ in rows]), weather_check(kind, market, weather)]
+    if kind in ("nhl", "mlb") and starters is not None:
+        extras.append(starter_check(kind, espn_path, name, pos, market, starters.get(opp_key),
+                                    starters.get(team_key), [g for g, _ in rows]))
+    if kind == "nba" and espn_event:
+        st = nba_starters(espn_path, espn_event)
+        if st:
+            starting = st.get(pkey(name))
+            extras.append({"label": "Starting lineup", "scale": None, "risk": starting is False,
+                           "detail": "Confirmed in the starting five" if starting else "Coming off the bench tonight"
+                           if starting is False else "Not listed in tonight's box score"})
+    for x in extras:
+        if not x:
+            continue
+        if x.get("scale") is not None:
+            p_x, _ = model_prob(vals[:20], line, side, market, x["scale"])
+            blend.append((p_x, x["weight"]))
+            checks.append({"label": x["label"], "prob": p_x, "n": x.get("n", 0), "detail": x["detail"]})
+        else:
+            checks.append({"label": x["label"], "prob": None, "n": 0, "detail": x["detail"]})
+        if x.get("risk"):
+            notes.append(x["detail"])
+
+    prob = sum(p * w for p, w in blend) / sum(w for _, w in blend)
+    direction = 1 if side == "Over" else -1
+    s = (status or "").lower()
+    if "doubtful" in s:
+        prob *= 0.55
+        notes.append("Listed Doubtful")
+    elif s and s not in ("active", "probable"):
+        prob *= 0.92 if "out" not in s else 1
+        notes.append(f"Listed {status}")
+    adj = 0.0
+    if mates_out:
+        adj += min(0.015 * len(mates_out), 0.06) * direction
+        notes.append(f"{len(mates_out)} teammate(s) out: " + ", ".join(list(mates_out)[:4]))
+    if opp_out:
+        adj += min(0.01 * len(opp_out), 0.04) * direction
+        notes.append(f"{len(opp_out)} opponent player(s) out")
+    prob = max(0.01, min(0.99, prob + adj))
+    # Role-change guard: a book line far from his recent average usually means the market knows
+    # something the game log doesn't (new starter, injury return).
+    guard = None
+    if book_line_mu is not None and line and abs(line - mu) / max(line, mu, 1) > 0.35:
+        guard = f"Line is far from his recent average ({mu:.1f}) — possible role change"
+        notes.append(guard)
+    total_w = sum(w for _, w in blend)
+    conf = "High" if len(rows) >= 25 and total_w > 0.85 else "Medium" if len(rows) >= 10 else "Low"
+    return {"prob": round(prob * 100, 1), "proj": round(mu, 1), "checks": checks, "notes": notes,
+            "confidence": conf, "role_guard": bool(guard), "n": len(rows),
+            "log": [{"date": g["date"][:10], "opp": g["opp"], "v": v,
+                     "hit": hit(v, line, side)} for g, v in rows[:15]]}
+
+
+def fair_odds(p):
+    p = p / 100
+    if not 0 < p < 1:
+        return ""
+    return f"{round(-100 * p / (1 - p))}" if p >= 0.5 else f"+{round(100 * (1 - p) / p)}"
+
+
+# ---------- player search / profile for "Check any prop" ----------
+LEAGUE_SLUG = {"NBA": "nba", "NHL": "nhl", "NFL": "nfl", "MLB": "mlb",
+               "NCAAB": "mens-college-basketball", "NCAAF": "college-football"}
+
+
+@cache(3600)
+def search_players(sport, q):
+    try:
+        data, _ = get("https://site.web.api.espn.com/apis/common/v3/search", query=q, limit=40, type="player")
+    except Exception:
+        return []
+    slug = LEAGUE_SLUG[sport]
+    out = []
+    for it in data.get("items", []):
+        if it.get("league") != slug and it.get("defaultLeagueSlug") != slug:
+            continue
+        team = (it.get("teamRelationships") or [{}])[0].get("core", {})
+        out.append({"id": str(it.get("id")), "name": it.get("displayName"), "team": team.get("abbreviation", ""),
+                    "team_name": team.get("displayName", ""), "pos": (it.get("position") or {}).get("abbreviation", ""),
+                    "head": (it.get("headshot") or {}).get("href", "")})
+    return out[:15]
+
+
+@cache(1800)
+def profile(sport, pid):
+    espn_path = core.SPORTS[sport][1]
+    try:
+        a = get(f"{ESPN_WEB}/{espn_path}/athletes/{pid}")[0].get("athlete", {})
+    except Exception:
+        return None
+    team = a.get("team") or {}
+    inj = (a.get("injuries") or [{}])[0]
+    return {"id": pid, "name": a.get("displayName", ""), "team_id": str(team.get("id", "")),
+            "team": team.get("abbreviation", ""), "team_name": team.get("displayName", ""),
+            "pos": (a.get("position") or {}).get("abbreviation", ""),
+            "head": (a.get("headshot") or {}).get("href", ""), "status": inj.get("status"),
+            "status_note": inj.get("shortComment", ""), "logo": (team.get("logos") or [{}])[0].get("href", "")}
+
+
+@cache(1800)
+def next_game(sport, team_id):
+    espn_path = core.SPORTS[sport][1]
+    try:
+        data, _ = get(f"{ESPN}/{espn_path}/teams/{team_id}/schedule")
+    except Exception:
+        return None
+    today = datetime.now(timezone.utc).isoformat()[:10]
+    for e in data.get("events", []):
+        comp = (e.get("competitions") or [{}])[0]
+        if comp.get("status", {}).get("type", {}).get("completed") or e.get("date", "") < today:
+            continue
+        mine = next((c for c in comp.get("competitors", []) if str(c.get("team", {}).get("id")) == str(team_id)), None)
+        opp = next((c for c in comp.get("competitors", []) if c is not mine), None)
+        if mine and opp:
+            return {"event_id": e.get("id"), "date": e.get("date"), "home": mine.get("homeAway") == "home",
+                    "opp_id": str(opp["team"]["id"]), "opp": opp["team"].get("abbreviation", ""),
+                    "opp_name": opp["team"].get("displayName", ""), "probables": {
+                        str(c.get("team", {}).get("id")): {
+                            "id": str((c.get("probables") or [{}])[0].get("athlete", {}).get("id", "")),
+                            "name": (c.get("probables") or [{}])[0].get("athlete", {}).get("displayName", "")}
+                        for c in comp.get("competitors", []) if c.get("probables")}}
+    return None
+
+
+@cache(86400)
+def teams(sport):
+    espn_path = core.SPORTS[sport][1]
+    try:
+        data, _ = get(f"{ESPN}/{espn_path}/teams", limit=400)
+    except Exception:
+        return []
+    ts = data.get("sports", [{}])[0].get("leagues", [{}])[0].get("teams", [])
+    return sorted([{"id": str(t["team"]["id"]), "abbr": t["team"].get("abbreviation", ""),
+                    "name": t["team"].get("displayName", "")} for t in ts], key=lambda t: t["name"])

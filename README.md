@@ -15,11 +15,21 @@ Betting AI built with Streamlit.
    the price is short. Both are logged and graded in the track record (with closing line value).
 
 ## Files
+- `model.py` – the stats model (from PropEdge): a second opinion from each player's own games.
+- `share.py` – shareable pick-card images.
 - `core.py` – the engine: odds, fair prices, ESPN data, the 5 gates, tracking, alerts.
 - `app.py` – the Streamlit app (what the Android app opens).
 - `jobs/pull.py` + `.github/workflows/pull-odds.yml` – scheduled odds pulls every 30 min
   (8 AM–1 AM ET): opening and pre-game boards for every game, line-movement snapshots,
   push alerts for new PLAY / HIGH % bets, auto-grading.
+
+## Two opinions on every prop
+- **Market** (core.py): sharp-weighted, no-vig fair price across books.
+- **Stats model** (model.py): recency-weighted projection, last 5/10/two seasons, home/away,
+  vs this opponent, defense vs position against the league average, minutes/ice-time/NFL snap
+  trend, weather, starting goalie/pitcher (MLB batter vs pitcher), NBA starting five, injuries.
+  The Matchup gate needs the model to clear break-even too. **Check a prop** runs it on any
+  player and line.
 
 ## Scheduled pulls + alerts setup
 GitHub → Settings → Secrets and variables → Actions → **Secrets**:

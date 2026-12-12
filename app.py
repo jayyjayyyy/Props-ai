@@ -1,3 +1,4 @@
+import re
 import requests
 import pandas as pd
 import streamlit as st
@@ -8,6 +9,8 @@ st.set_page_config(page_title="Props AI", page_icon="🎯", layout="wide")
 
 import core  # noqa: E402
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
+import model  # noqa: E402
+import share  # noqa: E402
 from core import (pk, conflict, parlay_math, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
                   grade_bets, closing_line_value)
@@ -105,7 +108,7 @@ st.markdown("<style>" + FONTS + """
   /* the ticket */
   [data-testid="stHeader"] {background: rgba(13,27,42,.88); backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);}
-  div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk),
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk),
   div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {
       background: linear-gradient(180deg, var(--rink2), var(--rink) 70px);
       border: 0 !important; border-radius: 14px; padding: 16px !important;
@@ -259,6 +262,13 @@ st.markdown("<style>" + FONTS + """
       background: var(--chalk); box-shadow: 0 12px 30px rgba(0,0,0,.5);}
   .slip b {font-family: var(--display); font-size: 1.3rem; font-weight: 900;}
   .slip .go {font-weight: 700; font-size: .78rem; color: var(--night); opacity: .7;}
+  .mc {display: grid; grid-template-columns: 1fr 70px 38px; gap: 2px 8px; align-items: center;
+      padding: 5px 0; border-bottom: 1px solid var(--line); font-size: .8rem; color: var(--chalk);}
+  .mc em {grid-column: 1 / -1; font-style: normal; color: var(--fog); font-size: .74rem;}
+  .mc b {text-align: right; font-family: var(--display); font-size: 1rem;}
+  .mcb {height: 5px; border-radius: 9px; background: rgba(138,155,176,.16); overflow: hidden;}
+  .mcb i {display: block; height: 100%;}
+  ul.mn {margin: 6px 0 0 18px; padding: 0; font-size: .78rem; color: var(--heat);}
   @media (prefers-reduced-motion: reduce) {* {transition: none !important; animation: none !important;}}
 </style>
 """, unsafe_allow_html=True)
@@ -477,14 +487,14 @@ def extra_lines(r):
     for w in f.get("without", []):
         tag = "is out" if w["kind"] == "out" else "is questionable"
         out.append(f"👥 {w['name']} {tag} — without him: {w['hits']}/{w['n']}, avg {w['avg']:.1f}")
-    d = f.get("dvp")
-    if d:
-        pct = (d["ratio"] - 1) * 100
-        what = f"{r['market'].lower()} to {d['grp']}s (last {d['n']})"
-        if abs(pct) < 3:
-            out.append(f"🛡️ {f.get('opp', 'Opponent')} is about average on {what}")
-        else:
-            out.append(f"🛡️ {f.get('opp', 'Opponent')} gives up {abs(pct):.0f}% {'more' if pct > 0 else 'less'} {what}")
+    if f.get("defense"):
+        out.append(f"🛡️ {f.get('opp', 'Opponent')}: {f['defense']}")
+    m = r.get("model")
+    if m and r["market"] not in TEAM_MARKETS:
+        be = implied(r["price"]) * 100
+        word = "agrees" if m["prob"] >= be else "disagrees"
+        out.append(f"🧮 Stats model <b>{m['prob']:.0f}%</b> (projects {m['proj']:g}, {m['confidence'].lower()} "
+                   f"confidence) — {word}")
     if f.get("pace"):
         pc = (f["pace"] - 1) * 100
         if abs(pc) >= 2:
@@ -527,6 +537,7 @@ def card(r, highlight, compact=False):
     <div class="tk-foot">{alt}{good}{warns}{extra}{gates_html(r)}</div>""" + ("" if compact else f"""
     {bars_html(r)}
     {history_chart(r)}
+    {model_table(r.get('model'))}
     {books_html(r)}""") + "</div>")
 
 
@@ -548,7 +559,7 @@ def parse_odds(x):
 
 
 def placed_it(r, key):
-    with st.popover("💵 Placed it", width="stretch"):
+    with st.popover("💵 Placed", width="stretch"):
         st.caption(f"{r['player/team']} — {r['pick']} ({r['market']})")
         stake = st.number_input("Stake ($)", min_value=1.0, value=10.0, step=5.0, key=f"stk_{key}")
         odds = st.text_input("Odds you got", value=r["best odds"], key=f"odd_{key}")
@@ -562,6 +573,36 @@ def placed_it(r, key):
                 st.error(err) if err else st.success("Saved — it'll be graded after the game.")
 
 
+@st.cache_data(ttl=900, show_spinner=False, max_entries=200)
+def share_png(payload):
+    return share.card_png(**dict(payload))
+
+
+def share_payload(r):
+    player = r["market"] not in TEAM_MARKETS
+    pick = r["pick"][len(r["player/team"]):].strip() if r["pick"].startswith(r["player/team"]) else r["pick"]
+    lab, col = VERDICT.get(r.get("verdict", "NO"), ("", "#2BD47D"))
+    return tuple(sorted({
+        "title": (f"{r['player/team']} · {r.get('team', '')}".strip(" ·") if player else r["market"]),
+        "pick": f"{r['market']} {pick}" if player else pick, "prob": float(r["prob"]),
+        "odds": r["best odds"], "book": r["book"], "game": r["game"], "when": r.get("time", ""),
+        "verdict": lab if r.get("verdict") in ("PLAY", "HIGH") else "", "verdict_col": col,
+        "head": r.get("head", ""), "l10": tuple(r.get("l10_marks") or ()),
+        "gates": tuple((g, r["gates"][g][0]) for g in GATES) if r.get("gates") else None,
+        "model": (r.get("model") or {}).get("prob"), "units": r.get("units") if r.get("verdict") == "PLAY" else None,
+    }.items()))
+
+
+def share_button(r, key):
+    try:
+        png = share_png(share_payload(r))
+    except Exception:
+        return
+    name = re.sub(r"[^A-Za-z0-9]+", "-", f"{r['player/team']} {r['pick']}").strip("-")[:60]
+    st.download_button("📤 Share", data=png, file_name=f"{name}.png", mime="image/png", key=f"sh_{key}",
+                       width="stretch")
+
+
 def show(picks, highlight, tab, limit=8, compact=False):
     legs = st.session_state.setdefault("parlay", {})
     seen = set()
@@ -570,12 +611,14 @@ def show(picks, highlight, tab, limit=8, compact=False):
         k = pk(r)
         with st.container(border=True):
             st.markdown(card(r, highlight, compact), unsafe_allow_html=True)
-            a, b = st.columns(2)
-            a.button("✓ In parlay" if k in legs else "➕ Add to parlay", key=f"{tab}_{k}",
+            a, b, c = st.columns(3)
+            a.button("✓ In parlay" if k in legs else "➕ Parlay", key=f"{tab}_{k}",
                      on_click=toggle_leg, args=(k, r), type="primary" if k in legs else "secondary",
                      width="stretch")
             with b:
                 placed_it(r, f"{tab}_{k}")
+            with c:
+                share_button(r, f"{tab}_{k}")
     if len(picks) > limit:
         st.caption(f"{len(picks) - limit} more:")
         st.dataframe([{k: r.get(k, "") for k in SHOW_COLS} for r in picks[limit:]],
@@ -777,6 +820,29 @@ def side_label(r):
     return r["side"].split()[-1] if r["market"] == "Moneyline" else r["side"]
 
 
+def model_tag(r):
+    m = r.get("model")
+    if not m:
+        return ""
+    good = m["prob"] >= implied(r["price"]) * 100
+    return f'<div class="od">model <b style="color:{"#2BD47D" if good else "#FF5A5F"}">{m["prob"]:.0f}%</b></div>'
+
+
+def model_table(m):
+    """The stats model's checks, PropEdge-style."""
+    if not m:
+        return ""
+    rows = "".join(
+        f'<div class="mc"><span>{c["label"]}</span>'
+        + (f'<span class="mcb"><i style="width:{c["prob"] * 100:.0f}%;background:{level_color(c["prob"] * 100)}"></i></span>'
+           f'<b style="color:{level_color(c["prob"] * 100)}">{c["prob"] * 100:.0f}%</b>' if c["prob"] is not None
+           else '<span class="mcb"></span><b>—</b>')
+        + f'<em>{c["detail"]}</em></div>' for c in m["checks"])
+    notes = "".join(f"<li>{n}</li>" for n in m.get("notes", []))
+    return (f'<details class="bks"><summary>Stats model breakdown ({m["prob"]:.0f}%, {len(m["checks"])} checks)</summary>'
+            f'{rows}{f"<ul class=mn>{notes}</ul>" if notes else ""}</details>')
+
+
 def side_cell(r):
     if not r:
         return '<div class="sd"><div class="od">—</div></div>'
@@ -786,7 +852,7 @@ def side_cell(r):
     icons = "".join(GATE_ICON[r["gates"][g][0]] for g in GATES) if r.get("gates") else ""
     return H(f"""<div class="sd{cls}"><div class="pc" style="color:{level_color(r['prob'])}">{r['prob']:.0f}%</div>
     <div class="od">{side_label(r)} · <b>{r['best odds']}</b> {r['book']}</div>
-    <div class="od">{dots_html(r.get('l10_marks'))}</div><div class="od gi">{icons}</div>{tag}</div>""")
+    <div class="od">{dots_html(r.get('l10_marks'))}</div>{model_tag(r)}<div class="od gi">{icons}</div>{tag}</div>""")
 
 
 def side_detail(r):
@@ -796,7 +862,7 @@ def side_detail(r):
     extra = f" · season {f['season'][1]}/{f['season'][2]}" if f.get("season") and f["season"][2] else ""
     xl = "".join(f'<div class="xl">{x}</div>' for x in extra_lines(r))
     return H(f"""<div class="gw" style="margin-top:6px"><b>{r['pick']} —
-    {r['prob']:.0f}% fair · {r['ev']:+.1f}% EV at {r['best odds']}</b>{extra}</div>{xl}{gates_html(r)}""")
+    {r['prob']:.0f}% fair · {r['ev']:+.1f}% EV at {r['best odds']}</b>{extra}</div>{xl}{gates_html(r)}{model_table(r.get('model'))}""")
 
 
 def market_rows(rows):
@@ -1238,6 +1304,146 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
 
 
 
+# ---------- check any prop (from PropEdge) ----------
+def board_row_for(sport, name, market):
+    """Today's market row for this player + market, if an odds pull has it."""
+    best = None
+    for gv in boards_cached(sport).values():
+        for r in gv["rows"]:
+            if r["market"] == market and pkey(r["selection"]) == pkey(name) and not r.get("alt"):
+                best = best or {}
+                best[r["side"]] = r
+    return best
+
+
+def log_chart(log, line):
+    """Bars for the player's recent games vs the line, oldest → newest."""
+    if not log:
+        return ""
+    games = list(reversed(log[:12]))
+    vals = [g["v"] for g in games]
+    hi = max(vals + [line]) * 1.18 or 1
+    W, H_, top, bot = 320, 120, 12, 24
+    y = lambda v: top + (hi - v) / hi * (H_ - top - bot)
+    bw = (W - 8) / len(games)
+    bars = "".join(
+        f'<rect x="{4 + i * bw + bw * .14:.1f}" y="{y(g["v"]):.1f}" width="{bw * .72:.1f}" '
+        f'height="{max(y(0) - y(g["v"]), 1.5):.1f}" rx="2" fill="{"#2BD47D" if g["hit"] else "#FF5A5F"}"/>'
+        f'<text x="{4 + i * bw + bw * .5:.1f}" y="{y(g["v"]) - 3:.1f}" font-size="8" text-anchor="middle" fill="#F2EFE6">{g["v"]:g}</text>'
+        f'<text x="{4 + i * bw + bw * .5:.1f}" y="{H_ - 8}" font-size="6.5" text-anchor="middle" fill="#8A9BB0">{g["opp"]}</text>'
+        for i, g in enumerate(games))
+    hits = sum(g["hit"] for g in games)
+    return H(f"""<div class="hist"><div class="hist-t">Last {len(games)} · <b style="color:{level_color(hits / len(games) * 100)}">
+    {hits}/{len(games)} hit</b> · <span style="color:#FFB020">- - line {line:g}</span></div>
+    <svg viewBox="0 0 {W} {H_}" width="100%" style="max-width:560px;display:block">{bars}
+    <line x1="0" x2="{W}" y1="{y(line):.1f}" y2="{y(line):.1f}" stroke="#FFB020" stroke-width="1.3" stroke-dasharray="4 3"/>
+    </svg></div>""")
+
+
+def check_tab(sport):
+    st.subheader("Check any prop")
+    st.caption("Pick any player, stat and line. The stats model runs every check on his games and, "
+               "if tonight's odds are pulled, puts the market's number next to it.")
+    if sport not in model.CHECK_MARKETS:
+        st.info(f"Not available for {sport} yet.")
+        return
+    q = st.text_input("Player", placeholder="🔎 Search a player", key=f"cq_{sport}", label_visibility="collapsed")
+    if len(q.strip()) < 2:
+        return
+    found = model.search_players(sport, q.strip())
+    if not found:
+        st.caption("No players found.")
+        return
+    pick = st.selectbox("Player", found, format_func=lambda p: f"{p['name']}  ·  {p['team']}  {p['pos']}",
+                        key=f"cp_{sport}", label_visibility="collapsed")
+    prof = model.profile(sport, pick["id"]) or {**pick, "team_id": "", "status": None, "status_note": "", "logo": ""}
+    games = model.season_log(SPORTS[sport][1], pick["id"])
+    markets = [m for m in model.CHECK_MARKETS[sport] if sum(model.value(m, g["stats"]) is not None for g in games) >= 3]
+    if not markets:
+        st.warning("Not enough games on record for this player yet.")
+        return
+    nxt = model.next_game(sport, prof["team_id"]) if prof.get("team_id") else None
+    status = f' · <b style="color:#FFB020">{prof["status"]}</b> {prof.get("status_note", "")}' if prof.get("status") else ""
+    when = local_time(nxt["date"]) if nxt else ""
+    game_line = (f"Next: {'vs' if nxt['home'] else '@'} {nxt['opp']} · {ts(nxt['date']).astimezone(LOCAL_TZ):%a} {when}"
+                 if nxt else "No upcoming game found")
+    st.markdown(H(f"""<div class="pl" style="padding:10px 12px;display:flex;gap:12px;align-items:center">
+      {img(prof.get('head') or pick.get('head'), 'hs')}<div class="pn"><b>{prof['name'] or pick['name']}</b>
+      <div>{img(prof.get('logo'), 'lg')}{prof.get('team_name') or pick.get('team_name', '')} · {prof.get('pos', '')}{status}</div>
+      <div>{game_line}</div></div></div>"""), unsafe_allow_html=True)
+
+    mk = st.pills("Stat", markets, default=markets[0], key=f"cm_{sport}_{pick['id']}", label_visibility="collapsed") \
+        or markets[0]
+    market_row = board_row_for(sport, prof["name"] or pick["name"], mk)
+    vals = [v for g in games if (v := model.value(mk, g["stats"])) is not None][:10]
+    default_line = next(iter(market_row.values()))["point"] if market_row else \
+        (round(sum(vals) / len(vals) * 2) / 2 - 0.5 if vals else 0.5)
+    c1, c2, c3 = st.columns([1, 1, 1])
+    line = c1.number_input("Line", value=float(max(default_line, 0.5)), step=0.5, min_value=0.0,
+                           key=f"cl_{sport}_{pick['id']}_{mk}")
+    side = c2.segmented_control("Side", ["Over", "Under"], default="Over", key=f"cs_{sport}_{pick['id']}") or "Over"
+    mr = (market_row or {}).get(side) if market_row and line == (market_row.get(side) or {}).get("point") else None
+    odds_txt = c3.text_input("Odds", value=mr["best odds"] if mr else "-110", key=f"co_{sport}_{pick['id']}_{mk}_{side}")
+    tl = model.teams(sport)
+    opp_default = next((i for i, t in enumerate(tl) if nxt and t["id"] == nxt["opp_id"]), 0)
+    with st.expander("Opponent and venue"):
+        opp = st.selectbox("Opponent", tl, index=opp_default, format_func=lambda t: t["name"],
+                           key=f"cop_{sport}_{pick['id']}") if tl else None
+        home = st.segmented_control("Venue", ["Home", "Away"], default="Home" if (nxt or {}).get("home", True) else "Away",
+                                    key=f"cv_{sport}_{pick['id']}") == "Home"
+
+    with st.spinner("Running every check…"):
+        inj = injuries(SPORTS[sport][1], ())
+        mine = tkey(prof.get("team_name", ""))
+        opp_name = tkey(opp["name"]) if opp else ""
+        mates_out = [i["player"] for i in inj if tkey(i["team"]) == mine and status_kind(i["status"]) == "out"
+                     and pkey(i["player"]) != pkey(prof["name"])]
+        opp_out = [i["player"] for i in inj if tkey(i["team"]) == opp_name and status_kind(i["status"]) == "out"]
+        probables = {}
+        if nxt:
+            for tid, p in nxt.get("probables", {}).items():
+                probables["me" if tid == prof["team_id"] else "opp"] = p
+        res = model.evaluate(sport, pick["id"], prof["name"] or pick["name"], prof.get("pos", ""), mk, line, side,
+                             games=games, home=home, opp_id=opp["id"] if opp else None,
+                             opp_abbr=opp["abbr"] if opp else "", status=prof.get("status"), mates_out=mates_out,
+                             opp_out=opp_out, starters=probables, team_key="me", opp_key="opp",
+                             espn_event=(nxt or {}).get("event_id") if sport in ("NBA", "NCAAB") else None,
+                             book_line_mu=line if mr else None)
+    if not res:
+        st.warning("Not enough games with this stat to run the model.")
+        return
+    price = parse_odds(odds_txt)
+    be = implied(price) * 100 if price else None
+    edge = res["prob"] - be if be else None
+    col = level_color(res["prob"])
+    market_bit = ""
+    if mr:
+        agree = (res["prob"] >= be) == (mr["prob"] >= be) if be else True
+        market_bit = (f'<div class="xl">📊 Market says <b>{mr["prob"]:.0f}%</b> ({mr["books"]} books, best {mr["best odds"]} '
+                      f'at {mr["book"]}) — {"agrees" if agree else "disagrees"} with the model</div>')
+    edge_bit = (f'<span class="vd" style="background:{"#2BD47D" if edge >= 2.5 else "#FFB020" if edge >= 0 else "#FF5A5F"}">'
+                f'{"no edge" if abs(edge) < 0.05 else f"{edge:+.1f}% edge"}</span>') if edge is not None else ""
+    box = st.container(border=True)
+    box.markdown(H(f"""<div class="tk"><div class="tk-head"><span class="gm">{game_line}</span>{edge_bit}</div>
+      <div class="perf"></div><div class="tk-body">
+      <div class="sb"><div class="num" style="color:{col}">{res['prob']:.0f}<span>%</span></div><div class="lbl">model</div>
+      <div class="meter"><i style="width:{res['prob']:.0f}%;background:{col}"></i></div></div>
+      <div><div class="tk-name">{prof['name'] or pick['name']}</div><div class="tk-pick">{mk} {side} {line:g}</div>
+      <div class="tk-odds"><b>{model.fair_odds(res['prob'])}</b> fair odds · projects {res['proj']:g}</div>
+      <div class="pc-sub">{res['confidence']} confidence · {res['n']} games</div></div></div>
+      {market_bit}{"".join(f'<div class="xl">⚠️ {n}</div>' for n in res['notes'])}
+      {log_chart(res['log'], line)}</div>"""), unsafe_allow_html=True)
+    box.markdown(H(model_table(res).replace("<details class=\"bks\">", "<details class=\"bks\" open>")),
+                 unsafe_allow_html=True)
+    pseudo = {"player/team": prof["name"] or pick["name"], "pick": f"{side} {line:g}", "market": mk,
+              "prob": res["prob"], "best odds": odds_txt, "book": (mr or {}).get("book", "your book"),
+              "game": game_line.replace("Next: ", ""), "time": "", "team": prof.get("team", ""),
+              "head": prof.get("head") or pick.get("head", ""),
+              "l10_marks": [g["hit"] for g in reversed(res["log"][:10])], "model": res}
+    with box:
+        share_button(pseudo, f"chk_{pick['id']}_{mk}")
+
+
 # ---------- UI ----------
 with st.sidebar:
     st.header("Settings")
@@ -1268,9 +1474,11 @@ st.markdown(H(f"""<div class="mast"><div class="wm">Props <i>AI</i></div>
 <div class="dt"><b>{datetime.now(LOCAL_TZ):%A night}</b>{sport} · {datetime.now(LOCAL_TZ):%b %-d}</div></div>"""),
             unsafe_allow_html=True)
 
-tt, tsc, tp, tr = st.tabs(["🏟️ Tonight", "🔍 Multi-game scan", "🎰 Parlay", "📈 Track record"])
+tt, tck, tsc, tp, tr = st.tabs(["🏟️ Tonight", "🧮 Check a prop", "🔍 Scan", "🎰 Parlay", "📈 Record"])
 with tt:
     game_rows = tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
+with tck:
+    check_tab(sport)
 with tsc:
     scan_rows = scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hide_flagged)
 with tp:

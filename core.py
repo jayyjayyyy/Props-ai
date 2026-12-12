@@ -450,6 +450,7 @@ def game_context(sport, espn_path, games):
                 "weather": None, "b2b": [], "espn_weather": "", "team_ids": []}
         e, comp = espn_match(espn_path, g["_start"], g["home_team"], g["away_team"])
         if comp:
+            info["espn_id"] = e.get("id")
             if e.get("date"):
                 info["listed"] = ts(e["date"]).astimezone(LOCAL_TZ).strftime("%a %-I:%M %p")
             v = comp.get("venue", {})
@@ -467,7 +468,10 @@ def game_context(sport, espn_path, games):
                 if c.get("records"):
                     info["records"][nm] = c["records"][0].get("summary", "")
                 if c.get("probables"):
-                    info["probables"][nm] = c["probables"][0].get("athlete", {}).get("displayName", "")
+                    ath = c["probables"][0].get("athlete", {})
+                    info["probables"][nm] = ath.get("displayName", "")
+                    info.setdefault("probable_ids", {})[tkey(nm)] = {"id": str(ath.get("id", "")),
+                                                                     "name": ath.get("displayName", "")}
             info["espn_weather"] = (e.get("weather") or {}).get("displayValue", "")
             if sport in OUTDOOR_SPORTS and info["indoor"] is False and city:
                 info["weather"] = weather(city, g["_start"].isoformat())
@@ -552,6 +556,10 @@ def gamelog(espn_path, athlete_id):
                     continue
                 seen.add(e["eventId"])
                 meta = evmap.get(e["eventId"], {})
+                raw = dict(zip(names, e.get("stats", [])))
+                if str(raw.get("minutes", "")) in ("0", "0:00") or not any(
+                        str(v) not in ("0", "0.0", "0-0", "--", "", "0:00") for v in raw.values()):
+                    continue  # listed but didn't play: not a real miss
                 abbr = meta.get("opponent", {}).get("abbreviation", "")
                 games.append({"id": e["eventId"], "date": meta.get("gameDate", ""),
                               "opp": f"{meta.get('atVs', '')} {abbr}".strip(),
@@ -824,76 +832,6 @@ def player_index(espn, c):
     return out
 
 
-@cache(21600)
-def team_box(espn_path, espn_event_id):
-    """{team id: [{pos, stats}]} for every player in a finished game."""
-    try:
-        data, _ = get(f"{ESPN}/{espn_path}/summary", event=espn_event_id)
-    except Exception:
-        return {}
-    out = defaultdict(list)
-    for team in data.get("boxscore", {}).get("players", []):
-        tid = str(team.get("team", {}).get("id", ""))
-        players = {}
-        for entry in team.get("statistics", []):
-            keys = entry.get("keys") or entry.get("names") or []
-            pitching = "earnedRuns" in keys
-            for a in entry.get("athletes", []):
-                ath = a.get("athlete", {})
-                pid = ath.get("id")
-                p = players.setdefault(pid, {"pos": (ath.get("position") or {}).get("abbreviation", ""),
-                                             "stats": {}})
-                for k, v in zip(keys, a.get("stats", [])):
-                    p["stats"][("p_" + k) if pitching else k] = v
-        out[tid] = list(players.values())
-    return dict(out)
-
-
-def allowed_by_pos(sport, espn, team_id):
-    """What each position group scored against this team in its last 10 games:
-    [(game id, {group: {player-stat dicts...}})] — raw, so any market can be summed."""
-    games = team_games(espn, team_id)
-    with ThreadPoolExecutor(8) as ex:
-        boxes = list(ex.map(lambda g: team_box(espn, g["id"]) if g.get("id") else {}, games))
-    out = []
-    for g, box in zip(games, boxes):
-        opp = box.get(g["opp_id"]) or next((v for k, v in box.items() if k != str(team_id)), [])
-        if opp:
-            out.append(opp)
-    return out
-
-
-def dvp(sport, espn, opp_id, own_id, market, pos):
-    """Defense vs position: how much the group at this position produced in this market against
-    tonight's opponent, compared with the same group against both teams' recent opponents.
-    Returns (ratio, games) — 1.10 = this defense gives up 10% more than the sample average."""
-    grp = pos_group(sport, pos)
-    if not grp or market in TEAM_MARKETS:
-        return None, 0
-
-    def per_game(boxes):
-        vals = []
-        for players in boxes:
-            tot, seen = 0.0, False
-            for p in players:
-                if pos_group(sport, p["pos"]) == grp:
-                    v = stat_value(p["stats"], market)
-                    if v is not None:
-                        tot += v
-                        seen = True
-            if seen:
-                vals.append(tot)
-        return vals
-
-    vs_opp = per_game(allowed_by_pos(sport, espn, opp_id))
-    vs_own = per_game(allowed_by_pos(sport, espn, own_id)) if own_id else []
-    pool = vs_opp + vs_own
-    if len(vs_opp) < 4 or not pool or not sum(pool):
-        return None, len(vs_opp)
-    base = sum(pool) / len(pool)
-    return (sum(vs_opp) / len(vs_opp)) / base, len(vs_opp)
-
-
 def pace_ratio(espn, c, total_line):
     """Tonight's market total vs both teams' recent average game total (>1 = faster/higher)."""
     tots = []
@@ -914,9 +852,10 @@ def rate(vals, line, side):
 
 def fetch_logs(espn, ids):
     """Pull many players' game logs at once (each is cached for 3 hours)."""
+    import model
     ids = list(ids)
     with ThreadPoolExecutor(8) as ex:
-        return dict(zip(ids, ex.map(lambda a: gamelog(espn, a), ids)))
+        return dict(zip(ids, ex.map(lambda a: model.season_log(espn, a), ids)))
 
 
 def apply_checks(rows, sport, ctx, inj, min_prob):
@@ -939,7 +878,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             if status_kind(i["status"]) != "ok" and pkey(i["player"]) in ix:
                 need.add(ix[pkey(i["player"])][0])
     logs = fetch_logs(espn, need) if need else {}
-    dvp_memo, pace_memo = {}, {}
+    import model
+    pace_memo = {}
     totals = {r["event_id"]: r["point"] for r in rows if r["market"] == "Game Total" and not r.get("alt")}
 
     for r in rows:
@@ -1028,14 +968,26 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 r["recent"] = f"L{len(l10)}: {form['l10'][1]}/{len(l10)} · avg {form['avg']:.1f}"
                 r["recent_games"] = [(r["market"], [(g["opp"], v) for g, v in l10])]
                 r["l10_marks"] = [(v > line) if side != "Under" else (v < line) for _, v in reversed(l10)]
-            # Defense vs position
-            key = (r["event_id"], opp_tk, hit[2], r["market"])
-            if key not in dvp_memo:
-                tm = c.get("team_map") or {}
-                dvp_memo[key] = dvp(sport, espn, tm.get(opp_tk), tm.get(tk), r["market"], hit[2])
-            ratio, n_dvp = dvp_memo[key]
-            if ratio:
-                form["dvp"] = {"ratio": ratio, "n": n_dvp, "grp": pos_group(sport, hit[2])}
+            # Second opinion: the stats model (player history, defense vs league, role, starters...)
+            tm = c.get("team_map") or {}
+            mates_out = [i["player"] for i in by_team.get(tk, []) if status_kind(i["status"]) == "out"
+                         and pkey(i["player"]) != pkey(r["selection"])]
+            opp_out = [i["player"] for i in by_team.get(opp_tk, []) if status_kind(i["status"]) == "out"]
+            s_ = status.get(pkey(r["selection"]))
+            try:
+                mres = model.evaluate(
+                    sport, hit[0], r["selection"], hit[2], r["market"], line, side,
+                    games=logs[hit[0]], home=not away, opp_id=tm.get(opp_tk), opp_abbr=opp_abbr,
+                    status=s_["status"] if s_ else None, mates_out=mates_out, opp_out=opp_out,
+                    weather=c.get("weather"), starters=c.get("probable_ids") or {}, team_key=tk,
+                    opp_key=opp_tk, espn_event=c.get("espn_id"), book_line_mu=r.get("proj"))
+            except Exception:
+                mres = None
+            if mres:
+                r["model"] = mres
+                dfn = next((x for x in mres["checks"] if x["label"].endswith(" defense")), None)
+                if dfn:
+                    form["defense"] = dfn["detail"]
         elif team_mk and r.get("recent_n"):
             form["l10"] = (r["recent_rate"], round(r["recent_rate"] * r["recent_n"]), r["recent_n"])
         if r["event_id"] not in pace_memo:
@@ -1062,12 +1014,15 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                     ok &= w["n"] < 3 or w["rate"] >= be - 0.05
                 else:
                     risks.append(f"If {w['name']} sits: {w['hits']}/{w['n']}, avg {w['avg']:.1f}")
-            d = form.get("dvp")
-            if d:
-                pct = (d["ratio"] - 1) * 100
-                bits.append(f"{form['opp']} vs {d['grp']} {pct:+.0f}%")
-                if (pct <= -10 and over) or (pct >= 10 and not over):
-                    ok = False
+            mres = r.get("model")
+            if mres:
+                bits.append(f"model {mres['prob']:.0f}%")
+                ok &= mres["prob"] / 100 >= be - 0.02  # the stats model has to clear break-even too
+                if mres["prob"] / 100 < be - 0.08:
+                    risks.append(f"Stats model only gives {mres['prob']:.0f}% (projects {mres['proj']:g})")
+                for n_ in mres["notes"]:
+                    if "role change" in n_ or "instead" in n_ or "bench" in n_:
+                        risks.append(n_)
             pc = form.get("pace")
             if pc and r["market"] not in ("Spread",):
                 bits.append(f"pace {(pc - 1) * 100:+.0f}%")
