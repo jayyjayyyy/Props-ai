@@ -32,6 +32,7 @@ ALERT_HIGH = env("ALERT_HIGH", "1") == "1"
 SHARP = env("PULL_SHARP", "1") == "1"
 EXCH = env("PULL_EXCHANGES", "0") == "1"
 ALTS = env("PULL_ALTS", "0") == "1"
+TEAM_PROPS = env("PULL_TEAM_PROPS", "1") == "1"
 APP_URL = env("APP_URL", "https://props-ai-justin.streamlit.app")
 
 
@@ -103,7 +104,7 @@ def main():
                 break
             before = known_keys(g["id"])
             try:
-                gv = core.load_game(sport, g, markets, SHARP, EXCH, 30, MIN_PROB, alts=ALTS)
+                gv = core.load_game(sport, g, markets, SHARP, EXCH, 30, MIN_PROB, alts=ALTS, team_props=TEAM_PROPS)
             except Exception as e:
                 print(sport, g["id"], "board failed:", e)
                 continue

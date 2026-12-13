@@ -93,3 +93,18 @@ basketball possessions per game from box scores times points per 100 possessions
 team's scoring environment vs the league (every sport).
 Its chance is shrunk halfway to the market's no-vig % to give the "true %" used for the edge.
 
+## Game simulation, team props, your own weights (Dimers / Rithmm-style)
+- **Game simulation** (`sim.py`): every game is played 10,000 times from the team model (margin and
+  total). Each run sets both team scores, the first half / quarter and every player's line, so props,
+  team totals and spreads agree with each other. Player stats rise and fall with their team's scoring,
+  starters lose minutes in bigger-than-usual blowouts, and NFL teams that are well ahead run more and
+  pass less. The sim's chance shows as 🎲 on each pick and counts 25% in the stats model's number for props.
+  Same-game parlays are priced from the same runs (each leg keeps its own chance).
+- **Team props**: team totals plus 1st-half / 1st-quarter lines (NHL: 1st period), priced by the team
+  model, graded from ESPN's period scores. Toggle **Include team props** in the sidebar. Scheduled
+  pulls include them unless the `PULL_TEAM_PROPS` variable is `0` (needs the variable added to the workflow).
+- **Model weights** (Settings): set how much each check counts (0–2×) and backtest the change on your
+  graded picks — picks backed, hit rate, ROI and accuracy per market, saved weights vs yours.
+- **Minutes / role what-if** (Check a prop): set his expected minutes (NBA/NCAAB/NHL ice time) or a
+  role change (other sports) and the model re-projects him.
+- Offline tests: `python3 tests/test_models.py`.

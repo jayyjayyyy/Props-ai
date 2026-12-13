@@ -173,9 +173,24 @@ def lineup_cost(sport, out_players):
     return cost, notes
 
 
+# Share of a full game's scoring in each period, and how much the result swings relative to the
+# whole game (a half is not exactly half as random: SD shrinks a bit less than the mean).
+PERIOD_F = {"1H": 0.5, "1Q": 0.25, "1P": 1 / 3}
+PERIOD_SD = {"1H": 0.66, "1Q": 0.45, "1P": 0.55}
+
+
+def project(sport, *, home_id, away_id, b2b_home=False, b2b_away=False, out_home=(), out_away=(),
+            neutral=False):
+    """Full-game projection: home margin, total and their spreads. Used by the simulator too."""
+    r = evaluate(sport, "Game Total", "Over", 0, home_id=home_id, away_id=away_id, side_is_home=True,
+                 b2b_home=b2b_home, b2b_away=b2b_away, out_home=out_home, out_away=out_away, neutral=neutral)
+    return r and r.get("game")
+
+
 def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None, b2b_home=False,
-             b2b_away=False, out_home=(), out_away=(), neutral=False):
-    """Chance for one team bet. market: Moneyline / Spread / Game Total. Returns model-shaped dict."""
+             b2b_away=False, out_home=(), out_away=(), neutral=False, period=None):
+    """Chance for one team bet. market: Moneyline / Spread / Game Total / Team Total, optionally for
+    a period ("1H", "1Q", "1P"). Returns model-shaped dict."""
     if sport not in SPORT:
         return None
     cfg = SPORT[sport]
@@ -217,35 +232,53 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
         checks.append({"key": "pace", "label": "Scoring environment", "prob": None, "n": min(h["n"], a["n"]),
                        "detail": f"Home games average {h['env']:.1f}, away {a['env']:.1f}, league {L:.1f} "
                                  f"→ {env_total:.1f} for this matchup"})
-    if market == "Game Total":
-        if game_poss_:
-            hp = game_poss_ * (ph["off"] + pa_["def"]) / 200 + (0 if neutral else hca / 2)
-            ap = game_poss_ * (pa_["off"] + ph["def"]) / 200 - (0 if neutral else hca / 2)
-            proj = 0.6 * (hp + ap) + 0.4 * env_total
-            how = f"pace × efficiency {hp + ap:.1f}, scoring environment {env_total:.1f}"
-        else:
-            hp, ap = (h["pf"] + a["pa"]) / 2, (a["pf"] + h["pa"]) / 2
-            proj = 0.5 * (hp + ap) + 0.5 * env_total
-            how = f"points for/against {hp + ap:.1f}, scoring environment {env_total:.1f}"
-        proj -= 0.5 * (lh + la) + 0.5 * cfg["b2b"] * (b2b_home + b2b_away)   # missing players, tired legs
-        tsd = cfg["tsd"] * (math.sqrt(game_poss_ / POSS_BASE[sport]) if game_poss_ else 1)
-        z = (proj - point) / tsd
-        p = phi(z) if side == "Over" else 1 - phi(z)
-        checks.append({"key": "total", "label": "Projected total", "prob": p, "n": min(h["n"], a["n"]),
-                       "detail": f"{proj:.1f} vs the {point:g} line ({how})"})
+    # Projected total (pace × efficiency where we have possessions, else points for/against)
+    if game_poss_:
+        hp = game_poss_ * (ph["off"] + pa_["def"]) / 200 + (0 if neutral else hca / 2)
+        ap = game_poss_ * (pa_["off"] + ph["def"]) / 200 - (0 if neutral else hca / 2)
+        tot = 0.6 * (hp + ap) + 0.4 * env_total
+        how = f"pace × efficiency {hp + ap:.1f}, scoring environment {env_total:.1f}"
     else:
-        m = margin if side_is_home else -margin
-        if game_poss_:  # more possessions = wider range of margins
-            cfg = {**cfg, "sd": cfg["sd"] * math.sqrt(game_poss_ / POSS_BASE[sport])}
+        hp, ap = (h["pf"] + a["pa"]) / 2, (a["pf"] + h["pa"]) / 2
+        tot = 0.5 * (hp + ap) + 0.5 * env_total
+        how = f"points for/against {hp + ap:.1f}, scoring environment {env_total:.1f}"
+    tot -= 0.5 * (lh + la) + 0.5 * cfg["b2b"] * (b2b_home + b2b_away)   # missing players, tired legs
+    widen = math.sqrt(game_poss_ / POSS_BASE[sport]) if game_poss_ else 1
+    tsd, msd = cfg["tsd"] * widen, cfg["sd"] * widen      # more possessions = wider range of results
+    game = {"margin": round(margin, 2), "total": round(tot, 2), "sd": round(msd, 2), "tsd": round(tsd, 2)}
+    f, k = PERIOD_F.get(period, 1.0), PERIOD_SD.get(period, 1.0)
+    pm, pt_, psd, ptsd = margin * f, tot * f, msd * k, tsd * k
+    tag = f" ({period})" if period else ""
+    if period:
+        checks.append({"key": "period", "label": f"{period} share", "prob": None, "n": 0,
+                       "detail": f"{f:.0%} of the full-game projection ({margin:+.1f} margin, {tot:.1f} total)"})
+    if market == "Game Total":
+        proj = pt_
+        z = (proj - point) / ptsd
+        p = phi(z) if side == "Over" else 1 - phi(z)
+        checks.append({"key": "total", "label": "Projected total" + tag, "prob": p, "n": min(h["n"], a["n"]),
+                       "detail": f"{proj:.1f} vs the {point:g} line ({how}"
+                                 + (f", × {f:.2f} for the {period}" if period else "") + ")"})
+    elif market == "Team Total":
+        m = pm if side_is_home else -pm
+        proj = (pt_ + m) / 2
+        sd_t = math.sqrt(ptsd ** 2 + psd ** 2) / 2
+        z = (proj - point) / sd_t
+        p = phi(z) if side == "Over" else 1 - phi(z)
+        checks.append({"key": "total", "label": "Projected team points" + tag, "prob": p,
+                       "n": min(h["n"], a["n"]),
+                       "detail": f"{proj:.1f} vs the {point:g} line: half of the {pt_:.1f} total "
+                                 f"{'plus' if m >= 0 else 'minus'} half the {abs(m):.1f} margin"})
+    else:
+        m = pm if side_is_home else -pm
         if market == "Spread":
-            p = phi((m + point) / cfg["sd"])
-            proj = m
+            p = phi((m + point) / psd)
             detail = f"Projects {'+' if m >= 0 else ''}{m:.1f} for this side vs {point:+g}"
         else:
-            p = phi(m / cfg["sd"])
-            proj = m
+            p = phi(m / psd)
             detail = f"Projects {'+' if m >= 0 else ''}{m:.1f} for this side"
-        checks.append({"key": "margin", "label": "Projected margin", "prob": p, "n": min(h["n"], a["n"]),
+        proj = m
+        checks.append({"key": "margin", "label": "Projected margin" + tag, "prob": p, "n": min(h["n"], a["n"]),
                        "detail": detail})
     p = min(max(p, 0.02), 0.98)
     n = min(h["n"], a["n"])
@@ -253,4 +286,4 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
     if n < 10:
         notes.append(f"Only {n} games this season — ratings are rough")
     return {"prob": round(p * 100, 1), "proj": round(proj, 1), "checks": checks, "notes": notes,
-            "confidence": conf, "n": n, "line": point, "side": side, "kind": "team"}
+            "confidence": conf, "n": n, "line": point, "side": side, "kind": "team", "game": game}

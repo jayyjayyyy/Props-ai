@@ -1,0 +1,232 @@
+"""Game simulator — Dimers-style: play each game 10,000 times and read every bet off the same runs.
+
+Each run draws one game script from the team model (home margin and total, with the usual spread
+of results for the sport), so the final score, both team totals, the first half / quarter and every
+player's stat line come from the same game. That is what keeps them consistent with each other:
+in a run where a team scores a lot, its scorers tend to have big nights; in a blowout the starters
+sit late; in an NFL game a team that is way ahead runs the ball more and passes less.
+
+Player stat lines:
+  stat = base × (his team's points / projected)^elasticity × blowout cut × game-script tilt
+         × his own form that night × his team's passing game that night (passers and receivers)
+then a normal draw (yards, points) or Poisson draw (counts) around that. The base is solved so the
+simulator agrees with the stats model's chance at the line before the game-script effects, so the
+sim only moves a prop where the game script itself says it should.
+
+The same runs price same-game parlays: each leg is a number per run (his stat minus the line, the
+margin plus the spread...), and a leg "hits" in the runs where that number clears the level that
+matches the leg's own chance. So the legs keep their own probabilities and the simulated game
+decides how often they land together.
+"""
+import math
+
+import numpy as np
+
+import core
+from core import N, pkey, split_market, tkey
+
+RUNS = 10000
+SPORT = {  # margin SD, total SD (fallbacks when the team model has no projection)
+    "NBA": (12.5, 19.0), "NCAAB": (11.0, 17.0), "NFL": (13.5, 13.5), "NCAAF": (16.0, 16.0),
+    "NHL": (2.4, 2.3), "MLB": (4.2, 4.4),
+}
+# How a stat rises with his team's scoring that night (1 = one for one).
+ELAST = {
+    "Points": 0.9, "Pts+Reb+Ast": 0.7, "Pts+Reb": 0.7, "Pts+Ast": 0.8, "Assists": 0.6, "3PM": 0.7,
+    "Rebounds": 0.2, "Reb+Ast": 0.4, "Steals": 0.1, "Blocks": 0.1, "Turnovers": 0.2,
+    "Pass Yds": 0.6, "Pass TDs": 1.0, "Completions": 0.4, "Rush Yds": 0.4, "Rec Yds": 0.6,
+    "Receptions": 0.4, "Rush+Rec Yds": 0.5, "Anytime TD": 1.0,
+    "Goals": 0.9, "Shots on Goal": 0.3, "PP Points": 0.8, "Blocked Shots": 0.0,
+    "Hits": 0.5, "Total Bases": 0.6,
+}
+OPP_DRIVEN = {"Saves": 0.6, "Strikeouts": -0.4}   # driven by the OTHER team's scoring
+BLOWOUT_AT = {"NBA": 15, "NCAAB": 17, "NFL": 17, "NCAAF": 21}
+PASSING = {"Pass Yds", "Pass TDs", "Completions", "Rec Yds", "Receptions"}
+RUSHING = {"Rush Yds"}
+PERIOD_F = {"1H": 0.5, "1Q": 0.25, "1P": 1 / 3}
+PERIOD_SD = {"1H": 0.66, "1Q": 0.45, "1P": 0.55}
+PERIOD_RHO = {"1H": 0.75, "1Q": 0.5, "1P": 0.55}   # how much the period tracks the full game
+
+
+def game_params(sport, rows):
+    """Projected home margin / total and their SDs: the team model if it has one, else the market."""
+    for r in rows:
+        g = (r.get("model") or {}).get("game")
+        if g:
+            return {"sport": sport, **g, "src": "team model"}
+    sd, tsd = SPORT.get(sport, (12.0, 15.0))
+    tot = next((r["point"] for r in rows if r["market"] == "Game Total" and not r.get("alt")
+                and r.get("point") is not None), None)
+    sp = next((r for r in rows if r["market"] == "Spread" and not r.get("alt") and r.get("point") is not None
+               and tkey(r["side"]) == tkey(r.get("home", ""))), None)
+    if tot is None:
+        return None
+    return {"sport": sport, "margin": -(sp["point"]) if sp else 0.0, "total": float(tot), "sd": sd,
+            "tsd": tsd, "src": "market lines"}
+
+
+def _solve_mu(dist, line, side, p, sd):
+    """The mean that gives chance p at this line (so the sim starts where the stats model is)."""
+    p = min(max(p, 0.01), 0.99)
+    p_over = p if side in ("Over", "Yes") else 1 - p
+    if dist == "normal":
+        return line + sd * N.inv_cdf(p_over)
+    k = int(math.floor(line)) + 1  # need k or more
+    lo, hi = 0.01, max(4.0, line * 4 + 4)
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        cdf = sum(math.exp(-mid) * mid ** i / math.factorial(i) for i in range(k))
+        lo, hi = (mid, hi) if 1 - cdf < p_over else (lo, mid)
+    return (lo + hi) / 2
+
+
+def leg_params(r, gp, team_key=None):
+    """What the simulator needs for one bet (small, so it can be saved with the board)."""
+    period, bm = split_market(r["market"])
+    if r["market"] in core.TEAM_MARKETS:
+        if r.get("point") is None and bm != "Moneyline":
+            return None
+        who = r["selection"] if bm == "Team Total" else r["side"]
+        return {"kind": "team", "base": bm, "period": period, "home": tkey(who) == tkey(r.get("home", "")),
+                "side": r["side"], "point": r.get("point")}
+    m = r.get("model")
+    if not m or m.get("kind") == "team" or r.get("point") is None or "dist" not in m:
+        return None
+    if not team_key:
+        return None
+    team_home = team_key == tkey(r.get("home", ""))
+    side = r["side"]
+    mu = _solve_mu(m["dist"], float(r["point"]), side, m["prob"] / 100, m.get("sd", 1.0))
+    return {"kind": "prop", "market": r["market"], "dist": m["dist"], "mu": round(max(mu, 0.01), 3),
+            "sd": m.get("sd", 1.0), "home": team_home, "starter": m.get("starter", True),
+            "player": pkey(r["selection"]), "side": side, "point": float(r["point"]),
+            "had_blowout": any(c.get("key") == "blowout" for c in m.get("checks", []))}
+
+
+class Game:
+    """One game played RUNS times. Draws are shared, so every bet reads the same game scripts."""
+
+    def __init__(self, gp, runs=RUNS, seed=11):
+        self.gp, self.runs = gp, runs
+        self.rng = np.random.default_rng(seed)
+        z_m, z_t = self.rng.standard_normal(runs), self.rng.standard_normal(runs)
+        self.z_m, self.z_t = z_m, z_t
+        self.M = gp["margin"] + gp["sd"] * z_m           # home margin
+        self.T = np.maximum(gp["total"] + gp["tsd"] * z_t, 0)
+        self.H, self.A = (self.T + self.M) / 2, (self.T - self.M) / 2
+        self._period, self._form, self._passing = {}, {}, {}
+
+    def period(self, p):
+        if p not in self._period:
+            f, k, rho = PERIOD_F[p], PERIOD_SD[p], PERIOD_RHO[p]
+            e1, e2 = self.rng.standard_normal(self.runs), self.rng.standard_normal(self.runs)
+            m = f * self.gp["margin"] + k * self.gp["sd"] * (rho * self.z_m + math.sqrt(1 - rho ** 2) * e1)
+            t = np.maximum(f * self.gp["total"] + k * self.gp["tsd"] * (rho * self.z_t + math.sqrt(1 - rho ** 2) * e2), 0)
+            self._period[p] = (m, t)
+        return self._period[p]
+
+    def _shared(self, store, key, sd):
+        if key not in store:
+            store[key] = np.exp(self.rng.normal(-sd ** 2 / 2, sd, self.runs))
+        return store[key]
+
+    def score(self, lp):
+        """A number per run; the bet wins where it's above 0 (at the posted line)."""
+        if lp["kind"] == "team":
+            if lp["period"]:
+                m, t = self.period(lp["period"])
+            else:
+                m, t = self.M, self.T
+            mine = m if lp["home"] else -m
+            if lp["base"] == "Game Total":
+                return (t - lp["point"]) * (1 if lp["side"] == "Over" else -1)
+            if lp["base"] == "Team Total":
+                pts = (t + mine) / 2
+                return (pts - lp["point"]) * (1 if lp["side"] == "Over" else -1)
+            if lp["base"] == "Spread":
+                return mine + lp["point"]
+            return mine
+        return (self.stat(lp) - lp["point"]) * (1 if lp["side"] in ("Over", "Yes") else -1)
+
+    def stat(self, lp):
+        g, mk, sport = self.gp, lp["market"], self.gp["sport"]
+        own, opp = (self.H, self.A) if lp["home"] else (self.A, self.H)
+        own0 = max((g["total"] + (g["margin"] if lp["home"] else -g["margin"])) / 2, 0.5)
+        opp0 = max(g["total"] - own0, 0.5)
+        mult = np.ones(self.runs)
+        if mk in OPP_DRIVEN:
+            mult *= np.clip(opp / opp0, 0.4, 1.8) ** OPP_DRIVEN[mk]
+        else:
+            mult *= np.clip(own / own0, 0.4, 1.8) ** ELAST.get(mk, 0.5)
+        mine = self.M if lp["home"] else -self.M
+        thr = BLOWOUT_AT.get(sport)
+        if thr and lp.get("starter") and not lp.get("had_blowout"):
+            # Starters sit late in blowouts. His game log already has his usual share of blowouts,
+            # so only the EXTRA risk vs an even matchup counts (a big favourite gets cut, a pick'em doesn't).
+            cut = lambda mm: np.clip(1 - 0.015 * (np.abs(mm) - thr), 0.7, 1.0)
+            mult *= cut(mine) / max(float(np.mean(cut(g["sd"] * self.z_m))), 1e-6)
+        if sport in ("NFL", "NCAAF"):
+            if mk in PASSING:
+                mult *= np.clip(1 - 0.006 * mine, 0.85, 1.15)          # trailing teams throw more
+            elif mk in RUSHING:
+                mult *= np.clip(1 + 0.006 * mine, 0.85, 1.15)          # leading teams run the clock
+            if mk in PASSING:
+                mult *= self._shared(self._passing, lp["home"], 0.12)
+        mult *= self._shared(self._form, lp["player"], 0.10)
+        # Center the game-script effects so the sim starts from the stats model's own number.
+        base = np.ones(self.runs)
+        base *= np.clip(own / own0, 0.4, 1.8) ** ELAST.get(mk, 0.5) if mk not in OPP_DRIVEN else 1
+        mult /= max(float(np.mean(base)), 1e-6)
+        lam = lp["mu"] * mult
+        if lp["dist"] == "poisson":
+            return self.rng.poisson(np.maximum(lam, 0)).astype(float)
+        extra = float(np.var(mult)) * lp["mu"] ** 2
+        resid = math.sqrt(max(lp["sd"] ** 2 - extra, (0.5 * lp["sd"]) ** 2))
+        return lam + resid * self.rng.standard_normal(self.runs)
+
+
+def run(sport, rows, team_of=lambda r: None):
+    """Simulate every game in rows. Adds r['sim'] (chance, median) and saves the small inputs
+    (r['sim_game'], r['sim_leg']) so parlays can replay the same game later.
+    team_of(row) -> team key of a prop's player."""
+    by = {}
+    for r in rows:
+        by.setdefault(r["event_id"], []).append(r)
+    for eid, rs in by.items():
+        gp = game_params(sport, rs)
+        if not gp:
+            continue
+        g = Game(gp)
+        for r in rs:
+            try:
+                lp = leg_params(r, gp, team_of(r))
+            except Exception:
+                lp = None
+            if not lp:
+                continue
+            if lp["kind"] == "prop":
+                x = g.stat(lp)
+                sc = (x - lp["point"]) * (1 if lp["side"] in ("Over", "Yes") else -1)
+                med = float(np.median(x))
+            else:
+                sc, med = g.score(lp), None
+            p = float(np.mean(sc > 0))          # a push counts as no win, like the books
+            ties = float(np.mean(sc == 0))
+            r["sim_game"], r["sim_leg"] = gp, lp
+            r["sim"] = {"prob": round(p * 100, 1), "median": None if med is None else round(med, 1),
+                        "runs": g.runs, "src": gp["src"], "push": round(ties * 100, 1)}
+
+
+def joint(legs, runs=RUNS):
+    """Chance every leg hits, from the same simulated games. Each leg keeps its own chance
+    (leg['prob']); the simulator only decides how they move together. None if it can't."""
+    if not legs or any(not l.get("sim_leg") or not l.get("sim_game") for l in legs):
+        return None
+    g = Game(legs[0]["sim_game"], runs=runs)
+    jitter = np.random.default_rng(3)
+    ok = np.ones(runs, dtype=bool)
+    for l in legs:
+        s = g.score(l["sim_leg"]) + jitter.uniform(-1e-6, 1e-6, runs)   # break ties on whole numbers
+        p = min(max(l["prob"] / 100, 0.001), 0.999)
+        ok &= s > np.quantile(s, 1 - p)
+    return float(ok.mean())

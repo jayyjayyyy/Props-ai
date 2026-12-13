@@ -120,7 +120,40 @@ MARKET_NAMES = {
     "batter_hits": "Hits", "pitcher_strikeouts": "Strikeouts",
     "batter_total_bases": "Total Bases",
 }
-TEAM_MARKETS = {"Moneyline", "Spread", "Game Total"}
+# Team props: team totals plus first-half / first-quarter / first-period lines.
+MARKET_NAMES.update({
+    "team_totals": "Team Total",
+    "h2h_h1": "1H Moneyline", "spreads_h1": "1H Spread", "totals_h1": "1H Total",
+    "h2h_q1": "1Q Moneyline", "spreads_q1": "1Q Spread", "totals_q1": "1Q Total",
+    "totals_p1": "1P Total",
+})
+TEAM_PROPS = {  # what "Team props" pulls per sport (each market costs API credits per game)
+    "NBA": ["team_totals", "spreads_h1", "totals_h1", "h2h_h1", "spreads_q1", "totals_q1"],
+    "NCAAB": ["team_totals", "spreads_h1", "totals_h1", "h2h_h1"],
+    "NFL": ["team_totals", "spreads_h1", "totals_h1", "h2h_h1", "spreads_q1", "totals_q1"],
+    "NCAAF": ["team_totals", "spreads_h1", "totals_h1", "h2h_h1"],
+    "NHL": ["team_totals", "totals_p1"],
+    "MLB": ["team_totals"],
+}
+PERIODS = {"1H": 0.5, "1Q": 0.25, "1P": 1 / 3}
+BASE_OF = {"Moneyline": "Moneyline", "Spread": "Spread", "Total": "Game Total", "Game Total": "Game Total",
+           "Team Total": "Team Total"}
+
+
+def split_market(mk):
+    """'1H Spread' -> ('1H', 'Spread'); 'Team Total' -> (None, 'Team Total'); props -> (None, mk)."""
+    head, _, rest = (mk or "").partition(" ")
+    if head in PERIODS and rest in BASE_OF:
+        return head, BASE_OF[rest]
+    return None, BASE_OF.get(mk, mk)
+
+
+def base_market(mk):
+    return split_market(mk)[1]
+
+
+TEAM_MARKETS = {"Moneyline", "Spread", "Game Total", "Team Total"} | {
+    v for k, v in MARKET_NAMES.items() if k.endswith(("_h1", "_q1", "_p1"))}
 WEATHER_MARKETS = {"Game Total", "Pass Yds", "Rec Yds", "Hits", "Total Bases"}
 
 # How much a stat swings game to game, used to compare books that hang different lines
@@ -148,6 +181,8 @@ BOOK_WEIGHT = {"pinnacle": 3.0, "betonlineag": 1.5, "lowvig": 1.5,
 # shown as the "best price".
 EXCHANGES = {"kalshi", "novig", "prophetx", "betopenly", "limitless", "polymarket"}
 LEARNED_WEIGHT = {}  # filled from the track record once enough picks are graded
+SIM_W = 0.25  # how much the game simulation moves the stats model's chance on a prop
+USER_W = {}   # your own weight per check (Settings → Model weights); 1 = default
 
 
 def book_weight(book):
@@ -344,7 +379,7 @@ def analyze(event, sport, stale_min):
             groups = defaultdict(list)
             for o in m["outcomes"]:
                 pt = o.get("point")
-                gpt = abs(pt) if (m["key"] == "spreads" and pt is not None) else pt
+                gpt = abs(pt) if (m["key"].startswith("spreads") and pt is not None) else pt
                 groups[(o.get("description", ""), gpt)].append(o)
             for (desc, _), outs in groups.items():
                 if len(outs) != 2:
@@ -415,7 +450,7 @@ def analyze(event, sport, stale_min):
             rows.append({
                 "market": market,
                 "player/team": desc or side,
-                "pick": f"{side} {'' if P is None else (f'+{P}' if mk == 'spreads' and P > 0 else P)}".strip(),
+                "pick": f"{side} {'' if P is None else (f'+{P}' if mk.startswith('spreads') and P > 0 else P)}".strip(),
                 "prob": round(fair * 100, 1),
                 "best odds": fmt_odds(best["price"]),
                 "book": best["title"],
@@ -647,9 +682,41 @@ def team_games(espn_path, team_id):
                     "opp_id": str(opp.get("team", {}).get("id", "")),
                     "opp": ("@ " if me.get("homeAway") == "away" else "vs ")
                            + opp.get("team", {}).get("abbreviation", ""),
-                    "for": sc(me), "against": sc(opp)})
+                    "for": sc(me), "against": sc(opp),
+                    "lines_for": _lines(me), "lines_against": _lines(opp)})
     out.sort(key=lambda g: g["date"], reverse=True)
     return out[:10]
+
+
+def _lines(c):
+    """Points per period from an ESPN competitor (empty when ESPN doesn't send them)."""
+    out = []
+    for x in c.get("linescores") or []:
+        v = x.get("value", x.get("displayValue")) if isinstance(x, dict) else x
+        try:
+            out.append(float(v))
+        except (TypeError, ValueError):
+            return []
+    return out
+
+
+def period_points(lines, period, sport):
+    """Points in the first half / quarter / period from per-period scores, or None."""
+    if not lines:
+        return None
+    n = {"1Q": 1, "1P": 1}.get(period)
+    if period == "1H":
+        n = 1 if sport in ("NCAAB",) else 2   # college basketball plays halves
+    if n is None or len(lines) < n:
+        return None
+    return sum(lines[:n])
+
+
+def team_score(c_for, c_against, lines_for, lines_against, period, sport):
+    if not period:
+        return c_for, c_against
+    a, b = period_points(lines_for, period, sport), period_points(lines_against, period, sport)
+    return (a, b) if a is not None and b is not None else (None, None)
 
 
 def add_recent(picks, sport, ctx):
@@ -662,20 +729,36 @@ def add_recent(picks, sport, ctx):
         c = ctx.get(r["event_id"], {})
         if r["market"] in TEAM_MARKETS:
             tmap = c.get("team_map", {})
-            if r["market"] == "Game Total":
+            period, bm = split_market(r["market"])
+            pre = f"{period} " if period else ""
+
+            def scored(g):
+                return team_score(g["for"], g["against"], g.get("lines_for"), g.get("lines_against"),
+                                  period, sport)
+            if bm == "Game Total":
                 series = []
                 for t in (r["away"], r["home"]):
                     tid = tmap.get(tkey(t))
                     if tid:
-                        series.append((t.split()[-1], [(g["opp"], g["for"] + g["against"])
-                                                       for g in team_games(espn, tid)]))
+                        gs = [(g["opp"], a + b) for g in team_games(espn, tid) if (x := scored(g))[0] is not None
+                              for a, b in [x]]
+                        if gs:
+                            series.append((t.split()[-1] + (f" {period}" if period else ""), gs))
                 r["recent_games"] = series
                 vals = [v for _, gs in series for _, v in gs]
                 line = r["point"]
+            elif bm == "Team Total":
+                tid = tmap.get(tkey(r["selection"]))
+                gs = [(g["opp"], scored(g)[0]) for g in team_games(espn, tid)] if tid else []
+                gs = [(o, v) for o, v in gs if v is not None]
+                r["recent_games"] = [(r["selection"].split()[-1] + f" {pre}points", gs)] if gs else []
+                vals = [v for _, v in gs]
+                line = r["point"]
             else:
                 tid = tmap.get(tkey(r["side"]))
-                gs = [(g["opp"], g["for"] - g["against"]) for g in team_games(espn, tid)] if tid else []
-                r["recent_games"] = [(r["side"].split()[-1] + " margin", gs)] if gs else []
+                gs = [(g["opp"], a - b) for g in team_games(espn, tid) if (x := scored(g))[0] is not None
+                      for a, b in [x]] if tid else []
+                r["recent_games"] = [(r["side"].split()[-1] + f" {pre}margin", gs)] if gs else []
                 vals = [v for _, v in gs]
                 line = -(r["point"] or 0)  # margin needed to win / cover
             if vals:
@@ -816,10 +899,22 @@ def grade_pending(limit=80):
             continue
         pt = None if p["point"] is None else float(p["point"])
         if p["market"] in TEAM_MARKETS:
-            sc = {tkey(c["team"]["displayName"]): float(c.get("score") or 0)
-                  for c in comp.get("competitors", [])}
-            if p["market"] == "Game Total":
+            period, bm = split_market(p["market"])
+            sc = {}
+            for c in comp.get("competitors", []):
+                v = float((c.get("score") or {}).get("value", 0) if isinstance(c.get("score"), dict)
+                          else c.get("score") or 0)
+                if period:
+                    v = period_points(_lines(c), period, p["sport"])
+                sc[tkey(c["team"]["displayName"])] = v
+            if any(v is None for v in sc.values()):
+                continue  # period scores not posted yet
+            if bm == "Game Total":
                 val, line = sum(sc.values()), pt
+            elif bm == "Team Total":
+                val, line = sc.get(tkey(p["selection"])), pt
+                if val is None:
+                    continue
             else:
                 me = sc.get(tkey(p["side"]))
                 opp = next((v for k, v in sc.items() if k != tkey(p["side"])), None)
@@ -1012,7 +1107,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
     for r in rows:
         if r["market"] not in TEAM_MARKETS or r.get("model") or sport not in teams.SPORT:
             continue
-        if r["point"] is None and r["market"] != "Moneyline":
+        period, base_mk = split_market(r["market"])
+        if r["point"] is None and base_mk != "Moneyline":
             continue
         c = ctx.get(r["event_id"], {})
         tm = c.get("team_map") or {}
@@ -1036,12 +1132,33 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         out_h, out_a = team_memo[(r["event_id"], "out")]
         tired = {tkey(t) for t in c.get("b2b", [])}
         try:
+            who = r["selection"] if base_mk == "Team Total" else r["side"]
             r["model"] = teams.evaluate(
-                sport, r["market"], r["side"], r["point"], home_id=tm[hk], away_id=tm[ak],
-                side_is_home=tkey(r["side"]) == hk, b2b_home=hk in tired, b2b_away=ak in tired,
-                out_home=out_h, out_away=out_a)
+                sport, base_mk, r["side"], r["point"], home_id=tm[hk], away_id=tm[ak],
+                side_is_home=tkey(who) == hk, b2b_home=hk in tired, b2b_away=ak in tired,
+                out_home=out_h, out_away=out_a, period=period)
         except Exception:
             r["model"] = None
+
+    # Game simulation: 10,000 runs of each game; every bet read off the same game scripts.
+    import sim
+    def team_of(r):
+        h = idx[r["event_id"]].get(pkey(r["selection"])) if r["market"] not in TEAM_MARKETS else None
+        return h[1] if h else None
+    try:
+        sim.run(sport, rows, team_of)
+    except Exception:
+        pass
+    for r in rows:
+        m, sm = r.get("model"), r.get("sim")
+        if not m or not sm or m.get("kind") == "team":
+            continue
+        m["checks"].append({"key": "sim", "label": "Game simulation", "prob": sm["prob"] / 100, "n": sm["runs"],
+                            "detail": f"{sm['runs']:,} simulated games: median {sm['median']:g}, "
+                                      f"hits in {sm['prob']:.0f}% of runs"})
+        w = SIM_W * model.CHECK_W.get("sim", 1.0) * USER_W.get("sim", 1.0)
+        m["prob_pre_sim"] = m["prob"]
+        m["prob"] = round((1 - w) * m["prob"] + w * sm["prob"], 1)
 
     for r in rows:
         c = ctx.get(r["event_id"], {})
@@ -1049,7 +1166,9 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         gates, risks = {}, []
         team_mk = r["market"] in TEAM_MARKETS
         hit = None if team_mk else ix.get(pkey(r["selection"]))
-        tk = hit[1] if hit else (tkey(r["side"]) if r["market"] in ("Moneyline", "Spread") else None)
+        bm = base_market(r["market"])
+        tk = hit[1] if hit else (tkey(r["side"]) if bm in ("Moneyline", "Spread")
+                                 else tkey(r["selection"]) if bm == "Team Total" else None)
         opp_tk = next((t for t in (c.get("abbr") or {}) if t != tk), None) if tk else None
         r["team"] = (c.get("abbr") or {}).get(tk, "") if tk else ""
         r["head"] = hit[3] if hit else ""
@@ -1138,7 +1257,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             form["l10"] = (r["recent_rate"], round(r["recent_rate"] * r["recent_n"]), r["recent_n"])
         if r["event_id"] not in pace_memo:
             pace_memo[r["event_id"]] = pace_ratio(espn, c, totals.get(r["event_id"]))
-        if pace_memo[r["event_id"]] and r["market"] != "Moneyline":
+        if pace_memo[r["event_id"]] and bm != "Moneyline":
             form["pace"] = pace_memo[r["event_id"]]
         r["form"] = form
 
@@ -1148,7 +1267,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             ok = mres["prob"] / 100 >= be - 0.02
             gates["Matchup"] = ("pass" if ok else "fail",
                                 f"team model {mres['prob']:.0f}% · projects "
-                                + (f"{mres['proj']:g} total" if r["market"] == "Game Total" else f"{mres['proj']:+g}")
+                                + (f"{mres['proj']:g} " + ("points" if bm == "Team Total" else "total")
+                                   if bm in ("Game Total", "Team Total") else f"{mres['proj']:+g}")
                                 + f" (needs {be:.0%})")
             if mres["prob"] / 100 < be - 0.08:
                 risks.append(f"Team model only gives {mres['prob']:.0f}%")
@@ -1179,7 +1299,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                     if any(w in n_ for w in ("role change", "instead", "bench", "Blowout")):
                         risks.append(n_)
             pc = form.get("pace")
-            if pc and r["market"] not in ("Spread",):
+            if pc and bm != "Spread":
                 bits.append(f"pace {(pc - 1) * 100:+.0f}%")
                 if (pc <= 0.96 and over) or (pc >= 1.04 and not over):
                     risks.append(f"Game total points to a {'slower' if pc < 1 else 'faster'} game "
@@ -1196,10 +1316,10 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         # 4. Situation
         tired = {tkey(t) for t in c.get("b2b", [])}
         r["rest_edge"] = 0
-        if tk and opp_tk and r["market"] != "Game Total":
+        if tk and opp_tk and bm != "Game Total":
             r["rest_edge"] = (opp_tk in tired) - (tk in tired)  # +1: they're on a back-to-back, we're rested
         sit = []
-        if tired and (r["market"] == "Game Total" or (tk and tk in tired)):
+        if tired and (bm == "Game Total" or (tk and tk in tired)):
             sit.append("Back-to-back")
             if "Back-to-back" not in (r.get("alerts") or ""):
                 r["alerts"] = " · ".join(x for x in (r.get("alerts"), "😴 Back-to-back") if x)
@@ -1329,7 +1449,8 @@ def add_flags(rows, inj, ctx):
             flags.append(f"🩹 {s}")
         c = ctx.get(r["event_id"], {})
         w = c.get("weather")
-        if w and r["market"] in WEATHER_MARKETS and r["side"] == "Over":  # bad weather hurts Overs
+        if w and (r["market"] in WEATHER_MARKETS or base_market(r["market"]) in ("Game Total", "Team Total")) \
+                and r["side"] == "Over":  # bad weather hurts Overs
             if max(w["wind_mph"], w["gust_mph"] * 0.7) >= 15:
                 flags.append(f"🌬️ Wind {w['wind_mph']} mph")
             if (w["rain_pct"] or 0) >= 60:
@@ -1337,7 +1458,7 @@ def add_flags(rows, inj, ctx):
             if r["sport"] == "NFL" and w["temp_f"] <= 25:
                 flags.append(f"🥶 {w['temp_f']}°F")
         tired = c.get("b2b", [])
-        if tired and (r["market"] == "Game Total" or tkey(r["player/team"]) in {tkey(t) for t in tired}):
+        if tired and (base_market(r["market"]) == "Game Total" or tkey(r["player/team"]) in {tkey(t) for t in tired}):
             flags.append("😴 Back-to-back: " + ", ".join(t.split()[-1] for t in tired))
         if r["agreement"] == "Low":
             flags.append("⚖️ Books disagree")
@@ -1482,6 +1603,7 @@ def learn():
     then everything stays at the defaults."""
     global BLEND_W
     import model
+    load_user_weights()
     done = _graded_picks()
     LEARNED_WEIGHT.clear()
     CALIBRATION.clear()
@@ -1529,6 +1651,94 @@ def learn():
     return len(done)
 
 
+def load_user_weights():
+    """Your own weight per check from Settings → Model weights (1 = default, 0 = ignore it)."""
+    USER_W.clear()
+    raw = setting("model_weights")
+    try:
+        d = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        USER_W.update({k: min(3.0, max(0.0, float(v))) for k, v in d.items()})
+    except (TypeError, ValueError):
+        pass
+
+
+@cache(600)
+def backtest_picks():
+    """Graded picks that have the stats model's check-by-check numbers saved."""
+    if not SB_ON:
+        return []
+    try:
+        return sb("GET", "props_picks", params={
+            "select": "sport,market,price,prob,model_prob,model_checks,result",
+            "result": "in.(win,loss)", "model_checks": "not.is.null",
+            "order": "commence_time.desc", "limit": "5000"}) or []
+    except Exception:
+        return []
+
+
+def reweigh(p, weights):
+    """The stats model's chance for a graded pick under other check weights.
+    weights: {check: multiplier}. Uses each check's saved number and the default blend weights."""
+    import model
+    q = {k: float(v) for k, v in (p.get("model_checks") or {}).items() if v is not None}
+    stored = p.get("model_prob")
+    if stored is None or not q:
+        return None
+    stored = float(stored)
+    core_ = {k: v for k, v in q.items() if k != "sim" and k in model.BASE_W}
+    if not core_:
+        return stored
+    def avg(mult):
+        ws = {k: model.BASE_W[k] * model.CHECK_W.get(k, 1.0) * mult(k) for k in core_}
+        tot = sum(ws.values())
+        return sum(core_[k] * w for k, w in ws.items()) / tot if tot else None
+    now = avg(lambda k: USER_W.get(k, 1.0))
+    new = avg(lambda k: weights.get(k, 1.0))
+    if now is None or new is None:
+        return stored
+    pre = stored
+    w0 = SIM_W * model.CHECK_W.get("sim", 1.0) * USER_W.get("sim", 1.0)
+    w1 = SIM_W * model.CHECK_W.get("sim", 1.0) * weights.get("sim", 1.0)
+    if "sim" in q and w0 < 1:
+        pre = (stored - w0 * q["sim"]) / (1 - w0)
+    pre += new - now
+    out = (1 - min(w1, 1)) * pre + min(w1, 1) * q["sim"] if "sim" in q else pre
+    return min(0.99, max(0.01, out))
+
+
+def backtest(weights, edge=0.02):
+    """How the stats model would have done on graded picks with these weights vs the saved ones.
+    A pick is 'backed' when the model's chance beats break-even at the price by `edge`.
+    Returns (per-market table rows, overall dict, number of picks)."""
+    picks = backtest_picks()
+    res = defaultdict(lambda: {"yours": [], "now": []})
+    for p in picks:
+        if p.get("price") is None:
+            continue
+        hit = 1.0 if p["result"] == "win" else 0.0
+        be = implied(p["price"])
+        prof = decimal(p["price"]) - 1 if hit else -1.0
+        for tag, w in (("now", dict(USER_W)), ("yours", weights)):
+            m = reweigh(p, w)
+            if m is None:
+                continue
+            res[p["market"]][tag].append((m, hit, m >= be + edge, prof))
+            res["All markets"][tag].append((m, hit, m >= be + edge, prof))
+    rows = []
+    for mk, d in res.items():
+        row = {"market": mk, "picks": len(d["yours"])}
+        for tag in ("now", "yours"):
+            xs = d[tag]
+            backed = [x for x in xs if x[2]]
+            row[f"{tag}_backed"] = len(backed)
+            row[f"{tag}_hit"] = sum(x[1] for x in backed) / len(backed) if backed else None
+            row[f"{tag}_roi"] = sum(x[3] for x in backed) / len(backed) if backed else None
+            row[f"{tag}_brier"] = sum((x[0] - x[1]) ** 2 for x in xs) / len(xs) if xs else None
+        rows.append(row)
+    rows.sort(key=lambda r: (r["market"] != "All markets", -r["picks"]))
+    return rows, len(picks)
+
+
 def calibrate(rows):
     if not CALIBRATION:
         return
@@ -1561,7 +1771,12 @@ def tonight_games(events):
     return first, [e for e in up if day(e) == first]
 
 
-def load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=False, save=True):
+def team_props_on():
+    v = setting("team_props")
+    return v is None or str(v) not in ("0", "false", "False")
+
+
+def load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=False, save=True, team_props=None):
     """Pull one game's odds and run everything: fair prices, context, the 5 gates. Saves the
     result as this game's board so the home screen and other devices can use it for free."""
     key, espn, _ = SPORTS[sport]
@@ -1569,6 +1784,8 @@ def load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=Fal
     g = dict(g, _start=ts(g["commence_time"]))
     props = with_alts(markets) if alts else list(markets)
     mk = ["h2h", "spreads", "totals"] + props
+    if team_props if team_props is not None else team_props_on():
+        mk += TEAM_PROPS.get(sport, [])
     ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=odds_key(),
                       regions=regions_for(sharp, exchanges), markets=",".join(mk),
                       oddsFormat="american")
@@ -1659,9 +1876,10 @@ def conflict(a, b):
     """True if two legs can never both win."""
     if a["event_id"] != b["event_id"] or a["market"] != b["market"]:
         return False
-    if a["market"] == "Moneyline":
+    bm = base_market(a["market"])
+    if bm == "Moneyline":
         return a["side"] != b["side"]
-    if a["market"] == "Spread":
+    if bm == "Spread":
         return a["side"] != b["side"] and (a["point"] or 0) + (b["point"] or 0) <= 0
     if a["selection"] != b["selection"] or a["side"] == b["side"]:
         return False
@@ -1686,13 +1904,25 @@ def leg_corr(a, b):
         return 0.0
     ta, tb = a["market"] in TEAM_MARKETS, b["market"] in TEAM_MARKETS
     if ta and tb:
-        if {a["market"], b["market"]} == {"Moneyline", "Spread"}:
+        (pa, ba), (pb, bb) = split_market(a["market"]), split_market(b["market"])
+        same_p = 1.0 if pa == pb else 0.6
+        if {ba, bb} <= {"Moneyline", "Spread"}:
             same = tkey(a["side"]) == tkey(b["side"])
-            return 0.8 if same else -0.8
+            return (0.8 if same else -0.8) * same_p
+        if ba in ("Game Total", "Team Total") and bb in ("Game Total", "Team Total"):
+            return (0.75 if ba == bb else 0.6) * same_p * _dir(a) * _dir(b)
+        if {ba, bb} & {"Team Total"} and {ba, bb} & {"Moneyline", "Spread"}:
+            tt, sd_ = (a, b) if ba == "Team Total" else (b, a)
+            mine = tkey(tt["selection"]) == tkey(sd_["side"])
+            return (0.35 if mine else -0.35) * same_p * _dir(tt)
         return 0.0
     if ta or tb:
         team, pl = (a, b) if ta else (b, a)
-        if team["market"] == "Game Total":
+        if base_market(team["market"]) == "Team Total":
+            mine = pl.get("team") and tkey(team["selection"]) == tkey(pl.get("team", ""))
+            rho = (0.35 if mine else 0.05) if pl["market"] in SCORING else 0.05
+            return rho * _dir(team) * _dir(pl)
+        if base_market(team["market"]) == "Game Total":
             rho = 0.3 if pl["market"] in SCORING else 0.1
             return rho * _dir(team) * _dir(pl)
         mine = pl.get("team") and tkey(team["side"]) == tkey(pl.get("team", ""))
@@ -1714,12 +1944,16 @@ def leg_corr(a, b):
 def _leg_name(r):
     """'Tatum over 24.5 Points' / 'Celtics -4.5' / 'the over 220.5' in plain words."""
     mk, side, pt = r["market"], r["side"], r.get("point")
-    if mk == "Game Total":
-        return f"the game {side.lower()} {pt:g}" if pt is not None else f"the game {side.lower()}"
-    if mk == "Moneyline":
-        return f"{side} to win"
-    if mk == "Spread":
-        return f"{side} {'+' if (pt or 0) > 0 else ''}{pt:g}" if pt is not None else f"{side} to cover"
+    period, bm = split_market(mk)
+    pre = f" ({period})" if period else ""
+    if bm == "Game Total":
+        return (f"the game {side.lower()} {pt:g}" if pt is not None else f"the game {side.lower()}") + pre
+    if bm == "Team Total":
+        return f"{r['selection'].split()[-1]} {side.lower()} {pt:g} points" if pt is not None else r["selection"]
+    if bm == "Moneyline":
+        return f"{side} to win" + pre
+    if bm == "Spread":
+        return (f"{side} {'+' if (pt or 0) > 0 else ''}{pt:g}" if pt is not None else f"{side} to cover") + pre
     who = r["selection"].split()[-1] if " " in r["selection"] else r["selection"]
     if side in ("Yes", "No"):
         return f"{who} {'' if side == 'Yes' else 'no '}{mk}"
@@ -1735,13 +1969,16 @@ def leg_link(a, b):
     A, B = _leg_name(a), _leg_name(b)
     up = rho > 0
     ta, tb = a["market"] in TEAM_MARKETS, b["market"] in TEAM_MARKETS
-    if ta and tb:
+    if ta and tb and {base_market(a["market"]), base_market(b["market"])} & {"Game Total", "Team Total"}:
+        why = (f"{A} and {B} both depend on how much scoring there is, so they tend to hit together."
+               if up else f"{A} and {B} pull in different directions on the score.")
+    elif ta and tb:
         why = (f"{A} and {B} both need the same team to win, so when one hits the other usually does."
                if up else f"{A} and {B} back opposite teams, so one hitting makes the other very unlikely.")
     elif ta or tb:
         team, pl = (a, b) if ta else (b, a)
         T, P = _leg_name(team), _leg_name(pl)
-        if team["market"] == "Game Total":
+        if base_market(team["market"]) in ("Game Total", "Team Total"):
             if up:
                 why = (f"A high-scoring game helps both {T} and {P}." if _dir(team) > 0 else
                        f"A low-scoring game helps both {T} and {P}.")
@@ -1763,6 +2000,9 @@ def leg_link(a, b):
     return rho, A, B, why, strength
 
 
+PARLAY_METHOD = {"last": None}  # "sim" when same-game legs were priced from the game simulation
+
+
 def parlay_math(legs, sims=40000):
     """(chance all legs hit, best single book, its decimal odds, chance if independent)."""
     import numpy as np
@@ -1770,6 +2010,21 @@ def parlay_math(legs, sims=40000):
     indep = float(np.prod(probs)) if probs else 1.0
     prob = indep
     n = len(legs)
+    # Same-game legs: replay the simulated game when every leg in it has sim inputs.
+    groups = defaultdict(list)
+    for l in legs:
+        groups[l["event_id"]].append(l)
+    if n >= 2 and any(len(g) > 1 for g in groups.values()):
+        import sim
+        sims_ok = {e: sim.joint(g) for e, g in groups.items() if len(g) > 1}
+        if all(v is not None for v in sims_ok.values()):
+            prob = 1.0
+            for e, g in groups.items():
+                prob *= sims_ok[e] if len(g) > 1 else min(max(g[0]["prob"] / 100, 0.001), 0.999)
+            PARLAY_METHOD["last"] = "sim"
+            n = 0  # skip the rough-correlation fallback below
+        else:
+            PARLAY_METHOD["last"] = "corr"
     if n >= 2 and any(legs[i]["event_id"] == legs[j]["event_id"]
                       for i in range(n) for j in range(i + 1, n)):
         C = np.eye(n)

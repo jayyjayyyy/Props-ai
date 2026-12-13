@@ -40,6 +40,19 @@ KIND = {"NBA": "nba", "NCAAB": "nba", "NHL": "nhl", "NFL": "nfl", "NCAAF": "nfl"
 PASS_GAME = {"Pass Yds", "Pass TDs", "Completions", "Rec Yds", "Receptions"}
 RUSH_GAME = {"Rush Yds"}
 CHECK_W = {}  # learned multipliers per check (core.learn fills this from graded picks)
+# Each check's default weight in the blend, and its name in Settings → Model weights.
+BASE_W = {"proj": 0.30, "l5": 0.12, "l10": 0.18, "season": 0.12, "venue": 0.16, "h2h": 0.12,
+          "defense": 0.18, "env": 0.25, "volume": 0.25, "blowout": 0.15, "rest": 0.10, "return": 0.15,
+          "mateback": 0.12, "luck": 0.15, "nhlrole": 0.12, "targets": 0.15, "defout": 0.12,
+          "role": 0.15, "weather": 0.12, "starter": 0.12}
+CHECK_NAMES = {"proj": "Weighted projection", "l5": "Last 5 games", "l10": "Last 10 games",
+               "season": "Season hit rate", "venue": "Home / away split", "h2h": "vs this opponent",
+               "defense": "Defense vs position", "env": "Game environment (team total)",
+               "volume": "Volume (attempts × rate)", "blowout": "Blowout risk", "rest": "Rest & travel",
+               "return": "Back from injury", "mateback": "Teammate returning", "luck": "Shooting luck",
+               "nhlrole": "NHL ice role", "targets": "NFL target share", "defout": "Opponent defenders out",
+               "role": "Minutes / snaps trend", "weather": "Weather", "starter": "Goalie / pitcher matchup",
+               "sim": "Game simulation"}
 ENV_MARKETS = {"Points", "Pts+Reb+Ast", "Pts+Reb", "Pts+Ast", "Assists", "3PM", "Pass Yds", "Pass TDs",
                "Completions", "Rush Yds", "Rec Yds", "Receptions", "Rush+Rec Yds", "Goals", "Shots on Goal",
                "PP Points", "Hits", "Total Bases"}
@@ -517,8 +530,11 @@ def absence(games, team_games_):
 def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None, opp_id=None,
              opp_abbr="", status=None, mates_out=(), opp_out=(), weather=None, starters=None,
              team_key="", opp_key="", espn_event=None, book_line_mu=None, team_total=None, spread=None,
-             game_time=None, city=None, key_def_out=(), mate_logs=(), team_id=None, returning=()):
-    """The stats model's chance for one prop. Returns a dict, or None without enough games."""
+             game_time=None, city=None, key_def_out=(), mate_logs=(), team_id=None, returning=(),
+             minutes=None, usage_pct=None):
+    """The stats model's chance for one prop. Returns a dict, or None without enough games.
+    minutes: your expected minutes (NBA/NCAAB) or ice time (NHL) tonight; usage_pct: +/- % change in
+    his role for other sports. Either one re-projects him and outweighs the normal checks."""
     kind = KIND.get(sport, "nba")
     espn_path = core.SPORTS[sport][1]
     games = games if games is not None else season_log(espn_path, pid)
@@ -527,7 +543,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         return None
     vals = [v for _, v in rows]
     checks, blend, notes = [], [], []
-    W = lambda key, w: w * CHECK_W.get(key, 1.0)
+    W = lambda key, w: w * CHECK_W.get(key, 1.0) * core.USER_W.get(key, 1.0)
 
     def add(key, label, sub, base_w, shrink, detail):
         if not sub:
@@ -775,6 +791,23 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             checks.append({"key": "defense", "label": f"{opp_abbr or 'Opponent'} defense", "prob": p_def, "n": dfn["games"],
                            "avg": dfn["allowed"], "detail": f"Allows {abs(pct):.0f}% {'more' if pct >= 0 else 'less'} "
                            f"than league average to this position ({dfn['allowed']:.1f} vs {dfn['baseline']:.1f}/gm)"})
+    # Your what-if: expected minutes / role tonight (late scratches, minutes limits, promotions)
+    if minutes or usage_pct:
+        if minutes and kind in USAGE_STAT and kind != "mlb":
+            uk = USAGE_STAT[kind][0]
+            used = [g["nums"].get(uk) for g in games[:10] if g["nums"].get(uk)]
+            if used and abs(float(minutes) - sum(used) / len(used)) >= 0.5:
+                avg_m = sum(used) / len(used)
+                sc_ = max(0.3, min(1.8, float(minutes) / avg_m))
+                scaled("override", "Your minutes", sc_, 0.9,
+                       f"You set {float(minutes):g} {USAGE_STAT[kind][1]} vs his {avg_m:.1f} average "
+                       f"→ {(sc_ - 1) * 100:+.0f}% to projection")
+                notes.append(f"What-if: {float(minutes):g} {USAGE_STAT[kind][1]} (usually {avg_m:.1f})")
+        elif usage_pct:
+            sc_ = max(0.3, min(1.8, 1 + float(usage_pct) / 100))
+            scaled("override", "Your role change", sc_, 0.9,
+                   f"You set his role {float(usage_pct):+g}% → {(sc_ - 1) * 100:+.0f}% to projection")
+            notes.append(f"What-if: role {float(usage_pct):+g}%")
     extras = [("role", role_check(kind, name, pos, [g for g, _ in rows])),
               ("weather", weather_check(kind, market, weather))]
     if kind in ("nhl", "mlb") and starters is not None:
@@ -824,8 +857,13 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         notes.append(guard)
     total_w = sum(w for _, w in blend)
     conf = "High" if len(rows) >= 25 and total_w > 0.85 else "Medium" if len(rows) >= 10 else "Low"
+    w20 = [0.9 ** i for i in range(len(vals[:20]))]
+    sd20 = math.sqrt(sum(a * (v - mu) ** 2 for a, v in zip(w20, vals[:20])) / sum(w20))
     return {"prob": round(prob * 100, 1), "proj": round(mu, 1), "checks": checks, "notes": notes,
-            "line": line, "side": side,
+            "line": line, "side": side, "sd": round(max(sd20, 1.0), 2),
+            "dist": "normal" if market in CONTINUOUS else "poisson",
+            "starter": bool(kind != "nba" or (lambda m: m and sum(m) / len(m) >= 26)(
+                [g["nums"].get("minutes") for g in games[:10] if g["nums"].get("minutes") is not None])),
             "confidence": conf, "role_guard": bool(guard), "n": len(rows),
             "log": [{"date": g["date"][:10], "opp": g["opp"], "v": v,
                      "hit": hit(v, line, side)} for g, v in rows[:15]]}
