@@ -825,6 +825,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     total_w = sum(w for _, w in blend)
     conf = "High" if len(rows) >= 25 and total_w > 0.85 else "Medium" if len(rows) >= 10 else "Low"
     return {"prob": round(prob * 100, 1), "proj": round(mu, 1), "checks": checks, "notes": notes,
+            "line": line, "side": side,
             "confidence": conf, "role_guard": bool(guard), "n": len(rows),
             "log": [{"date": g["date"][:10], "opp": g["opp"], "v": v,
                      "hit": hit(v, line, side)} for g, v in rows[:15]]}

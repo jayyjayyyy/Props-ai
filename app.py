@@ -463,6 +463,22 @@ st.markdown("<style>" + FONTS + """
       background: linear-gradient(180deg, rgba(255,255,255,.07), rgba(255,255,255,0) 50%), rgba(8,17,29,.6);
       border: 1px solid rgba(160,195,240,.14); box-shadow: inset 0 1px 0 rgba(255,255,255,.1);}
   .gzl {font-size: .72rem; color: var(--chalk); opacity: .85; line-height: 1.2; margin-top: -4px; padding: 0 4px;}
+  details.gx {cursor: pointer; transition: border-color .15s;}
+  details.gx > summary {list-style: none;}
+  details.gx > summary::-webkit-details-marker {display: none;}
+  details.gx:hover {border-color: rgba(160,195,240,.35);}
+  .gxi {font-size: .7rem; color: #7FB8FF; opacity: .9;}
+  details.gx[open] {grid-column: 1 / -1; text-align: left; padding: 8px 12px 10px;
+      border-color: rgba(127,184,255,.45); box-shadow: 0 0 16px rgba(127,184,255,.15), inset 0 1px 0 rgba(255,255,255,.1);}
+  details.gx[open] > summary .ring {float: left; margin: 0 12px 4px 0; width: 72px; height: 72px;}
+  details.gx[open] > summary .gzl {display: none;}
+  details.gx[open]::after {content: ""; display: block; clear: both;}
+  .gxp {font-size: .84rem; line-height: 1.45; color: var(--chalk);}
+  .gxp > b:first-child {display: block; font-size: .95rem; margin-bottom: 2px; color: #fff;}
+  .gxp p {margin: 0 0 6px;}
+  .gxp ul {margin: 0 0 6px 18px; padding: 0;}
+  .gxp .gxs {color: var(--fog); font-size: .76rem;}
+  .gxc {color: var(--fog); font-size: .7rem; margin-top: 2px;}
   .mc2 {font-size: .78rem; color: var(--fog); padding: 4px 0; border-bottom: 1px solid var(--line);}
   .mc2 b {color: var(--chalk); font-weight: 600; margin-right: 4px;}
   @media (max-width: 380px) {.gz {grid-template-columns: repeat(3, 1fr);} .gzc .ring {width: 78px; height: 78px;}}
@@ -616,8 +632,72 @@ def factors(r):
     return out
 
 
+def tap_gauge(ring_svg, label, why):
+    """A gauge you can tap: it opens across the row with a plain-words explanation."""
+    if not why:
+        return f'<div class="gzc">{ring_svg}<div class="gzl">{label}</div></div>'
+    return (f'<details class="gzc gx"><summary>{ring_svg}<div class="gzl">{label} <span class="gxi">ⓘ</span></div>'
+            f'</summary><div class="gxp"><b>{label}</b>{why}<div class="gxc">Tap again to close</div></div></details>')
+
+
+def money(ev):
+    return f"&#36;{abs(ev):.2f}"  # &#36; = $, so Streamlit doesn't read it as math
+
+
+def factor_why(lab, r):
+    """Plain-words meaning of each factor gauge on a bet ticket, with this bet's own numbers."""
+    p, ev, odds = r["prob"], r["ev"], r["best odds"]
+    try:
+        imp = implied(r["price"]) * 100
+    except Exception:
+        imp = None
+    if lab == "Edge vs fair":
+        pays = f" pays like a <b>{imp:.0f}%</b> chance" if imp is not None else ""
+        verdict = ("That's a real edge: the book is paying more than the bet is worth." if ev >= 2.5 else
+                   "Slightly positive, but under the +2.5% we need before calling it a play." if ev > 0 else
+                   "No edge: the price is about what the bet is worth." if abs(ev) < 0.05 else
+                   "Negative: the book is paying less than the bet is worth, so it loses money over time.")
+        return (f"<p>Edge compares the price you'd get with what the bet is really worth. "
+                f"The best odds, <b>{odds}</b> at {r['book']},{pays}. Our fair chance is <b>{p:.0f}%</b>.</p>"
+                f"<p><b>{ev:+.1f}%</b> means that if you made this exact bet at this price over and over, you'd "
+                f"{'win' if ev >= 0 else 'lose'} about <b>{money(ev)} per &#36;100</b> on average. {verdict}</p>"
+                f"<p class=gxs>The gauge sits at the middle with no edge; each 1% moves it 5 points. "
+                f"Green = good price, red = bad price.</p>")
+    if lab == "Book agreement":
+        sp = r.get("spread_pp", 0) or 0
+        return (f"<p>How close the sportsbooks are to each other on this bet's chance. Their fair numbers are "
+                f"<b>{sp:.1f} points</b> apart (<b>{r['agreement']}</b>).</p>"
+                f"<p>Tight agreement means the {p:.0f}% is solid. A wide gap means some books see it very "
+                f"differently, so the number is less trustworthy.</p>")
+    if lab == "Market depth":
+        return (f"<p>How many books are offering this bet: <b>{r['books']}</b>. More books means more prices "
+                f"go into the fair chance, so it's more reliable and you're more likely to find a good price.</p>"
+                f"<p class=gxs>The gauge fills 10 points per book.</p>")
+    if lab == "Recent form":
+        n = r.get("recent_n") or 0
+        hits = round((r.get("recent_rate") or 0) * n)
+        return (f"<p>How often this bet would have won in his last <b>{n}</b> games: <b>{hits} of {n}</b> "
+                f"({hits / n:.0%}).</p><p>It's what's been happening lately, not a guarantee. Compare it with the "
+                f"{p:.0f}% fair chance: when both are high they agree.</p>") if n else ""
+    if lab == "Line movement":
+        mv = r.get("move_pp", 0) or 0
+        what = ("hasn't really moved since it opened." if not mv else
+                f"has moved <b>{mv:+.0f} points</b> {'toward' if mv > 0 else 'against'} this side since it opened.")
+        return (f"<p>The fair chance {what}</p><p>Moves toward your side usually mean sharp money agrees with "
+                f"you. Moves against it mean the market is backing the other side, which is a warning.</p>"
+                f"<p class=gxs>The middle of the gauge is no move.</p>")
+    if lab == "Risk check":
+        risks = [x for x in (r.get("alerts") or "").split(" · ") if x and "disagree" not in x]
+        lst = "".join(f"<li>{x}</li>" for x in risks)
+        return ("<p>Looks for things that can sink a bet that the odds don't show yet: injuries, lineup news, "
+                "stale prices, the market moving the other way.</p>"
+                + (f"<p>Flags on this bet:</p><ul>{lst}</ul>" if risks else "<p><b>No flags</b> on this bet.</p>")
+                + "<p class=gxs>Each flag takes about a third off the gauge.</p>")
+    return ""
+
+
 def bars_html(r):
-    cells = "".join(f'<div class="gzc">{ring(val, txt, size=86)}<div class="gzl">{lab}</div></div>'
+    cells = "".join(tap_gauge(ring(val, txt, size=86), lab, factor_why(lab, r))
                     for lab, val, txt in factors(r) if lab != "Hit chance")
     return f'<div class="gz">{cells}</div>'
 
@@ -1111,13 +1191,64 @@ def model_tag(r):
     return f'<div class="od">model <b style="color:{"#2BD47D" if good else "#FF5A5F"}">{m["prob"]:.0f}%</b></div>'
 
 
+SAMPLE_WHY = {
+    "l5": "his last 5 games", "l10": "his last 10 games", "season": "this season and last season",
+    "venue": None, "h2h": None,
+}
+CHECK_WHY = {
+    "proj": "Projects tonight's number from his last 20 games, counting recent games more, then works out "
+            "the chance of clearing the line.",
+    "env": "Uses tonight's betting lines (team total and spread) to estimate how much scoring the game should "
+           "have, then scales his usual share of it.",
+    "blowout": "If the spread is big, starters can sit late in a blowout and lose minutes. This lowers the "
+               "projection for that risk.",
+    "rest": "Back-to-backs, short rest and long travel tend to lower output. This adjusts for his schedule.",
+    "return": "Players coming back from missing games often play fewer minutes or start slow. This adjusts for that.",
+    "mateback": "A teammate coming back can take away shots, touches or minutes. This adjusts for that.",
+    "luck": "Checks if he's been shooting unusually hot or cold lately. Streaks like that tend to even out.",
+    "nhlrole": "His recent ice time and power-play role compared with usual. More ice time = more chances.",
+    "targets": "His share of the team's targets or touches lately. A bigger share means more chances.",
+    "defout": "Key defenders on the other team are out, which usually makes it easier for him.",
+    "defense": "How tonight's opponent does against his position compared with the league average.",
+    "volume": "Projects his attempts (shots, targets, carries) and how efficient he is with them.",
+}
+
+
+def check_why(c, m):
+    """Plain-words meaning of one stats-model check, with its own numbers."""
+    p = c["prob"] * 100
+    line, side, n = m.get("line"), m.get("side"), c.get("n") or 0
+    bet = f"{(side or '').lower()} {line:g}" if line is not None and side else "this line"
+    key = c.get("key", "")
+    tail = (f"<p><b>{p:.0f}%</b> is this check's chance of the bet hitting, on its own. The final "
+            f"{m['prob']:.0f}% blends every check, giving more weight to the ones with more games behind them.</p>")
+    if key in SAMPLE_WHY or key.startswith("venue") or key.startswith("h2h"):
+        scope = SAMPLE_WHY.get(key) or (
+            f"his {c['label'].lower()} (last 2 seasons)" if key == "venue" else
+            f"his games {c['label']} (last 2 seasons)")
+        hits = round(c["prob"] * n)
+        avg = f", averaging <b>{c['avg']:.1f}</b>" if c.get("avg") is not None else ""
+        intro = ""
+        if key == "venue":
+            where = "at home" if c["label"].startswith("Home") else "on the road"
+            intro = (f"<p>Tonight he plays <b>{where}</b>, so this only looks at his {c['label'].lower()}. "
+                     f"Some players are much better {'at home' if where == 'at home' else 'or worse on the road'}, "
+                     f"and this catches that.</p>")
+        elif key == "h2h":
+            intro = "<p>Only his games against tonight's opponent. Some matchups just suit a player.</p>"
+        small = " That's a small sample, so it counts for less." if n and n < 5 else ""
+        return (f"{intro}<p>He went <b>{bet}</b> in <b>{hits} of {n}</b> of {scope}{avg}.{small}</p>{tail}")
+    base = CHECK_WHY.get(key, "")
+    return (f"<p>{base}</p>" if base else "") + (f"<p>{c['detail']}</p>" if c.get("detail") else "") + tail
+
+
 def model_table(m):
     """The stats model's checks, PropEdge-style."""
     if not m:
         return ""
     scored = [c for c in m["checks"] if c["prob"] is not None]
     rows = '<div class="gz">' + "".join(
-        f'<div class="gzc">{ring(c["prob"] * 100, size=86)}<div class="gzl">{c["label"]}</div></div>'
+        tap_gauge(ring(c["prob"] * 100, size=86), c["label"], check_why(c, m))
         for c in scored) + "</div>"
     rows += "".join(f'<div class="mc2"><b>{c["label"]}</b> {c["detail"]}</div>' for c in m["checks"])
     notes = "".join(f"<li>{n}</li>" for n in m.get("notes", []))
