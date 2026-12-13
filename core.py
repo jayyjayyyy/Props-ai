@@ -1678,25 +1678,91 @@ def ai_breakdown(sport, value, likely, inj, ctx_text, headlines):
         f"GAME CONTEXT: {ctx_text}\n\nINJURIES: {inj[:80]}\n\n"
         f"RECENT HEADLINES: {[h['headline'] + ' - ' + h['summary'] for h in headlines[:15]]}"
     )
+    return gemini(prompt)
+
+
+def gemini(contents, system=None):
+    """Ask Gemini with Google Search grounding (falls back to no search). contents: a prompt string, or
+    a chat as [(role 'user'|'model', text), ...]."""
     from google import genai
     from google.genai import types
     client = genai.Client(api_key=GEMINI_KEY)
-    cfg = types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())])
+    if not isinstance(contents, str):
+        contents = [types.Content(role=r, parts=[types.Part(text=t)]) for r, t in contents]
+    search = types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())],
+                                         system_instruction=system)
+    plain = types.GenerateContentConfig(system_instruction=system) if system else None
     # Google retires model names now and then. Try the one you set (GEMINI_MODEL secret), then
     # the current ones, and move on whenever a model is gone. Search grounding first, then plain.
     models = [m for m in (os.environ.get("GEMINI_MODEL"), "gemini-3.5-flash-lite", "gemini-flash-lite-latest",
                           "gemini-flash-latest") if m]
     err = None
     for m in dict.fromkeys(models):
-        for c in (cfg, None):
+        for c in (search, plain):
             try:
-                resp = client.models.generate_content(model=m, contents=prompt, **({"config": c} if c else {}))
-                return resp.text
+                resp = client.models.generate_content(model=m, contents=contents, **({"config": c} if c else {}))
+                if resp.text:
+                    return resp.text
             except Exception as e:
                 err = e
                 if "NOT_FOUND" in str(e) or "404" in str(e):
                     break  # this model is gone; try the next one
-    raise err
+    if err:
+        raise err
+    return "I couldn't get an answer just now. Try asking again."
+
+
+def parlay_brief(legs, summary):
+    """Everything the app knows about each leg of the parlay, in plain text for the chat."""
+    def pct(x):
+        return f"{x:.1f}%" if isinstance(x, (int, float)) else "n/a"
+    out = []
+    for i, l in enumerate(legs, 1):
+        pick = l["pick"][len(l["player/team"]):].strip() if l["pick"].startswith(l["player/team"]) else l["pick"]
+        m, sm, f = l.get("model") or {}, l.get("sim") or {}, l.get("form") or {}
+        bits = [f"Leg {i}: {l['player/team']} {pick} ({l['market']}) - {l['game']}, {l.get('time', '')}",
+                f"  best price {l.get('best odds')} at {l.get('book')}; app's chance {pct(l.get('prob'))}; "
+                f"market no-vig {pct(l.get('market_prob'))}; edge {l.get('edge_pp', 'n/a')} pts; EV {l.get('ev', 'n/a')}%; "
+                f"verdict {l.get('lean') or l.get('verdict') or 'n/a'}"]
+        if m:
+            bits.append(f"  stats model {pct(m.get('prob'))}, projects {m.get('proj')}, {m.get('confidence', '')} confidence; "
+                        "checks: " + "; ".join(f"{c['label']} {c['prob'] * 100:.0f}%" + (f" ({c['detail']})" if c.get('detail') else "")
+                                               for c in m.get("checks", [])[:8] if c.get("prob") is not None))
+        if sm:
+            bits.append(f"  game sim: hits in {pct(sm.get('prob'))} of {sm.get('runs', 0):,} runs, median {sm.get('median')}")
+        if l.get("proj") is not None:
+            bits.append(f"  market projection {l['proj']}")
+        rates = [f"{k.upper()} {v[1]}/{v[2]}" for k, v in f.items() if k in ("l10", "season", "h2h", "venue")
+                 and isinstance(v, (list, tuple)) and len(v) == 3 and v[2]]
+        if rates or l.get("recent"):
+            bits.append("  hit rates: " + (", ".join(rates) or l.get("recent", "")))
+        for w in f.get("without", []):
+            bits.append(f"  without {w['name']} ({w['kind']}): {w['hits']}/{w['n']}, avg {w['avg']:.1f}")
+        if l.get("gates"):
+            bits.append("  gates: " + ", ".join(f"{g} {v[0]}" for g, v in l["gates"].items()))
+        if l.get("alerts"):
+            bits.append(f"  alerts: {l['alerts']}")
+        if l.get("move"):
+            bits.append(f"  line movement: {l['move']}")
+        out.append("\n".join(bits))
+    return "\n".join(out) + "\n\nPARLAY: " + summary
+
+
+def parlay_chat(legs, summary, history, question, sport=""):
+    """Answer a question about the legs in the parlay. history: [(role, text), ...] so far."""
+    system = (
+        f"You are a careful {sport} betting analyst inside the Better Bets AI app. Today is "
+        f"{datetime.now(LOCAL_TZ):%A, %B %d, %Y}. The user built the parlay below and is asking about it. "
+        "Use the app's numbers for each leg, and use Google Search for anything current: injury and "
+        "practice reports, confirmed lineups and starters, minutes or role changes, line moves, and "
+        "news from the last 48 hours. Say which facts come from a search and which from the app's data. "
+        "Never invent stats; if you can't verify something, say so. Be direct and specific: name the "
+        "weakest leg when asked, explain how same-game legs move together, and suggest a swap only "
+        "from the user's own legs or the reasons given. These are estimates, not guarantees, and "
+        "parlays multiply risk, so say so when it matters, without lecturing. Keep answers short and "
+        "readable on a phone, using markdown. The legs may change between messages; always go by the "
+        "current list.\n\nCURRENT PARLAY:\n" + parlay_brief(legs, summary))
+    return gemini(list(history[-12:]) + [("user", question)], system=system)
 
 
 

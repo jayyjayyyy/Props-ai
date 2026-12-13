@@ -1293,6 +1293,50 @@ def parlay_tab(rows, n_games):
                    unsafe_allow_html=True)
         b.button("✕", key=f"rm_{pk(l)}", on_click=toggle_leg, args=(pk(l), l))
     st.button("Clear parlay", on_click=lambda: st.session_state.update(parlay={}))
+    price = f"{american(dec)} at {book}" if book else "no single book offers every leg"
+    summary = (f"{len(legs)} legs; app's chance all hit {prob:.1%} ({indep:.1%} if unrelated); fair odds "
+               f"{american(1 / prob) if prob > 0 else 'n/a'}; best price {price}"
+               + (f"; edge {prob * dec - 1:+.1%}" if book else "")
+               + ("; includes same-game legs" if same_game else ""))
+    parlay_chat_section(legs, summary)
+
+
+PARLAY_QS = ["Which leg is the weakest?", "Any injury or lineup news?", "Do any legs hurt each other?",
+             "Is this worth betting?"]
+
+
+def parlay_chat_section(legs, summary):
+    st.subheader("💬 Ask about this parlay")
+    if not GEMINI_KEY:
+        st.info("Add `GEMINI_API_KEY` to the app's secrets (free at aistudio.google.com) to turn on the chat.")
+        return
+    hist = st.session_state.setdefault("parlay_chat", [])
+    st.caption("It sees every leg's numbers from the app and searches the web for the latest news.")
+    for role, text in hist:
+        with st.chat_message("user" if role == "user" else "assistant", avatar="🧑" if role == "user" else "🤖"):
+            st.markdown(text)
+    ask = None
+    if not hist:
+        cols = st.columns(2)
+        for i, q in enumerate(PARLAY_QS):
+            if cols[i % 2].button(q, key=f"pq_{i}", width="stretch"):
+                ask = q
+    typed = st.chat_input("Ask anything about these legs…", key="parlay_q")
+    ask = typed or ask
+    if ask:
+        with st.chat_message("user", avatar="🧑"):
+            st.markdown(ask)
+        with st.chat_message("assistant", avatar="🤖"):
+            with st.spinner("Checking the legs and the latest news…"):
+                try:
+                    ans = core.parlay_chat(legs, summary, hist, ask, "/".join(sorted({l.get("sport", "") for l in legs if l.get("sport")})))
+                except Exception as e:
+                    ans = f"Couldn't reach Gemini: {e}"
+            st.markdown(ans)
+        hist += [("user", ask), ("model", ans)]
+    if hist and st.button("Clear chat", key="pq_clear"):
+        st.session_state.parlay_chat = []
+        st.rerun()
 
 
 def slip_bar():
