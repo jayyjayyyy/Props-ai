@@ -1,0 +1,352 @@
+"""NFL Monte Carlo game engine: drive-by-drive scoring plus a box score for every player.
+Port of Betting Sim's engine.js, vectorised over runs with numpy."""
+import math
+import re
+
+import numpy as np
+
+from .common import jsum
+
+_OUT_RE = re.compile(r"^(Out|Doubtful|IR|Inactive|Released|Retired|Practice squad|Exempt)$")
+
+
+def OUT(s):
+    return bool(_OUT_RE.match(s or ""))
+
+
+def _blend(s, r, gp, RW):
+    return (1 - RW) * s + RW * r if gp >= 3 else s
+
+
+def context(D, g, side, opts):
+    me, op = (g["home"], g["away"]) if side == "home" else (g["away"], g["home"])
+    T, O, lg = D["teams"][me], D["teams"][op], D["lg"]
+    out = opts.get("out") or {}
+    is_out = lambda p: out[p["id"]] if p["id"] in out else OUT(p.get("st"))
+    pp_of = lambda p: (0 if out[p["id"]] else 1) if p["id"] in out else (1 if not opts.get("qMix") else p.get("pp") or 1)
+    roster = D["players"].get(me, [])
+    off_p = [p for p in roster if p["side"] == "O"]
+    def_p = [p for p in roster if p["side"] == "D"]
+    active = [p for p in off_p if not is_out(p)]
+    recent = lambda p: p["lw"] >= D["through_week"] - 2
+    if T.get("r_off") is not None:
+        off_pts = lg["pf"] + T["r_off"]
+        opp_allowed = lg["pa"] + (1 if opts.get("DW2") is None else opts["DW2"]) * O["r_def"]
+    else:
+        K, DW = opts.get("K") or 5, opts.get("DW") or 0.7
+        k, ko = T["gp"] / (T["gp"] + K), DW * O["gp"] / (O["gp"] + K)
+        off_pts = lg["pf"] + (T["pf"] - lg["pf"]) * k
+        opp_allowed = lg["pa"] + (O["pa"] - lg["pa"]) * ko
+    pts = lg["pf"] + (off_pts - lg["pf"]) + (opp_allowed - lg["pa"])
+    qb_key = lambda p: (p["r_att"] if recent(p) else 0, p["att"])
+    qbs = sorted([p for p in off_p if p["pos"] == "QB"], key=qb_key, reverse=True)
+    starter = qbs[0] if qbs else None
+    inj_pts, notes = 0.0, []
+    if starter and is_out(starter) and recent(starter) and starter["r_att"] > 18:
+        pen = 4.5 * min(1, starter["sh_att"] / 0.8)
+        inj_pts += pen
+        notes.append(f"{starter['n']} out: −{pen:.1f} pts")
+    lost_scrim = 0.0
+    for p in off_p:
+        if p["pos"] != "QB" and recent(p):
+            lost_scrim += (p.get("sh_scrim") or 0) if is_out(p) else (1 - pp_of(p)) * (p.get("sh_scrim") or 0)
+    if lost_scrim > 0.02:
+        pen = off_pts * lost_scrim * 0.3
+        inj_pts += pen
+        notes.append(f"skill players out ({round(lost_scrim * 100)}% of yards): −{pen:.1f}")
+    lost_def = 0.0
+    for p in D["players"].get(op, []):
+        if p["side"] == "D" and (out[p["id"]] if p["id"] in out else OUT(p.get("st"))) and recent(p):
+            lost_def += p.get("sh_def") or 0
+    def_boost = min(3, opp_allowed * lost_def * 0.25)
+    pts += def_boost - inj_pts
+    plays = (T["plays"] + O["a_plays"]) / 2
+    pass_rate = ((T["pass_att"] / T["plays"]) + (O["a_pass_att"] / O["a_plays"])) / 2
+    ypa = (T["pass_yds"] / T["pass_att"]) * ((O["a_pass_yds"] / O["a_pass_att"]) / (lg["a_pass_yds"] / lg["a_pass_att"])) ** 0.6
+    ypc = (T["rush_yds"] / T["rush_att"]) * ((O["a_rush_yds"] / O["a_rush_att"]) / (lg["a_rush_yds"] / lg["a_rush_att"])) ** 0.6
+    pass_td_share = min(0.8, max(0.35, ((T["pass_tds"] / max(T["tds_off"], .1)) + (O["a_pass_tds"] / max(O["a_tds_off"], .1))) / 2))
+    q_active = [p for p in qbs if not is_out(p)]
+    q = q_active[0] if q_active else None
+    team_ypa = T["pass_yds"] / T["pass_att"]
+    if q and q["att"] >= 15 and q["gp"] >= 2:
+        qy = q["pyds"] / (q["att"] * 1.07)
+        share = min(1, q["sh_att"] / 0.9)
+        diff = (qy - team_ypa) * (1 - share)
+        ypa *= 1 + diff / team_ypa
+        adj = diff * T["pass_att"] / 15
+        if abs(adj) > 0.4:
+            notes.append(f"{q['n']} vs team passing baseline: {'+' if adj > 0 else '−'}{abs(adj):.1f} pts")
+        pts += adj
+    elif starter and is_out(starter):
+        ypa *= 0.88
+    return {"team": me, "opp": op, "pts": pts, "injPts": inj_pts, "defBoost": def_boost, "notes": notes, "plays": plays,
+            "passRate": pass_rate, "ypa": ypa, "ypc": ypc, "passTdShare": pass_td_share, "active": active,
+            "qbs": q_active, "roster": roster, "isOut": is_out, "ppOf": pp_of, "offP": off_p, "defP": def_p}
+
+
+def pos_avg(D):
+    if "_pa" in D:
+        return D["_pa"]
+    a = {}
+    for t in D["players"]:
+        for p in D["players"][t]:
+            if p["side"] != "O" or not p["gp"]:
+                continue
+            k = "RB" if p["pos"] == "FB" else p["pos"]
+            x = a.setdefault(k, {"t": 0, "y": 0, "r": 0, "c": 0, "ry": 0, "ay": 0})
+            gp = p["gp"]
+            x["ay"] += (p.get("ay") or 0) * gp; x["t"] += (p.get("tgt") or 0) * gp; x["y"] += (p.get("recyds") or 0) * gp
+            x["r"] += (p.get("rec") or 0) * gp; x["c"] += (p.get("car") or 0) * gp; x["ry"] += (p.get("ryds") or 0) * gp
+    o = {}
+    for k, x in a.items():
+        o[k] = {"ypt": x["y"] / x["t"] if x["t"] else 7, "cr": x["r"] / x["t"] if x["t"] else 0.65,
+                "ypc": x["ry"] / x["c"] if x["c"] else 4.2, "adot": x["ay"] / x["t"] if x["t"] and x["ay"] else None}
+    o.setdefault("RB", {"ypt": 6, "cr": 0.77, "ypc": 4.3, "adot": None})
+    o.setdefault("WR", {"ypt": 8, "cr": 0.63, "ypc": 5, "adot": None})
+    D["_pa"] = o
+    return o
+
+
+def weather_fx(w, roof):
+    if roof in ("dome", "closed") or not w:
+        return {"tot": 1, "pass": 1, "note": "Indoors: no weather effect" if roof in ("dome", "closed") else ""}
+    tot = pss = 1.0
+    n = []
+    if w.get("wind", 0) > 10:
+        tot *= 1 - 0.012 * (w["wind"] - 10); pss *= 1 - 0.015 * (w["wind"] - 10); n.append(f"{w['wind']} mph wind")
+    if w.get("precip") == "rain":
+        tot *= 0.96; pss *= 0.94; n.append("rain")
+    if w.get("precip") == "snow":
+        tot *= 0.93; pss *= 0.9; n.append("snow")
+    if w.get("temp", 60) < 25:
+        tot *= 0.97; pss *= 0.97; n.append(f"{w['temp']}°F")
+    note = (", ".join(n) + f": scoring ×{tot:.2f}, passing ×{pss:.2f}") if n else "Mild weather: no effect"
+    return {"tot": tot, "pass": pss, "note": note}
+
+
+def _cat(rng, W, mask):
+    """Pick a column of W (runs x players) for each run in mask, in proportion to the weights
+    (all-zero rows pick the last column, like the original)."""
+    idx = np.flatnonzero(mask)
+    c = np.cumsum(W[idx], axis=1)
+    u = rng.random(len(idx)) * c[:, -1]
+    j = (c < u[:, None]).sum(axis=1)
+    j = np.where(c[:, -1] > 0, j, W.shape[1] - 1)
+    return idx, np.minimum(j, W.shape[1] - 1)
+
+
+def simulate(D, g, n=10000, seed=7, out=None, weather=None, marketWeight=0, **opts):
+    opts = {**opts, "out": out or {}}
+    N = n
+    rng = np.random.default_rng(seed)
+    RW = opts.get("recentW", 0.4)
+    TN = opts.get("teamNoise", 0.1)
+    UN = opts.get("usageNoise", 0.45)
+    RN = opts.get("rushNoise", 6.5)
+    BK = opts.get("breakaway", 0.25)
+    QBS = opts.get("qbScale", 1)
+    EX = opts.get("exitP", 0.04)
+    RUSHS, RECS = opts.get("rushScale", 0.95), opts.get("recScale", 1)
+    H, A = context(D, g, "home", opts), context(D, g, "away", opts)
+    wx = weather_fx(weather, g.get("roof"))
+    hfa = opts.get("hfa", 1.6)
+    rest_pts = opts.get("rest", 0.2)
+    rd = max(-7, min(7, g["hrest"] - g["arest"])) if g.get("hrest") is not None and g.get("arest") is not None else 0
+    eh = (H["pts"] + hfa / 2 + rest_pts * rd / 2) * wx["tot"]
+    ea = (A["pts"] - hfa / 2 - rest_pts * rd / 2) * wx["tot"]
+    ts = opts.get("totShrink", 0.6)
+    avg_t = 2 * D["lg"]["pf"] * wx["tot"]
+    T0, M0 = eh + ea, eh - ea
+    T1 = avg_t + ts * (T0 - avg_t)
+    eh, ea = (T1 + M0) / 2, (T1 - M0) / 2
+    model_total, model_margin = eh + ea, eh - ea
+    em_h, em_a = max(6, eh), max(6, ea)
+    w = marketWeight or 0
+    if w > 0 and g.get("total") is not None and g.get("spread") is not None:
+        Tm = (1 - w) * model_total + w * g["total"]
+        Mm = (1 - w) * model_margin + w * g["spread"]
+        eh, ea = (Tm + Mm) / 2, (Tm - Mm) / 2
+    drives_exp = ((H["plays"] + A["plays"]) / 2) / 5.6
+    sides = [{"c": H, "e": max(6, eh), "key": "home", "yf": math.sqrt(max(6, eh) / em_h)},
+             {"c": A, "e": max(6, ea), "key": "away", "yf": math.sqrt(max(6, ea) / em_a)}]
+    PA = pos_avg(D)
+    for s in sides:
+        c, act = s["c"], s["c"]["active"]
+        SN = opts.get("snapW", 0.5)
+        snap_f = lambda p: (min(2, max(0.5, p["r_snap"] / p["snap"])) ** SN) if p.get("snap") and p.get("r_snap") and SN else 1
+        AV = opts.get("airV", 0)
+        adot_all = PA["WR"]["adot"] * 0.8 if PA.get("WR") and PA["WR"].get("adot") else 8
+
+        def vol_t(p):
+            t = _blend(p.get("tgt") or 0, p.get("r_tgt") or 0, p["gp"], RW)
+            if not AV or p.get("ay") is None or p["pos"] in ("RB", "FB", "QB"):
+                return t
+            return (1 - AV) * t + AV * max(0, _blend(p["ay"], p["ay"] if p.get("r_ay") is None else p["r_ay"], p["gp"], RW)) / adot_all
+        tgt_w = [max(0, vol_t(p)) * snap_f(p) for p in act]
+        car_w = [max(0, _blend(p.get("car") or 0, p.get("r_car") or 0, p["gp"], RW)) * snap_f(p) for p in act]
+        VP = opts.get("vacPos", 0.5)
+        if VP > 0:
+            recent_out = [p for p in c["offP"] if c["isOut"](p) and p["lw"] >= D["through_week"] - 2 and p["pos"] != "QB"]
+            grp_t = lambda p: "RB" if p["pos"] == "FB" else p["pos"]
+            grp_c = lambda p: "RB" if p["pos"] in ("RB", "FB") else "X"
+
+            def give(W, gf, val):
+                lost = {}
+                for p in recent_out:
+                    v = max(0, val(p))
+                    if v > 0:
+                        lost[gf(p)] = lost.get(gf(p), 0) + v
+                base = list(W)
+                for gname in lost:
+                    idx = [j for j, p in enumerate(act) if gf(p) == gname and p["pos"] != "QB"]
+                    tot = jsum(base[j] for j in idx)
+                    if not tot > 0:
+                        continue
+                    for j in idx:
+                        W[j] += VP * lost[gname] * base[j] / tot
+            give(tgt_w, grp_t, lambda p: _blend(p.get("tgt") or 0, p.get("r_tgt") or 0, p["gp"], RW))
+            give(car_w, grp_c, lambda p: _blend(p.get("car") or 0, p.get("r_car") or 0, p["gp"], RW))
+        sT, sC = jsum(tgt_w) or 1, jsum(car_w) or 1
+        s["tgtSh"] = np.array([x / sT for x in tgt_w])
+        s["carSh"] = np.array([x / sC for x in car_w])
+
+        def share_of(f):
+            t = jsum((f(q) or 0) for q in act)
+            return lambda p: (f(p) or 0) / max(0.05, t)
+        rtd_s, rectd_s = share_of(lambda p: p.get("rtd")), share_of(lambda p: p.get("rectd"))
+        s["rtdW"] = np.array([0.5 * s["carSh"][i] + 0.5 * rtd_s(p) for i, p in enumerate(act)])
+        s["ptdW"] = np.array([0.6 * s["tgtSh"][i] + 0.4 * rectd_s(p) for i, p in enumerate(act)])
+        dvp = (D["teams"].get(c["opp"]) or {}).get("dvp") or {}
+        DV = opts.get("dvp", 1)
+        KT, KR = opts.get("effK", 45), opts.get("carK", 60)
+        pk = lambda p: "RB" if p["pos"] == "FB" else p["pos"] if p["pos"] in PA else "WR"
+        shr = lambda v, n_, K, avg: (n_ * v + K * avg) / (n_ + K) if K > 0 and avg is not None else v
+        DVR = opts.get("dvpRush", 0)
+        e_ypt = lambda p: PA[pk(p)]["ypt"]
+        e_cr = lambda p: PA[pk(p)]["cr"]
+        s["ypt"] = np.array([(shr(p["recyds"] / p["tgt"], p["tgt"] * p["gp"], KT, e_ypt(p)) if (p.get("tgt") or 0) > 0.5
+                              else PA[pk(p)]["ypt"] or 7) * (dvp.get("RB" if p["pos"] == "FB" else p["pos"]) or 1) ** DV
+                             for p in act])
+        s["catch"] = np.array([min(0.9, shr(p["rec"] / p["tgt"], p["tgt"] * p["gp"], KT, e_cr(p))) if (p.get("tgt") or 0) > 0.5
+                               else 0.65 for p in act])
+        s["pypc"] = np.array([(shr(p["ryds"] / p["car"], p["car"] * p["gp"], KR, None if p["pos"] == "QB" else PA["RB"]["ypc"])
+                               if (p.get("car") or 0) > 0.5 else 4.2)
+                              * ((dvp.get("RUSH") or 1) ** DVR if p["pos"] in ("RB", "FB") else 1) for p in act])
+        team_ypt = float(np.sum(s["tgtSh"] * s["ypt"])) if act else 0
+        team_ypc = float(np.sum(s["carSh"] * s["pypc"])) if act else 0
+        team_ypt, team_ypc = team_ypt or 7, team_ypc or 4.3
+        s["yptScale"] = (c["ypa"] * 1.07 * 1.09) / team_ypt
+        s["ypcScale"] = 1.09 * c["ypc"] / team_ypc
+        s["qb"] = c["qbs"][0] if c["qbs"] else None
+        s["qbIdx"] = act.index(s["qb"]) if s["qb"] in act else -1
+        s["pp"] = np.array([1 if j == s["qbIdx"] else c["ppOf"](p) for j, p in enumerate(act)], dtype=float)
+
+    # ---- the games: drives and scores
+    nd = np.maximum(7, np.floor(drives_exp + 0.9 * rng.standard_normal(N) + 0.5))
+    shared = rng.standard_normal(N)
+    tds = []
+    for t, s in enumerate(sides):
+        extra = np.where(rng.random(N) < 0.25, 1 if t else -1, 0)
+        drives = (nd + extra).astype(np.int64)
+        rate = (s["e"] / drives_exp) * np.exp(TN * rng.standard_normal(N) + 0.08 * shared - (TN * TN + 0.0064) / 2)
+        pTD, pFG = rate / 8.81, rate / 8.81 * 0.62
+        f = np.where(pTD + pFG > 0.8, 0.8 / (pTD + pFG), 1)
+        pTD, pFG = pTD * f, pFG * f
+        td = rng.binomial(drives, pTD)
+        fg = rng.binomial(drives - td, np.minimum(1, pFG / np.maximum(1e-9, 1 - pTD)))
+        n6 = rng.binomial(td, 0.04)
+        n8 = rng.binomial(td - n6, 0.02 / 0.96)
+        sc = 7 * td - n6 + n8 + 3 * fg + 2 * (rng.random(N) < 0.012)
+        s["score"] = sc.astype(np.int64)
+        tds.append(td)
+    tie = sides[0]["score"] == sides[1]["score"]
+    decided = tie & (rng.random(N) < 0.88)
+    hw = rng.random(N) < sides[0]["e"] / (sides[0]["e"] + sides[1]["e"])
+    add = np.where(rng.random(N) < 0.55, 3, 6)
+    sides[0]["score"] = sides[0]["score"] + np.where(decided & hw, add, 0)
+    sides[1]["score"] = sides[1]["score"] + np.where(decided & ~hw, add, 0)
+    ties = int(np.count_nonzero(tie & ~decided))
+    margin = (sides[0]["score"] - sides[1]["score"]).astype(np.int16)
+    total = (sides[0]["score"] + sides[1]["score"]).astype(np.int16)
+
+    # ---- box scores
+    for t, s in enumerate(sides):
+        c, act, P = s["c"], s["c"]["active"], len(s["c"]["active"])
+        lead = s["score"] - sides[1 - t]["score"]
+        plays_sim = nd * 5.6 * (1 + 0.04 * rng.standard_normal(N))
+        pr = np.clip(c["passRate"] * wx["pass"] ** 0.5 * (1 - 0.006 * lead), 0.4, 0.75)
+        dropbacks = plays_sim * pr
+        carries = np.maximum(10, plays_sim - dropbacks)
+        score_f = np.maximum(0.3, s["score"] / s["e"]) ** 0.35 * s["yf"]
+        st = {k: np.zeros((P, N)) for k in ("pyds", "ptd", "ryds", "rec", "recyds", "td", "car", "cmp")}
+        if P == 0:
+            s["stats"], s["played"] = [], []
+            continue
+        pp = s["pp"][:, None]
+        on = (pp >= 1) | (rng.random((P, N)) < pp)
+        a_ = np.exp(UN * rng.standard_normal((P, N)))
+        b_ = np.exp(UN * rng.standard_normal((P, N)))
+        uT = np.where(on, s["tgtSh"][:, None] * a_, 0)
+        uC = np.where(on, s["carSh"][:, None] * b_, 0)
+        exit_p = np.full((P, 1), EX)
+        if s["qbIdx"] >= 0:
+            exit_p[s["qbIdx"]] = EX * 0.7
+        ex = on & (rng.random((P, N)) < exit_p) if EX > 0 else np.zeros((P, N), bool)
+        frac = rng.random((P, N))
+        uT = np.where(ex, uT * frac, uT)
+        uC = np.where(ex, uC * frac, uC)
+        qbF = np.where(ex[s["qbIdx"]], frac[s["qbIdx"]], 1.0) if s["qbIdx"] >= 0 else np.ones(N)
+        sT_ = uT.sum(axis=0); sC_ = uC.sum(axis=0)
+        uT = uT / np.where(sT_ > 0, sT_, 1)
+        uC = uC / np.where(sC_ > 0, sC_, 1)
+        team_tgt = dropbacks * 0.9
+        team_rec_yds = np.zeros(N)
+        team_cmp = np.zeros(N)
+        for j in range(P):
+            if s["tgtSh"][j] > 0.005:
+                tg = rng.poisson(team_tgt * uT[j])
+                rc = rng.binomial(tg, s["catch"][j])
+                per = s["ypt"][j] / s["catch"][j] * s["yptScale"] * RECS * wx["pass"] * score_f
+                M = int(rc.max())
+                if M:
+                    zz = rng.standard_normal((M, N))
+                    yy = np.maximum(-3, per * np.exp(0.75 * zz - 0.28))
+                    y = (yy * (np.arange(M)[:, None] < rc)).sum(axis=0)
+                else:
+                    y = np.zeros(N)
+                st["rec"][j], st["recyds"][j] = rc, y
+                team_rec_yds += y
+                team_cmp += rc
+            if s["carSh"][j] > 0.005:
+                ca = rng.poisson(carries * uC[j])
+                bk = BK * ca / 15
+                y = ca * (s["pypc"][j] * s["ypcScale"] * RUSHS * (0.92 + 0.08 * score_f) - bk * 30 / np.maximum(1, ca)) \
+                    + np.sqrt(ca) * RN * rng.standard_normal(N)
+                y = y + np.where((ca > 0) & (rng.random(N) < bk), 15 + 30 * rng.random(N), 0)
+                st["car"][j], st["ryds"][j] = ca, y
+        if s["qbIdx"] >= 0:
+            st["pyds"][s["qbIdx"]] = team_rec_yds * QBS * qbF
+            st["cmp"][s["qbIdx"]] = np.floor(team_cmp * qbF + 0.5)
+        # touchdowns: passing (to a receiver, and to the QB if he was still in) or rushing
+        pass_share = min(0.85, c["passTdShare"] * wx["pass"])
+        ptdA = np.where(on, s["ptdW"][:, None], 0).T            # N x P
+        rtdA = np.where(on, s["rtdW"][:, None], 0).T
+        td = tds[t]
+        for q in range(int(td.max())):
+            has = td > q
+            is_pass = rng.random(N) < pass_share
+            idx, j = _cat(rng, ptdA, has & is_pass)
+            np.add.at(st["td"], (j, idx), 1)
+            if s["qbIdx"] >= 0:
+                qb_in = (qbF[idx] >= 1) | (rng.random(len(idx)) < qbF[idx])
+                np.add.at(st["ptd"][s["qbIdx"]], idx[qb_in], 1)
+            idx, j = _cat(rng, rtdA, has & ~is_pass)
+            np.add.at(st["td"], (j, idx), 1)
+        s["stats"] = [{k: st[k][j] for k in st} for j in range(P)]
+        # a player who might not play: his numbers only count in the games he played
+        s["played"] = [on[j] if s["pp"][j] < 1 else None for j in range(P)]
+        for j in range(P):
+            if s["played"][j] is not None and s["played"][j].any():
+                s["stats"][j] = {k: v[s["played"][j]] for k, v in s["stats"][j].items()}
+    return {"N": N, "sides": sides, "margin": margin, "total": total, "ties": ties, "eh": eh, "ea": ea,
+            "modelTotal": model_total, "modelMargin": model_margin, "wx": wx, "H": H, "A": A}

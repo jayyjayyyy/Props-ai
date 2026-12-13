@@ -18,6 +18,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+from bsim import engine as bsim_engine
+
 import time as _time
 LOADED_AT = _time.time()  # app.py reloads this file when it changes on disk
 
@@ -182,6 +184,7 @@ BOOK_WEIGHT = {"pinnacle": 3.0, "betonlineag": 1.5, "lowvig": 1.5,
 EXCHANGES = {"kalshi", "novig", "prophetx", "betopenly", "limitless", "polymarket"}
 LEARNED_WEIGHT = {}  # filled from the track record once enough picks are graded
 SIM_W = 0.25  # how much the game simulation moves the stats model's chance on a prop
+RSIM_SPORTS = {"NFL", "NBA", "NHL"}  # props priced by the full-roster simulator (bsim)
 USER_W = {}   # your own weight per check (Settings → Model weights); 1 = default
 
 
@@ -1149,13 +1152,33 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         sim.run(sport, rows, team_of)
     except Exception:
         pass
+    # NFL / NBA / NHL props: the full-roster simulator (from Betting Sim) replaces the light game-script sim's
+    # number. It plays every snap / possession / shift with tonight's actual lineups and is calibrated on
+    # 2022-26 stat lines. The light sim's inputs stay on the row, so parlays still replay the same games.
+    if sport in RSIM_SPORTS:
+        by_ev = {}
+        for r in rows:
+            by_ev.setdefault(r["event_id"], []).append(r)
+        for rs in by_ev.values():
+            try:
+                bsim_engine.prop_checks(sport, rs, rs[0].get("home", ""), rs[0].get("away", ""))
+            except Exception:
+                continue
+        for r in rows:
+            rs_ = r.pop("rsim", None)
+            if rs_ and r.get("model") and r["model"].get("kind") != "team":
+                r["sim"] = {**(r.get("sim") or {}), **rs_, "push": 0.0}
     for r in rows:
         m, sm = r.get("model"), r.get("sim")
         if not m or not sm or m.get("kind") == "team":
             continue
-        m["checks"].append({"key": "sim", "label": "Game simulation", "prob": sm["prob"] / 100, "n": sm["runs"],
-                            "detail": f"{sm['runs']:,} simulated games: median {sm['median']:g}, "
-                                      f"hits in {sm['prob']:.0f}% of runs"})
+        full = sm.get("src") == "full rosters"
+        m["checks"].append({"key": "sim", "label": "Game simulation" + (" (full rosters)" if full else ""),
+                            "prob": sm["prob"] / 100, "n": sm["runs"],
+                            "detail": (f"{sm['runs']:,} simulated games with tonight's lineups: median {sm['median']:g}, "
+                                       f"{sm['prob']:.0f}% to hit after calibration" if full else
+                                       f"{sm['runs']:,} simulated games: median {sm['median']:g}, "
+                                       f"hits in {sm['prob']:.0f}% of runs")})
         w = SIM_W * model.CHECK_W.get("sim", 1.0) * USER_W.get("sim", 1.0)
         m["prob_pre_sim"] = m["prob"]
         m["prob"] = round((1 - w) * m["prob"] + w * sm["prob"], 1)

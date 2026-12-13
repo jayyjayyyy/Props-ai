@@ -1,0 +1,118 @@
+"""Small helpers shared by the ports. They copy JavaScript's behaviour where the original relied on it."""
+import csv
+import io
+import math
+import re
+import unicodedata
+
+NAN = float("nan")
+
+
+def num(v):
+    """JS `+v` for a CSV cell: '' / NA -> NaN."""
+    if v is None or v == "" or v == "NA":
+        return NAN
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return NAN
+
+
+def z(v):
+    return 0.0 if v != v else v
+
+
+def isnan(v):
+    return v != v
+
+
+def jround(x):
+    """JS Math.round: halves go up."""
+    return math.floor(x + 0.5)
+
+
+def r2(x, d):
+    if x != x or x in (math.inf, -math.inf):
+        return x
+    p = 10 ** d
+    return math.floor(x * p + 0.5) / p
+
+
+def parse_csv(text, keep=None):
+    """Rows as dicts of strings, NA -> ''. keep(cells, col) filters before building the dict."""
+    if not text:
+        return []
+    rd = csv.reader(io.StringIO(text))
+    head = None
+    rows = []
+    for cells in rd:
+        if head is None:
+            head = [h.lstrip("﻿") for h in cells]
+            col = {h: i for i, h in enumerate(head)}
+            continue
+        if len(cells) <= 1:
+            continue
+        if keep and not keep(cells, col):
+            continue
+        o = {}
+        for k, h in enumerate(head):
+            v = cells[k] if k < len(cells) else ""
+            o[h] = "" if v == "NA" else v
+        rows.append(o)
+    return rows
+
+
+_PUNCT = re.compile(r"[^a-z ]")
+_SUFFIX = re.compile(r"\b(jr|sr|ii|iii|iv|v)\b")
+
+
+def norm(s):
+    """Player-name key used to match Underdog / Kalshi / sportsbook names to box-score names."""
+    s = unicodedata.normalize("NFD", str(s or ""))
+    s = "".join(c for c in s if not unicodedata.combining(c)).lower()
+    s = _PUNCT.sub("", s)
+    s = _SUFFIX.sub("", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def days_between(a, b):
+    """Whole days from date string a to date string b (YYYY-MM-DD...)."""
+    from datetime import date
+    da = date.fromisoformat(a[:10])
+    db = date.fromisoformat(b[:10])
+    return (db - da).days
+
+
+def am_to_prob(am):
+    if am is None or am != am:
+        return None
+    return -am / (-am + 100) if am < 0 else 100 / (am + 100)
+
+
+def prob_to_am(p):
+    if p is None or p <= 0 or p >= 1:
+        return None
+    return -jround(100 * p / (1 - p)) if p >= 0.5 else jround(100 * (1 - p) / p)
+
+
+def over_prob(arr, line):
+    """Chance of going over, pushes left out (like the books)."""
+    import numpy as np
+    a = np.asarray(arr)
+    o = int(np.count_nonzero(a > line))
+    u = int(np.count_nonzero(a < line))
+    return o / (o + u) if o + u else 0.5
+
+
+def median(arr):
+    import numpy as np
+    a = np.sort(np.asarray(arr))
+    return float(a[len(a) >> 1]) if len(a) else NAN
+
+
+def jsum(it):
+    """Left-to-right float sum like JS reduce (Python's sum() compensates rounding, which shifts r2 ties)."""
+    s = 0.0
+    for x in it:
+        s += x
+    return s

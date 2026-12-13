@@ -2,6 +2,7 @@ import json
 import os
 import re
 import requests
+import numpy as np
 import pandas as pd
 import streamlit as st
 from collections import defaultdict
@@ -17,6 +18,20 @@ import share  # noqa: E402
 # Streamlit re-runs this page on every update but keeps imported files in memory, so after a
 # deploy the engine could be an older version than the page. Reload any file that changed.
 import importlib  # noqa: E402
+import bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.data, bsim.engine, bsim.flex  # noqa: E402,E401
+_bsim_new = False
+for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.data, bsim.engine, bsim.flex):
+    try:
+        _mt = os.path.getmtime(_mod.__file__)
+        if getattr(_mod, "_mt", None) is None:
+            _mod._mt = _mt
+        elif _mt > _mod._mt:
+            _mod = importlib.reload(_mod)
+            _mod._mt, _bsim_new = _mt, True
+    except Exception:
+        pass
+if _bsim_new:  # the engine holds the simulator: reload it too so it sees the new version
+    core.LOADED_AT = 0
 for _mod in (core, model, share):
     try:
         if os.path.getmtime(_mod.__file__) > getattr(_mod, "LOADED_AT", 0):
@@ -910,8 +925,9 @@ def extra_lines(r):
     sm = r.get("sim")
     if sm:
         med = f", median {sm['median']:g}" if sm.get("median") is not None else ""
-        out.append(f"🎲 Game simulation: hits in <b>{sm['prob']:.0f}%</b> of {sm['runs']:,} runs{med} "
-                   f"(from the {sm['src']})")
+        src = ("full-roster sim with tonight's lineups, calibrated" if sm.get("src") == "full rosters"
+               else f"from the {sm['src']}")
+        out.append(f"🎲 Game simulation: hits in <b>{sm['prob']:.0f}%</b> of {sm['runs']:,} runs{med} ({src})")
     if f.get("pace"):
         pc = (f["pace"] - 1) * 100
         if abs(pc) >= 2:
@@ -2674,6 +2690,353 @@ def train_section(sport):
                    f"The learning now has {n_all:,} graded lines to work with.")
 
 
+# ---------- 🎲 Sim: Betting Sim's full-roster simulator, Flex picks, and totals & moneyline ----------
+SIM_SPORTS = bsim.engine.SPORTS
+NBA_COLS = [("min", "Min"), ("pts", "Pts"), ("reb", "Reb"), ("ast", "Ast"), ("fg3m", "3PM")]
+NHL_COLS = [("toi", "TOI"), ("hsog", "SOG"), ("hpts", "Pts"), ("hg", "G"), ("ha", "A"), ("hhit", "Hits"), ("hblk", "Blk")]
+NFL_COLS = [("pyds", "Pass yds"), ("cmp", "Cmp"), ("ryds", "Rush yds"), ("rec", "Rec"), ("recyds", "Rec yds"), ("td", "TD")]
+SIM_COLS = {"NBA": NBA_COLS, "NHL": NHL_COLS, "NFL": NFL_COLS}
+
+
+@st.cache_resource(ttl=1200, show_spinner=False)
+def sim_data(sport):
+    return bsim.data.load(sport)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def ud_lines(sport):
+    return bsim.flex.pull_underdog(sport)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def kalshi_props(sport):
+    return bsim.flex.pull_kalshi(sport)
+
+
+def sim_lines(sport, D):
+    """{sim game id: (lines, board rows)}: live lines pulled on this tab, else a saved board (free)."""
+    out = {}
+    for gv in boards_cached(sport).values():
+        g = bsim.engine.game_for(D, sport, gv["game"]["home_team"], gv["game"]["away_team"])
+        if g:
+            out[g["id"]] = (bsim.engine.lines_from_rows(gv["rows"], gv["game"]["home_team"]), gv["rows"])
+    live = st.session_state.get(f"sim_live_{sport}")
+    if live:
+        for gid, L in live["lines"].items():
+            old = out.get(gid, ({}, []))
+            out[gid] = ({**old[0], **L}, old[1])
+    return out
+
+
+def pull_live_lines(sport, D):
+    data, left = core.get(f"{BASE}/{SPORTS[sport][0]}/odds", apiKey=core.odds_key(), regions="us",
+                          markets="h2h,spreads,totals", oddsFormat="american")
+    lines = {}
+    for ev in data:
+        g = bsim.engine.game_for(D, sport, ev["home_team"], ev["away_team"])
+        if g:
+            lines[g["id"]] = bsim.engine.lines_from_odds(ev)
+    st.session_state[f"sim_live_{sport}"] = {"lines": lines, "at": datetime.now(LOCAL_TZ), "left": left}
+    return len(lines)
+
+
+def _game_label(g):
+    when = g.get("time") or ""
+    try:
+        when = ts(g["at"]).astimezone(LOCAL_TZ).strftime("%a %-I:%M %p") if g.get("at") else f"{g['day']} {when}"
+    except Exception:
+        when = f"{g.get('day', '')} {when}"
+    return f"{g['away']} @ {g['home']} · {when}"
+
+
+def pc_(p):
+    return "—" if p is None else f"{p * 100:.0f}%"
+
+
+def _am(p):
+    a = bsim.common.prob_to_am(p)
+    return "—" if a is None else (f"+{a}" if a > 0 else str(a))
+
+
+def sim_flex(sport, D):
+    st.caption("Every Underdog Higher/Lower line the simulator covers, called Higher or Lower. Each chance is the "
+               "calibrated sim blended with the market (sportsbooks from your saved pulls, plus Kalshi). "
+               "With no market to check against, a pick has to clear a higher bar.")
+    c1, c2, c3 = st.columns(3)
+    n_pick = c1.radio("Entry", [6, 5], format_func=lambda n: f"{n}-pick Flex", horizontal=True, key="fx_n")
+    hl = c2.slider("Pick only if it hits at least (%)", 52, 70, 58, key="fx_hl") / 100
+    mw = c3.slider("Lean on the market (%)", 0, 90, 60, 10, key="fx_mw",
+                   help="How far each chance moves toward the sportsbooks / Kalshi when they have the line") / 100
+    need = bsim.dfs.flex_need(n_pick, bsim.dfs.PAY[n_pick])
+    st.caption(f"A {n_pick}-pick Flex breaks even at {need:.1%} per pick (payouts {bsim.dfs.PAY[n_pick][0]}× / "
+               f"{bsim.dfs.PAY[n_pick][1]}× / {bsim.dfs.PAY[n_pick][2]}×).")
+    key = f"fx_res_{sport}"
+    if st.button("Find Flex picks", type="primary", width="stretch", key=f"fx_go_{sport}"):
+        with st.status("Pulling Underdog and Kalshi lines…", expanded=False) as box:
+            ud = ud_lines(sport)
+            ks, kerr = kalshi_props(sport)
+            if not ud["n"]:
+                box.update(label=f"No Underdog lines: {ud.get('err') or 'none for these stats'}", state="error")
+                st.session_state.pop(key, None)
+                return
+            bar = st.progress(0.0)
+            prog = lambda i, n, g: bar.progress((i + 1) / max(n, 1), f"Simulating {g['away']} @ {g['home']}")
+            found, ent, ev, n_g, cfg = bsim.flex.scan(sport, D, ud["byKey"], ks, sim_lines(sport, D), n_pick,
+                                                      hl=hl, mw=mw, progress=prog)
+            st.session_state[key] = {"found": found, "ent": ent, "ev": ev, "n_g": n_g, "n": n_pick, "ud": ud["n"],
+                                     "ks": len(ks), "kerr": kerr, "at": datetime.now(LOCAL_TZ)}
+            box.update(label=f"Underdog: {ud['n']} lines · Kalshi: {kerr or str(len(ks)) + ' prices'} · "
+                             f"{n_g} games simulated", state="complete")
+    res = st.session_state.get(key)
+    if not res:
+        return
+    found, ent = res["found"], res["ent"]
+    if not found:
+        st.info("No Underdog line clears the bar right now. That's normal: lines are usually close to fair.")
+        return
+
+    def row(x, i=None):
+        c, side = x["c"], "▲ Higher" if x["c"]["side"] == "higher" else "▼ Lower"
+        mk = (f"market {pc_(c['k'])}" if c["k"] is not None else "sim only")
+        warn = []
+        if x["q"]:
+            warn.append(f"{x['inj'] or 'Questionable'}: check before the game")
+        if x["neg"]:
+            warn.append("works against " + ", ".join(dict.fromkeys(x["neg"]))[:60])
+        if x["pos"]:
+            warn.append("tends to hit or miss with " + ", ".join(dict.fromkeys(x["pos"]))[:60])
+        tier_col = {"Strong": "p-ev", "Lean": "p-pr", "Check news": "p-warn"}[c["tier"]]
+        w = f'<div style="color:#FFB020;font-size:.8rem">⚠ {" · ".join(warn)}</div>' if warn else ""
+        return (f'<div class="leg"><div><b>{"" if i is None else f"{i}. "}{x["p"]["n"]}</b> {side} {x["u"]["line"]:g} '
+                f'{bsim.dfs.LABEL[x["k"]]}<br><span>{x["g"]["away"]} @ {x["g"]["home"]} · {pc_(c["p"])} to hit · '
+                f'{mk} · sim median {x["med"]:g}</span>{w}</div><div><span class="pill {tier_col}">{c["tier"]}</span>'
+                f'</div></div>')
+    n = res["n"]
+    if len(ent) == n and res["ev"]:
+        ev = res["ev"]
+        st.markdown(H(f'<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>Suggested {n}-pick entry</b></div>'
+                      + "".join(row(x, i + 1) for i, x in enumerate(ent))
+                      + f'<div style="margin-top:8px">Estimated return <b style="color:#F2EFE6">${ev["ev"]:.2f} per $1</b> '
+                        f'(above $1.00 is a long-run profit if these chances are right) · all {n} hit {pc_(ev["all"])}. '
+                        f'At most 2 per game; skips picks that work against each other.</div></div>'),
+                    unsafe_allow_html=True)
+    else:
+        st.markdown(H(f'<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>Best picks</b></div>'
+                      + "".join(row(x, i + 1) for i, x in enumerate(ent))
+                      + f'<div style="margin-top:8px">Only {len(ent)} pick{"" if len(ent) == 1 else "s"} clear the bar '
+                        f'without conflicts, short of a {n}-pick entry. Waiting for more lines beats forcing weak picks in.'
+                        f'</div></div>'), unsafe_allow_html=True)
+    rest = [x for x in found if x not in ent][:15]
+    if rest:
+        st.markdown(H('<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>Other highlighted picks</b></div>'
+                      + "".join(row(x) for x in rest) + "</div>"), unsafe_allow_html=True)
+    st.caption(f"Scanned {res['at']:%-I:%M %p}. Strong = the market agrees; Check news = the market strongly "
+               "disagrees, which usually means news the stats don't know yet.")
+
+
+def sim_totals(sport, D):
+    st.caption("Every game simulated. Backtested on 2022–25 closing lines: the sim showed no moneyline edge, so "
+               "moneylines are information only. A total is a Lean (never Strong) when the sim gives one side "
+               "4+ points more chance than the books.")
+    live = st.session_state.get(f"sim_live_{sport}")
+    a, b = st.columns(2)
+    if a.button("Pull live lines (about 3 credits)", width="stretch", key=f"tl_pull_{sport}"):
+        try:
+            k = pull_live_lines(sport, D)
+            st.toast(f"Lines for {k} games")
+        except Exception as e:
+            st.error(f"Couldn't pull lines: {e}")
+    run = b.button("Run every game", type="primary", width="stretch", key=f"tl_run_{sport}")
+    if live:
+        st.caption(f"Live lines from {live['at']:%-I:%M %p}" + (f" · {int(float(live['left'])):,} credits left"
+                                                               if live.get("left") else ""))
+    key = f"tl_res_{sport}"
+    if run:
+        lines = sim_lines(sport, D)
+        res = []
+        bar = st.progress(0.0)
+        for i, g in enumerate(D["games"]):
+            bar.progress((i + 1) / len(D["games"]), f"Simulating {g['away']} @ {g['home']}")
+            L = lines.get(g["id"], ({}, []))[0]
+            R = bsim.engine.run(sport, D, g, L, n=4000)
+            res.append({"g": g, "L": L, "ph": R["ph"], "pa": R["pa"], "tl": bsim.engine.total_lean(R),
+                        "proj": float(np.mean(R["total"])), "hs": float(np.mean(R["sides"][0]["score"])),
+                        "as": float(np.mean(R["sides"][1]["score"]))})
+        bar.empty()
+        st.session_state[key] = res
+    res = st.session_state.get(key)
+    if not res:
+        if not live and sport != "NFL":
+            st.caption("Without lines the sim still projects every game; pull live lines (or open games on the "
+                       "Tonight tab) to compare with the books.")
+        return
+
+    def card(r):
+        g, L, tl = r["g"], r["L"], r["tl"]
+        unit = "goals" if sport == "NHL" else "points"
+        if tl:
+            lean = (f'<span class="pill p-ev">Lean {tl["side"]} {tl["tot"]:g}</span> sim gives it '
+                    f'{abs(tl["edge"]) * 100:.1f} points more chance' if tl["lean"] else '<span class="pill p-pr">Pass</span>')
+            tot = (f'<div class="leg"><div>Total <b>{tl["tot"]:g}</b> · sim projects <b>{tl["proj"]:.1f}</b><br>'
+                   f'<span>Over {pc_(tl["pO"])} · Under {pc_(1 - tl["pO"])} · books\' no-vig Over {pc_(tl["fairO"])}</span>'
+                   f'</div><div style="text-align:right">{lean}</div></div>')
+        else:
+            tot = f'<div class="leg"><div>Sim projects <b>{r["proj"]:.1f}</b> total {unit}. No line to compare yet.</div></div>'
+        bk = lambda am: "" if am is None else f" · book {fmt_odds(am)}"
+        ml = (f'<div class="leg"><div><b>{g["away"]} {pc_(r["pa"])}</b><br><span>fair {_am(r["pa"])}{bk(L.get("aml"))}</span></div>'
+              f'<div style="text-align:right"><b>{g["home"]} {pc_(r["ph"])}</b><br><span>fair {_am(r["ph"])}{bk(L.get("hml"))}'
+              f'</span></div></div>')
+        return (f'<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>{g["away"]} {r["as"]:.1f} @ {g["home"]} '
+                f'{r["hs"]:.1f}</b> <span style="color:#8A9BB0">{_game_label(g).split(" · ")[1]}</span></div>{tot}'
+                f'<div style="margin-top:6px">Moneyline (info only)</div>{ml}</div>')
+    leans = sorted([r for r in res if r["tl"] and r["tl"]["lean"]], key=lambda r: -abs(r["tl"]["edge"]))
+    others = [r for r in res if r not in leans]
+    if leans:
+        st.markdown("**Totals with a lean**")
+        st.markdown(H("".join(card(r) for r in leans)), unsafe_allow_html=True)
+    else:
+        st.caption("No total clears the 4-point lean right now.")
+    st.markdown("**All other games**")
+    st.markdown(H("".join(card(r) for r in others)), unsafe_allow_html=True)
+    st.caption("Keep any total Lean small and track it: in the backtest totals swung from 44% to 64% by season.")
+
+
+def sim_game(sport, D):
+    if not D["games"]:
+        st.info("No upcoming games in the schedule yet.")
+        return
+    lines = sim_lines(sport, D)
+    gid = st.selectbox("Game", [g["id"] for g in D["games"]], key=f"sg_{sport}",
+                       format_func=lambda i: _game_label(next(g for g in D["games"] if g["id"] == i)))
+    g = next(x for x in D["games"] if x["id"] == gid)
+    L, rows = lines.get(gid, ({}, []))
+    mkt = st.slider("Lean on Vegas (%)", 0, 100, 80, 10, key=f"sg_mkt_{sport}",
+                    help="How far the game's score leans on the books' spread and total. 80% tested best.") / 100
+    roster = {t: [p for p in D["players"].get(t, []) if (p.get("side", "O") == "O")] for t in (g["away"], g["home"])}
+    is_out = (lambda p: bsim.nfl.OUT(p.get("st"))) if sport == "NFL" else (lambda p: bool(p.get("out")))
+    with st.expander("Lineups and injuries"):
+        st.caption(D.get("inj_msg", ""))
+        out = {}
+        for t in (g["away"], g["home"]):
+            cand = [p for p in roster[t] if p.get("missed", 0) <= 6][:22]
+            dflt = [p["id"] for p in cand if is_out(p)]
+            names = {p["id"]: p["n"] + (f" ({p.get('inj') or p.get('st')})" if p.get("inj") or p.get("st") else "")
+                     for p in cand}
+            pick_ = st.multiselect(f"{t}: out tonight", list(names), default=dflt, format_func=names.get,
+                                   key=f"sg_out_{sport}_{gid}_{t}")
+            for p in cand:
+                out[p["id"]] = p["id"] in pick_
+        goalie = None
+        if sport == "NHL":
+            goalie = {}
+            for t in (g["away"], g["home"]):
+                gl = D["goalies"].get(t) or []
+                if gl:
+                    dflt = bsim.nhl.starter(D, t, g)
+                    gid_ = st.selectbox(f"{t} starting goalie", [x["id"] for x in gl], key=f"sg_gk_{gid}_{t}",
+                                        index=[x["id"] for x in gl].index(dflt["id"]),
+                                        format_func=lambda i, gl=gl: next(f"{x['n']} (.{round(x['svp'] * 1000)} sv%)"
+                                                                          for x in gl if x["id"] == i))
+                    goalie[t] = gid_
+    R = bsim.engine.run(sport, D, g, L, n=10000, mkt=mkt, out=out, goalie=goalie)
+    hs, as_ = float(np.mean(R["sides"][0]["score"])), float(np.mean(R["sides"][1]["score"]))
+    tl = bsim.engine.total_lean(R)
+    tot_txt = (f"Total {tl['tot']:g}: Over {pc_(tl['pO'])} (books {pc_(tl['fairO'])})" if tl else
+               f"Projected total {hs + as_:.1f}")
+    wx = R.get("wx", {}).get("note") if sport == "NFL" else ""
+    st.markdown(H(f'<div class="gh"><div class="ghm"><div class="tm">{g["away"]}<span style="font-size:2rem">{as_:.1f}'
+                  f'</span><span style="font-size:.9rem;color:#8A9BB0">{pc_(R["pa"])} to win</span></div><div class="at">@</div>'
+                  f'<div class="tm">{g["home"]}<span style="font-size:2rem">{hs:.1f}</span><span style="font-size:.9rem;'
+                  f'color:#8A9BB0">{pc_(R["ph"])} to win</span></div></div><div>{tot_txt} · 10,000 simulated games'
+                  f'{" · " + wx if wx else ""}</div></div>'), unsafe_allow_html=True)
+    cols = SIM_COLS[sport]
+    pl = bsim.engine.players(R)
+    for i, t in ((1, g["away"]), (0, g["home"])):
+        tab = []
+        for side, team, p, stt in pl:
+            if side != i or p.get("goalie"):
+                continue
+            r = {"Player": p["n"]}
+            for k, lab in cols:
+                a = stt.get(k)
+                if a is None or not len(a):
+                    r[lab] = None
+                elif k == "td":
+                    r[lab] = f"{np.mean(a > 0.5):.0%}"
+                else:
+                    r[lab] = round(float(np.mean(a)), 1)
+            tab.append(r)
+        if sport == "NFL":
+            tab = [r for r in tab if any(isinstance(v, (int, float)) and v >= 5 for k, v in r.items()
+                                         if k in ("Pass yds", "Rush yds", "Rec yds"))]
+        st.markdown(f"**{t}** · average in the simulated games")
+        st.dataframe(pd.DataFrame(tab), hide_index=True, width="stretch")
+        s_ = R["sides"][i]
+        if sport == "NHL" and s_.get("goalie"):
+            st.caption(f"🥅 {s_['goalie']['n']} in goal: {np.mean(s_['gStats']['hsv']):.1f} saves on average "
+                       f"(.{round(s_['goalie']['svp'] * 1000)} save % after shrinking toward league average)")
+    # the board's props, if this game has been pulled
+    keys = bsim.dfs.MARKET_KEY[sport]
+    by = {}
+    for _, _, p, stt in pl:
+        by.setdefault(bsim.common.norm(p["n"]), stt)
+    props = []
+    for r in rows:
+        k = keys.get(r["market"])
+        if not k or r.get("alt") or r["side"] not in ("Over", "Yes"):
+            continue
+        stt = by.get(bsim.common.norm(r["selection"]))
+        a = bsim.dfs.arr_for(stt, k) if stt else None
+        if a is None or not len(a):
+            continue
+        line = 0.5 if r.get("point") is None else float(r["point"])
+        p_ = bsim.dfs.calibrate(bsim.common.over_prob(a, line), k)
+        bk = r.get("prob_market", r["prob"]) / 100
+        props.append({"Player": r["selection"], "Bet": f"{r['market']} {'Over ' + format(line, 'g') if r['side'] == 'Over' else 'Yes'}",
+                      "Sim": f"{p_:.0%}", "Books": f"{bk:.0%}", "Sim − books": round((p_ - bk) * 100, 1)})
+    if props:
+        st.markdown("**Props on your saved pull: sim vs books (Over side)**")
+        df = pd.DataFrame(props).sort_values("Sim − books", key=abs, ascending=False)
+        st.dataframe(df, hide_index=True, width="stretch")
+    else:
+        st.caption("Open this game on the Tonight tab to pull its props, and they'll be compared with the sim here.")
+    with st.expander("Check any line"):
+        names = sorted({p["n"] for _, _, p, _ in pl})
+        a, b, c = st.columns([2, 2, 1])
+        who = a.selectbox("Player", names, key=f"sg_who_{gid}")
+        kk = b.selectbox("Stat", bsim.dfs.KEYS_FOR[sport], format_func=bsim.dfs.LABEL.get, key=f"sg_k_{gid}")
+        ln = c.number_input("Line", value=0.5, step=1.0, key=f"sg_ln_{gid}")
+        stt = by.get(bsim.common.norm(who))
+        arr = bsim.dfs.arr_for(stt, kk) if stt else None
+        if arr is None or not len(arr):
+            st.caption("The sim doesn't track that stat for this player.")
+        else:
+            p_ = bsim.dfs.calibrate(bsim.common.over_prob(arr, ln), kk)
+            st.markdown(f"Over {ln:g}: **{p_:.0%}** · Under: **{1 - p_:.0%}** · sim median "
+                        f"{bsim.common.median(arr):g} (calibrated on past seasons' stat lines)")
+
+
+def sim_tab(sport):
+    if sport not in SIM_SPORTS:
+        st.info("The full-roster simulator covers the NFL, NBA and NHL. Pick one of those sports at the top.")
+        return
+    try:
+        with st.spinner(f"Loading {sport} box scores and injuries…"):
+            D = sim_data(sport)
+    except Exception as e:
+        st.error(f"Couldn't load the {sport} stats: {e}")
+        return
+    thru = f"stats through week {D['through_week']:g}" if sport == "NFL" else f"stats through {D['through']}"
+    st.caption(f"{sport} simulator · {thru} · {D.get('inj_msg', '')}")
+    a, b, c = st.tabs(["🎯 Flex picks", "🏟️ Game sim", "📊 Totals & moneyline"])
+    with a:
+        sim_flex(sport, D)
+    with b:
+        sim_game(sport, D)
+    with c:
+        sim_totals(sport, D)
+
+
 # ---------- UI ----------
 SPORT_LABEL = {"NBA": "🏀 NBA", "NHL": "🏒 NHL", "NFL": "🏈 NFL", "NCAAB": "🏀 College BB", "NCAAF": "🏈 College FB",
                "MLB": "⚾ MLB"}
@@ -2753,10 +3116,12 @@ if not core.odds_key():  # no key anywhere yet: go straight to the place to add 
     st.stop()
 
 st.session_state.pull_cfg = {"markets": markets, "sharp": sharp, "exchanges": exchanges}
-tt, tab_, tck, tsc, tp, tr, tset = st.tabs(["🏟️ Tonight", "🧾 Analyze a bet", "🧮 Check a prop", "🔍 Scan",
-                                            "🎰 Parlay", "📈 Record", "⚙️ Settings"])
+tt, tsim, tab_, tck, tsc, tp, tr, tset = st.tabs(["🏟️ Tonight", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
+                                                  "🔍 Scan", "🎰 Parlay", "📈 Record", "⚙️ Settings"])
 with tt:
     game_rows = tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
+with tsim:
+    sim_tab(sport)
 with tab_:
     analyze_tab(sport)
 with tck:

@@ -1,0 +1,174 @@
+"""One entry point for all three simulators, plus the glue to Better Bets: lines from a pulled board or an
+Odds API response, win chances blended with the market, and the full-roster check on each player prop."""
+import numpy as np
+
+from . import data, dfs, nba, nfl, nhl
+from .common import am_to_prob, norm, over_prob, median
+
+SPORTS = ("NFL", "NBA", "NHL")
+MKT = 0.8          # how far the game score leans on the Vegas spread and total (Betting Sim's default, backtested)
+LEAN = 0.04        # a total is a Lean when the sim beats the books' chance by this much
+
+
+def game_for(D, sport, home_name, away_name):
+    h, a = data.abbr(sport, home_name), data.abbr(sport, away_name)
+    return next((g for g in D["games"] if g["home"] == h and g["away"] == a), None)
+
+
+def lines_from_rows(rows, home_name):
+    """Main total / spread / moneyline (books' no-vig chances) from a Better Bets board. Free: already pulled."""
+    L = {}
+    for r in rows:
+        if r.get("alt") or r.get("point") is None and r["market"] != "Moneyline":
+            continue
+        if r["market"] == "Game Total" and r["side"] == "Over":
+            L["tot"], L["fairO"], L["over"] = float(r["point"]), r.get("prob_market", r["prob"]) / 100, r.get("price")
+        elif r["market"] == "Game Total" and r["side"] == "Under":
+            L["under"] = r.get("price")
+        elif r["market"] == "Spread" and r["side"] == home_name:
+            L["spread"] = -float(r["point"])
+        elif r["market"] == "Moneyline":
+            if r["side"] == home_name:
+                L["fairH"], L["hml"] = r.get("prob_market", r["prob"]) / 100, r.get("price")
+            else:
+                L["aml"] = r.get("price")
+    return L
+
+
+def lines_from_odds(ev):
+    """Main lines from one Odds API event with h2h / spreads / totals: consensus no-vig chances, best prices."""
+    imp = lambda am: -am / (-am + 100) if am < 0 else 100 / (am + 100)
+    L, fh, n, tot, sp = {}, 0.0, 0, {}, {}
+    for b in ev.get("bookmakers") or []:
+        for m in b.get("markets") or []:
+            oc = m.get("outcomes") or []
+            if m["key"] == "h2h":
+                h = next((o for o in oc if o["name"] == ev["home_team"]), None)
+                a = next((o for o in oc if o["name"] == ev["away_team"]), None)
+                if h and a:
+                    fh += imp(h["price"]) / (imp(h["price"]) + imp(a["price"])); n += 1
+                    L["hml"] = max(L.get("hml", -10 ** 6), h["price"]); L["aml"] = max(L.get("aml", -10 ** 6), a["price"])
+            elif m["key"] == "totals":
+                o = next((x for x in oc if x["name"] == "Over"), None)
+                u = next((x for x in oc if x["name"] == "Under"), None)
+                if o and u and o.get("point") == u.get("point"):
+                    tot.setdefault(o["point"], []).append((o["price"], u["price"]))
+            elif m["key"] == "spreads":
+                h = next((o for o in oc if o["name"] == ev["home_team"]), None)
+                if h and h.get("point") is not None:
+                    sp[-h["point"]] = sp.get(-h["point"], 0) + 1
+    if n:
+        L["fairH"] = fh / n
+    if tot:
+        pt = max(tot, key=lambda p: (len(tot[p]), -abs(p)))
+        qs = tot[pt]
+        L["tot"] = float(pt)
+        L["fairO"] = sum(imp(o) / (imp(o) + imp(u)) for o, u in qs) / len(qs)
+        L["over"], L["under"] = max(o for o, _ in qs), max(u for _, u in qs)
+    if sp:
+        L["spread"] = float(max(sp, key=lambda k: sp[k]))
+    return L
+
+
+def run(sport, D, g, L=None, n=8000, mkt=MKT, out=None, goalie=None, weather=None, seed=7):
+    """Simulate one game. L: lines (tot / spread / fairH...). Returns the sim result with win chances added."""
+    L = L or {}
+    if sport == "NFL":
+        g2 = {**g, **({"total": L["tot"]} if L.get("tot") is not None else {}),
+              **({"spread": L["spread"]} if L.get("spread") is not None else {})}
+        wx = weather if weather is not None else data.nfl_weather(g)
+        R = nfl.simulate(D, g2, n=n, seed=seed, out=out, weather=wx, marketWeight=mkt)
+        hw, aw = float(np.mean(R["margin"] > 0)), float(np.mean(R["margin"] < 0))
+        v = L.get("fairH")
+        if v is None:
+            ih, ia = am_to_prob(g.get("hml")), am_to_prob(g.get("aml"))
+            v = ih / (ih + ia) if ih is not None and ia is not None else None
+        if v is not None:
+            t = hw + aw
+            hw = (1 - mkt) * hw + mkt * v * t
+            aw = t - hw
+        R["ph"], R["pa"] = hw, aw
+    else:
+        g2 = {**g}
+        if L.get("tot") is not None:
+            g2["total"] = L["tot"]
+        if sport == "NBA" and L.get("spread") is not None:
+            g2["spread"] = L["spread"]
+        has = L.get("tot") is not None and (sport == "NHL" or L.get("spread") is not None)
+        mod = nba if sport == "NBA" else nhl
+        kw = {"goalie": goalie} if sport == "NHL" else {}
+        R = mod.simulate(D, g2, n=n, seed=seed, out=out, mw=mkt if has else 0, **kw)
+        hw, aw = int(np.sum(R["margin"] > 0)), int(np.sum(R["margin"] < 0))
+        ph = hw / (hw + aw) if hw + aw else 0.5
+        if L.get("fairH") is not None:
+            ph = (1 - mkt) * ph + mkt * L["fairH"]
+        R["ph"], R["pa"] = ph, 1 - ph
+    R["sport"], R["g"], R["L"] = sport, g, L
+    return R
+
+
+def players(R):
+    """[(side index, team, player, stats dict)] for every player in the sim, goalies included (NHL saves)."""
+    out = []
+    for i, s in enumerate(R["sides"]):
+        act = s.get("act") if "act" in s else s["c"]["active"]
+        team = s.get("t") or s["c"]["team"]
+        for j, p in enumerate(act):
+            out.append((i, team, p, s["stats"][j]))
+        if s.get("gStats") and s.get("goalie"):
+            out.append((i, team, {**s["goalie"], "pos": "G", "goalie": True}, s["gStats"]))
+    return out
+
+
+def total_lean(R):
+    """The books' total vs the sim: chance of Over, the books' chance, and a Lean when they differ by 4+ points."""
+    L = R["L"]
+    tot = L.get("tot")
+    if tot is None and R["sport"] == "NFL":
+        tot = R["g"].get("total")
+    if tot is None:
+        return None
+    pO = over_prob(R["total"], tot)
+    fair = L.get("fairO", 0.5) if L.get("fairO") is not None else 0.5
+    e = pO - fair
+    return {"tot": tot, "pO": pO, "fairO": fair, "edge": e, "side": "Over" if e >= 0 else "Under",
+            "lean": abs(e) >= LEAN, "proj": float(np.mean(R["total"]))}
+
+
+# ---- Better Bets: the full-roster sim as a check on every player prop the board has
+def prop_checks(sport, rows, home_name, away_name, n=6000):
+    """Adds r['rsim'] = {prob (this bet's side, %), median, runs} for player props the sim covers.
+    Returns the number of rows it priced."""
+    if sport not in SPORTS:
+        return 0
+    keys = dfs.MARKET_KEY[sport]
+    if not any(r["market"] in keys for r in rows):
+        return 0
+    D = data.load(sport)
+    g = game_for(D, sport, home_name, away_name)
+    if not g:
+        return 0
+    R = run(sport, D, g, lines_from_rows(rows, home_name), n=n)
+    by = {}
+    for _, _, p, st in players(R):
+        by.setdefault(norm(p["n"]), st)
+    done = 0
+    for r in rows:
+        k = keys.get(r["market"])
+        if not k or r["market"] in ("Moneyline",):
+            continue
+        st = by.get(norm(r.get("selection")))
+        arr = dfs.arr_for(st, k) if st else None
+        if arr is None or not len(arr):
+            continue
+        line = r.get("point")
+        if line is None:
+            if r["side"] not in ("Yes", "No"):
+                continue
+            line = 0.5
+        p_over = dfs.calibrate(over_prob(arr, float(line)), k)
+        p = p_over if r["side"] in ("Over", "Yes") else 1 - p_over
+        r["rsim"] = {"prob": round(p * 100, 1), "median": round(median(arr), 1), "runs": int(len(arr)),
+                     "src": "full rosters"}
+        done += 1
+    return done

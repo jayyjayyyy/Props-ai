@@ -1,0 +1,217 @@
+"""Downloads and caches the free box-score data each simulator needs, applies injury reports, and
+looks up weather. No Streamlit here, so the scheduled pull job can use it too."""
+import hashlib
+import json
+import os
+import time
+from datetime import date, datetime
+
+import requests
+
+from . import nba, nfl_prep, nhl
+from .common import norm
+
+CACHE = os.environ.get("BSIM_CACHE", "/tmp/bsim_cache")
+NFLV = "https://github.com/nflverse/nflverse-data/releases/download"
+SDV = "https://github.com/sportsdataverse/sportsdataverse-data/releases/download"
+ESPN_INJ = "https://site.api.espn.com/apis/site/v2/sports/{path}/injuries"
+ESPN_PATH = {"NFL": "football/nfl", "NBA": "basketball/nba", "NHL": "hockey/nhl"}
+STATS_TTL = 3 * 3600      # box scores change once a day
+INJ_TTL = 20 * 60         # injury news moves fast
+
+NFL_TEAMS = {"Arizona Cardinals": "ARI", "Atlanta Falcons": "ATL", "Baltimore Ravens": "BAL", "Buffalo Bills": "BUF",
+             "Carolina Panthers": "CAR", "Chicago Bears": "CHI", "Cincinnati Bengals": "CIN", "Cleveland Browns": "CLE",
+             "Dallas Cowboys": "DAL", "Denver Broncos": "DEN", "Detroit Lions": "DET", "Green Bay Packers": "GB",
+             "Houston Texans": "HOU", "Indianapolis Colts": "IND", "Jacksonville Jaguars": "JAX", "Kansas City Chiefs": "KC",
+             "Las Vegas Raiders": "LV", "Los Angeles Chargers": "LAC", "Los Angeles Rams": "LA", "Miami Dolphins": "MIA",
+             "Minnesota Vikings": "MIN", "New England Patriots": "NE", "New Orleans Saints": "NO", "New York Giants": "NYG",
+             "New York Jets": "NYJ", "Philadelphia Eagles": "PHI", "Pittsburgh Steelers": "PIT", "San Francisco 49ers": "SF",
+             "Seattle Seahawks": "SEA", "Tampa Bay Buccaneers": "TB", "Tennessee Titans": "TEN", "Washington Commanders": "WAS"}
+TEAMS = {"NFL": NFL_TEAMS, "NBA": nba.TEAMS, "NHL": nhl.TEAMS}
+STADIUM = {"ARI": (33.528, -112.263), "ATL": (33.755, -84.401), "BAL": (39.278, -76.623), "BUF": (42.774, -78.787),
+           "CAR": (35.226, -80.853), "CHI": (41.862, -87.617), "CIN": (39.096, -84.516), "CLE": (41.506, -81.700),
+           "DAL": (32.747, -97.095), "DEN": (39.744, -105.020), "DET": (42.340, -83.046), "GB": (44.501, -88.062),
+           "HOU": (29.685, -95.411), "IND": (39.760, -86.164), "JAX": (30.324, -81.637), "KC": (39.049, -94.484),
+           "LV": (36.091, -115.183), "LAC": (33.954, -118.339), "LA": (33.954, -118.339), "MIA": (25.958, -80.239),
+           "MIN": (44.974, -93.258), "NE": (42.091, -71.264), "NO": (29.951, -90.081), "NYG": (40.814, -74.075),
+           "NYJ": (40.814, -74.075), "PHI": (39.901, -75.168), "PIT": (40.447, -80.016), "SF": (37.403, -121.970),
+           "SEA": (47.595, -122.332), "TB": (27.976, -82.503), "TEN": (36.166, -86.771), "WAS": (38.908, -76.865)}
+WX0 = {"wind": 8, "temp": 40, "precip": "none"}
+
+
+def abbr(sport, name):
+    """Odds API / ESPN team name -> the simulator's abbreviation (falls back to the nickname)."""
+    T = TEAMS[sport]
+    if name in T:
+        return T[name]
+    nick = (name or "").lower().replace(".", "").split()[-1:] or [""]
+    for full, ab in T.items():
+        if full.lower().replace(".", "").split()[-1] == nick[0]:
+            return ab
+    return None
+
+
+def seasons(today=None):
+    t = today or date.today()
+    nfl = t.year if t.month >= 8 else t.year - 1
+    end = t.year + 1 if t.month >= 8 else t.year    # NBA/NHL files are named by the season's end year
+    return nfl, end
+
+
+def _fetch(url, ttl, binary=False):
+    """GET with a disk cache, so a rerun or a second user doesn't download 30 MB again."""
+    os.makedirs(CACHE, exist_ok=True)
+    path = os.path.join(CACHE, hashlib.md5(url.encode()).hexdigest())
+    if os.path.exists(path) and time.time() - os.path.getmtime(path) < ttl:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read()
+    try:
+        r = requests.get(url, timeout=60, headers={"User-Agent": "Mozilla/5.0 BetterBetsAI"})
+        r.raise_for_status()
+        txt = r.text
+    except Exception:
+        if os.path.exists(path):          # stale beats nothing
+            with open(path, "r", encoding="utf-8") as f:
+                return f.read()
+        raise
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(txt)
+    os.replace(tmp, path)
+    return txt
+
+
+def _try(url, ttl):
+    try:
+        return _fetch(url, ttl)
+    except Exception:
+        return ""
+
+
+def _injuries(sport):
+    """ESPN's injury report: {name key: (status, comment)}."""
+    try:
+        j = json.loads(_fetch(ESPN_INJ.format(path=ESPN_PATH[sport]), INJ_TTL))
+    except Exception:
+        return None
+    st = {}
+    for t in j.get("injuries") or []:
+        for x in t.get("injuries") or []:
+            nm = norm((x.get("athlete") or {}).get("displayName"))
+            if nm:
+                st[nm] = (x.get("status") or "", x.get("shortComment") or "")
+    return st
+
+
+_MEM = {}
+
+
+def load(sport, fresh=False):
+    """The simulator's data for a sport, rebuilt at most every 20 minutes (stats files cached 3 hours)."""
+    hit = _MEM.get(sport)
+    if hit and not fresh and time.time() - hit[0] < INJ_TTL:
+        return hit[1]
+    nfl_season, end = seasons()
+    if sport == "NFL":
+        s = nfl_season
+        csv = {"player": _fetch(f"{NFLV}/stats_player/stats_player_week_{s}.csv", STATS_TTL),
+               "team": _fetch(f"{NFLV}/stats_team/stats_team_week_{s}.csv", STATS_TTL),
+               "games": _fetch("https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv", STATS_TTL),
+               "roster": _fetch(f"{NFLV}/weekly_rosters/roster_weekly_{s}.csv", STATS_TTL),
+               "injuries": _try(f"{NFLV}/injuries/injuries_{s}.csv", STATS_TTL),
+               "prior": _try(f"{NFLV}/stats_team/stats_team_week_{s - 1}.csv", 24 * 3600),
+               "snaps": _try(f"{NFLV}/snap_counts/snap_counts_{s}.csv", STATS_TTL)}
+        D = nfl_prep.build(csv, s)
+        _nfl_live_injuries(D)
+    elif sport == "NBA":
+        csv = {"player": _fetch(f"{SDV}/espn_nba_player_boxscores/player_box_{end}.csv", STATS_TTL),
+               "team": _fetch(f"{SDV}/espn_nba_team_boxscores/team_box_{end}.csv", STATS_TTL),
+               "sched": _fetch(f"{SDV}/espn_nba_schedules/nba_schedule_{end}.csv", STATS_TTL)}
+        D = nba.build(csv)
+        _espn_injuries(D, "NBA")
+    elif sport == "NHL":
+        csv = {"skater": _fetch(f"{SDV}/nhl_skater_boxscores/skater_box_{end}.csv", STATS_TTL),
+               "goalie": _fetch(f"{SDV}/nhl_goalie_boxscores/goalie_box_{end}.csv", STATS_TTL),
+               "team": _fetch(f"{SDV}/nhl_team_boxscores/team_box_{end}.csv", STATS_TTL),
+               "sched": _fetch(f"{SDV}/nhl_schedules/nhl_schedule_{end}.csv", STATS_TTL),
+               "roster": _try(f"{SDV}/nhl_rosters/rosters_{end}.csv", 24 * 3600)}
+        D = nhl.build(csv)
+        _espn_injuries(D, "NHL")
+    else:
+        raise ValueError(f"No simulator for {sport}")
+    D["loaded"] = datetime.now().isoformat(timespec="minutes")
+    _MEM[sport] = (time.time(), D)
+    return D
+
+
+def _espn_injuries(D, sport):
+    """Out removes a player; Day-To-Day keeps him in but flags him. Not on the report: out only if he's
+    missed his team's last 3 games (2 when the report couldn't load)."""
+    st = _injuries(sport)
+    n = 0
+    for t in D["players"]:
+        for p in D["players"][t]:
+            x = st.get(norm(p["n"])) if st else None
+            if x:
+                p["inj"], p["out"], n = x[0], x[0].lower() == "out", n + 1
+                p["q"] = not p["out"]
+            else:
+                p["out"] = p["missed"] >= (3 if st is not None else 2)
+                p["q"] = False
+    D["inj_msg"] = (f"Injury report: {n} players listed (ESPN)." if st is not None else
+                    "Couldn't load the injury report, so players who missed their last 2 games are treated as out.")
+
+
+_NFL_MAP = {"out": "Out", "doubtful": "Doubtful", "questionable": "Questionable", "injured reserve": "IR",
+            "ir": "IR", "suspension": "Inactive", "physically unable to perform": "IR", "pup": "IR"}
+
+
+def _nfl_live_injuries(D):
+    """ESPN's live designations override the (slower) official weekly report file."""
+    st = _injuries("NFL")
+    if st is None:
+        D["inj_msg"] = f"Official injury report, week {D['injury_week']:g}."
+        return
+    changed = 0
+    for t in D["players"]:
+        for p in D["players"][t]:
+            x = st.get(norm(p["n"]))
+            live = _NFL_MAP.get(x[0].lower(), "") if x else ""
+            if live == (p.get("st") or ""):
+                continue
+            if not live and p.get("st") in ("Released", "Retired", "Practice squad"):
+                continue
+            p["st"] = live
+            changed += 1
+            if live == "Questionable":
+                p.setdefault("pp", 0.7)
+            else:
+                p.pop("pp", None)
+    D["inj_msg"] = f"Injury report: official week {D['injury_week']:g} plus ESPN live ({changed} changes)."
+
+
+def nfl_weather(g):
+    """Kickoff forecast for an outdoor NFL game (Open-Meteo, free). Falls back to mild defaults."""
+    if g.get("roof") in ("dome", "closed"):
+        return None
+    c = STADIUM.get(g["home"])
+    try:
+        days = (date.fromisoformat(g["day"]) - date.today()).days
+    except Exception:
+        days = 99
+    if not c or days > 15 or days < 0:
+        return dict(WX0)
+    url = (f"https://api.open-meteo.com/v1/forecast?latitude={c[0]}&longitude={c[1]}&hourly=temperature_2m,"
+           f"wind_speed_10m,precipitation,snowfall&temperature_unit=fahrenheit&wind_speed_unit=mph"
+           f"&timezone=America%2FNew_York&start_date={g['day']}&end_date={g['day']}")
+    try:
+        H = json.loads(_fetch(url, 3600))["hourly"]
+        h0 = max(0, int(str(g.get("time") or "13").split(":")[0] or 13))
+        hrs = [h for h in (h0, h0 + 1, h0 + 2, h0 + 3) if h < len(H["time"])]
+        avg = lambda a: sum((a[h] or 0) for h in hrs) / len(hrs)
+        snow = sum((H["snowfall"][h] or 0) for h in hrs)
+        rain = sum((H["precipitation"][h] or 0) for h in hrs)
+        return {"wind": round(avg(H["wind_speed_10m"])), "temp": round(avg(H["temperature_2m"])),
+                "precip": "snow" if snow >= 0.5 else "rain" if rain >= 1.5 else "none", "src": "kickoff forecast"}
+    except Exception:
+        return dict(WX0)
