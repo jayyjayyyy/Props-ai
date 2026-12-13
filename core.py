@@ -2191,6 +2191,94 @@ def grade_bets():
     return n
 
 
+# ---------- saved tickets (parlays from a slip photo or typed) ----------
+def save_ticket(rows, sport=None, price=None, stake=None, book=None, source="photo", img_hash=None):
+    """rows: legs as read by Analyze a bet. Each gradeable leg is saved as a pick (so it's graded
+    from box scores and feeds the learning); the ticket keeps the legs together."""
+    if not SB_ON:
+        return "Turn on Supabase to save tickets."
+    picks, legs = [], []
+    for r in rows:
+        ok = all(r.get(k) for k in ("event_id", "home", "away", "commence", "sport"))
+        if ok:
+            picks.append(r)
+        legs.append({"pick_key": pk(r) if ok else None, "label": r.get("pick") or r.get("selection"),
+                     "market": r["market"], "selection": r["selection"], "side": r["side"],
+                     "point": r.get("point"), "price": r.get("price"), "prob": r.get("prob"),
+                     "game": r.get("game", ""), "commence": r.get("commence"), "sport": r.get("sport")})
+    err = log_picks(picks)
+    if err:
+        return err
+    starts = [r["commence"] for r in picks]
+    if price is None:
+        dec = 1.0
+        for r in rows:
+            dec *= decimal(r.get("price") or -110)
+        price = int(round((dec - 1) * 100)) if dec >= 2 else int(round(-100 / (dec - 1)))
+    try:
+        sb("POST", "props_tickets", prefer="return=minimal", json=[{
+            "sport": sport or (picks[0]["sport"] if picks else None), "source": source, "legs": legs,
+            "price": int(price), "stake": float(stake) if stake else None, "book": book,
+            "first_start": min(starts) if starts else None, "last_start": max(starts) if starts else None,
+            "img_hash": img_hash}])
+    except Exception as e:
+        if "duplicate" in str(e).lower() or "409" in str(e):
+            return "This slip was already saved."
+        return f"Couldn't save the ticket: {e}"
+    ungraded = sum(1 for l_ in legs if not l_["pick_key"])
+    return f"{ungraded} leg(s) couldn't be matched to a game, so they won't be graded." if ungraded else None
+
+
+def grade_tickets():
+    """A ticket wins when every graded leg wins (pushes drop out), loses on the first lost leg."""
+    if not SB_ON:
+        return 0
+    try:
+        tix = sb("GET", "props_tickets", params={"select": "id,legs", "result": "is.null", "limit": "300"}) or []
+    except Exception:
+        return 0
+    keys = sorted({l_["pick_key"] for t in tix for l_ in t["legs"] if l_.get("pick_key")})
+    res = {}
+    for i in range(0, len(keys), 40):
+        chunk = ",".join('"' + k.replace('"', '') + '"' for k in keys[i:i + 40])
+        try:
+            for p in sb("GET", "props_picks", params={"select": "pick_key,result", "pick_key": f"in.({chunk})",
+                                                      "result": "not.is.null"}) or []:
+                res[p["pick_key"]] = p["result"]
+        except Exception:
+            pass
+    n = 0
+    for t in tix:
+        lr = {l_["pick_key"]: res.get(l_["pick_key"]) for l_ in t["legs"] if l_.get("pick_key")}
+        if not lr:
+            continue
+        vals = list(lr.values())
+        if "loss" in vals:
+            out = "loss"
+        elif None in vals:
+            continue
+        elif all(v in ("push", "void") for v in vals):
+            out = "push"
+        else:
+            out = "win"
+        try:
+            sb("PATCH", "props_tickets", params={"id": f"eq.{t['id']}"},
+               json={"result": out, "leg_results": lr, "graded_at": datetime.now(timezone.utc).isoformat()})
+            n += 1
+        except Exception:
+            pass
+    return n
+
+
+def my_tickets():
+    if not SB_ON:
+        return []
+    try:
+        return sb("GET", "props_tickets", params={"select": "*", "order": "created_at.desc", "limit": "500"}) or []
+    except Exception:
+        return []
+
+
 def my_bets():
     if not SB_ON:
         return []

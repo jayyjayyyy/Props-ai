@@ -127,7 +127,8 @@ def main():
                             tags="white_check_mark" if r["verdict"] == "PLAY" else "fire", click=APP_URL)
 
     # 4. Grading.
-    print("graded picks:", core.grade_pending(300), "graded bets:", core.grade_bets())
+    print("graded picks:", core.grade_pending(300), "graded bets:", core.grade_bets(),
+          "graded tickets:", core.grade_tickets())
 
 
 if __name__ == "__main__":

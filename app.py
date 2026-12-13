@@ -1241,6 +1241,62 @@ def check_accuracy(data):
                    f"Weakest: **{low['Check']}** ({low['Called it right']:.0f}% of {low['Picks']}).")
 
 
+def tickets_section():
+    st.subheader("🎟️ My tickets")
+    tix = core.my_tickets()
+    if not tix:
+        st.caption("Upload a slip photo in 🧾 Analyze a bet and it's saved here automatically, then graded "
+                   "after the games.")
+        return
+    done = [t for t in tix if t.get("result") in ("win", "loss")]
+    w = sum(t["result"] == "win" for t in done)
+    staked = [t for t in done if t.get("stake")]
+    prof = sum(float(t["stake"]) * (decimal(t["price"]) - 1) if t["result"] == "win" else -float(t["stake"])
+               for t in staked)
+    keys = [l_["pick_key"] for t in tix for l_ in t["legs"] if l_.get("pick_key")]
+    res = {}
+    for i in range(0, len(keys), 40):
+        chunk = ",".join('"' + k.replace('"', '') + '"' for k in keys[i:i + 40])
+        try:
+            for p in sb("GET", "props_picks", params={"select": "pick_key,result,market,side,sport",
+                                                      "pick_key": f"in.({chunk})", "result": "not.is.null"}) or []:
+                res[p["pick_key"]] = p
+        except Exception:
+            pass
+    legs_done = [res[k] for k in keys if k in res and res[k]["result"] in ("win", "loss")]
+    lw = sum(p["result"] == "win" for p in legs_done)
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Tickets", len(tix), f"{len(tix) - len(done)} open")
+    c2.metric("Record", f"{w}-{len(done) - w}" if done else "—")
+    c3.metric("Legs hit", f"{lw}/{len(legs_done)}" if legs_done else "—",
+              f"{lw / len(legs_done):.0%}" if legs_done else None)
+    c4.metric("Profit", f"${prof:+,.2f}" if staked else "—")
+    for t in tix[:15]:
+        lr = t.get("leg_results") or {}
+        icon = {"win": "✅", "loss": "❌", "push": "↩️"}.get(t.get("result"), "⏳")
+        legs_ = "".join(
+            f'<br><span>{ {"win": "✅", "loss": "❌", "push": "↩️", "void": "↩️"}.get(lr.get(l_.get("pick_key")) or (res.get(l_.get("pick_key")) or {}).get("result"), "⏳")} '
+            f'{l_["label"]} {l_["market"]}{"" if l_.get("pick_key") else " (not graded)"}</span>' for l_ in t["legs"])
+        when = ts(t["created_at"]).astimezone(LOCAL_TZ).strftime("%b %-d")
+        st.markdown(H(f'<div class="leg"><div>{icon} <b>{len(t["legs"])}-leg</b> {fmt_odds(t["price"]) if t.get("price") else ""}'
+                      f'{" · $" + format(float(t["stake"]), "g") if t.get("stake") else ""} · {when}{legs_}</div></div>'),
+                    unsafe_allow_html=True)
+    if len(legs_done) >= 5:
+        st.markdown("**What your legs say for next week**")
+        agg = {}
+        for p in legs_done:
+            k = (p["sport"], p["market"], p["side"] if p["side"] in ("Over", "Under", "Yes", "No") else "Side")
+            a_ = agg.setdefault(k, [0, 0])
+            a_[0] += p["result"] == "win"
+            a_[1] += 1
+        tab = pd.DataFrame([{"Sport": k[0], "Bet type": f"{k[1]} {k[2]}", "Hit": f"{v[0]}/{v[1]}",
+                             "Hit %": round(100 * v[0] / v[1]), "n": v[1]} for k, v in agg.items()])
+        st.dataframe(tab.sort_values(["n", "Hit %"], ascending=[False, False]).drop(columns="n"), hide_index=True,
+                     width="stretch")
+        st.caption("Each leg is also saved as a graded pick, so the learning re-weights its checks with your "
+                   "real results. Bet types under about 52% over 20+ legs are worth dropping from parlays.")
+
+
 def track_record():
     if not SB_ON:
         st.info("Add `SUPABASE_URL` and `SUPABASE_KEY` to your Streamlit secrets to turn on "
@@ -1248,7 +1304,8 @@ def track_record():
         return
     if st.button("Grade finished picks and bets"):
         with st.spinner("Checking final scores and box scores…"):
-            st.toast(f"Graded {grade_pending(200)} picks and {grade_bets()} bets")
+            st.toast(f"Graded {grade_pending(200)} picks, {grade_bets()} bets and {core.grade_tickets()} tickets")
+    tickets_section()
 
     st.subheader("💵 My bets")
     bets = pd.DataFrame(my_bets())
@@ -2293,7 +2350,8 @@ def read_leg(leg, sports):
             factors_ += [f"📊 {c['label']}: {c['prob'] * 100:.0f}% — {c.get('detail', '')}".rstrip(" —") for c in top
                          if c["prob"] >= imp]
             risks += [f"📊 {c['label']}: only {c['prob'] * 100:.0f}%" for c in top if c["prob"] < imp]
-        return {**r, "source": "board", "factors": factors_, "risk_list": risks, "note": note}
+        return {**r, "source": "board", "factors": factors_, "risk_list": risks, "note": note, "_leg": leg,
+                "_line_diff": d}
     if leg["player"]:
         res, sp, hit, prof, nxt, opp = model_leg(leg, sports)
         if res:
@@ -2322,7 +2380,11 @@ def read_leg(leg, sports):
                                  + ([f"Listed {prof['status']}"] if prof.get("status") else [])
                                  + ["Stats model only — no market price to compare (pull the game in Tonight "
                                     "for the full 5-gate read)"],
-                    "note": "", "_sport": sp}
+                    "note": "", "_sport": sp, "_leg": leg, "sport": sp, "book_probs": {},
+                    **({"event_id": f"espn-{nxt['event_id']}", "commence": nxt["date"],
+                        "home": prof.get("team_name", "") if nxt.get("home") else nxt.get("opp_name", ""),
+                        "away": nxt.get("opp_name", "") if nxt.get("home") else prof.get("team_name", "")}
+                       if nxt and nxt.get("event_id") else {})}
     return None
 
 
@@ -2365,7 +2427,9 @@ def analyze_tab(sport):
         with st.spinner("Reading the bet…"):
             parsed, note = slip.parse(text.strip() or None, up.getvalue() if up else None,
                                       (up.type if up else "image/png"))
-        st.session_state.ab = {"parsed": parsed, "note": note}
+        st.session_state.ab = {"parsed": parsed, "note": note,
+                               "img_hash": hashlib.sha256(up.getvalue()).hexdigest()[:32] if up else None,
+                               "text_hash": hashlib.sha256(text.encode()).hexdigest()[:12]}
     ab = st.session_state.get("ab")
     if not ab:
         return
@@ -2422,8 +2486,59 @@ def analyze_tab(sport):
           <div class="tk-odds">EV <b style="color:{"#2BD47D" if evu > 0 else "#FF5A5F"}">{evu:+.2f}u</b> per 1u</div>
           <div class="pc-sub">Weakest leg: {min(rows, key=lambda r: r["conviction"])["player/team"]}</div></div></div></div>"""),
                     unsafe_allow_html=True)
+    save_ticket_ui(ab, rows, legs)
     st.caption("Analysis for information only, not a guarantee. Bet responsibly.")
 
+
+def _ticket_rows(rows):
+    """The legs as YOU bet them: your line and your price, even when the board had a different number."""
+    out = []
+    for r in rows:
+        r = dict(r)
+        leg = r.get("_leg") or {}
+        if leg.get("line") is not None and r.get("point") is not None and abs(float(r["point"]) - leg["line"]) > 1e-9:
+            r["point"] = leg["line"]
+            r["model"], r["book_probs"] = None, {}   # the checks were for a different line
+        if leg.get("odds"):
+            r["price"] = leg["odds"]
+        r["pick"] = f"{r['selection']} {r['side']} {'' if r.get('point') is None else format(float(r['point']), 'g')}".strip()
+        out.append(r)
+    return out
+
+
+def save_ticket_ui(ab, rows, legs):
+    if not SB_ON or not rows:
+        return
+    h = ab.get("img_hash")
+    if ab.get("saved"):
+        st.success(ab["saved"])
+        return
+    with st.form(f"tk_{h or ab.get('text_hash')}"):
+        st.markdown("**💾 Save this ticket**: it's graded automatically after the games (next morning at the "
+                    "latest), and every leg feeds the learning for next week.")
+        a, b = st.columns(2)
+        stake = a.number_input("Stake $ (optional)", min_value=0.0, value=0.0, step=5.0)
+        book = b.text_input("Book (optional)", placeholder="FanDuel, Underdog…")
+        go = st.form_submit_button("Save ticket", type="primary", width="stretch")
+    auto = h and st.session_state.get("auto_save_slips", True) and not ab.get("tried")
+    if go or auto:
+        ab["tried"] = True
+        err = core.save_ticket(_ticket_rows(rows), price=ab["parsed"].get("parlay_odds"),
+                               stake=stake or None, book=book or None, source="photo" if h else "text",
+                               img_hash=h)
+        n = len(rows)
+        if err and "already saved" in err:
+            ab["saved"] = "✅ Already saved: this slip is in your tickets."
+        elif err and not err.startswith(tuple("0123456789")):
+            st.error(err)
+            return
+        else:
+            ab["saved"] = (f"✅ Saved {n}-leg ticket" + (" from your photo" if h else "") +
+                           ". It's graded from the box scores after the last game, and shows in 📈 Record."
+                           + (f" ⚠️ {err}" if err else ""))
+            if len(rows) < len(legs):
+                ab["saved"] += f" ⚠️ {len(legs) - len(rows)} leg(s) couldn't be read, so they aren't in it."
+        st.rerun()
 
 
 def line_history_html(hist, side):
