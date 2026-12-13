@@ -1320,12 +1320,22 @@ def ai_breakdown(sport, value, likely, inj, ctx_text, headlines):
     from google import genai
     from google.genai import types
     client = genai.Client(api_key=GEMINI_KEY)
-    try:
-        cfg = types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())])
-        resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt, config=cfg)
-    except Exception:  # search grounding unavailable on this key - fall back
-        resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-    return resp.text
+    cfg = types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())])
+    # Google retires model names now and then. Try the one you set (GEMINI_MODEL secret), then
+    # the current ones, and move on whenever a model is gone. Search grounding first, then plain.
+    models = [m for m in (os.environ.get("GEMINI_MODEL"), "gemini-3.5-flash-lite", "gemini-flash-lite-latest",
+                          "gemini-flash-latest") if m]
+    err = None
+    for m in dict.fromkeys(models):
+        for c in (cfg, None):
+            try:
+                resp = client.models.generate_content(model=m, contents=prompt, **({"config": c} if c else {}))
+                return resp.text
+            except Exception as e:
+                err = e
+                if "NOT_FOUND" in str(e) or "404" in str(e):
+                    break  # this model is gone; try the next one
+    raise err
 
 
 
