@@ -78,3 +78,9 @@ GEMINI_API_KEY = "..."
 SUPABASE_URL = "https://kklcefbfxhyuctpotipw.supabase.co"
 SUPABASE_KEY = "sb_secret_..."   # the SECRET key - never the publishable one
 ```
+
+## Vantic-style read
+Every pick now also shows a plain verdict (Strong play / Solid play / Lean / Wait on news / Pass),
+a 1–10 conviction score, the edge (true % minus the % the odds imply) and EV per 1 unit staked.
+The **🧾 Analyze a bet** tab takes a typed bet, a parlay or a slip screenshot and gives that read
+for each leg plus the whole ticket, with key factors and risks. Slip photos need the Gemini key.

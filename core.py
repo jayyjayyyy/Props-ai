@@ -1194,6 +1194,66 @@ def set_verdict(r, min_prob):
         r["verdict"] = "HIGH"
     else:
         r["verdict"] = "NO"
+    score_bet(r)
+
+
+# ---------- Vantic-style read: edge, EV per unit, 1-10 conviction, plain verdict ----------
+def score_bet(r):
+    """Adds edge_pp (true % minus the price's implied %), ev_units (return per 1u staked),
+    conviction (1-10) and lean (Strong play / Solid play / Lean / Wait / Pass)."""
+    p = r["prob"] / 100
+    imp = implied(r["price"]) if r.get("price") is not None else None
+    r["implied"] = round(imp * 100, 1) if imp else None
+    r["edge_pp"] = round(r["prob"] - imp * 100, 1) if imp else None
+    r["ev_units"] = round(p * decimal(r["price"]) - 1, 2) if r.get("price") is not None else None
+    st_ = {k: v[0] for k, v in (r.get("gates") or {}).items()}
+    m = r.get("model")
+    c = conviction(r["edge_pp"] or 0, model_pp=(m["prob"] - imp * 100) if m and imp else None,
+                   gates=st_, n_risks=len(r.get("risks") or []), low_agree=r.get("agreement") == "Low")
+    r["conviction"] = c
+    r["lean"] = lean_word(c, r.get("verdict"))
+
+
+def conviction(edge_pp, model_pp=None, gates=None, n_risks=0, low_agree=False, confidence=None):
+    """1-10. Starts at 5, moves with the edge, the checks, the stats model and the red flags."""
+    gates = gates or {}
+    s = 5 + max(-3.0, min(3.0, edge_pp / 1.5))          # ~4.5 pts of edge = +3
+    for g in ("Lineup", "Matchup", "Situation"):
+        s += {"pass": 0.5, "fail": -1.0, "pending": -0.5}.get(gates.get(g), 0)
+    if gates.get("Price") == "fail" and edge_pp > 0:
+        s -= 0.5                                          # line moving against it
+    if model_pp is not None:
+        s += 1 if model_pp >= 3 else -1.5 if model_pp < -3 else 0
+    if confidence:
+        s += {"High": 0.5, "Low": -0.5}.get(confidence, 0)
+    s -= min(2.0, max(0, n_risks - 1) * 0.5)
+    if low_agree:
+        s -= 1
+    if gates.get("Lineup") == "fail":
+        return 1
+    if gates.get("Lineup") == "pending":
+        s = min(s, 4)
+    return int(max(1, min(10, round(s))))
+
+
+def lean_word(c, verdict=None):
+    if verdict == "OUT":
+        return "Pass"
+    if verdict == "PENDING":
+        return "Wait on news"
+    if verdict in ("NO", "HIGH"):  # failed a gate: never more than a lean
+        return "Lean" if c >= 5 else "Pass"
+    if c >= 8 and verdict in (None, "PLAY"):
+        return "Strong play"
+    if c >= 7 or verdict == "PLAY":
+        return "Solid play"
+    if c >= 5:
+        return "Lean"
+    return "Pass"
+
+
+LEAN_COL = {"Strong play": "#22c55e", "Solid play": "#2BD47D", "Lean": "#f59e0b",
+            "Wait on news": "#a78bfa", "Pass": "#64748b"}
 
 
 VERDICT = {"PLAY": ("✅ PLAY", "#22c55e"), "HIGH": ("🔥 HIGH %", "#f59e0b"),
@@ -1281,6 +1341,9 @@ def scan(sport, max_games, sharp, exchanges, stale_min):
         r["time"] = ctx.get(r["event_id"], {}).get("listed") or r["time"]
     line_moves(rows)
     add_flags(rows, inj, ctx)
+    for r in rows:
+        if "conviction" not in r and r.get("price") is not None and r.get("prob") is not None:
+            score_bet(r)
     return {"pulled": datetime.now(LOCAL_TZ).strftime("%-I:%M %p ET"), "sport": sport, "games": upcoming, "rows": rows, "inj": inj, "credits": credits,
             "ctx": ctx, "news": headlines, "stale": stale_total}
 
