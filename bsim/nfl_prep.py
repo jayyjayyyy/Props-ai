@@ -306,5 +306,7 @@ def build(csv, season, today=None, po=None):
         "roof": r.get("roof") or "outdoors", "stadium": r.get("stadium") or None, "div": r.get("div_game") == "1",
         "arest": nz(r["away_rest"]), "hrest": nz(r["home_rest"])} for r in upcoming]
     results = {r["game_id"]: (num(r["home_score"]), num(r["away_score"])) for r in played}
-    return {"sport": "nfl", "results": results, "season": season, "through_week": last_week, "injury_week": inj_week,
+    log = sorted((r["gameday"], r["home_team"], r["away_team"], num(r["home_score"]), num(r["away_score"]))
+                 for r in played)
+    return {"sport": "nfl", "results": results, "log": log, "season": season, "through_week": last_week, "injury_week": inj_week,
             "built": today or date.today().isoformat(), "lg": lg, "teams": teams, "players": players, "games": games}

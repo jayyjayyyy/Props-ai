@@ -169,3 +169,16 @@ def test_grade_boards_saves_every_bet():
     assert by[("Game Total", "Over")]["result"] == "loss" and by[("Game Total", "Over")]["actual"] == 217.0
     sp = by[("Spread", "New York Knicks")]
     assert sp["result"] == "win" and sp["actual"] == 7.0
+
+
+def test_matchup_factors():
+    from bsim import matchup
+    # B scores a lot more at home; A and B met twice and A scored far more than usual.
+    log = [("2026-11-0%d" % i, "B", "C", 120, 110) for i in range(1, 9)] + \
+          [("2026-11-1%d" % i, "C", "B", 110, 100) for i in range(1, 9)] + \
+          [("2026-11-2%d" % i, "A", "C", 110, 110) for i in range(1, 9)] + \
+          [("2026-11-25", "B", "A", 105, 125), ("2026-11-26", "A", "B", 125, 105)]
+    m = matchup.factors({"log": log}, "NBA", "B", "A")
+    assert m["h2h_n"] == 2 and m["parts"]["h2h_a"] > 1 and m["parts"]["h_off"] > 1
+    assert 0.92 <= m["h"] <= 1.08 and 0.92 <= m["a"] <= 1.08
+    assert matchup.factors({}, "NBA", "B", "A")["h"] == 1.0

@@ -2,8 +2,8 @@
 Odds API response, win chances blended with the market, and the full-roster check on each player prop."""
 import numpy as np
 
-from . import data, dfs, nba, nfl, nhl
-from .common import DEEP_BAND, DEEP_RUNS, FIRST_RUNS, am_to_prob, close_call, norm, over_prob, median
+from . import data, dfs, matchup, nba, nfl, nhl
+from .common import GAME_RUNS, DEEP_BAND, DEEP_RUNS, FIRST_RUNS, am_to_prob, close_call, norm, over_prob, median
 
 SPORTS = ("NFL", "NBA", "NHL")
 MKT = 0.8          # how far the game score leans on the Vegas spread and total (Betting Sim's default, backtested)
@@ -101,9 +101,11 @@ def lines_from_odds(ev):
     return L
 
 
-def run(sport, D, g, L=None, n=8000, mkt=MKT, out=None, goalie=None, weather=None, seed=7):
+def run(sport, D, g, L=None, n=8000, mkt=MKT, out=None, goalie=None, weather=None, seed=7, use_matchup=True):
     """Simulate one game. L: lines (tot / spread / fairH...). Returns the sim result with win chances added."""
     L = L or {}
+    mu = matchup.factors(D, sport, g["home"], g["away"]) if use_matchup else matchup.neutral()
+    g = {**g, "adj": mu}
     if sport == "NFL":
         g2 = {**g, **({"total": L["tot"]} if L.get("tot") is not None else {}),
               **({"spread": L["spread"]} if L.get("spread") is not None else {})}
@@ -135,7 +137,7 @@ def run(sport, D, g, L=None, n=8000, mkt=MKT, out=None, goalie=None, weather=Non
             ph = (1 - mkt) * ph + mkt * L["fairH"]
         R["ph"], R["pa"] = ph, 1 - ph
     R["sport"], R["g"], R["L"] = sport, g, L
-    R["runs"] = n
+    R["runs"], R["matchup"] = n, mu
     return R
 
 
@@ -168,17 +170,12 @@ def total_lean(R):
 
 
 def run_adaptive(sport, D, g, L=None, **kw):
-    """run() at FIRST_RUNS; if the total's lean is a close call (its edge within DEEP_BAND of LEAN),
-    re-run the game DEEP_RUNS times. R['runs'] says which it used."""
-    R = run(sport, D, g, L, n=FIRST_RUNS, **kw)
-    tl = total_lean(R)
-    if tl and abs(abs(tl["edge"]) - LEAN) <= DEEP_BAND:
-        R = run(sport, D, g, L, n=DEEP_RUNS, **kw)
-    return R
+    """Every game is played GAME_RUNS (100,000) times. R['runs'] says how many."""
+    return run(sport, D, g, L, n=GAME_RUNS, **kw)
 
 
 # ---- Better Bets: the full-roster sim as a check on every player prop the board has
-def prop_checks(sport, rows, home_name, away_name, n=FIRST_RUNS, deep=DEEP_RUNS):
+def prop_checks(sport, rows, home_name, away_name, n=GAME_RUNS, deep=GAME_RUNS):
     """Adds r['rsim'] = {prob (this bet's side, %), median, runs} for player props the sim covers.
     Every game is run n times; if any prop is a close call at its price (common.close_call), the game is
     re-run `deep` times and those props are priced off the deeper run. Returns the number of rows it priced."""

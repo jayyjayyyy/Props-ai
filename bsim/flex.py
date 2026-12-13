@@ -5,7 +5,7 @@ at most 2 picks per game, never two picks that work against each other."""
 import requests
 
 from . import dfs, engine
-from .common import norm, over_prob, median
+from .common import GAME_RUNS, norm, over_prob, median
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Linux; Android 14) BetterBetsAI", "Accept": "application/json"}
 RANK = {"Strong": 0, "Lean": 1, "Check news": 2}
@@ -73,7 +73,7 @@ def _book_at(rows, name, k, sport, arr, line):
             "oneSided": r["side"] == "Yes"}
 
 
-def scan(sport, D, ud, ks, boards, n_pick=6, pays=None, hl=0.58, mw=0.60, n=5000, progress=None):
+def scan(sport, D, ud, ks, boards, n_pick=6, pays=None, hl=0.58, mw=0.60, n=GAME_RUNS, progress=None):
     """boards: {sim game id: (lines, board rows)}. Returns (found picks, suggested entry, games simulated)."""
     pays = pays or dfs.PAY[n_pick]
     cfg = {"need": dfs.flex_need(n_pick, pays), "hl": hl, "solo": 0.04}

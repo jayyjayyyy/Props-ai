@@ -95,6 +95,7 @@ def am_to_prob(am):
 FIRST_RUNS = 10000
 DEEP_RUNS = 100000
 DEEP_BAND = 0.03
+GAME_RUNS = 100000   # the 🎲 Sim tab plays every game this many times
 EV_MIN = 0.025
 
 

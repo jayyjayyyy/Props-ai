@@ -172,8 +172,9 @@ def build(csv, today=None, decay=0.97):
              "hrest": rest(h), "arest": rest(a)}
         if h in teams and a in teams:
             games.append(g)
+    log = sorted((r["d"], r["t"], r["o"], r["gf"], r["ga"]) for r in tg if r["home"])
     return {"sport": "nhl", "asOf": today, "through": last_d, "lg": lg, "teams": teams, "players": players,
-            "goalies": goalies, "posAvg": pos_avg, "games": games, "built": date.today().isoformat()}
+            "goalies": goalies, "log": log, "posAvg": pos_avg, "games": games, "built": date.today().isoformat()}
 
 
 def starter(D, t, g, goalie=None):
@@ -216,7 +217,8 @@ def simulate(D, g, n=10000, seed=7, out=None, goalie=None, **kw):
         home = s["t"] == g["home"]
         rest = g.get("hrest") if home else g.get("arest")
         s["shots"] = (L["sog"] * T["sf"] * O["sa"] ** o["oppW"] * (1 + o["hfa"] / 2 if home else 1 - o["hfa"] / 2)
-                      * (1 - o["b2b"] if rest == 1 else 1))
+                      * (1 - o["b2b"] if rest == 1 else 1)
+                      * (g.get("adj") or {}).get("h" if home else "a", 1))     # home/away splits, head to head
         svp = ga["svp"] if ga else 1 - L["sh"]
         s["pGoal"] = min(0.2, T["sh"] * (1 - svp) / L["sh"])
         s["eGoals"] = s["shots"] * s["pGoal"]

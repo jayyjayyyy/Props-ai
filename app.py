@@ -18,9 +18,9 @@ import share  # noqa: E402
 # Streamlit re-runs this page on every update but keeps imported files in memory, so after a
 # deploy the engine could be an older version than the page. Reload any file that changed.
 import importlib  # noqa: E402
-import bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.splits, bsim.data, bsim.engine, bsim.flex, bsim.report  # noqa: E402,E401
+import bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.splits, bsim.data, bsim.matchup, bsim.engine, bsim.flex, bsim.report  # noqa: E402,E401
 _bsim_new = False
-for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.splits, bsim.data, bsim.engine, bsim.flex, bsim.report):
+for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.splits, bsim.data, bsim.matchup, bsim.engine, bsim.flex, bsim.report):
     try:
         _mt = os.path.getmtime(_mod.__file__)
         if getattr(_mod, "_mt", None) is None:
@@ -3376,7 +3376,7 @@ def sim_flex(sport, D):
                 "point": line, "pick": f"{'Higher' if hi else 'Lower'} {line:g}", "prob": round(x["c"]["p"] * 100, 1),
                 "prices": {}, "best odds": "Underdog", "book": "Underdog", "src": "Underdog", "head": "",
                 "alerts": (x["inj"] or "Questionable") if x["q"] else "", "lean": x["c"]["tier"],
-                "sim": {"prob": round(x["c"]["p"] * 100, 1), "median": x["med"], "runs": 5000}}
+                "sim": {"prob": round(x["c"]["p"] * 100, 1), "median": x["med"], "runs": bsim.common.GAME_RUNS}}
 
     def add_all(xs):
         legs = st.session_state.setdefault("parlay", {})
@@ -3430,7 +3430,7 @@ def sim_totals(sport, D):
         res = []
         for g in bsim.engine.slate(sport, D):
             L = lines.get(g["id"], ({}, []))[0]
-            R = bsim.engine.run(sport, D, g, L, n=4000)
+            R = bsim.engine.run(sport, D, g, L, n=bsim.common.GAME_RUNS)
             res.append({"g": g, "L": L, "ph": R["ph"], "pa": R["pa"], "tl": bsim.engine.total_lean(R),
                         "proj": float(np.mean(R["total"])), "hs": float(np.mean(R["sides"][0]["score"])),
                         "as": float(np.mean(R["sides"][1]["score"]))})
@@ -3523,6 +3523,16 @@ def sim_game(sport, D):
                   f'<div class="tm">{g["home"]}<span style="font-size:2rem">{hs:.1f}</span><span style="font-size:.9rem;'
                   f'color:#8A9BB0">{pc_(R["ph"])} to win</span></div></div><div>{tot_txt} · {R["runs"]:,} simulated games'
                   f'{" · " + wx if wx else ""}</div></div>'), unsafe_allow_html=True)
+    mu = R.get("matchup") or {}
+    if mu.get("notes"):
+        pc = lambda v: f"{(v - 1) * 100:+.1f}%"
+        with st.expander(f"⚔️ Matchup: {g['home']} scoring {pc(mu['h'])}, {g['away']} scoring {pc(mu['a'])}",
+                         expanded=False):
+            for x in mu["notes"]:
+                st.markdown(f"- {x}")
+            st.caption("On top of each team's season offense and defense ratings and the normal home edge. "
+                       "Small samples are pulled toward no effect, and the total is capped at ±8% per team. "
+                       "Defense \"allows +x%\" means it gives up more than usual there.")
     cols = SIM_COLS[sport]
     pl = bsim.engine.players(R)
     for i, t in ((1, g["away"]), (0, g["home"])):

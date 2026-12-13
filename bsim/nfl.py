@@ -159,6 +159,8 @@ def simulate(D, g, n=10000, seed=7, out=None, weather=None, marketWeight=0, **op
     T0, M0 = eh + ea, eh - ea
     T1 = avg_t + ts * (T0 - avg_t)
     eh, ea = (T1 + M0) / 2, (T1 - M0) / 2
+    adj = g.get("adj") or {}
+    eh, ea = eh * adj.get("h", 1), ea * adj.get("a", 1)     # home/away splits and head to head
     model_total, model_margin = eh + ea, eh - ea
     em_h, em_a = max(6, eh), max(6, ea)
     w = marketWeight or 0

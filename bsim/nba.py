@@ -180,8 +180,9 @@ def build(csv, today=None, decay=0.97, prior=None):
              "hrest": rest(h), "arest": rest(a), "neutral": r.get("neutral_site") == "true"}
         if g["home"] in teams and g["away"] in teams:
             out.append(g)
+    log = sorted((r["d"], r["t"], r["o"], r["pf"], r["pa"]) for r in games if r["home"])
     return {"sport": "nba", "asOf": today, "through": last_d, "lg": lg, "teams": teams, "players": players,
-            "posAvg": pos_avg, "games": out, "built": date.today().isoformat()}
+            "posAvg": pos_avg, "games": out, "log": log, "built": date.today().isoformat()}
 
 
 DEFAULTS = {"hfa": 2.4, "b2b": 0, "mw": 0, "injF": 0, "kShrink": 40, "recW": 0.35, "minSd": 0.13, "exitP": 0.02,
@@ -218,6 +219,8 @@ def simulate(D, g, n=10000, seed=7, out=None, **kw):
         eh -= o["b2b"]
     if g.get("arest") == 1:
         ea -= o["b2b"]
+    adj = g.get("adj") or {}
+    eh, ea = eh * adj.get("h", 1), ea * adj.get("a", 1)     # home/away splits and head to head
     model_total, model_margin = eh + ea, eh - ea
     if o["mw"] > 0 and g.get("total") is not None and g.get("spread") is not None:
         Tm = (1 - o["mw"]) * model_total + o["mw"] * g["total"]
