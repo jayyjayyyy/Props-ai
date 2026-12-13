@@ -10,6 +10,37 @@ MKT = 0.8          # how far the game score leans on the Vegas spread and total 
 LEAN = 0.04        # a total is a Lean when the sim beats the books' chance by this much
 
 
+def start_of(g):
+    """Kickoff / puck drop as an aware datetime (NFL lists Eastern date + time)."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    if g.get("at"):
+        try:
+            return datetime.fromisoformat(str(g["at"]).replace("Z", "+00:00"))
+        except ValueError:
+            pass
+    t = str(g.get("time") or "13:00")
+    try:
+        return datetime.fromisoformat(f"{g['day']}T{t}").replace(tzinfo=ZoneInfo("America/New_York"))
+    except Exception:
+        return datetime.now(timezone.utc)
+
+
+def slate(sport, D):
+    """The games you'd load right now: not started yet, on the next game day (NFL: the next week)."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    now = datetime.now(timezone.utc)
+    up = [g for g in D["games"] if start_of(g) > now]
+    if not up:
+        return []
+    if sport == "NFL":
+        wk = min(g["wk"] for g in up)
+        return [g for g in up if g["wk"] == wk]
+    day = min(start_of(g).astimezone(ZoneInfo("America/New_York")).date() for g in up)
+    return [g for g in up if start_of(g).astimezone(ZoneInfo("America/New_York")).date() == day]
+
+
 def game_for(D, sport, home_name, away_name):
     h, a = data.abbr(sport, home_name), data.abbr(sport, away_name)
     return next((g for g in D["games"] if g["home"] == h and g["away"] == a), None)

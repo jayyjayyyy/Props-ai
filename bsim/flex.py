@@ -82,7 +82,7 @@ def scan(sport, D, ud, ks, boards, n_pick=6, pays=None, hl=0.58, mw=0.60, n=5000
     for g in D["games"]:
         for t in (g["home"], g["away"]):
             nxt.setdefault(t, g["id"])
-    games = [g for g in D["games"] if any(
+    games = [g for g in engine.slate(sport, D) if any(
         nxt.get(t) == g["id"] and any(ud.get(norm(p["n"]) + "|" + k) for p in D["players"].get(t, []) for k in keys)
         for t in (g["home"], g["away"]))]
     found = []

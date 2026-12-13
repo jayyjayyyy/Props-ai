@@ -18,9 +18,9 @@ import share  # noqa: E402
 # Streamlit re-runs this page on every update but keeps imported files in memory, so after a
 # deploy the engine could be an older version than the page. Reload any file that changed.
 import importlib  # noqa: E402
-import bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.data, bsim.engine, bsim.flex  # noqa: E402,E401
+import bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.data, bsim.engine, bsim.flex, bsim.report  # noqa: E402,E401
 _bsim_new = False
-for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.data, bsim.engine, bsim.flex):
+for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.data, bsim.engine, bsim.flex, bsim.report):
     try:
         _mt = os.path.getmtime(_mod.__file__)
         if getattr(_mod, "_mt", None) is None:
@@ -1838,6 +1838,9 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         st.markdown(strip, unsafe_allow_html=True)
     today = datetime.now(LOCAL_TZ).date()
     st.subheader(("Tonight's games" if day == today else f"{day:%A, %b %-d}"))
+    am = st.session_state.get("auto_msg")
+    if am and am[0] == sport:
+        st.caption("⚡ " + am[1])
     look = team_look(sport, [{"commence_time": g["commence_time"]} for g in games])
     for g in games:
         b = boards.get(g["id"])
@@ -2557,6 +2560,18 @@ def settings_tab():
              help="Remove the key saved here and go back to the one in the server settings")
     st.caption("Get or upgrade a key at the-odds-api.com. Testing a key doesn't use any credits.")
 
+    st.subheader("⚡ Pull when I open the app")
+    on = st.toggle("Pull tonight's games automatically", value=auto_pull_on(), key="auto_pull_t",
+                   help="Opening the app (or switching league) pulls every game of that league's slate that has no "
+                        "pull yet, and refreshes games starting within 90 minutes whose pull is over 20 minutes old. "
+                        "Only odds that moved are re-pulled. Stops when the key is under 1,000 credits.")
+    if on != auto_pull_on() and core.SB_ON:
+        try:
+            core.save_setting("auto_pull", "1" if on else "0")
+            st.toast("Saved")
+        except Exception as e:
+            st.error(f"Couldn't save: {e}")
+
     st.subheader("💾 Saved pulls")
     st.caption("Every pull is saved. Until it's older than this, opening the game or scanning reuses it "
                "for free instead of spending credits. 🔄 always pulls fresh.")
@@ -2690,6 +2705,87 @@ def train_section(sport):
                    f"The learning now has {n_all:,} graded lines to work with.")
 
 
+# ---------- open the app -> tonight's games for this league pulled and ready ----------
+AUTO_EVERY_MIN = 15     # don't re-check more often than this in one session
+AUTO_NEAR_MIN = 90      # games starting this soon get a fresh pull...
+AUTO_NEAR_AGE = 20      # ...whenever their saved pull is older than this (minutes)
+AUTO_FAR_H = 12         # games further out than this wait for the scheduled pull
+AUTO_FLOOR = 1000       # stop pulling when the key has fewer credits than this
+
+
+def auto_pull_on():
+    v = core.setting("auto_pull")
+    return v is None or str(v) not in ("0", "false", "False")
+
+
+def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
+    """Pulls every game of tonight's slate that needs it: games with no pull yet, games starting within
+    90 minutes whose pull is over 20 minutes old (re-pulls only the odds that moved; injuries, lineups
+    and stats always refresh), and anything older than the 'Reuse a saved pull' setting."""
+    if not auto_pull_on():
+        return
+    last = st.session_state.setdefault("auto_at", {})
+    now_ = datetime.now(timezone.utc)
+    if sport in last and (now_ - last[sport]).total_seconds() < AUTO_EVERY_MIN * 60:
+        return
+    last[sport] = now_
+    try:
+        _, games = tonight_games(list_events(sport))
+    except Exception:
+        return
+    boards = load_boards(sport, [g["id"] for g in games]) if games else {}
+    due = []
+    for g in games:
+        mins = (ts(g["commence_time"]) - now_).total_seconds() / 60
+        b = boards.get(g["id"])
+        age = board_age_min(b) if b else None
+        if mins > AUTO_FAR_H * 60:
+            continue
+        if b is None:
+            due.append((g, "new"))
+        elif (mins <= AUTO_NEAR_MIN and age >= AUTO_NEAR_AGE) or age >= core.reuse_min():
+            due.append((g, "refresh"))
+    if not due:
+        st.session_state["auto_msg"] = (sport, f"All {len(games)} {sport} games already pulled and up to date.")
+        return
+    ok, left, _, _ = core.check_odds_key(core.odds_key())
+    try:
+        left = int(float(left)) if left not in (None, "") else None
+    except ValueError:
+        left = None
+    if left is not None and left < AUTO_FLOOR:
+        st.session_state["auto_msg"] = (sport, f"⚠️ Skipped the automatic pull: only {left:,} API credits left "
+                                               f"(it stops under {AUTO_FLOOR:,}).")
+        return
+    done, failed = 0, 0
+    with st.status(f"Getting tonight's {sport} games ready: {len(due)} to pull…", expanded=False) as box:
+        bar = st.progress(0.0)
+        for i, (g, kind) in enumerate(due):
+            bar.progress(i / len(due), f"{g['away_team']} @ {g['home_team']}: odds, injuries, lineups, matchups")
+            try:
+                fn = load_game if kind == "new" else core.refresh_game
+                gv = fn(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=alts,
+                        team_props=st.session_state.get("team_props", True))
+                done += 1
+                c = gv.get("credits")
+                if c not in (None, "") and int(float(c)) < AUTO_FLOOR:
+                    box.write(f"Stopped early: credits down to {int(float(c)):,}.")
+                    break
+            except Exception as e:
+                failed += 1
+                if isinstance(e, requests.HTTPError):
+                    box.write(f"Odds API error: {e}")
+                    break
+        bar.progress(1.0)
+        box.update(label=f"{sport}: pulled {done} game{'s' if done != 1 else ''}"
+                         + (f", {failed} failed" if failed else "") + " · injuries, lineups and matchups updated",
+                   state="complete" if not failed else "error")
+    boards_cached.clear()
+    st.session_state.pop("gv", None)
+    st.session_state["auto_msg"] = (sport, f"Pulled {done} of {len(due)} {sport} games when you opened the app "
+                                           f"({datetime.now(LOCAL_TZ):%-I:%M %p}).")
+
+
 # ---------- 🎲 Sim: Betting Sim's full-roster simulator, Flex picks, and totals & moneyline ----------
 SIM_SPORTS = bsim.engine.SPORTS
 NBA_COLS = [("min", "Min"), ("pts", "Pts"), ("reb", "Reb"), ("ast", "Ast"), ("fg3m", "3PM")]
@@ -2741,11 +2837,10 @@ def pull_live_lines(sport, D):
 
 
 def _game_label(g):
-    when = g.get("time") or ""
     try:
-        when = ts(g["at"]).astimezone(LOCAL_TZ).strftime("%a %-I:%M %p") if g.get("at") else f"{g['day']} {when}"
+        when = bsim.engine.start_of(g).astimezone(LOCAL_TZ).strftime("%a %-I:%M %p")
     except Exception:
-        when = f"{g.get('day', '')} {when}"
+        when = g.get("day", "")
     return f"{g['away']} @ {g['home']} · {when}"
 
 
@@ -2756,6 +2851,84 @@ def pc_(p):
 def _am(p):
     a = bsim.common.prob_to_am(p)
     return "—" if a is None else (f"+{a}" if a > 0 else str(a))
+
+
+def sim_sig(sport, D):
+    """Changes whenever new stats, a new pull or new live lines come in, so cached results rerun."""
+    live = st.session_state.get(f"sim_live_{sport}")
+    pulls = tuple(sorted((k, str(v["pulled"])) for k, v in boards_cached(sport).items()))
+    return (sport, D.get("loaded"), pulls, live["at"].isoformat() if live else None)
+
+
+def sim_memo(name, sig, fn):
+    k = f"memo_{name}"
+    m = st.session_state.get(k)
+    if m and m[0] == sig:
+        return m[1]
+    v = fn()
+    st.session_state[k] = (sig, v)
+    return v
+
+
+def _fmt_moves(moves):
+    return "; ".join(f"{n} " + ", ".join(f"{d:+.1f} {lab}" for lab, d in ch) for n, _, ch in moves)
+
+
+def sim_report(sport, D):
+    st.caption("Built from the simulator for every game on the slate, no credits used. Injuries: each game is "
+               "simulated with tonight's lineup and again with the missing player back, so you see who picks up "
+               "his share. Questionable: what changes if he sits. Matchups: what each defense gives up.")
+    lines = sim_lines(sport, D)
+
+    def build():
+        out = []
+        for g in bsim.engine.slate(sport, D):
+            L, rows = lines.get(g["id"], ({}, []))
+            try:
+                out.append(bsim.report.game_report(sport, D, g, L, rows))
+            except Exception:
+                continue
+        return out
+    with st.spinner("Simulating every game with and without the injured players…"):
+        reps = sim_memo(f"rep_{sport}", sim_sig(sport, D), build)
+    if not reps:
+        st.info("No upcoming games to report on.")
+        return
+    unit = "goals" if sport == "NHL" else "pts"
+    big = 1.0 if sport == "NBA" else 0.3 if sport == "NHL" else 0.8
+    for r in reps:
+        g = r["g"]
+        parts = []
+        tl = r["tl"]
+        if tl:
+            lean = (f' <span class="pill p-ev">Lean {tl["side"]} {tl["tot"]:g}</span>' if tl["lean"] else "")
+            parts.append(f'<div class="leg"><div>Total <b>{tl["tot"]:g}</b> · sim {tl["proj"]:.1f} · Over '
+                         f'{pc_(tl["pO"])} vs books {pc_(tl["fairO"])}{lean}</div></div>')
+        for x in r["inj"]:
+            tot = (f' · game total {x["total"]:+.1f} {unit}' if abs(x["total"]) >= big else "")
+            mv = _fmt_moves(x["moves"]) or "his minutes spread thin across the lineup (no one moves much)"
+            parts.append(f'<div class="leg"><div>🚑 <b>{x["name"]}</b> ({x["team"]}, {x["status"]}){tot}<br>'
+                         f'<span>Picks up the slack: {mv}</span></div></div>')
+        for x in r["q"]:
+            tot = (f' · game total {x["total"]:+.1f} {unit}' if abs(x["total"]) >= big else "")
+            mv = _fmt_moves(x["moves"]) or "small effect either way"
+            parts.append(f'<div class="leg"><div>❓ <b>{x["name"]}</b> ({x["team"]}, {x["status"]}): if he sits{tot}<br>'
+                         f'<span>{mv}</span></div></div>')
+        if r["match"]:
+            parts.append('<div class="leg"><div>🆚 <b>Matchups</b><br><span>' + "<br>".join(r["match"][:6])
+                         + "</span></div></div>")
+        if r["props"]:
+            rows_ = "".join(
+                f'<br><span>{"🔺" if p["diff"] > 0 else "🔻"} {p["name"]} {p["bet"]}: lean <b style="color:#F2EFE6">'
+                f'{p["side"]}</b> · sim {pc_(p["sim"])} vs books {pc_(p["books"])}'
+                f'{" · " + p["why"] if p["why"] else ""}</span>' for p in r["props"])
+            parts.append(f'<div class="leg"><div>🎯 <b>Props where the sim and books disagree</b>{rows_}</div></div>')
+        elif not r["has_board"]:
+            parts.append('<div class="leg"><div><span>Props compare once the game is pulled.</span></div></div>')
+        a_, h_ = r["proj"]
+        st.markdown(H(f'<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>{g["away"]} {a_:.1f} @ {g["home"]} '
+                      f'{h_:.1f}</b> <span style="color:#8A9BB0">{_game_label(g).split(" · ")[1]} · {g["home"]} '
+                      f'{pc_(r["ph"])} to win</span></div>{"".join(parts)}</div>'), unsafe_allow_html=True)
 
 
 def sim_flex(sport, D):
@@ -2771,7 +2944,11 @@ def sim_flex(sport, D):
     st.caption(f"A {n_pick}-pick Flex breaks even at {need:.1%} per pick (payouts {bsim.dfs.PAY[n_pick][0]}× / "
                f"{bsim.dfs.PAY[n_pick][1]}× / {bsim.dfs.PAY[n_pick][2]}×).")
     key = f"fx_res_{sport}"
-    if st.button("Find Flex picks", type="primary", width="stretch", key=f"fx_go_{sport}"):
+    go = st.button("🔄 Rescan Underdog" if st.session_state.get(key) else "Find Flex picks", type="primary",
+                   width="stretch", key=f"fx_go_{sport}")
+    auto = f"fx_auto_{sport}" not in st.session_state
+    if go or auto:
+        st.session_state[f"fx_auto_{sport}"] = True
         with st.status("Pulling Underdog and Kalshi lines…", expanded=False) as box:
             ud = ud_lines(sport)
             ks, kerr = kalshi_props(sport)
@@ -2846,25 +3023,23 @@ def sim_totals(sport, D):
             st.toast(f"Lines for {k} games")
         except Exception as e:
             st.error(f"Couldn't pull lines: {e}")
-    run = b.button("Run every game", type="primary", width="stretch", key=f"tl_run_{sport}")
+    if b.button("🔄 Re-run every game", width="stretch", key=f"tl_run_{sport}"):
+        st.session_state.pop(f"memo_tl_{sport}", None)
     if live:
         st.caption(f"Live lines from {live['at']:%-I:%M %p}" + (f" · {int(float(live['left'])):,} credits left"
                                                                if live.get("left") else ""))
-    key = f"tl_res_{sport}"
-    if run:
+    def build():
         lines = sim_lines(sport, D)
         res = []
-        bar = st.progress(0.0)
-        for i, g in enumerate(D["games"]):
-            bar.progress((i + 1) / len(D["games"]), f"Simulating {g['away']} @ {g['home']}")
+        for g in bsim.engine.slate(sport, D):
             L = lines.get(g["id"], ({}, []))[0]
             R = bsim.engine.run(sport, D, g, L, n=4000)
             res.append({"g": g, "L": L, "ph": R["ph"], "pa": R["pa"], "tl": bsim.engine.total_lean(R),
                         "proj": float(np.mean(R["total"])), "hs": float(np.mean(R["sides"][0]["score"])),
                         "as": float(np.mean(R["sides"][1]["score"]))})
-        bar.empty()
-        st.session_state[key] = res
-    res = st.session_state.get(key)
+        return res
+    with st.spinner("Simulating every game…"):
+        res = sim_memo(f"tl_{sport}", sim_sig(sport, D), build)
     if not res:
         if not live and sport != "NFL":
             st.caption("Without lines the sim still projects every game; pull live lines (or open games on the "
@@ -2902,13 +3077,15 @@ def sim_totals(sport, D):
 
 
 def sim_game(sport, D):
-    if not D["games"]:
+    from datetime import datetime as _dt, timezone as _tz
+    games = [g for g in D["games"] if bsim.engine.start_of(g) > _dt.now(_tz.utc)]
+    if not games:
         st.info("No upcoming games in the schedule yet.")
         return
     lines = sim_lines(sport, D)
-    gid = st.selectbox("Game", [g["id"] for g in D["games"]], key=f"sg_{sport}",
-                       format_func=lambda i: _game_label(next(g for g in D["games"] if g["id"] == i)))
-    g = next(x for x in D["games"] if x["id"] == gid)
+    gid = st.selectbox("Game", [g["id"] for g in games], key=f"sg_{sport}",
+                       format_func=lambda i: _game_label(next(g for g in games if g["id"] == i)))
+    g = next(x for x in games if x["id"] == gid)
     L, rows = lines.get(gid, ({}, []))
     mkt = st.slider("Lean on Vegas (%)", 0, 100, 80, 10, key=f"sg_mkt_{sport}",
                     help="How far the game's score leans on the books' spread and total. 80% tested best.") / 100
@@ -3028,7 +3205,9 @@ def sim_tab(sport):
         return
     thru = f"stats through week {D['through_week']:g}" if sport == "NFL" else f"stats through {D['through']}"
     st.caption(f"{sport} simulator · {thru} · {D.get('inj_msg', '')}")
-    a, b, c = st.tabs(["🎯 Flex picks", "🏟️ Game sim", "📊 Totals & moneyline"])
+    r_, a, b, c = st.tabs(["📰 Injuries & matchups", "🎯 Flex picks", "🏟️ Game sim", "📊 Totals & moneyline"])
+    with r_:
+        sim_report(sport, D)
     with a:
         sim_flex(sport, D)
     with b:
@@ -3116,6 +3295,7 @@ if not core.odds_key():  # no key anywhere yet: go straight to the place to add 
     st.stop()
 
 st.session_state.pull_cfg = {"markets": markets, "sharp": sharp, "exchanges": exchanges}
+auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
 tt, tsim, tab_, tck, tsc, tp, tr, tset = st.tabs(["🏟️ Tonight", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
                                                   "🔍 Scan", "🎰 Parlay", "📈 Record", "⚙️ Settings"])
 with tt:
