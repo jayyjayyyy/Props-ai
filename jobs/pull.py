@@ -9,6 +9,8 @@ Each run, for every sport in PULL_SPORTS:
      Boards are saved to Supabase, so the app's home screen costs no credits.
   3. Push alert (ntfy) for every bet that newly becomes PLAY or HIGH %.
   4. Grades finished picks and your placed bets.
+  5. Grades every bet on each finished game's last pre-game board (props_outcomes) so learn() trains on
+     the whole board, not just the picks.
 
 Settings (GitHub repo -> Settings -> Secrets and variables -> Actions):
   secrets:   ODDS_API_KEY, SUPABASE_URL, SUPABASE_KEY, NTFY_TOPIC (optional)
@@ -129,6 +131,9 @@ def main():
     # 4. Grading.
     print("graded picks:", core.grade_pending(300), "graded bets:", core.grade_bets(),
           "graded tickets:", core.grade_tickets())
+    # 5. Every finished game: grade every bet on its last pre-game board and save it for learning.
+    g, n = core.grade_boards()
+    print("graded boards:", g, "games,", n, "bets saved for learning")
 
 
 if __name__ == "__main__":

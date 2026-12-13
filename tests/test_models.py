@@ -114,3 +114,58 @@ if __name__ == "__main__":
         if k.startswith("test_"):
             f()
             print("ok", k)
+
+
+def test_grade_boards_saves_every_bet():
+    """Every bet on a finished game's board is graded once and saved with its model / sim numbers."""
+    from datetime import datetime, timedelta, timezone
+    start = (datetime.now(timezone.utc) - timedelta(hours=6)).isoformat()
+    rows = [
+        {"market": "Points", "selection": "Jalen Brunson", "side": "Over", "point": 25.5, "prob": 52.0,
+         "price": -110, "book": "fanduel", "book_probs": {"fanduel": 0.52}, "verdict": "NO", "true_prob": 54.0,
+         "edge_pp": 2.0, "model": {"prob": 56.0, "checks": [{"key": "l10", "prob": 0.58}]},
+         "sim": {"prob": 55.0, "runs": 100000}},
+        {"market": "Points", "selection": "Jalen Brunson", "side": "Under", "point": 25.5, "prob": 48.0, "price": -110},
+        {"market": "Points", "selection": "Jalen Brunson", "side": "Over", "point": 25.5, "prob": 52.0, "price": -110},
+        {"market": "Points", "selection": "Nobody Here", "side": "Over", "point": 9.5, "prob": 50.0, "price": -110},
+        {"market": "Game Total", "selection": "Over", "side": "Over", "point": 220.5, "prob": 50.0, "price": -110},
+        {"market": "Spread", "selection": "Knicks", "side": "New York Knicks", "point": -4.5, "prob": 50.0, "price": -110},
+    ]
+    board = {"event_id": "ev1", "sport": "NBA", "home_team": "New York Knicks", "away_team": "Boston Celtics",
+             "commence_time": start, "pulled_at": start, "rows": rows}
+    comp = {"status": {"type": {"completed": True}}, "competitors": [
+        {"team": {"displayName": "New York Knicks"}, "score": "112"},
+        {"team": {"displayName": "Boston Celtics"}, "score": "105"}]}
+    calls = {"box": 0}
+    saved, patched = [], []
+
+    def fake_sb(method, table, params=None, json=None, prefer=None):
+        if method == "GET" and table == "props_board":
+            return [board]
+        if method == "POST" and table == "props_outcomes":
+            saved.extend(json)
+        if method == "PATCH" and table == "props_board":
+            patched.append(params["event_id"])
+        return None
+
+    def fake_box(espn, eid):
+        calls["box"] += 1
+        return {core.pkey("Jalen Brunson"): {"points": "31"}}
+
+    old = core.sb, core.espn_match, core.box_stats, core.SB_ON
+    core.sb, core.espn_match, core.box_stats, core.SB_ON = fake_sb, lambda *a: ({"id": "e1"}, comp), fake_box, True
+    try:
+        games, n = core.grade_boards()
+    finally:
+        core.sb, core.espn_match, core.box_stats, core.SB_ON = old
+    by = {(r["market"], r["side"]): r for r in saved}
+    assert games == 1 and patched == ["eq.ev1"] and calls["box"] == 1
+    assert n == 4  # duplicate skipped, unknown player left out
+    over = by[("Points", "Over")]
+    assert over["result"] == "win" and over["actual"] == 31.0 and over["prob"] == 0.52
+    assert over["model_prob"] == 0.56 and over["model_checks"] == {"l10": 0.58}
+    assert over["sim_prob"] == 0.55 and over["sim_runs"] == 100000
+    assert by[("Points", "Under")]["result"] == "loss"
+    assert by[("Game Total", "Over")]["result"] == "loss" and by[("Game Total", "Over")]["actual"] == 217.0
+    sp = by[("Spread", "New York Knicks")]
+    assert sp["result"] == "win" and sp["actual"] == 7.0

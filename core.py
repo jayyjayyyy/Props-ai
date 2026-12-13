@@ -893,47 +893,16 @@ def grade_pending(limit=80):
             "result": "is.null", "commence_time": f"lt.{cutoff}", "limit": str(limit)})
     except Exception:
         return 0
-    graded = 0
+    graded, boxes = 0, {}
     for p in pend:
         espn = SPORTS[p["sport"]][1]
         e, comp = espn_match(espn, ts(p["commence_time"]), p["home_team"], p["away_team"])
         status = ((comp or {}).get("status") or (e or {}).get("status") or {}).get("type", {})
         if not comp or not status.get("completed"):
             continue
-        pt = None if p["point"] is None else float(p["point"])
-        if p["market"] in TEAM_MARKETS:
-            period, bm = split_market(p["market"])
-            sc = {}
-            for c in comp.get("competitors", []):
-                v = float((c.get("score") or {}).get("value", 0) if isinstance(c.get("score"), dict)
-                          else c.get("score") or 0)
-                if period:
-                    v = period_points(_lines(c), period, p["sport"])
-                sc[tkey(c["team"]["displayName"])] = v
-            if any(v is None for v in sc.values()):
-                continue  # period scores not posted yet
-            if bm == "Game Total":
-                val, line = sum(sc.values()), pt
-            elif bm == "Team Total":
-                val, line = sc.get(tkey(p["selection"])), pt
-                if val is None:
-                    continue
-            else:
-                me = sc.get(tkey(p["side"]))
-                opp = next((v for k, v in sc.items() if k != tkey(p["side"])), None)
-                if me is None or opp is None:
-                    continue
-                val, line = me + (pt or 0), opp
-        else:
-            d = box_stats(espn, e["id"]).get(pkey(p["selection"]))
-            val = stat_value(d, p["market"]) if d else None
-            if val is None:
-                continue  # can't find the player - leave for manual grading
-            line = pt if pt is not None else 0.5
-        if p["side"] == "Under":
-            res = "win" if val < line else "loss" if val > line else "push"
-        else:
-            res = "win" if val > line else "loss" if val < line else "push"
+        res, _ = grade_one(p, espn, e, comp, boxes)
+        if res is None:
+            continue
         try:
             sb("PATCH", "props_picks", params={"id": f"eq.{p['id']}"},
                json={"result": res, "graded_at": datetime.now(timezone.utc).isoformat()})
@@ -941,6 +910,137 @@ def grade_pending(limit=80):
         except Exception:
             pass
     return graded
+
+
+def grade_one(p, espn, e, comp, boxes):
+    """(result, actual number) for one bet on a finished game, or (None, None) if it can't be graded.
+    The actual number is the stat, the game/team total, or the side's margin. boxes caches box scores by
+    ESPN event id, so a whole board costs one box-score call."""
+    pt = None if p["point"] is None else float(p["point"])
+    if p["market"] in TEAM_MARKETS:
+        period, bm = split_market(p["market"])
+        sc = {}
+        for c in comp.get("competitors", []):
+            v = float((c.get("score") or {}).get("value", 0) if isinstance(c.get("score"), dict)
+                      else c.get("score") or 0)
+            if period:
+                v = period_points(_lines(c), period, p["sport"])
+            sc[tkey(c["team"]["displayName"])] = v
+        if any(v is None for v in sc.values()):
+            return None, None  # period scores not posted yet
+        if bm == "Game Total":
+            val = actual = sum(sc.values())
+            line = pt
+        elif bm == "Team Total":
+            val = actual = sc.get(tkey(p["selection"]))
+            line = pt
+        else:
+            me = sc.get(tkey(p["side"]))
+            opp = next((v for k, v in sc.items() if k != tkey(p["side"])), None)
+            if me is None or opp is None:
+                return None, None
+            val, line = me + (pt or 0), opp
+            actual = me - opp
+        if val is None or line is None:
+            return None, None
+    else:
+        if e["id"] not in boxes:
+            boxes[e["id"]] = box_stats(espn, e["id"])
+        d = boxes[e["id"]].get(pkey(p["selection"]))
+        val = actual = stat_value(d, p["market"]) if d else None
+        if val is None:
+            return None, None  # can't find the player - leave for manual grading
+        line = pt if pt is not None else 0.5
+    if p["side"] == "Under":
+        res = "win" if val < line else "loss" if val > line else "push"
+    else:
+        res = "win" if val > line else "loss" if val < line else "push"
+    return res, float(actual)
+
+
+def _num(x, scale=1.0):
+    try:
+        return None if x is None else round(float(x) / scale, 4)
+    except (TypeError, ValueError):
+        return None
+
+
+def grade_boards(max_games=20):
+    """After each game finishes, grade EVERY bet on its last pre-game board (not just the picks) and save
+    the board's numbers next to the result in props_outcomes. learn() trains on these, so the model's
+    check weights, book weights and calibration learn from the whole board instead of only the bets
+    it already liked. Returns (games graded, bets saved)."""
+    if not SB_ON:
+        return 0, 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=4)).isoformat()
+    try:
+        boards = sb("GET", "props_board", params={
+            "select": "event_id,sport,home_team,away_team,commence_time,pulled_at,rows",
+            "graded_at": "is.null", "commence_time": f"lt.{cutoff}",
+            "order": "commence_time.asc", "limit": str(max_games)}) or []
+    except Exception:
+        return 0, 0
+    games = saved = 0
+    for b in boards:
+        sport = b["sport"]
+        if sport not in SPORTS:
+            continue
+        espn = SPORTS[sport][1]
+        try:
+            e, comp = espn_match(espn, ts(b["commence_time"]), b["home_team"], b["away_team"])
+        except Exception:
+            continue
+        status = ((comp or {}).get("status") or (e or {}).get("status") or {}).get("type", {})
+        if not comp or not status.get("completed"):
+            # Postponed / never found: stop retrying after 3 days.
+            if ts(b["commence_time"]) < datetime.now(timezone.utc) - timedelta(days=3):
+                try:
+                    sb("PATCH", "props_board", params={"event_id": f"eq.{b['event_id']}"},
+                       json={"graded_at": datetime.now(timezone.utc).isoformat()})
+                except Exception:
+                    pass
+            continue
+        boxes, out, seen = {}, [], set()
+        game = f"{b['away_team']} @ {b['home_team']}"
+        for r in b.get("rows") or []:
+            try:
+                p = {"market": r["market"], "selection": r["selection"], "side": r["side"], "point": r.get("point")}
+                k = f"{b['event_id']}|{p['market']}|{p['selection']}|{p['side']}|{p['point']}"
+                if k in seen:
+                    continue
+                seen.add(k)
+                res, actual = grade_one(p, espn, e, comp, boxes)
+            except Exception:
+                continue
+            if res is None:
+                continue
+            m, sm = r.get("model") or {}, r.get("sim") or {}
+            out.append({
+                "pick_key": k, "sport": sport, "event_id": b["event_id"], "game": game,
+                "commence_time": b["commence_time"], "market": p["market"], "selection": p["selection"],
+                "side": p["side"], "point": _num(p["point"]),
+                "prob": _num(r.get("prob"), 100), "market_prob": _num(r.get("market_prob", r.get("prob_market")), 100),
+                "true_prob": _num(r.get("true_prob"), 100), "edge_pp": _num(r.get("edge_pp")),
+                "price": int(r["price"]) if r.get("price") is not None else None, "book": r.get("book"),
+                "book_probs": r.get("book_probs"),
+                "model_prob": _num(m.get("prob"), 100) if m else None,
+                "model_checks": {c["key"]: round(float(c["prob"]), 4) for c in m.get("checks") or []
+                                 if c.get("key") and c.get("prob") is not None} if m else None,
+                "sim_prob": _num(sm.get("prob"), 100), "sim_runs": sm.get("runs"),
+                "verdict": r.get("verdict"), "actual": actual, "result": res,
+                "board_pulled_at": b.get("pulled_at")})
+        try:
+            for i in range(0, len(out), 500):
+                sb("POST", "props_outcomes", params={"on_conflict": "pick_key"}, json=out[i:i + 500],
+                   prefer="resolution=merge-duplicates,return=minimal")
+            sb("PATCH", "props_board", params={"event_id": f"eq.{b['event_id']}"},
+               json={"graded_at": datetime.now(timezone.utc).isoformat()})
+        except Exception as ex:
+            print("grade_boards save failed:", game, ex)
+            continue
+        games += 1
+        saved += len(out)
+    return games, saved
 
 
 # ---------- the 5 gates ----------
@@ -1605,16 +1705,35 @@ CALIBRATION = []  # [(lo, hi, shift)] — how far off our probabilities ran in e
 BLEND_W = 0.0      # how much of the stats model to mix into the market %, learned from results
 
 
-@cache(21600)
-def _graded_picks():
+def _paged(table, params, cap=20000):
+    out = []
+    while len(out) < cap:
+        try:
+            got = sb("GET", table, params={**params, "limit": "1000", "offset": str(len(out))}) or []
+        except Exception:
+            break
+        out += got
+        if len(got) < 1000:
+            break
+    return out
+
+
+def graded_rows(select, extra=None):
+    """Every graded bet: the whole-board outcomes (props_outcomes, graded after each game) plus any of your
+    picks that aren't on a saved board. One row per bet, newest first."""
     if not SB_ON:
         return []
-    try:
-        return sb("GET", "props_picks", params={
-            "select": "prob,result,book_probs,model_prob,model_checks", "result": "in.(win,loss)",
-            "order": "commence_time.desc", "limit": "5000"}) or []
-    except Exception:
-        return []
+    params = {"select": "pick_key," + select, "result": "in.(win,loss)", "order": "commence_time.desc",
+              **(extra or {})}
+    rows = _paged("props_outcomes", params)
+    have = {r["pick_key"] for r in rows}
+    rows += [r for r in _paged("props_picks", params) if r["pick_key"] not in have]
+    return rows
+
+
+@cache(21600)
+def _graded_picks():
+    return graded_rows("prob,result,book_probs,model_prob,model_checks")
 
 
 def learn():
@@ -1685,15 +1804,8 @@ def load_user_weights():
 @cache(600)
 def backtest_picks():
     """Graded picks that have the stats model's check-by-check numbers saved."""
-    if not SB_ON:
-        return []
-    try:
-        return sb("GET", "props_picks", params={
-            "select": "sport,market,price,prob,model_prob,model_checks,result",
-            "result": "in.(win,loss)", "model_checks": "not.is.null",
-            "order": "commence_time.desc", "limit": "5000"}) or []
-    except Exception:
-        return []
+    return graded_rows("sport,market,price,prob,model_prob,model_checks,result",
+                       {"model_checks": "not.is.null"})
 
 
 def reweigh(p, weights):
