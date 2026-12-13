@@ -556,6 +556,98 @@ st.markdown("<style>" + FONTS + """
   [data-testid="stHeading"] h3 {position: relative; padding-bottom: 6px;}
   [data-testid="stHeading"] h3::after {content: ""; position: absolute; left: 0; bottom: 0; width: 56px; height: 3px;
       border-radius: 3px; background: linear-gradient(90deg, #2BD47D, #40AAFF); box-shadow: 0 0 12px rgba(43,212,125,.6);}
+
+  /* ================= v5: purple research-app look ================= */
+  :root {
+    --night: #12061F; --rink: #1C0D2E; --rink2: #28133F; --line: rgba(200,150,255,.16);
+    --chalk: #F5F0FF; --fog: #A898C2; --hit: #2EE59D; --miss: #FF4D6D; --heat: #FFB020;
+    --wait: #C4A6FF; --fuchsia: #D946EF; --violet: #8B5CF6; --edge: rgba(200,150,255,.22);
+    --gloss: linear-gradient(180deg, rgba(255,255,255,.06) 0%, rgba(255,255,255,0) 40%);
+  }
+  [data-testid="stAppViewContainer"] {
+    background:
+      radial-gradient(70% 45% at 100% 0%, rgba(217,70,239,.38), transparent 70%),
+      radial-gradient(60% 40% at 0% 30%, rgba(139,92,246,.30), transparent 70%),
+      radial-gradient(80% 50% at 50% 115%, rgba(217,70,239,.28), transparent 70%),
+      linear-gradient(180deg, #0E0418 0%, #1E0838 55%, #2B0A4E 100%) !important;
+    background-attachment: fixed !important;
+  }
+  [data-testid="stHeader"] {background: rgba(18,6,31,.86) !important;}
+  [data-testid="stSidebar"] {background: #160827 !important;}
+
+  /* dark plum rows */
+  .mu, details.pl, .tiles, .gh, .rstrip, .hist, .gzc, .lk {
+      background: var(--gloss), rgba(22,10,38,.86) !important;
+      border: 1px solid var(--edge) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 10px 26px rgba(8,0,20,.45) !important;}
+  .mu {background: radial-gradient(50% 150% at 0% 50%, var(--ga, transparent), transparent 72%),
+                   radial-gradient(50% 150% at 100% 50%, var(--gb, transparent), transparent 72%),
+                   rgba(22,10,38,.86) !important;
+       box-shadow: inset 4px 0 0 var(--ca, transparent), inset -4px 0 0 var(--cb, transparent),
+                   0 10px 26px rgba(8,0,20,.45) !important;}
+  .sb, .sd {background: rgba(10,3,20,.72) !important; border-color: var(--edge) !important;}
+  details.pl[open] {border-color: rgba(217,70,239,.55) !important;}
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) {
+      background: var(--gloss), linear-gradient(160deg, rgba(40,16,66,.95), rgba(24,9,42,.97) 60%, rgba(17,6,31,.98)) !important;
+      box-shadow: inset 0 0 0 1px var(--edge), 0 12px 30px rgba(8,0,20,.5) !important;}
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-play) {
+      background: var(--gloss) padding-box, linear-gradient(160deg, rgba(40,16,66,.97), rgba(24,9,42,.98)) padding-box,
+                  conic-gradient(from var(--spin), #2EE59D, #D946EF, #8B5CF6, #2EE59D) border-box !important;}
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-high) {
+      background: var(--gloss) padding-box, linear-gradient(160deg, rgba(40,16,66,.97), rgba(24,9,42,.98)) padding-box,
+                  linear-gradient(120deg, #FFB020, #D946EF) border-box !important;}
+  .perf {border-top-color: rgba(200,150,255,.25);}
+
+  /* pill buttons, outlined dropdowns */
+  .stButton button, [data-testid="stPopover"] button, .stDownloadButton button {
+      background: rgba(30,12,52,.75) !important; border: 1.5px solid rgba(139,92,246,.75) !important;
+      border-radius: 999px !important; color: var(--chalk) !important; box-shadow: none !important;}
+  .stButton button:hover, [data-testid="stPopover"] button:hover {border-color: var(--fuchsia) !important;}
+  .stButton button[kind="primary"] {background: linear-gradient(90deg, #D946EF, #8B5CF6) !important;
+      border-color: transparent !important; color: #fff !important;
+      box-shadow: 0 0 20px rgba(217,70,239,.45) !important;}
+  [data-baseweb="select"] > div, [data-baseweb="input"], .stTextInput input, .stNumberInput input {
+      background: rgba(20,8,36,.8) !important; border: 1.5px solid rgba(139,92,246,.6) !important;
+      border-radius: 999px !important;}
+  [data-testid="stButtonGroup"] button {background: rgba(30,12,52,.7) !important;
+      border: 1.5px solid rgba(139,92,246,.55) !important; border-radius: 999px !important;}
+  [data-testid="stButtonGroup"] button[kind*="Active"], [data-testid="stButtonGroup"] button[aria-checked="true"],
+  [data-testid="stButtonGroup"] button[aria-pressed="true"] {
+      background: linear-gradient(90deg, #D946EF, #8B5CF6) !important; border-color: transparent !important;
+      color: #fff !important; box-shadow: 0 0 16px rgba(217,70,239,.45) !important;}
+  [data-baseweb="tab-highlight"] {background: var(--fuchsia) !important; box-shadow: 0 0 12px rgba(217,70,239,.8);}
+  [data-baseweb="tab"][aria-selected="true"] p {text-shadow: 0 0 12px rgba(217,70,239,.6);}
+  .mast::after {background: linear-gradient(90deg, transparent, var(--fuchsia) 20%, var(--violet) 60%, transparent);
+      box-shadow: 0 0 14px rgba(217,70,239,.55);}
+  .mast .wm i {background: linear-gradient(90deg, #D946EF, #F0ABFC, #8B5CF6, #2EE59D, #D946EF); background-size: 300% 100%;
+      -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 0 12px rgba(217,70,239,.55));}
+  [data-testid="stHeading"] h3::after {background: linear-gradient(90deg, #D946EF, #8B5CF6);
+      box-shadow: 0 0 12px rgba(217,70,239,.6);}
+  .hs {box-shadow: 0 0 0 2px rgba(217,70,239,.45), 0 0 14px rgba(217,70,239,.3);}
+  .slip {box-shadow: 0 0 0 1px rgba(217,70,239,.7), 0 0 26px rgba(217,70,239,.35), 0 12px 30px rgba(0,0,0,.5);}
+  .gt {background: rgba(139,92,246,.14);}
+
+  /* stat tiles + hit-rate chips */
+  .ps {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 12px 0 6px;}
+  .pt {background: #fff; color: #170A26; border-radius: 8px; text-align: center; padding: 5px 2px 6px;
+      box-shadow: 0 4px 14px rgba(8,0,20,.35);}
+  .pt span {display: block; font-size: .62rem; color: #7A6A92; font-weight: 600; line-height: 1.2;}
+  .pt b {font-family: var(--display); font-size: 1.15rem; font-weight: 800; line-height: 1.1;
+      white-space: nowrap; font-variant-numeric: tabular-nums;}
+  .pt b.up {color: #0E9F6E;} .pt b.dn {color: #E11D48;}
+  .pt b .ar {font-size: .7rem; vertical-align: 2px;}
+  .hr {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 4px;}
+  .hc {border: 1.5px solid; border-radius: 8px; text-align: center; padding: 5px 2px; font-size: .74rem;
+      font-weight: 700; background: rgba(10,3,20,.6); white-space: nowrap; overflow: hidden;}
+  .hc small {display: block; font-size: .6rem; font-weight: 500; opacity: .75;}
+  .hc.g {border-color: var(--hit); color: var(--hit);}
+  .hc.r {border-color: var(--miss); color: var(--miss);}
+  .hc.n {border-color: rgba(200,150,255,.28); color: var(--fog);}
+  .bx {display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
+      border: 1.5px solid rgba(139,92,246,.7); border-radius: 7px; padding: 2px 8px; margin: 6px 6px 0 0;
+      font-size: .6rem; color: var(--fog); line-height: 1.15; vertical-align: top;}
+  .bx b {font-size: .9rem; color: var(--chalk); font-family: var(--display); font-weight: 800;}
+  @media (max-width: 380px) {.pt b {font-size: 1rem;} .hc {font-size: .68rem;}}
   @media (prefers-reduced-motion: reduce) {* {transition: none !important; animation: none !important;}}
 </style>
 """, unsafe_allow_html=True)
@@ -953,6 +1045,50 @@ def streak_pill(r):
     return ""
 
 
+def stat_strip(r):
+    """Research-app strip: white tiles (odds, implied, projection, difference) and hit-rate chips
+    (L5 / L10 / season / head-to-head) outlined green when they clear the price's break-even, red when not."""
+    try:
+        be = implied(r["price"]) * 100 if r.get("price") is not None else 50.0
+    except Exception:
+        be = 50.0
+    m = r.get("model") or {}
+    proj = r.get("proj") if r.get("proj") is not None else m.get("proj")
+    tiles = [("Odds", f"{r.get('best odds', '')}", "")]
+    tiles.append(("Implied", f"{be:.1f}%", ""))
+    if proj is not None and r.get("point") is not None and r["market"] not in TEAM_MARKETS:
+        d = float(proj) - float(r["point"])
+        good = d > 0 if r.get("side") != "Under" else d < 0
+        tiles.append(("Projection", f"{float(proj):g}", ""))
+        tiles.append(("Difference", f'<i class="ar">{"▲" if d > 0 else "▼"}</i>{d:+.1f}', "up" if good else "dn"))
+    else:
+        tiles.append(("AI chance", f"{r['prob']:.1f}%", "up" if r["prob"] >= be else "dn"))
+        e = r.get("edge_pp")
+        tiles.append(("Edge", f"{e:+.1f}" if e is not None else "–", "up" if (e or 0) > 0 else "dn" if e else ""))
+    tiles_html = "".join(f'<div class="pt"><span>{lab}</span><b class="{cls}">{val}</b></div>' for lab, val, cls in tiles)
+
+    f = r.get("form") or {}
+    marks = r.get("l10_marks") or []
+    chips = []
+    if len(marks) >= 5:
+        chips.append(("L5", sum(marks[-5:]) / 5 * 100, f"{sum(marks[-5:])}/5"))
+    if f.get("l10"):
+        chips.append(("L10", f["l10"][0] * 100, f"{f['l10'][1]}/{f['l10'][2]}"))
+    elif r.get("recent_n"):
+        n = r["recent_n"]
+        chips.append((f"L{n}", r["recent_rate"] * 100, f"{round(r['recent_rate'] * n)}/{n}"))
+    if f.get("season") and f["season"][2]:
+        chips.append(("SZN", f["season"][0] * 100, f"{f['season'][1]}/{f['season'][2]}"))
+    if f.get("h2h") and f["h2h"][2]:
+        chips.append(("H2H", f["h2h"][0] * 100, f"{f['h2h'][1]}/{f['h2h'][2]}"))
+    elif f.get("venue") and f["venue"][2]:
+        chips.append((f.get("venue_lbl", "Venue")[:4].upper(), f["venue"][0] * 100, f"{f['venue'][1]}/{f['venue'][2]}"))
+    chips_html = "".join(f'<div class="hc {"g" if v >= be else "r"}">{lab}: {v:.0f}%<small>{n}</small></div>'
+                         for lab, v, n in chips[:4])
+    cols = f' style="grid-template-columns:repeat({len(chips[:4])},minmax(0,1fr))"' if chips else ""
+    return f'<div class="ps">{tiles_html}</div>' + (f'<div class="hr"{cols}>{chips_html}</div>' if chips else "")
+
+
 def card(r, highlight, compact=False):
     pill = (verdict_pill(r) if highlight == "gate"
             else f'<span class="vd" style="background:#2BD47D">+{r["ev"]}% EV</span>' if highlight == "ev"
@@ -982,6 +1118,7 @@ def card(r, highlight, compact=False):
         {f'<div class="pc-sub">{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
       </div>
     </div>
+    {stat_strip(r)}
     <div class="tk-foot">{read_strip(r)}{alt}{good}{warns}{extra}{gates_html(r)}</div>""" + ("" if compact else f"""
     {bars_html(r)}
     {history_chart(r)}
