@@ -1758,6 +1758,11 @@ def record_strip():
     return H(f'<div class="rstrip"><div class="rt">Last 30 days</div>{"".join(cells)}</div>')
 
 
+def age_words(m):
+    m = max(0, int(m))
+    return f"{m} min" if m < 60 else f"{m // 60} h {m % 60} min" if m < 24 * 60 else f"{m // 1440} days"
+
+
 def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     sel = st.session_state.get("game")
     if sel and sel["sport"] == sport:
@@ -1769,8 +1774,8 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             gv = None
         if not gv and not refresh:
             stored = boards_cached(sport).get(sel["id"])
-            if stored and board_age_min(stored) <= 45:
-                gv = stored
+            if stored and board_age_min(stored) <= core.reuse_min():
+                gv = stored  # saved pull: costs no credits
         if refresh or not gv:
             if refresh:
                 core.get.clear()
@@ -1784,6 +1789,9 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                     return []
             boards_cached.clear()
         gv = st.session_state.gv = rejudge(gv, min_prob)
+        age = board_age_min(gv)
+        st.caption(f"💾 Odds pulled {age_words(age)} ago and saved — reopening costs no credits. "
+                   "Tap 🔄 for fresh prices (lines move, especially near game time).")
         game_view(gv, min_prob)
         if gv.get("credits"):
             st.caption(f"API credits left: {gv['credits']}")
@@ -1888,16 +1896,25 @@ GATE_LEGEND = """
 def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hide_flagged):
     st.caption("Scans several games at once and ranks the best value and most likely bets "
                "across all of them. Uses more API credits than opening one game.")
-    if st.button("🔍 Scan games", type="primary"):
-        with st.spinner("Pulling odds, injuries, weather, news and line history…"):
+    st.caption("Games you've already pulled today are reused from your saved pulls (no credits); "
+               "only games without one get pulled.")
+    a_, b_ = st.columns(2)
+    go = a_.button("🔍 Scan games", type="primary", width="stretch")
+    force = b_.button("🔄 Re-pull all", width="stretch", help="Ignore saved pulls and spend credits on fresh odds")
+    if go or force:
+        with st.spinner("Loading saved pulls, pulling only what's missing…"):
             try:
-                res = scan(sport, max_games, sharp, exchanges, stale_min)
+                res = scan(sport, max_games, sharp, exchanges, stale_min, min_prob, force=force)
             except requests.HTTPError as e:
                 st.error(f"Odds API error: {e}. Check your key or remaining credits.")
                 return []
+            boards_cached.clear()
+            st.toast(f"{res['reused']} game(s) from saved pulls, {res['fresh']} pulled with credits")
             v, l = filtered(res["rows"], min_ev, min_prob, hide_flagged)
-            add_recent(v[:15] + l[:15], res["sport"], res["ctx"])
-            apply_checks(v[:15] + l[:15], res["sport"], res["ctx"], res["inj"], min_prob)
+            todo = [r for r in v[:15] + l[:15] if "gates" not in r]  # saved pulls are already checked
+            if todo:
+                add_recent(todo, res["sport"], res["ctx"])
+                apply_checks(todo, res["sport"], res["ctx"], res["inj"], min_prob)
             log_picks(v + l)
             grade_pending(40)
             st.session_state.res = res
@@ -2512,6 +2529,20 @@ def settings_tab():
     b.button("Use the server key", width="stretch", disabled=not saved, on_click=_reset_key,
              help="Remove the key saved here and go back to the one in the server settings")
     st.caption("Get or upgrade a key at the-odds-api.com. Testing a key doesn't use any credits.")
+
+    st.subheader("💾 Saved pulls")
+    st.caption("Every pull is saved. Until it's older than this, opening the game or scanning reuses it "
+               "for free instead of spending credits. 🔄 always pulls fresh.")
+    cur = core.reuse_min()
+    names = list(core.REUSE_CHOICES)
+    idx = next((i for i, n in enumerate(names) if core.REUSE_CHOICES[n] == cur), len(names) - 1)
+    pick_ = st.selectbox("Reuse a saved pull for", names, index=idx, key="reuse_pick")
+    if core.REUSE_CHOICES[pick_] != cur and core.SB_ON:
+        try:
+            core.save_setting("reuse_min", str(core.REUSE_CHOICES[pick_]))
+            st.toast("Saved")
+        except Exception as e:
+            st.error(f"Couldn't save: {e}")
 
 def weights_section():
     """Rithmm-style model builder: your own weight per check, tested on graded picks."""

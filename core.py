@@ -1471,59 +1471,55 @@ def regions_for(sharp, exchanges):
     return ",".join(["us"] + (["eu"] if sharp else []) + (["us_ex"] if exchanges else []))
 
 
-def scan(sport, max_games, sharp, exchanges, stale_min):
-    key, espn, prop_markets = SPORTS[sport]
-    regions = regions_for(sharp, exchanges)
-    markets = "h2h,spreads,totals"
-    games, credits = get(f"{BASE}/{key}/odds", apiKey=odds_key(), regions=regions,
-                         markets=markets, oddsFormat="american")
+REUSE_CHOICES = {"45 min": 45, "2 hours": 120, "6 hours": 360, "All day (until the game)": 10 ** 6}
 
+
+def reuse_min():
+    """How old a saved pull can be before the app spends credits on a new one (Settings)."""
+    v = setting("reuse_min")
+    try:
+        return int(float(v)) if v not in (None, "") else 10 ** 6
+    except (TypeError, ValueError):
+        return 10 ** 6
+
+
+def scan(sport, max_games, sharp, exchanges, stale_min, min_prob=60, force=False):
+    """Several games at once. Games with a saved pull (newer than the reuse window) cost nothing;
+    only games without one are pulled, and those are saved so opening them later is free too."""
+    events = list_events(sport)  # free
     now = datetime.now(timezone.utc)
-    upcoming = []
-    for g in games:  # skip games already in progress - live odds move too fast
-        start = ts(g["commence_time"])
-        if start > now:
-            g["_start"] = start
-            upcoming.append(g)
-    upcoming.sort(key=lambda g: g["_start"])
+    upcoming = sorted((g for g in events if ts(g["commence_time"]) > now), key=lambda g: g["commence_time"])
     upcoming = upcoming[:max_games]
-
-    rows, stale_total = [], 0
+    boards = {} if force else load_boards(sport, [g["id"] for g in upcoming] or None)
+    window = reuse_min()
+    rows, ctx, inj, credits, stale_total, reused, pulled = [], {}, [], None, 0, 0, 0
+    oldest = None
     for g in upcoming:
-        base = {"game": f"{g['away_team']} @ {g['home_team']}",
-                "time": g["_start"].astimezone(LOCAL_TZ).strftime("%a %-I:%M %p"),
-                "sport": sport, "event_id": g["id"], "home": g["home_team"],
-                "away": g["away_team"], "commence": g["commence_time"]}
-        events = [g]
-        if prop_markets:
-            try:
-                ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=odds_key(),
-                                  regions=regions, markets=",".join(prop_markets),
-                                  oddsFormat="american")
-                events.append(ev)
-            except Exception:
-                pass
-        for ev in events:
-            got, stale = analyze(ev, sport, stale_min)
-            stale_total += stale
-            rows += [{**base, **r} for r in got]
-
-    team_keys = tuple(sorted({tkey(t) for g in upcoming for t in (g["home_team"], g["away_team"])}))
-    inj = injuries(espn, team_keys)
-    ctx = game_context(sport, espn, upcoming)
+        b = boards.get(g["id"])
+        if b and board_age_min(b) <= window:
+            reused += 1
+        else:
+            b = load_game(sport, g, SPORTS[sport][2], sharp, exchanges, stale_min, min_prob,
+                          team_props=team_props_on())
+            credits = b.get("credits") or credits
+            stale_total += b.get("stale") or 0
+            pulled += 1
+        g["_start"] = ts(g["commence_time"])
+        rows += b["rows"]
+        ctx.update(b.get("ctx") or {})
+        inj += [i for i in (b.get("inj") or []) if i not in inj]
+        t = ts(b["pulled"])
+        oldest = t if oldest is None or t < oldest else oldest
     players = {r["selection"] for r in rows if r["market"] not in TEAM_MARKETS}
     words = tuple(sorted({t.split()[-1] for g in upcoming for t in (g["home_team"], g["away_team"])}
                          | {p.split()[-1] for p in players if len(p.split()[-1]) > 3}))
-    headlines = news(espn, words)
-    for r in rows:  # show the start time fans see (ESPN), not the books' exact tip time
-        r["time"] = ctx.get(r["event_id"], {}).get("listed") or r["time"]
-    line_moves(rows)
-    add_flags(rows, inj, ctx)
+    headlines = news(SPORTS[sport][1], words)
     for r in rows:
         if "conviction" not in r and r.get("price") is not None and r.get("prob") is not None:
             score_bet(r)
-    return {"pulled": datetime.now(LOCAL_TZ).strftime("%-I:%M %p ET"), "sport": sport, "games": upcoming, "rows": rows, "inj": inj, "credits": credits,
-            "ctx": ctx, "news": headlines, "stale": stale_total}
+    when = oldest.astimezone(LOCAL_TZ).strftime("%-I:%M %p ET") if oldest else ""
+    return {"pulled": when, "sport": sport, "games": upcoming, "rows": rows, "inj": inj, "credits": credits,
+            "ctx": ctx, "news": headlines, "stale": stale_total, "reused": reused, "fresh": pulled}
 
 
 def filtered(rows, min_ev, min_prob, hide_flagged):

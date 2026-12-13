@@ -89,6 +89,9 @@ def main():
 
         # 2. Props boards when due.
         boards = core.load_boards(sport, [e["id"] for e in soon])
+        # Follow the app's "Reuse a saved pull for" setting: no re-pulls before then,
+        # except the one pre-game pull (lineups and late news).
+        every = max(PROPS_EVERY_MIN, min(core.reuse_min(), 24 * 60))
         markets = core.PROP_MARKETS[sport][:core.DEFAULT_PROPS[sport]]
         for g in soon:
             mins_to_start = (core.ts(g["commence_time"]) - now).total_seconds() / 60
@@ -96,7 +99,7 @@ def main():
             age = core.board_age_min(b) if b else None
             due = (b is None and mins_to_start <= 12 * 60) \
                 or (b is not None and mins_to_start <= PREGAME_MIN and age >= 30) \
-                or (b is not None and age >= PROPS_EVERY_MIN)
+                or (b is not None and age >= every)
             if not due:
                 continue
             if not credits_ok(left):
