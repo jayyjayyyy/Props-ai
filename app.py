@@ -1782,12 +1782,23 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             with st.spinner("Pulling every book's odds, injuries, game logs and matchups, then "
                             "running the 5 gates…"):
                 try:
-                    gv = load_game(sport, sel, markets, sharp, exchanges, stale_min, min_prob, alts=alts,
-                                   team_props=st.session_state.get("team_props", True))
+                    fn = core.refresh_game if refresh else load_game
+                    gv = fn(sport, sel, markets, sharp, exchanges, stale_min, min_prob, alts=alts,
+                            team_props=st.session_state.get("team_props", True))
                 except requests.HTTPError as e:
                     st.error(f"Odds API error: {e}. Check your key or remaining credits.")
                     return []
             boards_cached.clear()
+            rf = gv.get("refresh")
+            if rf and not rf["full"]:
+                name = lambda k: MARKET_NAMES.get(k.removesuffix("_alternate"), k)
+                if rf["changed"]:
+                    st.toast(f"Re-pulled {len(rf['changed'])} market(s) that moved: "
+                             + ", ".join(dict.fromkeys(name(k) for k in rf["changed"]))
+                             + f". Kept {len(rf['kept'])} unchanged from your saved pull.")
+                else:
+                    st.toast("No prices moved since your last pull — used the saved odds (1 credit to check). "
+                             "Injuries and stats were refreshed.")
         gv = st.session_state.gv = rejudge(gv, min_prob)
         age = board_age_min(gv)
         st.caption(f"💾 Odds pulled {age_words(age)} ago and saved — reopening costs no credits. "

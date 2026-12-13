@@ -1775,16 +1775,85 @@ def team_props_on():
 def load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=False, save=True, team_props=None):
     """Pull one game's odds and run everything: fair prices, context, the 5 gates. Saves the
     result as this game's board so the home screen and other devices can use it for free."""
-    key, espn, _ = SPORTS[sport]
-    learn()
-    g = dict(g, _start=ts(g["commence_time"]))
+    key = SPORTS[sport][0]
+    mk = wanted_markets(sport, markets, alts, team_props)
+    regions = regions_for(sharp, exchanges)
+    ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=odds_key(),
+                      regions=regions, markets=",".join(mk), oddsFormat="american")
+    raw = slim_raw(ev, regions)
+    return process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw)
+
+
+def wanted_markets(sport, markets, alts=False, team_props=None):
     props = with_alts(markets) if alts else list(markets)
     mk = ["h2h", "spreads", "totals"] + props
     if team_props if team_props is not None else team_props_on():
         mk += TEAM_PROPS.get(sport, [])
-    ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=odds_key(),
-                      regions=regions_for(sharp, exchanges), markets=",".join(mk),
-                      oddsFormat="american")
+    return mk
+
+
+def slim_raw(ev, regions):
+    """Just the odds analyze() needs, kept with the board so a refresh can re-pull only what moved."""
+    return {"regions": regions, "bookmakers": [
+        {"key": b["key"], "title": b["title"], "last_update": b.get("last_update"),
+         "markets": [{"key": m["key"], "last_update": m.get("last_update"),
+                      "outcomes": [{k: o[k] for k in ("name", "description", "price", "point") if k in o}
+                                   for o in m.get("outcomes", [])]} for m in b.get("markets", [])]}
+        for b in (ev or {}).get("bookmakers", [])]}
+
+
+def load_raw(event_id):
+    if not SB_ON:
+        return None
+    try:
+        got = sb("GET", "props_board", params={"select": "raw,pulled_at", "event_id": f"eq.{event_id}"}) or []
+    except Exception:
+        return None
+    return (got[0].get("raw"), got[0].get("pulled_at")) if got and got[0].get("raw") else None
+
+
+def refresh_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=False, team_props=None):
+    """🔄 that only re-pulls what changed. One 1-credit call says when each book last updated each
+    market; only markets that moved since the saved pull (or weren't in it) are pulled again, and
+    the rest come from the saved odds. Falls back to a full pull without saved odds."""
+    key = SPORTS[sport][0]
+    regions = regions_for(sharp, exchanges)
+    mk = wanted_markets(sport, markets, alts, team_props)
+    saved = load_raw(g["id"])
+    if not saved or saved[0].get("regions") != regions:
+        gv = load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=alts, team_props=team_props)
+        gv["refresh"] = {"full": True, "changed": mk, "kept": []}
+        return gv
+    raw, pulled_at = saved
+    since = ts(pulled_at) - timedelta(minutes=1)
+    info, credits = get(f"{BASE}/{key}/events/{g['id']}/markets", apiKey=odds_key(), regions=regions)
+    moved = {m["key"] for b in (info or {}).get("bookmakers", []) for m in b.get("markets", [])
+             if m.get("last_update") and ts(m["last_update"]) > since}
+    have = {m["key"] for b in raw["bookmakers"] for m in b["markets"]}
+    offered = {m["key"] for b in (info or {}).get("bookmakers", []) for m in b.get("markets", [])}
+    changed = [m for m in mk if m in moved or (m not in have and m in offered)]
+    if changed:
+        ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=odds_key(), regions=regions,
+                          markets=",".join(changed), oddsFormat="american")
+        new = slim_raw(ev, regions)
+        books = {b["key"]: dict(b, markets=[m for m in b["markets"] if m["key"] not in changed])
+                 for b in raw["bookmakers"]}
+        for b in new["bookmakers"]:
+            nb = books.setdefault(b["key"], dict(b, markets=[]))
+            nb["markets"] += b["markets"]
+            nb["last_update"] = b.get("last_update") or nb.get("last_update")
+        raw = {"regions": regions, "bookmakers": [b for b in books.values() if b["markets"]]}
+    raw["bookmakers"] = [dict(b, markets=[m for m in b["markets"] if m["key"] in mk]) for b in raw["bookmakers"]]
+    gv = process_game(sport, g, raw, credits, markets, stale_min, min_prob, True, raw)
+    gv["refresh"] = {"full": False, "changed": changed, "kept": [m for m in mk if m not in changed]}
+    return gv
+
+
+def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=None):
+    """Everything after the odds: fair prices, context, the 5 gates, the sim. Uses no credits."""
+    espn = SPORTS[sport][1]
+    learn()
+    g = dict(g, _start=ts(g["commence_time"]))
     got, stale = analyze(ev, sport, stale_min)
     base = {"game": f"{g['away_team']} @ {g['home_team']}",
             "time": g["_start"].astimezone(LOCAL_TZ).strftime("%a %-I:%M %p"),
@@ -1804,7 +1873,7 @@ def load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=Fal
     pulled = datetime.now(timezone.utc)
     gv = {"id": g["id"], "sport": sport, "game": {k: v for k, v in g.items() if k != "_start"},
           "rows": rows, "ctx": ctx, "inj": inj, "credits": credits, "stale": stale,
-          "pulled": pulled.isoformat(), "min_prob": min_prob, "markets": tuple(markets)}
+          "pulled": pulled.isoformat(), "min_prob": min_prob, "markets": tuple(markets), "raw": raw}
     if save:
         save_board(gv)
     return gv
@@ -1814,23 +1883,26 @@ def save_board(gv):
     if not SB_ON:
         return
     g = gv["game"]
-    try:
-        sb("POST", "props_board", params={"on_conflict": "event_id"}, prefer="resolution=merge-duplicates,return=minimal",
-           json=[{"event_id": gv["id"], "sport": gv["sport"], "game": f"{g['away_team']} @ {g['home_team']}",
-                  "home_team": g["home_team"], "away_team": g["away_team"],
-                  "commence_time": g["commence_time"], "pulled_at": gv["pulled"],
-                  "rows": json.loads(json.dumps(gv["rows"], default=str)),
-                  "ctx": json.loads(json.dumps({"ctx": gv["ctx"], "inj": gv["inj"],
-                                                "markets": list(gv["markets"])}, default=str))}])
-    except Exception:
-        pass
+    row = {"event_id": gv["id"], "sport": gv["sport"], "game": f"{g['away_team']} @ {g['home_team']}",
+           "home_team": g["home_team"], "away_team": g["away_team"],
+           "commence_time": g["commence_time"], "pulled_at": gv["pulled"],
+           "rows": json.loads(json.dumps(gv["rows"], default=str)),
+           "ctx": json.loads(json.dumps({"ctx": gv["ctx"], "inj": gv["inj"],
+                                         "markets": list(gv["markets"])}, default=str))}
+    for extra in ([{"raw": gv["raw"]}] if gv.get("raw") else []) + [{}]:  # without raw if that fails
+        try:
+            sb("POST", "props_board", params={"on_conflict": "event_id"},
+               prefer="resolution=merge-duplicates,return=minimal", json=[{**row, **extra}])
+            return
+        except Exception:
+            continue
 
 
 def load_boards(sport, event_ids=None):
     """Stored boards for upcoming games: {event_id: gv}."""
     if not SB_ON:
         return {}
-    params = {"select": "*", "sport": f"eq.{sport}",
+    params = {"select": "event_id,sport,home_team,away_team,commence_time,pulled_at,rows,ctx", "sport": f"eq.{sport}",
               "commence_time": f"gt.{datetime.now(timezone.utc).isoformat()}"}
     if event_ids:
         params["event_id"] = f"in.({','.join(event_ids)})"

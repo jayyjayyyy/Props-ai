@@ -107,7 +107,8 @@ def main():
                 break
             before = known_keys(g["id"])
             try:
-                gv = core.load_game(sport, g, markets, SHARP, EXCH, 30, MIN_PROB, alts=ALTS, team_props=TEAM_PROPS)
+                fn = core.refresh_game if b is not None else core.load_game  # re-pull only markets that moved
+                gv = fn(sport, g, markets, SHARP, EXCH, 30, MIN_PROB, alts=ALTS, team_props=TEAM_PROPS)
             except Exception as e:
                 print(sport, g["id"], "board failed:", e)
                 continue
