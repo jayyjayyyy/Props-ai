@@ -1379,6 +1379,11 @@ CHECK_WHY = {
     "defout": "Key defenders on the other team are out, which usually makes it easier for him.",
     "defense": "How tonight's opponent does against his position compared with the league average.",
     "volume": "Projects his attempts (shots, targets, carries) and how efficient he is with them.",
+    "margin": "Team rating model: each team's scoring margin this season (recent games count more), adjusted for "
+              "home court and schedule strength, plus rest and key players out. The projected margin is compared "
+              "with the line on a normal curve.",
+    "total": "Team rating model: each side's recent points scored and allowed give a projected total, compared "
+             "with the line on a normal curve.",
 }
 
 

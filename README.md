@@ -84,3 +84,10 @@ Every pick now also shows a plain verdict (Strong play / Solid play / Lean / Wai
 a 1–10 conviction score, the edge (true % minus the % the odds imply) and EV per 1 unit staked.
 The **🧾 Analyze a bet** tab takes a typed bet, a parlay or a slip screenshot and gives that read
 for each leg plus the whole ticket, with key factors and risks. Slip photos need the Gemini key.
+
+## Team rating model (teams.py)
+Spreads, moneylines and game totals get their own model, like Vantic's rating model:
+recency-weighted scoring margin adjusted for home court and schedule strength (regressed toward
+average early in the season), plus back-to-backs and key players out who have been playing.
+Its chance is shrunk halfway to the market's no-vig % to give the "true %" used for the edge.
+

@@ -1007,6 +1007,42 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             r["ev"] = round(r["ev"] + (new - r["prob"]) / 100 * decimal(r["price"]) * 100, 1)
             r["prob"] = round(new, 1)
 
+    import teams  # team rating model: spreads, moneylines, totals
+    team_memo = {}
+    for r in rows:
+        if r["market"] not in TEAM_MARKETS or r.get("model") or sport not in teams.SPORT:
+            continue
+        if r["point"] is None and r["market"] != "Moneyline":
+            continue
+        c = ctx.get(r["event_id"], {})
+        tm = c.get("team_map") or {}
+        hk, ak = tkey(r.get("home", "")), tkey(r.get("away", ""))
+        if not tm.get(hk) or not tm.get(ak):
+            continue
+        if (r["event_id"], "out") not in team_memo:
+            ix = idx[r["event_id"]]
+            def outs(team_k):
+                res_ = []
+                last = {g["id"] for g in team_games(espn, tm[team_k])}
+                for i in by_team.get(team_k, []):
+                    if status_kind(i["status"]) != "out" or pkey(i["player"]) not in ix:
+                        continue
+                    aid, _, pos, _ = ix[pkey(i["player"])]
+                    played = {g["id"] for g in logs.get(aid, [])}
+                    share = len(played & last) / len(last) if last else 0
+                    res_.append({"name": i["player"], "pos": pos, "min": avg_usage(aid), "recent_share": share})
+                return res_
+            team_memo[(r["event_id"], "out")] = (outs(hk), outs(ak))
+        out_h, out_a = team_memo[(r["event_id"], "out")]
+        tired = {tkey(t) for t in c.get("b2b", [])}
+        try:
+            r["model"] = teams.evaluate(
+                sport, r["market"], r["side"], r["point"], home_id=tm[hk], away_id=tm[ak],
+                side_is_home=tkey(r["side"]) == hk, b2b_home=hk in tired, b2b_away=ak in tired,
+                out_home=out_h, out_away=out_a)
+        except Exception:
+            r["model"] = None
+
     for r in rows:
         c = ctx.get(r["event_id"], {})
         ix = idx[r["event_id"]]
@@ -1107,7 +1143,16 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         r["form"] = form
 
         l10, ven, h2h = form.get("l10"), form.get("venue"), form.get("h2h")
-        if not l10 or not l10[2]:
+        if (not l10 or not l10[2]) and team_mk and r.get("model"):
+            mres = r["model"]
+            ok = mres["prob"] / 100 >= be - 0.02
+            gates["Matchup"] = ("pass" if ok else "fail",
+                                f"team model {mres['prob']:.0f}% · projects "
+                                + (f"{mres['proj']:g} total" if r["market"] == "Game Total" else f"{mres['proj']:+g}")
+                                + f" (needs {be:.0%})")
+            if mres["prob"] / 100 < be - 0.08:
+                risks.append(f"Team model only gives {mres['prob']:.0f}%")
+        elif not l10 or not l10[2]:
             gates["Matchup"] = ("na", "No game log to check against")
         else:
             bits = [f"L{l10[2]} {l10[1]}/{l10[2]}"]
