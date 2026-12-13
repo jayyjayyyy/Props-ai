@@ -644,8 +644,26 @@ def money(ev):
     return f"&#36;{abs(ev):.2f}"  # &#36; = $, so Streamlit doesn't read it as math
 
 
+def who_of(r):
+    """(name, short name, the bet in words, is a player) for the card a gauge sits on."""
+    name = r.get("selection") or r.get("player/team") or "This pick"
+    player = r.get("market") not in TEAM_MARKETS
+    short = name.split()[-1] if player and " " in name else name
+    mk = r.get("market", "")
+    if player:
+        pk = r.get("pick", "")
+        bet = (f"{name} {mk}" if pk.startswith("Yes") else f"{name} no {mk}" if pk.startswith("No")
+               else f"{name} {pk} {mk}").strip()
+    elif mk == "Moneyline":
+        bet = f"{r.get('pick', name)} to win"
+    else:
+        bet = f"{r.get('pick', '')} ({mk})".strip()
+    return name, short, bet, player
+
+
 def factor_why(lab, r):
-    """Plain-words meaning of each factor gauge on a bet ticket, with this bet's own numbers."""
+    """Plain-words meaning of each factor gauge, about this card's player and bet."""
+    name, short, bet, player = who_of(r)
     p, ev, odds = r["prob"], r["ev"], r["best odds"]
     try:
         imp = implied(r["price"]) * 100
@@ -653,45 +671,52 @@ def factor_why(lab, r):
         imp = None
     if lab == "Edge vs fair":
         pays = f" pays like a <b>{imp:.0f}%</b> chance" if imp is not None else ""
-        verdict = ("That's a real edge: the book is paying more than the bet is worth." if ev >= 2.5 else
-                   "Slightly positive, but under the +2.5% we need before calling it a play." if ev > 0 else
-                   "No edge: the price is about what the bet is worth." if abs(ev) < 0.05 else
-                   "Negative: the book is paying less than the bet is worth, so it loses money over time.")
-        return (f"<p>Edge compares the price you'd get with what the bet is really worth. "
-                f"The best odds, <b>{odds}</b> at {r['book']},{pays}. Our fair chance is <b>{p:.0f}%</b>.</p>"
-                f"<p><b>{ev:+.1f}%</b> means that if you made this exact bet at this price over and over, you'd "
+        verdict = ("That's a real edge: the book is paying more than this bet is worth." if ev >= 2.5 else
+                   "Slightly positive, but under the +2.5% needed to call it a play." if ev > 0 else
+                   "No edge: the price is about what this bet is worth." if abs(ev) < 0.05 else
+                   f"Negative: the book is paying less than {bet} is worth, so it loses money over time.")
+        return (f"<p>For <b>{bet}</b>, the best price is <b>{odds}</b> at {r['book']}, which{pays}. "
+                f"The fair chance of it hitting is <b>{p:.0f}%</b>.</p>"
+                f"<p><b>{ev:+.1f}%</b> means that if you bet {bet} at {odds} over and over, you'd "
                 f"{'win' if ev >= 0 else 'lose'} about <b>{money(ev)} per &#36;100</b> on average. {verdict}</p>"
-                f"<p class=gxs>The gauge sits at the middle with no edge; each 1% moves it 5 points. "
-                f"Green = good price, red = bad price.</p>")
+                f"<p class=gxs>The gauge sits at the middle with no edge; each 1% moves it 5 points.</p>")
     if lab == "Book agreement":
         sp = r.get("spread_pp", 0) or 0
-        return (f"<p>How close the sportsbooks are to each other on this bet's chance. Their fair numbers are "
-                f"<b>{sp:.1f} points</b> apart (<b>{r['agreement']}</b>).</p>"
-                f"<p>Tight agreement means the {p:.0f}% is solid. A wide gap means some books see it very "
-                f"differently, so the number is less trustworthy.</p>")
+        verdict = ("They're close, so the " + f"{p:.0f}% is solid." if sp < 3 else
+                   f"That's a wide gap: some books see {bet} very differently, so the {p:.0f}% is less trustworthy.")
+        return (f"<p>The books' fair chances for <b>{bet}</b> are <b>{sp:.1f} points</b> apart "
+                f"(<b>{r['agreement']}</b>). {verdict}</p>")
     if lab == "Market depth":
-        return (f"<p>How many books are offering this bet: <b>{r['books']}</b>. More books means more prices "
-                f"go into the fair chance, so it's more reliable and you're more likely to find a good price.</p>"
-                f"<p class=gxs>The gauge fills 10 points per book.</p>")
+        return (f"<p><b>{r['books']}</b> books are offering <b>{bet}</b>. "
+                + ("That's plenty, so the fair chance is built from a lot of prices and is reliable."
+                   if r["books"] >= 5 else
+                   "That's thin, so the fair chance rests on only a few prices; treat it with some caution.")
+                + "</p><p class=gxs>The gauge fills 10 points per book.</p>")
     if lab == "Recent form":
         n = r.get("recent_n") or 0
+        if not n:
+            return ""
         hits = round((r.get("recent_rate") or 0) * n)
-        return (f"<p>How often this bet would have won in his last <b>{n}</b> games: <b>{hits} of {n}</b> "
-                f"({hits / n:.0%}).</p><p>It's what's been happening lately, not a guarantee. Compare it with the "
-                f"{p:.0f}% fair chance: when both are high they agree.</p>") if n else ""
+        subj = f"{short}'s" if player else f"the {name}'"
+        agree = ("Both are high, so recent form backs this bet." if hits / n >= .6 and p >= 55 else
+                 f"That's below the {p:.0f}% fair chance, so recent form is a caution." if hits / n * 100 < p - 10 else
+                 f"That's in line with the {p:.0f}% fair chance.")
+        return (f"<p>{bet} would have hit in <b>{hits} of {subj} last {n}</b> games ({hits / n:.0%}). {agree}</p>")
     if lab == "Line movement":
         mv = r.get("move_pp", 0) or 0
-        what = ("hasn't really moved since it opened." if not mv else
-                f"has moved <b>{mv:+.0f} points</b> {'toward' if mv > 0 else 'against'} this side since it opened.")
-        return (f"<p>The fair chance {what}</p><p>Moves toward your side usually mean sharp money agrees with "
-                f"you. Moves against it mean the market is backing the other side, which is a warning.</p>"
-                f"<p class=gxs>The middle of the gauge is no move.</p>")
+        if not mv:
+            return (f"<p>The fair chance for <b>{bet}</b> hasn't really moved since the line opened. "
+                    f"No sign of sharp money either way.</p>")
+        return (f"<p>The fair chance for <b>{bet}</b> has moved <b>{mv:+.0f} points</b> "
+                f"{'toward' if mv > 0 else 'against'} it since the line opened. "
+                + ("Money is coming in on this side, which usually means sharp bettors agree."
+                   if mv > 0 else "The market is backing the other side, which is a warning.") + "</p>")
     if lab == "Risk check":
         risks = [x for x in (r.get("alerts") or "").split(" · ") if x and "disagree" not in x]
         lst = "".join(f"<li>{x}</li>" for x in risks)
-        return ("<p>Looks for things that can sink a bet that the odds don't show yet: injuries, lineup news, "
-                "stale prices, the market moving the other way.</p>"
-                + (f"<p>Flags on this bet:</p><ul>{lst}</ul>" if risks else "<p><b>No flags</b> on this bet.</p>")
+        return (f"<p>Looks for things that could sink <b>{bet}</b> that the odds don't show yet: injuries, "
+                f"lineup news, stale prices, the market moving the other way.</p>"
+                + (f"<p>Flags on this bet:</p><ul>{lst}</ul>" if risks else f"<p><b>No flags</b> for {short}.</p>")
                 + "<p class=gxs>Each flag takes about a third off the gauge.</p>")
     return ""
 
@@ -894,7 +919,7 @@ def card(r, highlight, compact=False):
     <div class="tk-foot">{alt}{good}{warns}{extra}{gates_html(r)}</div>""" + ("" if compact else f"""
     {bars_html(r)}
     {history_chart(r)}
-    {model_table(r.get('model'))}
+    {model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))}
     {books_html(r)}""") + "</div>")
 
 
@@ -1191,10 +1216,6 @@ def model_tag(r):
     return f'<div class="od">model <b style="color:{"#2BD47D" if good else "#FF5A5F"}">{m["prob"]:.0f}%</b></div>'
 
 
-SAMPLE_WHY = {
-    "l5": "his last 5 games", "l10": "his last 10 games", "season": "this season and last season",
-    "venue": None, "h2h": None,
-}
 CHECK_WHY = {
     "proj": "Projects tonight's number from his last 20 games, counting recent games more, then works out "
             "the chance of clearing the line.",
@@ -1214,41 +1235,46 @@ CHECK_WHY = {
 }
 
 
-def check_why(c, m):
-    """Plain-words meaning of one stats-model check, with its own numbers."""
+def check_why(c, m, who=None):
+    """Plain-words meaning of one stats-model check, about this card's player and bet."""
     p = c["prob"] * 100
+    name, stat = who or ("", "")
+    name = name or "He"
+    short = name.split()[-1] if " " in name else name
     line, side, n = m.get("line"), m.get("side"), c.get("n") or 0
-    bet = f"{(side or '').lower()} {line:g}" if line is not None and side else "this line"
+    bet = (f"{side.lower()} {line:g}{' ' + stat if stat else ''}" if line is not None and side else "this line")
     key = c.get("key", "")
-    tail = (f"<p><b>{p:.0f}%</b> is this check's chance of the bet hitting, on its own. The final "
+    tail = (f"<p>On this check alone, <b>{short} {bet}</b> has a <b>{p:.0f}%</b> chance. The final "
             f"{m['prob']:.0f}% blends every check, giving more weight to the ones with more games behind them.</p>")
-    if key in SAMPLE_WHY or key.startswith("venue") or key.startswith("h2h"):
-        scope = SAMPLE_WHY.get(key) or (
-            f"his {c['label'].lower()} (last 2 seasons)" if key == "venue" else
-            f"his games {c['label']} (last 2 seasons)")
+    if key in ("l5", "l10", "season", "venue", "h2h"):
         hits = round(c["prob"] * n)
         avg = f", averaging <b>{c['avg']:.1f}</b>" if c.get("avg") is not None else ""
+        scope = {"l5": "his last 5 games", "l10": "his last 10 games",
+                 "season": "his games this season and last",
+                 "venue": f"his {c['label'].lower()} (last 2 seasons)",
+                 "h2h": f"his games {c['label']} (last 2 seasons)"}[key]
         intro = ""
         if key == "venue":
             where = "at home" if c["label"].startswith("Home") else "on the road"
-            intro = (f"<p>Tonight he plays <b>{where}</b>, so this only looks at his {c['label'].lower()}. "
-                     f"Some players are much better {'at home' if where == 'at home' else 'or worse on the road'}, "
-                     f"and this catches that.</p>")
+            intro = f"<p>{short} plays <b>{where}</b> tonight, so this only looks at {scope}.</p>"
         elif key == "h2h":
-            intro = "<p>Only his games against tonight's opponent. Some matchups just suit a player.</p>"
+            intro = f"<p>Only {short}'s games against tonight's opponent.</p>"
         small = " That's a small sample, so it counts for less." if n and n < 5 else ""
-        return (f"{intro}<p>He went <b>{bet}</b> in <b>{hits} of {n}</b> of {scope}{avg}.{small}</p>{tail}")
+        count = (f"<b>{hits}</b> of his last <b>{n}</b> games" if key in ("l5", "l10")
+                 else f"<b>{hits} of {n}</b> of {scope}")
+        return f"{intro}<p><b>{name}</b> went <b>{bet}</b> in {count}{avg}.{small}</p>{tail}"
     base = CHECK_WHY.get(key, "")
-    return (f"<p>{base}</p>" if base else "") + (f"<p>{c['detail']}</p>" if c.get("detail") else "") + tail
+    return ((f"<p>{base}</p>" if base else "")
+            + (f"<p>For {name}: {c['detail']}</p>" if c.get("detail") else "") + tail)
 
 
-def model_table(m):
+def model_table(m, who=None):
     """The stats model's checks, PropEdge-style."""
     if not m:
         return ""
     scored = [c for c in m["checks"] if c["prob"] is not None]
     rows = '<div class="gz">' + "".join(
-        tap_gauge(ring(c["prob"] * 100, size=86), c["label"], check_why(c, m))
+        tap_gauge(ring(c["prob"] * 100, size=86), c["label"], check_why(c, m, who))
         for c in scored) + "</div>"
     rows += "".join(f'<div class="mc2"><b>{c["label"]}</b> {c["detail"]}</div>' for c in m["checks"])
     notes = "".join(f"<li>{n}</li>" for n in m.get("notes", []))
@@ -1275,7 +1301,7 @@ def side_detail(r):
     extra = f" · season {f['season'][1]}/{f['season'][2]}" if f.get("season") and f["season"][2] else ""
     xl = "".join(f'<div class="xl">{x}</div>' for x in extra_lines(r))
     return H(f"""<div class="gw" style="margin-top:6px"><b>{r['pick']} —
-    {r['prob']:.0f}% fair · {r['ev']:+.1f}% EV at {r['best odds']}</b>{extra}</div>{xl}{gates_html(r)}{model_table(r.get('model'))}""")
+    {r['prob']:.0f}% fair · {r['ev']:+.1f}% EV at {r['best odds']}</b>{extra}</div>{xl}{gates_html(r)}{model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))}""")
 
 
 def market_rows(rows):
@@ -1916,7 +1942,7 @@ def check_tab(sport):
       <div class="pc-sub">{res['confidence']} confidence · {res['n']} games</div></div></div>
       {market_bit}{"".join(f'<div class="xl">⚠️ {n}</div>' for n in res['notes'])}
       {log_chart(res['log'], line)}</div>"""), unsafe_allow_html=True)
-    box.markdown(H(model_table(res).replace("<details class=\"bks\">", "<details class=\"bks\" open>")),
+    box.markdown(H(model_table(res, (prof['name'] or pick['name'], mk)).replace("<details class=\"bks\">", "<details class=\"bks\" open>")),
                  unsafe_allow_html=True)
     pseudo = {"player/team": prof["name"] or pick["name"], "pick": f"{side} {line:g}", "market": mk,
               "prob": res["prob"], "best odds": odds_txt, "book": (mr or {}).get("book", "your book"),
