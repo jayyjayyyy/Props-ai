@@ -89,6 +89,23 @@ def am_to_prob(am):
     return -am / (-am + 100) if am < 0 else 100 / (am + 100)
 
 
+# Adaptive run counts: every game is simulated FIRST_RUNS times. A bet whose chance lands within DEEP_BAND
+# of what it needs to clear the Price gate (+2.5% EV at its best price) is a close call, so its game is
+# re-run DEEP_RUNS times and that bet is priced off the deeper run (noise about +/-1% at 10k, +/-0.3% at 100k).
+FIRST_RUNS = 10000
+DEEP_RUNS = 100000
+DEEP_BAND = 0.03
+EV_MIN = 0.025
+
+
+def close_call(p, price):
+    """True when chance p (0-1) is within DEEP_BAND of the chance needed for +EV_MIN at American price."""
+    be = am_to_prob(price)
+    if be is None:
+        return False
+    return abs(p - be * (1 + EV_MIN)) <= DEEP_BAND
+
+
 def prob_to_am(p):
     if p is None or p <= 0 or p >= 1:
         return None

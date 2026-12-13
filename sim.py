@@ -1,4 +1,5 @@
 """Game simulator — Dimers-style: play each game 10,000 times and read every bet off the same runs.
+Close calls at the price (bsim.common.close_call) get their game re-played 100,000 times.
 
 Each run draws one game script from the team model (home margin and total, with the usual spread
 of results for the sport), so the final score, both team totals, the first half / quarter and every
@@ -24,6 +25,7 @@ import numpy as np
 
 import core
 from core import N, pkey, split_market, tkey
+from bsim.common import DEEP_RUNS, close_call
 
 RUNS = 10000
 SPORT = {  # margin SD, total SD (fallbacks when the team model has no projection)
@@ -197,6 +199,7 @@ def run(sport, rows, team_of=lambda r: None):
         if not gp:
             continue
         g = Game(gp)
+        close = []
         for r in rs:
             try:
                 lp = leg_params(r, gp, team_of(r))
@@ -204,17 +207,27 @@ def run(sport, rows, team_of=lambda r: None):
                 lp = None
             if not lp:
                 continue
-            if lp["kind"] == "prop":
-                x = g.stat(lp)
-                sc = (x - lp["point"]) * (1 if lp["side"] in ("Over", "Yes") else -1)
-                med = float(np.median(x))
-            else:
-                sc, med = g.score(lp), None
-            p = float(np.mean(sc > 0))          # a push counts as no win, like the books
-            ties = float(np.mean(sc == 0))
             r["sim_game"], r["sim_leg"] = gp, lp
-            r["sim"] = {"prob": round(p * 100, 1), "median": None if med is None else round(med, 1),
-                        "runs": g.runs, "src": gp["src"], "push": round(ties * 100, 1)}
+            _price(r, g, gp, lp)
+            if close_call(r["sim"]["prob"] / 100, r.get("price")):
+                close.append(r)
+        if close:   # close calls at the price: play this game DEEP_RUNS times and re-price them
+            g = Game(gp, runs=DEEP_RUNS)
+            for r in close:
+                _price(r, g, gp, r["sim_leg"])
+
+
+def _price(r, g, gp, lp):
+    if lp["kind"] == "prop":
+        x = g.stat(lp)
+        sc = (x - lp["point"]) * (1 if lp["side"] in ("Over", "Yes") else -1)
+        med = float(np.median(x))
+    else:
+        sc, med = g.score(lp), None
+    p = float(np.mean(sc > 0))          # a push counts as no win, like the books
+    ties = float(np.mean(sc == 0))
+    r["sim"] = {"prob": round(p * 100, 1), "median": None if med is None else round(med, 1),
+                "runs": g.runs, "src": gp["src"], "push": round(ties * 100, 1)}
 
 
 def joint(legs, runs=RUNS):

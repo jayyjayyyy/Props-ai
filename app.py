@@ -3303,7 +3303,7 @@ def sim_game(sport, D):
                                         format_func=lambda i, gl=gl: next(f"{x['n']} (.{round(x['svp'] * 1000)} sv%)"
                                                                           for x in gl if x["id"] == i))
                     goalie[t] = gid_
-    R = bsim.engine.run(sport, D, g, L, n=10000, mkt=mkt, out=out, goalie=goalie)
+    R = bsim.engine.run_adaptive(sport, D, g, L, mkt=mkt, out=out, goalie=goalie)
     hs, as_ = float(np.mean(R["sides"][0]["score"])), float(np.mean(R["sides"][1]["score"]))
     tl = bsim.engine.total_lean(R)
     tot_txt = (f"Total {tl['tot']:g}: Over {pc_(tl['pO'])} (books {pc_(tl['fairO'])})" if tl else
@@ -3312,7 +3312,7 @@ def sim_game(sport, D):
     st.markdown(H(f'<div class="gh"><div class="ghm"><div class="tm">{g["away"]}<span style="font-size:2rem">{as_:.1f}'
                   f'</span><span style="font-size:.9rem;color:#8A9BB0">{pc_(R["pa"])} to win</span></div><div class="at">@</div>'
                   f'<div class="tm">{g["home"]}<span style="font-size:2rem">{hs:.1f}</span><span style="font-size:.9rem;'
-                  f'color:#8A9BB0">{pc_(R["ph"])} to win</span></div></div><div>{tot_txt} · 10,000 simulated games'
+                  f'color:#8A9BB0">{pc_(R["ph"])} to win</span></div></div><div>{tot_txt} · {R["runs"]:,} simulated games'
                   f'{" · " + wx if wx else ""}</div></div>'), unsafe_allow_html=True)
     cols = SIM_COLS[sport]
     pl = bsim.engine.players(R)

@@ -3,7 +3,7 @@ Odds API response, win chances blended with the market, and the full-roster chec
 import numpy as np
 
 from . import data, dfs, nba, nfl, nhl
-from .common import am_to_prob, norm, over_prob, median
+from .common import DEEP_BAND, DEEP_RUNS, FIRST_RUNS, am_to_prob, close_call, norm, over_prob, median
 
 SPORTS = ("NFL", "NBA", "NHL")
 MKT = 0.8          # how far the game score leans on the Vegas spread and total (Betting Sim's default, backtested)
@@ -135,6 +135,7 @@ def run(sport, D, g, L=None, n=8000, mkt=MKT, out=None, goalie=None, weather=Non
             ph = (1 - mkt) * ph + mkt * L["fairH"]
         R["ph"], R["pa"] = ph, 1 - ph
     R["sport"], R["g"], R["L"] = sport, g, L
+    R["runs"] = n
     return R
 
 
@@ -166,10 +167,21 @@ def total_lean(R):
             "lean": abs(e) >= LEAN, "proj": float(np.mean(R["total"]))}
 
 
+def run_adaptive(sport, D, g, L=None, **kw):
+    """run() at FIRST_RUNS; if the total's lean is a close call (its edge within DEEP_BAND of LEAN),
+    re-run the game DEEP_RUNS times. R['runs'] says which it used."""
+    R = run(sport, D, g, L, n=FIRST_RUNS, **kw)
+    tl = total_lean(R)
+    if tl and abs(abs(tl["edge"]) - LEAN) <= DEEP_BAND:
+        R = run(sport, D, g, L, n=DEEP_RUNS, **kw)
+    return R
+
+
 # ---- Better Bets: the full-roster sim as a check on every player prop the board has
-def prop_checks(sport, rows, home_name, away_name, n=6000):
+def prop_checks(sport, rows, home_name, away_name, n=FIRST_RUNS, deep=DEEP_RUNS):
     """Adds r['rsim'] = {prob (this bet's side, %), median, runs} for player props the sim covers.
-    Returns the number of rows it priced."""
+    Every game is run n times; if any prop is a close call at its price (common.close_call), the game is
+    re-run `deep` times and those props are priced off the deeper run. Returns the number of rows it priced."""
     if sport not in SPORTS:
         return 0
     keys = dfs.MARKET_KEY[sport]
@@ -179,27 +191,35 @@ def prop_checks(sport, rows, home_name, away_name, n=6000):
     g = game_for(D, sport, home_name, away_name)
     if not g:
         return 0
-    R = run(sport, D, g, lines_from_rows(rows, home_name), n=n)
-    by = {}
-    for _, _, p, st in players(R):
-        by.setdefault(norm(p["n"]), st)
-    done = 0
-    for r in rows:
-        k = keys.get(r["market"])
-        if not k or r["market"] in ("Moneyline",):
-            continue
-        st = by.get(norm(r.get("selection")))
-        arr = dfs.arr_for(st, k) if st else None
-        if arr is None or not len(arr):
-            continue
-        line = r.get("point")
-        if line is None:
-            if r["side"] not in ("Yes", "No"):
+    L = lines_from_rows(rows, home_name)
+
+    def price(R, todo):
+        by = {}
+        for _, _, p, st in players(R):
+            by.setdefault(norm(p["n"]), st)
+        priced = []
+        for r in todo:
+            k = keys.get(r["market"])
+            if not k or r["market"] in ("Moneyline",):
                 continue
-            line = 0.5
-        p_over = dfs.calibrate(over_prob(arr, float(line)), k)
-        p = p_over if r["side"] in ("Over", "Yes") else 1 - p_over
-        r["rsim"] = {"prob": round(p * 100, 1), "median": round(median(arr), 1), "runs": int(len(arr)),
-                     "src": "full rosters"}
-        done += 1
-    return done
+            st = by.get(norm(r.get("selection")))
+            arr = dfs.arr_for(st, k) if st else None
+            if arr is None or not len(arr):
+                continue
+            line = r.get("point")
+            if line is None:
+                if r["side"] not in ("Yes", "No"):
+                    continue
+                line = 0.5
+            p_over = dfs.calibrate(over_prob(arr, float(line)), k)
+            p = p_over if r["side"] in ("Over", "Yes") else 1 - p_over
+            r["rsim"] = {"prob": round(p * 100, 1), "median": round(median(arr), 1), "runs": int(len(arr)),
+                         "src": "full rosters"}
+            priced.append(r)
+        return priced
+
+    priced = price(run(sport, D, g, L, n=n), rows)
+    close = [r for r in priced if close_call(r["rsim"]["prob"] / 100, r.get("price"))]
+    if close and deep > n:
+        price(run(sport, D, g, L, n=deep), close)
+    return len(priced)

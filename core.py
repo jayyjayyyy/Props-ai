@@ -1143,7 +1143,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         except Exception:
             r["model"] = None
 
-    # Game simulation: 10,000 runs of each game; every bet read off the same game scripts.
+    # Game simulation: 10,000 runs of each game; every bet read off the same game scripts. Bets that are
+    # close calls at their price get the game re-run 100,000 times (bsim.common.close_call).
     import sim
     def team_of(r):
         h = idx[r["event_id"]].get(pkey(r["selection"])) if r["market"] not in TEAM_MARKETS else None
