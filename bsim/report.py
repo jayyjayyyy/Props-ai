@@ -5,7 +5,7 @@ so the difference is what his absence does to the total and to each teammate's (
 Questionable players get the reverse: what changes if he sits. Matchups are read off the team ratings."""
 import numpy as np
 
-from . import dfs, engine, nfl
+from . import dfs, engine, nfl, splits
 from .common import norm, over_prob
 
 RUNS = 3000
@@ -154,6 +154,17 @@ def game_report(sport, D, g, L=None, rows=None):
         qs.append({"team": t, "name": p["n"], "status": status, "total": (h1 + a1) - (h0 + a0),
                    "team_pts": (h1 - h0) if t == g["home"] else (a1 - a0),
                    "moves": _diff(_means(R1), base, sport, p["id"])})
+    # this season's real splits for the same players (box scores, not the sim)
+    L_ = D.get("logs")
+    if L_:
+        ids = {(norm(n), t): pid for t in L_["box"] for pid, n in L_["names"].items()}
+        for x in inj + qs:
+            pid = ids.get((norm(x["name"]), x["team"]))
+            if not pid:
+                continue
+            ww = [r for r in splits.with_without(sport, L_, x["team"], pid)
+                  if abs(r["diff"]) > 0 and r["stat"] not in ("min", "toi")][:3]
+            x["real"] = ww
     tl = engine.total_lean(R0)
     # props on the pulled board where the sim and the books disagree, tagged with why
     tags = {}

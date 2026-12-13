@@ -8,7 +8,7 @@ from datetime import date, datetime
 
 import requests
 
-from . import nba, nfl_prep, nhl
+from . import nba, nfl_prep, nhl, splits
 from .common import norm
 
 CACHE = os.environ.get("BSIM_CACHE", "/tmp/bsim_cache")
@@ -106,6 +106,13 @@ def _injuries(sport):
 _MEM = {}
 
 
+def _safe(fn):
+    try:
+        return fn()
+    except Exception:
+        return None
+
+
 def load(sport, fresh=False):
     """The simulator's data for a sport, rebuilt at most every 20 minutes (stats files cached 3 hours)."""
     hit = _MEM.get(sport)
@@ -123,12 +130,14 @@ def load(sport, fresh=False):
                "snaps": _try(f"{NFLV}/snap_counts/snap_counts_{s}.csv", STATS_TTL)}
         D = nfl_prep.build(csv, s)
         _nfl_live_injuries(D)
+        D["logs"] = _safe(lambda: splits.logs_nfl(csv["player"], csv["team"]))
     elif sport == "NBA":
         csv = {"player": _fetch(f"{SDV}/espn_nba_player_boxscores/player_box_{end}.csv", STATS_TTL),
                "team": _fetch(f"{SDV}/espn_nba_team_boxscores/team_box_{end}.csv", STATS_TTL),
                "sched": _fetch(f"{SDV}/espn_nba_schedules/nba_schedule_{end}.csv", STATS_TTL)}
         D = nba.build(csv)
         _espn_injuries(D, "NBA")
+        D["logs"] = _safe(lambda: splits.logs_nba(csv["player"]))
     elif sport == "NHL":
         csv = {"skater": _fetch(f"{SDV}/nhl_skater_boxscores/skater_box_{end}.csv", STATS_TTL),
                "goalie": _fetch(f"{SDV}/nhl_goalie_boxscores/goalie_box_{end}.csv", STATS_TTL),
@@ -137,6 +146,10 @@ def load(sport, fresh=False):
                "roster": _try(f"{SDV}/nhl_rosters/rosters_{end}.csv", 24 * 3600)}
         D = nhl.build(csv)
         _espn_injuries(D, "NHL")
+        D["logs"] = _safe(lambda: splits.logs_nhl(csv["skater"]))
+        if D["logs"]:  # box scores abbreviate first names: use the roster's full names
+            full = {p["id"]: p["n"] for t in D["players"] for p in D["players"][t]}
+            D["logs"]["names"].update({k: v for k, v in full.items() if k in D["logs"]["names"]})
     else:
         raise ValueError(f"No simulator for {sport}")
     D["loaded"] = datetime.now().isoformat(timespec="minutes")

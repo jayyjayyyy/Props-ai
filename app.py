@@ -18,9 +18,9 @@ import share  # noqa: E402
 # Streamlit re-runs this page on every update but keeps imported files in memory, so after a
 # deploy the engine could be an older version than the page. Reload any file that changed.
 import importlib  # noqa: E402
-import bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.data, bsim.engine, bsim.flex, bsim.report  # noqa: E402,E401
+import bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.splits, bsim.data, bsim.engine, bsim.flex, bsim.report  # noqa: E402,E401
 _bsim_new = False
-for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.data, bsim.engine, bsim.flex, bsim.report):
+for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.splits, bsim.data, bsim.engine, bsim.flex, bsim.report):
     try:
         _mt = os.path.getmtime(_mod.__file__)
         if getattr(_mod, "_mt", None) is None:
@@ -2874,6 +2874,79 @@ def _fmt_moves(moves):
     return "; ".join(f"{n} " + ", ".join(f"{d:+.1f} {lab}" for lab, d in ch) for n, _, ch in moves)
 
 
+def _real(x):
+    rs = x.get("real")
+    if not rs:
+        return ""
+    t = "; ".join(f'{r["name"]} {r["label"]} {r["without"]:.1f} without vs {r["with"]:.1f} with '
+                  f'({r["n_without"]} game{"s" if r["n_without"] != 1 else ""} without)' for r in rs)
+    return f'<br><span>📒 This season, real games: {t}</span>'
+
+
+def sim_splits(sport, D):
+    st.caption("From this season's real box scores. With / without: how each teammate did in games a player "
+               "played vs games he missed (only games where both were on the team). Plays well together: whose "
+               "numbers rise and fall with his, for combos and Flex entries.")
+    L = D.get("logs")
+    if not L:
+        st.info("Game logs didn't load. Try again in a few minutes.")
+        return
+    games = bsim.engine.slate(sport, D) or D["games"]
+    if not games:
+        st.info("No upcoming games.")
+        return
+    gid = st.selectbox("Game", [g["id"] for g in games], key=f"sp_g_{sport}",
+                       format_func=lambda i: _game_label(next(g for g in games if g["id"] == i)))
+    g = next(x for x in games if x["id"] == gid)
+    team = st.radio("Team", [g["away"], g["home"]], horizontal=True, key=f"sp_t_{sport}_{gid}")
+    tonight = {}
+    for p in D["players"].get(team, []):
+        out_ = bsim.nfl.OUT(p.get("st")) if sport == "NFL" else p.get("out")
+        q = p.get("st") == "Questionable" if sport == "NFL" else p.get("q")
+        if out_ or q:
+            tonight[bsim.common.norm(p["n"])] = "out tonight" if out_ else "questionable"
+    keyp = bsim.splits.key_players(sport, L, team, 16)
+    nm = lambda pid: L["names"][pid] + (f" ({tonight[bsim.common.norm(L['names'][pid])]})"
+                                        if bsim.common.norm(L["names"][pid]) in tonight else "")
+    keyp.sort(key=lambda pid: bsim.common.norm(L["names"][pid]) not in tonight)   # tonight's news first
+    if not keyp:
+        st.info("No game logs for this team yet.")
+        return
+    pid = st.selectbox("Player", keyp, format_func=nm, key=f"sp_p_{sport}_{gid}_{team}")
+    who = L["names"][pid]
+    st.markdown(f"**With / without {who}**")
+    ww = bsim.splits.with_without(sport, L, team, pid)
+    if not ww:
+        st.caption(f"{who} hasn't missed enough games this season (or played enough) to compare.")
+    else:
+        df = pd.DataFrame([{"Teammate": r["name"], "Stat": r["label"], f"With him": round(r["with"], 1),
+                            "Without him": round(r["without"], 1), "Change": round(r["diff"], 1),
+                            "Games (with / without)": f'{r["n_with"]} / {r["n_without"]}'} for r in ww[:14]])
+        st.dataframe(df, hide_index=True, width="stretch")
+        st.caption("A handful of games swings a lot: treat 2–4 games without him as a hint, 5+ as a pattern. "
+                   "The sim's version (Injuries & matchups tab) accounts for tonight's matchup too.")
+    mains = bsim.splits.main_stats(sport, L, pid, team)
+    mains = [k for k in mains if k not in ("min", "toi")]
+    lab = dict(bsim.splits.STATS[sport])
+    k = st.radio(f"Plays well together: {who}'s", mains, format_func=lab.get, horizontal=True,
+                 key=f"sp_k_{sport}_{gid}_{pid}")
+    stat, tg = bsim.splits.together(sport, L, team, pid, k)
+    if not tg:
+        st.caption("Not enough games together yet.")
+        return
+    rows_ = []
+    for r in tg[:12]:
+        rows_.append({"Teammate": r["name"], "Stat": r["label"],
+                      f"When {who.split(' ')[-1]} is above his avg": round(r["hi"], 1),
+                      "When he's below": round(r["lo"], 1),
+                      "Link": ("▲ " if r["r"] > 0 else "▼ ") + bsim.splits.strength(r["r"]),
+                      "Games": r["n"]})
+    st.dataframe(pd.DataFrame(rows_), hide_index=True, width="stretch")
+    st.caption("▲ = they tend to hit together: pairing both Overs (or both Unders) in a combo or Flex entry is "
+               "more likely than the separate chances suggest, and riskier if one misses. ▼ = when one is up the "
+               "other tends to be down: don't stack both Overs. Strong ≥ 0.5 correlation, moderate ≥ 0.3.")
+
+
 def sim_report(sport, D):
     st.caption("Built from the simulator for every game on the slate, no credits used. Injuries: each game is "
                "simulated with tonight's lineup and again with the missing player back, so you see who picks up "
@@ -2908,12 +2981,12 @@ def sim_report(sport, D):
             tot = (f' · game total {x["total"]:+.1f} {unit}' if abs(x["total"]) >= big else "")
             mv = _fmt_moves(x["moves"]) or "his minutes spread thin across the lineup (no one moves much)"
             parts.append(f'<div class="leg"><div>🚑 <b>{x["name"]}</b> ({x["team"]}, {x["status"]}){tot}<br>'
-                         f'<span>Picks up the slack: {mv}</span></div></div>')
+                         f'<span>Picks up the slack: {mv}</span>{_real(x)}</div></div>')
         for x in r["q"]:
             tot = (f' · game total {x["total"]:+.1f} {unit}' if abs(x["total"]) >= big else "")
             mv = _fmt_moves(x["moves"]) or "small effect either way"
             parts.append(f'<div class="leg"><div>❓ <b>{x["name"]}</b> ({x["team"]}, {x["status"]}): if he sits{tot}<br>'
-                         f'<span>{mv}</span></div></div>')
+                         f'<span>{mv}</span>{_real(x)}</div></div>')
         if r["match"]:
             parts.append('<div class="leg"><div>🆚 <b>Matchups</b><br><span>' + "<br>".join(r["match"][:6])
                          + "</span></div></div>")
@@ -3205,9 +3278,12 @@ def sim_tab(sport):
         return
     thru = f"stats through week {D['through_week']:g}" if sport == "NFL" else f"stats through {D['through']}"
     st.caption(f"{sport} simulator · {thru} · {D.get('inj_msg', '')}")
-    r_, a, b, c = st.tabs(["📰 Injuries & matchups", "🎯 Flex picks", "🏟️ Game sim", "📊 Totals & moneyline"])
+    r_, w_, a, b, c = st.tabs(["📰 Injuries & matchups", "👥 Teammate splits", "🎯 Flex picks", "🏟️ Game sim",
+                               "📊 Totals & moneyline"])
     with r_:
         sim_report(sport, D)
+    with w_:
+        sim_splits(sport, D)
     with a:
         sim_flex(sport, D)
     with b:
