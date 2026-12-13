@@ -1150,6 +1150,9 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
 
         # 4. Situation
         tired = {tkey(t) for t in c.get("b2b", [])}
+        r["rest_edge"] = 0
+        if tk and opp_tk and r["market"] != "Game Total":
+            r["rest_edge"] = (opp_tk in tired) - (tk in tired)  # +1: they're on a back-to-back, we're rested
         sit = []
         if tired and (r["market"] == "Game Total" or (tk and tk in tired)):
             sit.append("Back-to-back")
@@ -1197,41 +1200,56 @@ def set_verdict(r, min_prob):
     score_bet(r)
 
 
-# ---------- Vantic-style read: edge, EV per unit, 1-10 conviction, plain verdict ----------
+# ---------- Vantic-style read ----------
+# Same shape as vantic.live's worked example: true % (model) vs the no-vig market consensus = edge;
+# EV at the best price; "worth" = fair odds of the true %; conviction 1-10 from the edge plus signals
+# that agree (line moving our way, rest advantage, matchup) or disagree; Pass / Lean / Solid / Top.
+TIER_UNITS = {"Top play": 2.0, "Solid play": 1.0, "Lean": 0.5, "Pass": 0.0, "Wait on news": 0.0}
+
+
 def score_bet(r):
-    """Adds edge_pp (true % minus the price's implied %), ev_units (return per 1u staked),
-    conviction (1-10) and lean (Strong play / Solid play / Lean / Wait / Pass)."""
-    p = r["prob"] / 100
-    imp = implied(r["price"]) if r.get("price") is not None else None
-    r["implied"] = round(imp * 100, 1) if imp else None
-    r["edge_pp"] = round(r["prob"] - imp * 100, 1) if imp else None
-    r["ev_units"] = round(p * decimal(r["price"]) - 1, 2) if r.get("price") is not None else None
-    st_ = {k: v[0] for k, v in (r.get("gates") or {}).items()}
+    market = r.get("prob_market", r["prob"])            # no-vig consensus across books
     m = r.get("model")
-    c = conviction(r["edge_pp"] or 0, model_pp=(m["prob"] - imp * 100) if m and imp else None,
-                   gates=st_, n_risks=len(r.get("risks") or []), low_agree=r.get("agreement") == "Low")
+    true = round((market + m["prob"]) / 2, 1) if m else r["prob"]  # model, shrunk halfway to the market
+    r["market_prob"], r["true_prob"] = round(market, 1), true
+    price = r.get("price")
+    imp = implied(price) * 100 if price is not None else None
+    r["implied"] = round(imp, 1) if imp is not None else None
+    if m:
+        r["edge_kind"], r["edge_pp"] = "model", round(true - market, 1)
+    else:  # no model for this market: the edge is the best price vs the fair price
+        r["edge_kind"], r["edge_pp"] = "price", round(market - imp, 1) if imp is not None else None
+    r["ev_units"] = round(true / 100 * decimal(price) - 1, 2) if price is not None else None
+    r["worth"] = american(100 / true) if 0 < true < 100 else ""
+    st_ = {k: v[0] for k, v in (r.get("gates") or {}).items()}
+    c = conviction(r["edge_pp"] or 0, gates=st_, n_risks=len(r.get("risks") or []),
+                   low_agree=r.get("agreement") == "Low", move_pp=r.get("move_pp") or 0,
+                   rest_edge=r.get("rest_edge") or 0, ev_units=r["ev_units"])
     r["conviction"] = c
     r["lean"] = lean_word(c, r.get("verdict"))
+    r["tier_units"] = TIER_UNITS[r["lean"]]
 
 
-def conviction(edge_pp, model_pp=None, gates=None, n_risks=0, low_agree=False, confidence=None):
-    """1-10. Starts at 5, moves with the edge, the checks, the stats model and the red flags."""
+def conviction(edge_pp, gates=None, n_risks=0, low_agree=False, confidence=None, move_pp=0,
+               rest_edge=0, ev_units=None, model_pp=None):
+    """1-10. Calibrated to Vantic's example: +4 pts of edge with line move, rest and matchup
+    all agreeing and one named risk = 7/10."""
     gates = gates or {}
-    s = 5 + max(-3.0, min(3.0, edge_pp / 1.5))          # ~4.5 pts of edge = +3
-    for g in ("Lineup", "Matchup", "Situation"):
-        s += {"pass": 0.5, "fail": -1.0, "pending": -0.5}.get(gates.get(g), 0)
-    if gates.get("Price") == "fail" and edge_pp > 0:
-        s -= 0.5                                          # line moving against it
-    if model_pp is not None:
-        s += 1 if model_pp >= 3 else -1.5 if model_pp < -3 else 0
-    if confidence:
-        s += {"High": 0.5, "Low": -0.5}.get(confidence, 0)
-    s -= min(2.0, max(0, n_risks - 1) * 0.5)
-    if low_agree:
-        s -= 1
     if gates.get("Lineup") == "fail":
         return 1
+    s = 5 + max(-3.0, min(3.0, edge_pp / 3))             # 9 pts of edge maxes this out
+    s += 0.5 if move_pp >= 3 else -1.0 if move_pp <= -3 else 0      # sharp money with / against
+    s += 0.5 * rest_edge                                   # opponent on a back-to-back, we're rested
+    s += {"pass": 0.5, "fail": -1.0}.get(gates.get("Matchup"), 0)
+    s += -1.0 if gates.get("Situation") == "fail" else 0
+    if model_pp is not None:                               # Check a prop: model vs the market's own %
+        s += 0.5 if model_pp >= 3 else -1.0 if model_pp < -3 else 0
+    s += {"High": 0.5, "Low": -0.5}.get(confidence, 0)
+    s -= min(2.0, n_risks * 0.5)
+    s -= 1 if low_agree else 0
     if gates.get("Lineup") == "pending":
+        s = min(s, 4)
+    if ev_units is not None and ev_units <= 0:            # no value at this price: never more than a pass
         s = min(s, 4)
     return int(max(1, min(10, round(s))))
 
@@ -1241,18 +1259,12 @@ def lean_word(c, verdict=None):
         return "Pass"
     if verdict == "PENDING":
         return "Wait on news"
-    if verdict in ("NO", "HIGH"):  # failed a gate: never more than a lean
+    if verdict in ("NO", "HIGH"):  # failed one of the 5 gates: never more than a lean
         return "Lean" if c >= 5 else "Pass"
-    if c >= 8 and verdict in (None, "PLAY"):
-        return "Strong play"
-    if c >= 7 or verdict == "PLAY":
-        return "Solid play"
-    if c >= 5:
-        return "Lean"
-    return "Pass"
+    return "Top play" if c >= 9 else "Solid play" if c >= 7 else "Lean" if c >= 5 else "Pass"
 
 
-LEAN_COL = {"Strong play": "#22c55e", "Solid play": "#2BD47D", "Lean": "#f59e0b",
+LEAN_COL = {"Top play": "#22c55e", "Solid play": "#2BD47D", "Lean": "#f59e0b",
             "Wait on news": "#a78bfa", "Pass": "#64748b"}
 
 
