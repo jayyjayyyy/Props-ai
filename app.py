@@ -1302,54 +1302,7 @@ def parlay_tab(rows, n_games):
                f"{american(1 / prob) if prob > 0 else 'n/a'}; best price {price}"
                + (f"; edge {prob * dec - 1:+.1%}" if book else "")
                + ("; includes same-game legs" if same_game else ""))
-    underdog_button(legs, key="parlay_ud")
     parlay_chat_section(legs, summary)
-
-
-def underdog_text(legs):
-    """The picks as a list to paste or follow in Underdog (Over = Higher, Under = Lower)."""
-    lines = [f"Better Bets AI → Underdog ({len(legs)} picks)"]
-    for i, l in enumerate(legs, 1):
-        pick = l["pick"][len(l["player/team"]):].strip() if l["pick"].startswith(l["player/team"]) else l["pick"]
-        if l["market"] not in TEAM_MARKETS and l.get("point") is not None:
-            pick = f"{'Higher' if l['side'] in ('Over', 'Yes') else 'Lower'} {l['point']:g}"
-        lines.append(f"{i}. {l['player/team']}: {pick} {l['market'] if l['market'] not in TEAM_MARKETS else ''}"
-                     f" ({l['game']})".replace("  ", " "))
-    if any(l.get("src") != "Underdog" for l in legs):
-        lines.append("Lines from sportsbooks: Underdog's line can differ, so check each one.")
-    return "\n".join(lines)
-
-
-def underdog_button(legs, key):
-    """Copies the picks and opens the Underdog app (inside the Better Bets AI Android app); in a browser it
-    copies and opens underdogfantasy.com. Underdog has no link that fills a slip, so you tap the picks in."""
-    import html as _h
-    import streamlit.components.v1 as components
-    text = underdog_text(legs)
-    js_text = json.dumps(text)
-    components.html(f"""
-<button id="ud" style="width:100%;padding:9px 12px;border-radius:999px;border:0;cursor:pointer;
-  font:700 15px Barlow,system-ui,sans-serif;color:#fff;background:linear-gradient(90deg,#D946EF,#8B5CF6);
-  box-shadow:0 0 18px rgba(217,70,239,.45)">🐶 Send to Underdog</button>
-<div id="msg" style="font:12px system-ui,sans-serif;color:#A898C2;margin-top:4px;text-align:center"></div>
-<script>
-const t = {js_text};
-document.getElementById('ud').onclick = async () => {{
-  const m = document.getElementById('msg');
-  if (window.BBA && window.BBA.underdog) {{ window.BBA.underdog(t); m.textContent = 'Copied. Opening Underdog…'; return; }}
-  try {{ await navigator.clipboard.writeText(t); m.textContent = 'Copied. Opening Underdog…'; }}
-  catch (e) {{ m.textContent = 'Opening Underdog. Copy the list below if needed.'; }}
-  window.open('https://underdogfantasy.com', '_blank');
-}};
-</script>""", height=66)
-    with st.expander("📋 Picks for Underdog", expanded=False):
-        st.code(text, language=None)
-        st.caption("Underdog doesn't let other apps fill your slip, so the button copies this list and opens "
-                   "Underdog for you to tap each pick in. Only player picks and the games Underdog offers will be there.")
-
-
-PARLAY_QS = ["Which leg is the weakest?", "Any injury or lineup news?", "Do any legs hurt each other?",
-             "Is this worth betting?"]
 
 
 def parlay_chat_section(legs, summary):
@@ -3430,7 +3383,7 @@ def sim_flex(sport, D):
         for x in xs:
             l = as_leg(x)
             legs[pk(l)] = l
-        st.toast(f"Added {len(xs)} Underdog picks to your parlay")
+        st.toast(f"Sent {len(xs)} picks to the Parlay tab")
     if len(ent) == n and res["ev"]:
         ev = res["ev"]
         st.markdown(H(f'<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>Suggested {n}-pick entry</b></div>'
@@ -3439,11 +3392,8 @@ def sim_flex(sport, D):
                         f'(above $1.00 is a long-run profit if these chances are right) · all {n} hit {pc_(ev["all"])}. '
                         f'At most 2 per game; skips picks that work against each other.</div></div>'),
                     unsafe_allow_html=True)
-        a_, b_ = st.columns(2)
-        a_.button(f"➕ Add all {n} to parlay", type="primary", width="stretch", key=f"fx_add_{sport}",
+        st.button(f"🎲 Send all {n} to Parlay", type="primary", width="stretch", key=f"fx_add_{sport}",
                   on_click=add_all, args=(ent,))
-        with b_:
-            underdog_button([as_leg(x) for x in ent], key=f"fx_ud_{sport}")
     else:
         st.markdown(H(f'<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>Best picks</b></div>'
                       + "".join(row(x, i + 1) for i, x in enumerate(ent))
