@@ -1581,6 +1581,58 @@ def leg_corr(a, b):
     return 0.08 * _dir(a) * _dir(b)  # opponents: shared pace
 
 
+def _leg_name(r):
+    """'Tatum over 24.5 Points' / 'Celtics -4.5' / 'the over 220.5' in plain words."""
+    mk, side, pt = r["market"], r["side"], r.get("point")
+    if mk == "Game Total":
+        return f"the game {side.lower()} {pt:g}" if pt is not None else f"the game {side.lower()}"
+    if mk == "Moneyline":
+        return f"{side} to win"
+    if mk == "Spread":
+        return f"{side} {'+' if (pt or 0) > 0 else ''}{pt:g}" if pt is not None else f"{side} to cover"
+    who = r["selection"].split()[-1] if " " in r["selection"] else r["selection"]
+    if side in ("Yes", "No"):
+        return f"{who} {'' if side == 'Yes' else 'no '}{mk}"
+    return f"{who} {side.lower()} {pt:g} {mk}" if pt is not None else f"{who} {side.lower()} {mk}"
+
+
+def leg_link(a, b):
+    """(correlation, plain-words reason) for two same-game legs, or None when they barely affect
+    each other. Mirrors leg_corr so the words match the math."""
+    rho = leg_corr(a, b)
+    if abs(rho) < 0.1:
+        return None
+    A, B = _leg_name(a), _leg_name(b)
+    up = rho > 0
+    ta, tb = a["market"] in TEAM_MARKETS, b["market"] in TEAM_MARKETS
+    if ta and tb:
+        why = (f"{A} and {B} both need the same team to win, so when one hits the other usually does."
+               if up else f"{A} and {B} back opposite teams, so one hitting makes the other very unlikely.")
+    elif ta or tb:
+        team, pl = (a, b) if ta else (b, a)
+        T, P = _leg_name(team), _leg_name(pl)
+        if team["market"] == "Game Total":
+            if up:
+                why = (f"A high-scoring game helps both {T} and {P}." if _dir(team) > 0 else
+                       f"A low-scoring game helps both {T} and {P}.")
+            else:
+                why = (f"{T} needs lots of scoring, but {P} needs a quiet night from him." if _dir(team) > 0 else
+                       f"{T} needs a low-scoring game, but {P} needs a big night from him.")
+        else:
+            why = (f"If the {team['side'].split()[-1]} win, {P.split()[0]} probably played well, so these lean together."
+                   if up else f"{P} and {T} pull in different directions.")
+    elif a["selection"] == b["selection"]:
+        who = A.split()[0]
+        why = (f"Same player: if {who} has a big night, both tend to hit. If he has a bad one, both miss."
+               if up else f"Same player in opposite directions: a big night from {who} helps one leg and hurts the other.")
+    else:
+        why = (f"Same team's passer and receiver: {A.split()[0]}'s yards and {B.split()[0]}'s yards rise and fall together."
+               if up else f"{A} and {B}: the passing game going one way helps one leg and hurts the other.")
+    why = why[0].upper() + why[1:]
+    strength = "strongly" if abs(rho) >= 0.5 else "somewhat" if abs(rho) >= 0.25 else "slightly"
+    return rho, A, B, why, strength
+
+
 def parlay_math(legs, sims=40000):
     """(chance all legs hit, best single book, its decimal odds, chance if independent)."""
     import numpy as np

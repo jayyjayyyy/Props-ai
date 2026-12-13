@@ -479,6 +479,14 @@ st.markdown("<style>" + FONTS + """
   .gxp ul {margin: 0 0 6px 18px; padding: 0;}
   .gxp .gxs {color: var(--fog); font-size: .76rem;}
   .gxc {color: var(--fog); font-size: .7rem; margin-top: 2px;}
+  .lks {margin: 10px 0 14px;}
+  .lks-t {font-weight: 700; color: var(--chalk); margin-bottom: 6px;}
+  .lk {padding: 9px 12px; border-radius: 10px; margin-bottom: 8px; background: rgba(8,17,29,.6);
+      border: 1px solid rgba(160,195,240,.14); border-left: 4px solid;}
+  .lk-g {border-left-color: #2BD47D;} .lk-b {border-left-color: #FF5A5F;}
+  .lk-h {font-size: .78rem; font-weight: 700; color: var(--chalk);} .lk-h span {font-weight: 500; color: var(--fog);}
+  .lk-p {font-size: .9rem; color: var(--chalk); margin: 2px 0;}
+  .lk-w {font-size: .8rem; color: var(--fog); line-height: 1.4;}
   .mc2 {font-size: .78rem; color: var(--fog); padding: 4px 0; border-bottom: 1px solid var(--line);}
   .mc2 b {color: var(--chalk); font-weight: 600; margin-right: 4px;}
   @media (max-width: 380px) {.gz {grid-template-columns: repeat(3, 1fr);} .gzc .ring {width: 78px; height: 78px;}}
@@ -1007,6 +1015,31 @@ def show(picks, highlight, tab, limit=8, compact=False):
                      column_config=COLS, hide_index=True, width="stretch")
 
 
+def links_html(legs, prob, indep):
+    """How the same-game legs affect each other, in plain words."""
+    links = [x for i, l1 in enumerate(legs) for l2 in legs[i + 1:]
+             if not conflict(l1, l2) and (x := core.leg_link(l1, l2))]
+    if not links:
+        return
+    bad = [x for x in links if x[0] < 0]
+    good = [x for x in links if x[0] > 0]
+    if bad:
+        st.warning(f"⚠️ {len(bad)} pair{'s' if len(bad) > 1 else ''} of legs work against each other. "
+                   + (f"Overall the links drop the hit chance to {prob:.1%}, from {indep:.1%} if the legs were unrelated. "
+                      "Consider swapping one out." if prob < indep else
+                      f"Other legs that hit together still net out ahead: {prob:.1%} vs {indep:.1%} if unrelated."))
+    elif good:
+        st.success(f"🤝 These legs tend to hit together: {prob:.1%} vs {indep:.1%} if they were unrelated. "
+                   "Books often shorten the payout for that, so check the real price.")
+    rows = "".join(
+        f'<div class="lk {"lk-b" if rho < 0 else "lk-g"}"><div class="lk-h">{"⚠️ Works against" if rho < 0 else "🤝 Hits together"}'
+        f' <span>· {strength} linked</span></div><div class="lk-p"><b>{A[0].upper() + A[1:]}</b> + <b>{B}</b></div>'
+        f'<div class="lk-w">{why}</div></div>'
+        for rho, A, B, why, strength in sorted(links, key=lambda x: x[0]))
+    st.markdown(H(f'<div class="lks"><div class="lks-t">How these legs fit together</div>{rows}</div>'),
+                unsafe_allow_html=True)
+
+
 def parlay_tab(rows, n_games):
     st.caption("Add picks with ➕ on any card, or let the app build one. Same-game legs are "
                "simulated together, because their results are linked (a QB's yards and his WR's "
@@ -1047,6 +1080,7 @@ def parlay_tab(rows, n_games):
         for b in legs[i + 1:]:
             if conflict(a, b):
                 st.warning(f"{a['player/team']} {a['pick']} and {b['player/team']} {b['pick']} can't both win.")
+    links_html(legs, prob, indep)
     if any(l.get("alerts") for l in legs):
         st.warning("At least one leg has an alert (injury, weather, rest or books disagreeing).")
     st.markdown("**Legs**")
@@ -1070,6 +1104,77 @@ def slip_bar():
     st.markdown(H(f'<div class="slip"><span>🎰 <b>{len(legs)}</b> leg{"s" if len(legs) > 1 else ""}</span>'
                   f'<span><b>{prob:.0%}</b> to hit{price}</span>'
                   f'<span class="go">Parlay tab ↑</span></div>'), unsafe_allow_html=True)
+
+
+CHECK_NAMES = {
+    "proj": "Weighted projection", "l5": "Last 5 games", "l10": "Last 10 games",
+    "season": "Season + last season", "venue_home": "Home games", "venue_away": "Away games",
+    "venue": "Home/away games", "h2h": "vs tonight's opponent", "env": "Game environment",
+    "blowout": "Blowout risk", "rest": "Rest & travel", "return": "Back from injury",
+    "mateback": "Teammate returning", "luck": "Shooting luck", "nhlrole": "Ice role",
+    "targets": "Target share", "defout": "Opponent missing defenders", "defense": "Opponent defense",
+    "volume": "Volume model", "role": "Role change", "weather": "Weather", "starter": "Starting goalie/pitcher",
+    "lineup": "Starting lineup",
+}
+
+
+def check_scores(data):
+    """Per stats-model check: how often its lean (over/under 50%) matched the result."""
+    per = defaultdict(lambda: [0, 0, 0.0, 0.0])  # picks, right, brier sum, avg prob
+    for p in data:
+        if p.get("result") not in ("win", "loss") or not p.get("model_checks"):
+            continue
+        hit = p["result"] == "win"
+        home = (tkey(p.get("team") or "") == tkey(p.get("home_team") or "")) if p.get("team") else None
+        for k, q in p["model_checks"].items():
+            q = float(q)
+            if k == "venue" and home is not None:
+                k = "venue_home" if home else "venue_away"
+            s = per[k]
+            s[0] += 1
+            s[1] += (q >= 0.5) == hit
+            s[2] += (q - hit) ** 2
+            s[3] += q
+    final = [p for p in data if p.get("result") in ("win", "loss") and p.get("model_prob") is not None]
+    base = (sum((float(p["model_prob"]) >= .5) == (p["result"] == "win") for p in final) / len(final)
+            if final else None)
+    return per, base, len(final)
+
+
+def check_accuracy(data):
+    st.subheader("🔬 Which checks actually work")
+    per, base, n_final = check_scores(data)
+    if not per:
+        st.caption("Each stats-model check gets scored here once picks that carry the model are graded.")
+        return
+    st.caption("**Called it right** = the check leaned the right way: above 50% and the bet won, or below 50% "
+               "and it lost. 50% is a coin flip. Trust the checks near the top more."
+               + (f" The full blended model calls it right **{base:.0%}** of the time ({n_final} picks)." if base else "")
+               + " Includes past closing lines the app graded for learning.")
+    rows = []
+    for k, (n, right, br, _) in per.items():
+        rows.append({"Check": CHECK_NAMES.get(k, k), "Picks": n,
+                     "Called it right": round(100 * right / n) if n >= 20 else None,
+                     "Accuracy score": round(1 - br / n / 0.25, 2) if n >= 20 else None,
+                     "Weight now": round(model.CHECK_W.get(k.split("_")[0], 1.0), 2),
+                     "_sort": right / n if n >= 20 else -1})
+    df = pd.DataFrame(rows).sort_values(["_sort", "Picks"], ascending=False).drop(columns="_sort")
+    st.dataframe(df, hide_index=True, width="stretch", column_config={
+        "Called it right": st.column_config.ProgressColumn(
+            "Called it right", format="%d%%", min_value=0, max_value=100,
+            help="Blank until a check has 20 graded picks."),
+        "Accuracy score": st.column_config.NumberColumn(
+            help="How close its percentages were to what happened. 0 = no better than always saying 50%, "
+                 "higher is better, below 0 is worse than a coin flip."),
+        "Weight now": st.column_config.NumberColumn(
+            help="How much the model currently leans on this check (1.0 = default). The app adjusts this "
+                 "automatically once it has 150+ graded picks."),
+    })
+    good = df[df["Called it right"].notna()]
+    if len(good) >= 2:
+        top, low = good.iloc[0], good.iloc[-1]
+        st.caption(f"Best so far: **{top['Check']}** ({top['Called it right']:.0f}% of {top['Picks']}). "
+                   f"Weakest: **{low['Check']}** ({low['Called it right']:.0f}% of {low['Picks']}).")
 
 
 def track_record():
@@ -1160,6 +1265,8 @@ def track_record():
                                          actual=("hit", "mean"), roi=("profit", "mean"))
         st.dataframe(bym.style.format({"predicted": "{:.0%}", "actual": "{:.0%}", "roi": "{:+.1%}"}),
                      width="stretch")
+
+        check_accuracy(data)
 
         st.subheader("🧠 What the app has learned")
         n = core.learn()
