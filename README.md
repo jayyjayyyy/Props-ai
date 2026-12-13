@@ -88,6 +88,8 @@ for each leg plus the whole ticket, with key factors and risks. Slip photos need
 ## Team rating model (teams.py)
 Spreads, moneylines and game totals get their own model, like Vantic's rating model:
 recency-weighted scoring margin adjusted for home court and schedule strength (regressed toward
-average early in the season), plus back-to-backs and key players out who have been playing.
+average early in the season), plus back-to-backs and key players out who have been playing. Totals use pace: NBA/college
+basketball possessions per game from box scores times points per 100 possessions, blended with each
+team's scoring environment vs the league (every sport).
 Its chance is shrunk halfway to the market's no-vig % to give the "true %" used for the edge.
 

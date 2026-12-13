@@ -5,7 +5,9 @@ Like vantic.live's "rating model with rest and lineup adjustments":
    court and for how good the opponents were (average rating of the teams it played).
 2. Projected margin = rating difference + home court + rest (back-to-backs) + key players out
    who have been playing (a player out all season is already in the team's results).
-3. Projected total from each side's recent points for / against.
+3. Pace: basketball possessions per game from box scores (pace x points per 100 possessions), and
+   for every sport the scoring environment (how high-scoring each team's games run vs the league).
+   Projected total blends both; faster games also widen the range of margins.
 4. Chance of covering / winning / going over from a normal curve around the projection, with the
    usual spread of results for that sport.
 
@@ -59,6 +61,55 @@ def season(espn_path, team_id):
     return out
 
 
+# ---------- pace ----------
+POSS_BASE = {"NBA": 99.0, "NCAAB": 68.0}  # typical possessions per game, for scaling the margin spread
+
+
+def _num(v):
+    try:
+        return float(str(v).split("-")[-1]) if "-" in str(v) else float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+@cache(43200)
+def game_poss(espn_path, event_id):
+    """Possessions in one finished game (average of both teams) from the ESPN box score:
+    FGA - offensive rebounds + turnovers + 0.44 x FTA."""
+    try:
+        data, _ = get(f"{ESPN}/{espn_path}/summary", event=event_id)
+    except Exception:
+        return None
+    vals = []
+    for team in data.get("boxscore", {}).get("teams", []):
+        st_ = {s.get("name"): s.get("displayValue") for s in team.get("statistics", [])}
+        fga = _num(st_.get("fieldGoalsMade-fieldGoalsAttempted"))
+        fta = _num(st_.get("freeThrowsMade-freeThrowsAttempted"))
+        orb = _num(st_.get("offensiveRebounds"))
+        tov = _num(st_.get("totalTurnovers") or st_.get("turnovers"))
+        if None in (fga, fta, orb, tov):
+            continue
+        vals.append(fga - orb + tov + 0.44 * fta)
+    return sum(vals) / len(vals) if vals else None
+
+
+@cache(10800)
+def pace(sport, team_id, n=10):
+    """Basketball: possessions per game and points per 100 possessions (for / against), last n games."""
+    if sport not in POSS_BASE:
+        return None
+    espn = core.SPORTS[sport][1]
+    games = season(espn, team_id)[:n]
+    with ThreadPoolExecutor(8) as ex:
+        poss = list(ex.map(lambda g: game_poss(espn, g["id"]), games))
+    pairs = [(g, p) for g, p in zip(games, poss) if p and p > 30]
+    if len(pairs) < 3:
+        return None
+    tp = sum(p for _, p in pairs)
+    return {"pace": tp / len(pairs), "off": 100 * sum(g["for"] for g, _ in pairs) / tp,
+            "def": 100 * sum(g["against"] for g, _ in pairs) / tp, "n": len(pairs)}
+
+
 def weights(n, half):
     return [0.5 ** (i / half) for i in range(n)]
 
@@ -72,7 +123,8 @@ def raw(games, cfg):
     sw = sum(w)
     return {"margin": sum(wi * (g["for"] - g["against"] - hca(g)) for wi, g in zip(w, games)) / sw,
             "pf": sum(wi * g["for"] for wi, g in zip(w, games)) / sw,
-            "pa": sum(wi * g["against"] for wi, g in zip(w, games)) / sw, "n": len(games)}
+            "pa": sum(wi * g["against"] for wi, g in zip(w, games)) / sw, "n": len(games),
+            "env": sum(wi * (g["for"] + g["against"]) for wi, g in zip(w, games)) / sw}
 
 
 @cache(10800)
@@ -93,7 +145,9 @@ def rating(sport, team_id):
     n_eff = sum(w) ** 2 / sum(x * x for x in w)
     k = cfg.get("regress", 8)
     shrink = n_eff / (n_eff + k)
-    return {**me, "sos": sos, "rating": (me["margin"] + sos) * shrink, "shrink": shrink,
+    envs = [o["env"] for o in opp_raw.values() if o]
+    league_total = sum(envs) / len(envs) if envs else me["env"]
+    return {**me, "sos": sos, "rating": (me["margin"] + sos) * shrink, "shrink": shrink, "league_total": league_total,
             "last": games[0]["date"] if games else ""}
 
 
@@ -148,15 +202,41 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
     if nh or na:
         checks.append({"key": "lineup", "label": "Players out", "prob": None, "n": 0,
                        "detail": "; ".join([f"Home: {x}" for x in nh] + [f"Away: {x}" for x in na])})
+    # Pace. Basketball: possessions from box scores. Every sport: scoring environment, i.e. how
+    # high-scoring each team's games run vs the league (fast vs fast stacks, fast vs slow meets in between).
+    L = (h["league_total"] + a["league_total"]) / 2
+    env_total = h["env"] * a["env"] / L if L else (h["env"] + a["env"]) / 2
+    ph, pa_ = pace(sport, home_id), pace(sport, away_id)
+    game_poss_ = None
+    if ph and pa_:
+        game_poss_ = (ph["pace"] + pa_["pace"]) / 2
+        checks.append({"key": "pace", "label": "Pace", "prob": None, "n": min(ph["n"], pa_["n"]),
+                       "detail": f"Home {ph['pace']:.1f}, away {pa_['pace']:.1f} possessions a game → about "
+                                 f"{game_poss_:.1f} tonight (typical {POSS_BASE[sport]:g})"})
+    else:
+        checks.append({"key": "pace", "label": "Scoring environment", "prob": None, "n": min(h["n"], a["n"]),
+                       "detail": f"Home games average {h['env']:.1f}, away {a['env']:.1f}, league {L:.1f} "
+                                 f"→ {env_total:.1f} for this matchup"})
     if market == "Game Total":
-        hp, ap = (h["pf"] + a["pa"]) / 2, (a["pf"] + h["pa"]) / 2
-        proj = hp + ap - 0.5 * (lh + la)
-        z = (proj - point) / cfg["tsd"]
+        if game_poss_:
+            hp = game_poss_ * (ph["off"] + pa_["def"]) / 200 + (0 if neutral else hca / 2)
+            ap = game_poss_ * (pa_["off"] + ph["def"]) / 200 - (0 if neutral else hca / 2)
+            proj = 0.6 * (hp + ap) + 0.4 * env_total
+            how = f"pace × efficiency {hp + ap:.1f}, scoring environment {env_total:.1f}"
+        else:
+            hp, ap = (h["pf"] + a["pa"]) / 2, (a["pf"] + h["pa"]) / 2
+            proj = 0.5 * (hp + ap) + 0.5 * env_total
+            how = f"points for/against {hp + ap:.1f}, scoring environment {env_total:.1f}"
+        proj -= 0.5 * (lh + la) + 0.5 * cfg["b2b"] * (b2b_home + b2b_away)   # missing players, tired legs
+        tsd = cfg["tsd"] * (math.sqrt(game_poss_ / POSS_BASE[sport]) if game_poss_ else 1)
+        z = (proj - point) / tsd
         p = phi(z) if side == "Over" else 1 - phi(z)
         checks.append({"key": "total", "label": "Projected total", "prob": p, "n": min(h["n"], a["n"]),
-                       "detail": f"{proj:.1f} vs the {point:g} line (home {hp:.1f}, away {ap:.1f})"})
+                       "detail": f"{proj:.1f} vs the {point:g} line ({how})"})
     else:
         m = margin if side_is_home else -margin
+        if game_poss_:  # more possessions = wider range of margins
+            cfg = {**cfg, "sd": cfg["sd"] * math.sqrt(game_poss_ / POSS_BASE[sport])}
         if market == "Spread":
             p = phi((m + point) / cfg["sd"])
             proj = m
