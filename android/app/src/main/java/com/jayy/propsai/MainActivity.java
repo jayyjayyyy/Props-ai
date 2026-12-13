@@ -3,6 +3,8 @@ package com.jayy.propsai;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
@@ -14,6 +16,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -130,9 +133,30 @@ public class MainActivity extends Activity {
             }
         });
 
+        web.addJavascriptInterface(new Bridge(), "BBA");
+
         appUrl = prefs().getString(KEY_URL, DEFAULT_URL);
         if (appUrl.isEmpty()) appUrl = DEFAULT_URL;
         if (saved != null) web.restoreState(saved); else web.loadUrl(withPin(appUrl));
+    }
+
+    /** Called from the page: window.BBA.underdog(text) copies the picks and opens the Underdog app. */
+    private class Bridge {
+        @JavascriptInterface
+        public void underdog(String text) {
+            runOnUiThread(() -> {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Underdog picks", text));
+                Intent open = getPackageManager().getLaunchIntentForPackage("com.underdogsports.fantasy");
+                if (open == null) open = new Intent(Intent.ACTION_VIEW, Uri.parse("https://underdogfantasy.com"));
+                Toast.makeText(MainActivity.this, "Picks copied. Opening Underdog…", Toast.LENGTH_LONG).show();
+                try {
+                    startActivity(open);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "Couldn't open Underdog", Toast.LENGTH_LONG).show();
+                }
+            });
+        }
     }
 
     /** Add the passcode to Streamlit links so the app opens straight in. */
