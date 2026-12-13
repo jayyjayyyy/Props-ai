@@ -1304,7 +1304,9 @@ def track_record():
         return
     if st.button("Grade finished picks and bets"):
         with st.spinner("Checking final scores and box scores…"):
-            st.toast(f"Graded {grade_pending(200)} picks, {grade_bets()} bets and {core.grade_tickets()} tickets")
+            g_, n_ = core.grade_boards()
+            st.toast(f"Graded {grade_pending(200)} picks, {grade_bets()} bets and {core.grade_tickets()} tickets, "
+                     f"plus {n_:,} bets from {g_} finished game boards for learning")
     tickets_section()
 
     st.subheader("💵 My bets")
@@ -2004,6 +2006,11 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
                 apply_checks(todo, res["sport"], res["ctx"], res["inj"], min_prob)
             log_picks(v + l)
             grade_pending(40)
+            try:
+                if core.grade_boards(5)[0]:   # finished games: save every bet's result for learning
+                    core._graded_picks.clear()
+            except Exception:
+                pass
             st.session_state.res = res
             st.session_state.pop("ai", None)
 
@@ -2814,6 +2821,7 @@ def train_section(sport):
                 used += u
         bar.progress(1.0, "Grading against box scores…")
         graded = core.grade_pending(5000)
+        graded += core.grade_boards(200)[1]
         core._graded_picks.clear()
         n_all = core.learn()
         st.success(f"Saved {saved:,} closing lines ({used:,} credits) and graded {graded:,}. "
