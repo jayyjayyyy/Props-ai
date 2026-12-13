@@ -15,6 +15,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.URLUtil;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -34,6 +35,8 @@ public class MainActivity extends Activity {
     /** Unlocks the app's passcode screen automatically. The repo is private; keep it that way. */
     private static final String PIN = "glass-dime-puck-6056";
 
+    private static final int PICK_FILE = 41;
+    private ValueCallback<Uri[]> fileCallback;  // the page's upload button waiting for a file
     private WebView web;
     private ProgressBar bar;
     private String appUrl;
@@ -66,6 +69,26 @@ public class MainActivity extends Activity {
             @Override public void onProgressChanged(WebView v, int p) {
                 bar.setProgress(p);
                 bar.setVisibility(p >= 100 ? View.GONE : View.VISIBLE);
+            }
+
+            // Upload buttons (slip screenshots): open the phone's photo / file picker.
+            @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb,
+                                                       FileChooserParams params) {
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = cb;
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                pick.addCategory(Intent.CATEGORY_OPENABLE);
+                pick.setType("image/*");
+                pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,
+                        params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
+                try {
+                    startActivityForResult(Intent.createChooser(pick, "Choose a slip screenshot"), PICK_FILE);
+                } catch (Exception e) {
+                    fileCallback = null;
+                    Toast.makeText(MainActivity.this, "No photo picker found", Toast.LENGTH_LONG).show();
+                    return false;
+                }
+                return true;
             }
         });
         web.setWebViewClient(new WebViewClient() {
@@ -158,6 +181,24 @@ public class MainActivity extends Activity {
                     else finish();
                 })
                 .show();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != PICK_FILE || fileCallback == null) return;
+        Uri[] picked = null;
+        if (resultCode == RESULT_OK && data != null) {
+            if (data.getClipData() != null) {
+                int n = data.getClipData().getItemCount();
+                picked = new Uri[n];
+                for (int i = 0; i < n; i++) picked[i] = data.getClipData().getItemAt(i).getUri();
+            } else if (data.getData() != null) {
+                picked = new Uri[]{data.getData()};
+            }
+        }
+        fileCallback.onReceiveValue(picked);  // null = cancelled, so the button works again next tap
+        fileCallback = null;
     }
 
     @Override
