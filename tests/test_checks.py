@@ -338,6 +338,9 @@ def test_demo_board_stays_off_until_asked():
     assert demo_board.enabled({"DEMO": "1"}, {}) is True
     assert demo_board.enabled({}, {"demo": "1"}) is True
     assert demo_board.enabled({"DEMO": "no"}, {"demo": "0"}) is False
+    assert demo_board.board_mode({}, {"demo": "empty"}) == "empty"
+    assert demo_board.board_mode({"DEMO": "1"}, {"demo": "empty"}) == "empty"
+    assert demo_board.enabled({}, {"demo": "empty"}) is False
     rows = demo_board.sample_rows()
     assert rows[0]["kalshi"]["action"] == "YES" and rows[0]["kalshi"]["thin"]
     assert rows[1]["kalshi"]["action"] == "NO"

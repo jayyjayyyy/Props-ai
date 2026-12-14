@@ -10,6 +10,11 @@ def _esc(s):
             .replace('"', "&quot;"))
 
 
+def empty_html(title, detail):
+    """A quiet board: no games, no prices, or nothing cleared a check."""
+    return (f'<div class="empty"><b>{_esc(title)}</b><span>{_esc(detail)}</span></div>')
+
+
 def checks_html(r):
     """Compact pass/fail chips, then one line of detail per check."""
     checks = r.get("profile_checks") or []
