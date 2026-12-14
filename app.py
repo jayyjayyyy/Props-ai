@@ -54,7 +54,8 @@ for _mod in (ui_auth, ui_panels, demo_board):
     except Exception:
         pass
 
-DEMO = demo_board.enabled(os.environ, getattr(st, "query_params", {}))
+DEMO_MODE = demo_board.board_mode(os.environ, getattr(st, "query_params", {}))
+DEMO = bool(DEMO_MODE)
 
 FONTS = "".join(
     f"@font-face {{font-family: '{fam}'; font-weight: {w}; font-style: normal; font-display: swap; "
@@ -696,6 +697,12 @@ st.markdown("<style>" + FONTS + """
   .cal-panel {background: #101C2C; border: 1px solid rgba(245,193,74,.35); border-radius: 14px;
       padding: 8px 10px 4px; max-width: 520px;}
   .cal-svg {width: 100%; height: auto; max-height: 240px; display: block;}
+  .empty {margin: 8px 0 16px; padding: 22px 16px 18px; border-radius: 16px; text-align: center;
+      background: linear-gradient(160deg, rgba(245,193,74,.12), #101C2C 42%);
+      border: 1px solid rgba(245,193,74,.4);}
+  .empty b {display: block; font-family: var(--display); font-weight: 800; font-size: 1.45rem;
+      color: var(--chalk); letter-spacing: .02em;}
+  .empty span {display: block; margin-top: 6px; color: #C5D0DC; font-size: .92rem; line-height: 1.35;}
   .tk-name {font-family: var(--display) !important; font-size: 1.45rem !important; font-weight: 800 !important;
       color: var(--chalk) !important; line-height: 1.05 !important;}
   .tk-pick {color: var(--gold) !important;}
@@ -2019,7 +2026,10 @@ def game_view(gv, min_prob):
         f'<div class="tile"><div class="tl">{a}</div><div class="tv" style="color:{col or "#f8fafc"}">{b}</div></div>'
         for a, b, col in tiles) + "</div>"), unsafe_allow_html=True)
     if not rows:
-        st.warning("No books have odds up for this game yet. Props usually post the morning of the game.")
+        st.markdown(ui_panels.empty_html(
+            "No prices yet",
+            "Books have not posted this game. Props usually show up the morning of."),
+            unsafe_allow_html=True)
         return
 
     view = st.segmented_control("Show", VIEW_OPTS, default="All", key="view", label_visibility="collapsed")
@@ -2039,8 +2049,10 @@ def game_view(gv, min_prob):
     if hl:
         show(hl, "gate", "g")
     else:
-        st.info("Nothing passes the checks here right now — no forced picks. "
-                "Tap any bet below to see what price it would need.")
+        st.markdown(ui_panels.empty_html(
+            "No plays in the highlights",
+            "Nothing cleared every check. That is a result, not a miss. The prices below show what it would take."),
+            unsafe_allow_html=True)
     missed = [r for r in rows if r.get("verdict") == "NO" and keep(r)]
     if missed:
         st.subheader("Didn't clear a check")
@@ -2260,7 +2272,10 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         st.error(f"Odds API error: {e}. Check your key.")
         return []
     if not games:
-        st.info(f"No upcoming {sport} games on the board.")
+        st.markdown(ui_panels.empty_html(
+            f"No {sport} games up",
+            "Nothing is on the board for this sport. The next slate usually posts the day before."),
+            unsafe_allow_html=True)
         return []
     boards = boards_cached(sport)
     strip = record_strip()
@@ -3846,6 +3861,12 @@ ui_panels.health_banner()
 
 def render_demo():
     """Real cards and charts, filled with sample picks. Off unless DEMO or ?demo=1."""
+    if DEMO_MODE == "empty":
+        st.markdown(ui_panels.empty_html(
+            "No plays tonight",
+            "Nothing cleared every check. That is a result, not a miss. Check back after the next pull."),
+            unsafe_allow_html=True)
+        return
     st.caption("Demo board. These picks are samples, not live odds. "
                "Leave DEMO unset and drop ?demo=1 to use the real board.")
     st.markdown(ui_panels.slate_html(demo_board.slate()), unsafe_allow_html=True)

@@ -3,14 +3,27 @@
 from datetime import datetime, timedelta, timezone
 
 
-def enabled(env, query):
-    flag = str((env or {}).get("DEMO", "")).strip().lower()
-    if flag in ("1", "true", "yes"):
-        return True
+def _demo_flag(env, query):
     raw = (query or {}).get("demo", "")
     if isinstance(raw, (list, tuple)):
         raw = raw[0] if raw else ""
-    return str(raw).strip().lower() in ("1", "true", "yes")
+    raw = str(raw or "").strip().lower()
+    envf = str((env or {}).get("DEMO", "")).strip().lower()
+    return raw, envf
+
+
+def board_mode(env, query):
+    """'' off, 'board' for sample picks, 'empty' for the no-plays screen. Off by default."""
+    raw, envf = _demo_flag(env, query)
+    if raw == "empty" or (not raw and envf == "empty"):
+        return "empty"
+    if raw in ("1", "true", "yes") or envf in ("1", "true", "yes"):
+        return "board"
+    return ""
+
+
+def enabled(env, query):
+    return board_mode(env, query) == "board"
 
 
 def slate():
