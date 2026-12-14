@@ -1308,7 +1308,42 @@ def placed_it(r, key):
                 st.error("Odds look off — use American odds like -110 or +125.")
             else:
                 err = place_bet(r, stake, price, book)
+                if not err:
+                    refresh_record()
                 st.error(err) if err else st.success("Saved — it'll be graded after the game.")
+
+
+# ---- cached reads for the Record and Settings screens ----
+# Streamlit re-runs every tab on each tap, so without these one tap anywhere re-downloads the whole record
+# and re-checks the odds key. Anything that saves a bet, ticket or grade calls refresh_record().
+@st.cache_data(ttl=300, show_spinner=False)
+def odds_key_status(key):
+    return core.check_odds_key(key)
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def record_picks():
+    return sb("GET", "props_picks", params={"select": "*", "order": "commence_time.desc", "limit": "5000"})
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def cached_bets():
+    return my_bets()
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def cached_tickets():
+    return core.my_tickets()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def cached_clv(rows):
+    return closing_line_value(rows)
+
+
+def refresh_record():
+    for f in (record_picks, cached_bets, cached_tickets, cached_clv):
+        f.clear()
 
 
 @st.cache_data(ttl=900, show_spinner=False, max_entries=200)
@@ -1593,7 +1628,7 @@ def check_accuracy(data):
 
 def tickets_section():
     st.subheader("🎟️ My tickets")
-    tix = core.my_tickets()
+    tix = cached_tickets()
     if not tix:
         st.caption("Upload a slip photo in 🧾 Analyze a bet and it's saved here automatically, then graded "
                    "after the games.")
@@ -1660,10 +1695,11 @@ def track_record():
             g_, n_ = core.grade_boards()
             st.toast(f"Graded {grade_pending(200)} picks, {grade_bets()} bets and {core.grade_tickets()} tickets, "
                      f"plus {n_:,} bets from {g_} finished game boards for learning")
+            refresh_record()
     tickets_section()
 
     st.subheader("💵 My bets")
-    bets = pd.DataFrame(my_bets())
+    bets = pd.DataFrame(cached_bets())
     if bets.empty:
         st.caption("Tap **💵 Placed it** on any card to log a bet you actually made.")
     else:
@@ -1683,8 +1719,7 @@ def track_record():
         st.dataframe(show_b, hide_index=True, width="stretch")
 
     try:
-        data = sb("GET", "props_picks", params={"select": "*", "order": "commence_time.desc",
-                                                "limit": "5000"})
+        data = record_picks()
     except Exception as e:
         st.error(f"Couldn't load picks: {e}")
         return
@@ -1718,7 +1753,7 @@ def track_record():
             st.caption("By highlight")
             st.dataframe(byv.style.format({"hit_rate": "{:.0%}", "roi": "{:+.1%}"}), width="stretch")
 
-        clv = closing_line_value(done.head(400).to_dict("records"))
+        clv = cached_clv(done.head(400).to_dict("records"))
         if clv:
             c1, c2, c3 = st.columns(3)
             c1.metric("Avg closing line value", f"{clv['avg']:+.1f} pts",
@@ -1794,6 +1829,7 @@ def track_record():
             sb("PATCH", "props_picks", params={"id": f"eq.{r['id']}"},
                json={"result": r["result"], "graded_at": datetime.now(timezone.utc).isoformat()})
             n += 1
+        refresh_record()
         st.toast(f"Saved {n} grades")
 
 
@@ -2922,6 +2958,7 @@ def save_ticket_ui(ab, rows, legs):
                                stake=stake or None, book=book or None, source="photo" if h else "text",
                                img_hash=h)
         n = len(rows)
+        refresh_record()
         if err and "already saved" in err:
             ab["saved"] = "✅ Already saved: this slip is in your tickets."
         elif err and not err.startswith(tuple("0123456789")):
@@ -3054,7 +3091,7 @@ def settings_tab():
     saved = core.setting("odds_api_key")
     current = core.odds_key()
     src = "saved in the app" if saved else "from the server settings" if current else "none set"
-    ok, left, used, msg = core.check_odds_key(current) if current else (False, None, None, "No key yet")
+    ok, left, used, msg = odds_key_status(current) if current else (False, None, None, "No key yet")
     status = '<b style="color:#2BD47D">● Working</b>' if ok else f'<b style="color:#FF5A5F">● {msg}</b>'
     credits = f"{int(float(left)):,} credits left · {int(float(used)):,} used" if left not in (None, "") else ""
     st.markdown(H(f"""<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>{mask(current)}</b>
@@ -3259,7 +3296,7 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     if not due:
         st.session_state["auto_msg"] = (sport, f"All {len(games)} {sport} games already pulled and up to date.")
         return
-    ok, left, _, _ = core.check_odds_key(core.odds_key())
+    ok, left, _, _ = odds_key_status(core.odds_key())
     try:
         left = int(float(left)) if left not in (None, "") else None
     except ValueError:
