@@ -172,3 +172,61 @@ The sim beat the close on every slice. Twenty-four totals, one strike, one seaso
 ## What a backtest would need
 
 The checks above are that backtest. They use one season and a few hundred to a thousand player-lines, not the 167,000-line fit behind the older `CAL` table. Re-run `scripts/sim_backtest.py` when a new season file is out. The script is not part of CI; CI covers the mechanisms with no network.
+
+## Stats model and injuries (Dec 2026)
+
+Checked on two NBA seasons of public box scores: all of 2024-25 from 1 Dec 2024, and 2025-26 from 21 Feb 2026 (after the window the `bsim` shapes were fit on). Lines at, two below and two or three above each player's recency-weighted average, scored on the next game. `scripts/model_dist_check.py` and `scripts/nba_outs_check.py` rerun these.
+
+### Count stats are wider than a Poisson (stats model, adopted)
+
+`model.model_prob` used a plain Poisson for rebounds, assists, threes, steals, blocks and turnovers. It now uses the negative binomial shapes `bsim.nba` already fits (`model.NB_SHAPE`). Brier, 2024-25, Poisson → negative binomial:
+
+| Stat | Line below | At average | Line above |
+|---|---|---|---|
+| Rebounds | 0.1728 → 0.1692 | 0.2464 → 0.2462 | 0.1622 → 0.1609 |
+| Assists | 0.1572 → 0.1551 | 0.2440 → 0.2439 | 0.1172 → 0.1168 |
+| 3PM | 0.1291 → 0.1274 | 0.2405 → 0.2402 | 0.0875 → 0.0875 |
+| Blocks | 0.1920 → 0.1808 | 0.2361 → 0.2337 | 0.0440 → 0.0444 |
+
+2025-26 went the same way. Steals and blocks on high lines were flat or a hair worse; everywhere else it improved. NHL, NFL and MLB counts stay Poisson: there is no fitted shape for them yet.
+
+### Small slices of games (stats model, adopted)
+
+Last 5, last 10, season, home/away and vs-this-opponent used the raw share of games that cleared the line, so two games vs a team could say 100%. Count stats now pull the slice's average toward the projection by 8 games' worth and run it through the same curve; points and other smooth stats pull the slice's hit rate toward the projection's chance by 6 games' worth. Blended chance (projection plus those checks, default weights), Brier, old → new:
+
+| | 2024-25 | 2025-26 late |
+|---|---|---|
+| Rebounds at average | 0.2464 → 0.2453 | 0.2457 → 0.2441 |
+| Assists at average | 0.2444 → 0.2434 | 0.2440 → 0.2427 |
+| 3PM at average | 0.2413 → 0.2393 | 0.2404 → 0.2392 |
+| Points at average | 0.2498 → 0.2487 | 0.2492 → 0.2485 |
+
+Every stat and line moved the right way in both seasons except steals on high lines in 2024-25 (0.0479 → 0.0476 for the count version, a tie).
+
+### Players out (stats model, adopted)
+
+Teammates out added up to 6 points and opponents out up to 4 points to the pick's chance after the blend, always toward the Over, for every stat, on top of the game-environment check that already re-cuts his share from games those teammates missed. That nudge is gone. When the environment check has not already used who's out, a "Teammates out" check (+2% to the projection per teammate, up to 6%) goes into the blend for usage stats only. Opponents out are left to "Opponent missing defenders". Not backtested: the box scores don't say who was on the injury report.
+
+### Whole-number lines (stats model, adopted)
+
+A whole-number line pushes when he lands on it. The stats model counted that as an Over win. The chance is now of winning given no push, and hit rates leave pushes out. Kalshi lines were already half-points.
+
+### Calibration from graded bets (learn.py, adopted)
+
+Isotonic calibration started at 40 graded bets per sport and market and could map a range to 0% or 100%. It now starts at 200 (Platt before that) and a step is never a certainty. The model's share of the blend with the market grew with the sample (n/(n+30), so 90% at 270 bets) whether or not the model was beating the market. It is now capped at half until a held-out slice of graded bets with both prices picks the weight (`pick_blend`, same rule as the sim). No graded record was available here, so this was checked with tests only.
+
+### NBA points read low (sim, explained, nothing added)
+
+At the sim's own median, holdout overs hit about 71% and players scored 3.3–3.4 points more than the sim's mean, in both seasons. Telling the sim who actually sat each game took that to 51–54% and −0.5 to +0.0 points. The gap was minutes handed to players who didn't play, which the live app gets from the injury report. No constant was added.
+
+### Missing stars (sim, adopted)
+
+`injF` (the short team scores less) made totals worse: 2024-25 total bias −0.16 → −4.71 (0.5) → −9.32 (1.0), 2025-26 −1.82 → −6.02 → −10.21. The total doesn't drop when a star sits. The margin does. `injM` moves the same edge into the margin only. Margin error, real outs:
+
+| injM | 2024-25 (68 games) | 2025-26 (42 games) |
+|---|---|---|
+| 0 | 12.66 | 9.80 |
+| 0.5 | **12.10** | **9.73** |
+| 1.0 | 12.60 | 10.51 |
+
+Totals didn't move. `injM` is 0.5. The 2025-26 gain is small.

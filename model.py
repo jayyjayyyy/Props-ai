@@ -44,7 +44,7 @@ CHECK_W = {}  # learned multipliers per check (core.learn fills this from graded
 BASE_W = {"proj": 0.30, "l5": 0.12, "l10": 0.18, "season": 0.12, "venue": 0.16, "h2h": 0.12,
           "defense": 0.18, "env": 0.25, "volume": 0.25, "blowout": 0.15, "rest": 0.10, "return": 0.15,
           "mateback": 0.12, "luck": 0.15, "nhlrole": 0.12, "targets": 0.15, "defout": 0.12,
-          "role": 0.15, "weather": 0.12, "starter": 0.12}
+          "role": 0.15, "weather": 0.12, "starter": 0.12, "mates": 0.12}
 CHECK_NAMES = {"proj": "Weighted projection", "l5": "Last 5 games", "l10": "Last 10 games",
                "season": "Season hit rate", "venue": "Home / away split", "h2h": "vs this opponent",
                "defense": "Defense vs position", "env": "Game environment (team total)",
@@ -52,7 +52,7 @@ CHECK_NAMES = {"proj": "Weighted projection", "l5": "Last 5 games", "l10": "Last
                "return": "Back from injury", "mateback": "Teammate returning", "luck": "Shooting luck",
                "nhlrole": "NHL ice role", "targets": "NFL target share", "defout": "Opponent defenders out",
                "role": "Minutes / snaps trend", "weather": "Weather", "starter": "Goalie / pitcher matchup",
-               "sim": "Game simulation"}
+               "mates": "Teammates out", "sim": "Game simulation"}
 ENV_MARKETS = {"Points", "Pts+Reb+Ast", "Pts+Reb", "Pts+Ast", "Assists", "3PM", "Pass Yds", "Pass TDs",
                "Completions", "Rush Yds", "Rec Yds", "Receptions", "Rush+Rec Yds", "Goals", "Shots on Goal",
                "PP Points", "Hits", "Total Bases"}
@@ -149,6 +149,8 @@ def season_log(espn_path, pid):
 
 # ---------- the core math ----------
 def poisson_cdf(k, lam):
+    if k < 0:
+        return 0.0
     if lam <= 0:
         return 1.0
     term, total = math.exp(-lam), 0.0
@@ -159,24 +161,69 @@ def poisson_cdf(k, lam):
     return min(total, 1.0)
 
 
+# Game-to-game spread for NBA count stats, as 1/shape of a negative binomial (gamma-Poisson).
+# The shapes are bsim.nba's, fit on 2025-26 player-games; a plain Poisson is too narrow for
+# these. On 2024-25 and late 2025-26 games the wider curve lowered the Brier on lines below,
+# at and above the player's average. Markets without a fitted shape stay Poisson.
+NB_SHAPE = {"Rebounds": 11.5, "Assists": 11.6, "3PM": 8.6, "Steals": 4.3, "Blocks": 4.8, "Turnovers": 7.8}
+NB_SPORTS = {"NBA", "NCAAB"}
+# How hard a slice of games (last 5, home/away, vs opponent) is pulled toward the full projection.
+# Picked on 2024-25 and late 2025-26 NBA games: both lowered the Brier against raw hit rates.
+SUB_PRIOR = 8      # count stats: games' worth of the projected mean
+SUB_PRIOR_HR = 6   # smooth stats (points, yards): games' worth of the projection's chance
+
+
+def nb_cdf(k, mu, phi):
+    """P(X <= k) for a negative binomial with mean mu and overdispersion phi (variance mu + phi*mu^2)."""
+    if k < 0:
+        return 0.0
+    if phi <= 1e-9 or mu <= 0:
+        return poisson_cdf(k, mu)
+    r = 1 / phi
+    q = mu / (r + mu)
+    term = (1 - q) ** r
+    total = term
+    for x in range(k):
+        term *= (x + r) / (x + 1) * q
+        total += term
+    return min(total, 1.0)
+
+
 def normal_cdf(x, mu, sd):
     return 0.5 * (1 + math.erf((x - mu) / (sd * math.sqrt(2))))
 
 
-def model_prob(vals, line, side, market, scale=1.0):
-    """Recency-weighted mean -> chance of the side. Returns (prob, projected mean)."""
+def model_prob(vals, line, side, market, scale=1.0, sport=None):
+    """Recency-weighted mean -> chance of the side. Returns (prob, projected mean).
+
+    A whole-number line can push. A push is a refund, not a win for either side, so the
+    chance is of winning given the bet doesn't push."""
     w = [0.9 ** i for i in range(len(vals))]
     mu = sum(a * b for a, b in zip(w, vals)) / sum(w)
-    whole = float(line).is_integer()
+    line = float(line)
+    whole = line.is_integer()
     if market in CONTINUOUS:
         var = sum(a * (v - mu) ** 2 for a, v in zip(w, vals)) / sum(w)
         sd = max(math.sqrt(var), 1.0) * scale
         mu *= scale
-        p_over = 1 - normal_cdf(line - 0.5 if whole else line, mu, sd)
+        if whole:
+            p_over = 1 - normal_cdf(line + 0.5, mu, sd)
+            p_under = normal_cdf(line - 0.5, mu, sd)
+        else:
+            p_over = 1 - normal_cdf(line, mu, sd)
+            p_under = 1 - p_over
     else:
         mu *= scale
-        k = int(math.ceil(line)) if whole else int(math.floor(line)) + 1
-        p_over = 1 - poisson_cdf(k - 1, mu)
+        phi = 1 / NB_SHAPE[market] if market in NB_SHAPE and (sport is None or sport in NB_SPORTS) else 0.0
+        cdf = lambda k: nb_cdf(k, mu, phi)
+        if whole:
+            p_over = 1 - cdf(int(line))
+            p_under = cdf(int(line) - 1)
+        else:
+            p_over = 1 - cdf(int(math.floor(line)))
+            p_under = 1 - p_over
+    total = p_over + p_under
+    p_over = p_over / total if total > 0 else 0.5
     return (p_over if side == "Over" else 1 - p_over), mu
 
 
@@ -186,7 +233,9 @@ def hit(v, line, side):
 
 
 def hit_rate(vals, line, side):
-    return sum(hit(v, line, side) for v in vals) / len(vals) if vals else None
+    """Share of games the side won. Games that would have pushed on a whole-number line don't count."""
+    graded = [v for v in vals if v != line]
+    return sum(hit(v, line, side) for v in graded) / len(graded) if graded else None
 
 
 # ---------- defense vs position, against the league average ----------
@@ -577,20 +626,33 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     W = lambda key, w: w * CHECK_W.get(key, 1.0) * core.USER_W.get(key, 1.0)
 
     def add(key, label, sub, base_w, shrink, detail):
+        """A slice of his games (last 5, home games, vs this team...). A slice of a few games
+        is mostly noise, so it is pulled toward the full projection before it counts:
+        count stats move the projected mean (SUB_PRIOR games of weight), and the smooth
+        stats pull the slice's hit rate toward the projection's chance."""
         if not sub:
             return
-        p = hit_rate(sub, line, side)
-        w = W(key, base_w) * len(sub) / (len(sub) + shrink)
+        raw = hit_rate(sub, line, side)
+        if raw is None:
+            return
+        n = len(sub)
+        if market in CONTINUOUS:
+            p = (n * raw + SUB_PRIOR_HR * p_model) / (n + SUB_PRIOR_HR)
+        else:
+            m_sub = sum(sub) / n
+            shr = (n * m_sub + SUB_PRIOR * mu) / (n + SUB_PRIOR)
+            p, _ = model_prob(vals[:20], line, side, market, shr / mu if mu else 1.0, sport=sport)
+        w = W(key, base_w) * n / (n + shrink)
         blend.append((p, w))
-        checks.append({"key": key, "label": label, "prob": p, "n": len(sub), "detail": detail,
-                       "avg": sum(sub) / len(sub)})
+        checks.append({"key": key, "label": label, "prob": p, "n": n, "detail": f"{detail} · hit {raw:.0%}",
+                       "avg": sum(sub) / n, "hit": raw})
 
     def scaled(key, label, scale, weight, detail, n=0):
-        p_x, _ = model_prob(vals[:20], line, side, market, scale)
+        p_x, _ = model_prob(vals[:20], line, side, market, scale, sport=sport)
         blend.append((p_x, W(key, weight)))
         checks.append({"key": key, "label": label, "prob": p_x, "n": n, "detail": detail})
 
-    p_model, mu = model_prob(vals[:20], line, side, market)
+    p_model, mu = model_prob(vals[:20], line, side, market, sport=sport)
     blend.append((p_model, W("proj", 0.30)))
     checks.append({"key": "proj", "label": "Weighted projection", "prob": p_model, "n": min(len(vals), 20),
                    "detail": f"Recency-weighted projection of {mu:.1f}", "avg": mu})
@@ -605,6 +667,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             "Head-to-head, last 2 seasons")
 
     # Game environment: tonight's implied team total × his share of team scoring
+    env_out_done = False
     if team_total and market in ENV_MARKETS:
         pairs = [(v, g["team_pts"]) for g, v in rows[:20] if g.get("team_pts")]
         if len(pairs) >= 5 and sum(t for _, t in pairs):
@@ -619,6 +682,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                     s2 = sum(v for v, _ in wo) / sum(t for _, t in wo)
                     share = 0.5 * share + 0.5 * s2
                     how = f"{share:.1%} of team scoring (adjusted for who's out)"
+                    env_out_done = True
             for name_, ml in returning:  # a teammate is back: lean on games he played
                 played = {g["id"] for g in (ml or [])}
                 w_ = [(v, g["team_pts"]) for g, v in rows[:60] if g["id"] in played and g.get("team_pts")]
@@ -816,7 +880,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         dfn = defense_factor(espn_path, kind, str(opp_id), group_of(kind, pos), market)
         if dfn:
             scale = 1 + 0.6 * (dfn["factor"] - 1)
-            p_def, _ = model_prob(vals[:20], line, side, market, scale)
+            p_def, _ = model_prob(vals[:20], line, side, market, scale, sport=sport)
             blend.append((p_def, W("defense", 0.18)))
             pct = (dfn["factor"] - 1) * 100
             rank_bit = f" · rank {dfn['rank']} of {dfn['of']} defending this stat" if dfn.get("rank") else ""
@@ -842,6 +906,13 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             scaled("override", "Your role change", sc_, 0.9,
                    f"You set his role {float(usage_pct):+g}% → {(sc_ - 1) * 100:+.0f}% to projection")
             notes.append(f"What-if: role {float(usage_pct):+g}%")
+    # Teammates out: more shots and touches for him, but only for the stats that grow with
+    # usage, and only when the game-environment check hasn't already re-cut his share from
+    # games those teammates missed. It goes into the blend like every other check.
+    if mates_out and market in ENV_MARKETS and not env_out_done:
+        bump = min(0.02 * len(mates_out), 0.06)
+        scaled("mates", "Teammates out", 1 + bump, 0.12,
+               f"{len(mates_out)} out → +{bump:.0%} to projection")
     extras = [("role", role_check(kind, name, pos, [g for g, _ in rows])),
               ("weather", weather_check(kind, market, weather))]
     if kind in ("nhl", "mlb") and starters is not None:
@@ -858,7 +929,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         if not x:
             continue
         if x.get("scale") is not None:
-            p_x, _ = model_prob(vals[:20], line, side, market, x["scale"])
+            p_x, _ = model_prob(vals[:20], line, side, market, x["scale"], sport=sport)
             blend.append((p_x, W(key, x["weight"])))
             checks.append({"key": key, "label": x["label"], "prob": p_x, "n": x.get("n", 0), "detail": x["detail"]})
         else:
@@ -867,7 +938,6 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             notes.append(x["detail"])
 
     prob = sum(p * w for p, w in blend) / sum(w for _, w in blend)
-    direction = 1 if side == "Over" else -1
     s = (status or "").lower()
     if "doubtful" in s:
         prob *= 0.55
@@ -875,14 +945,14 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     elif s and s not in ("active", "probable"):
         prob *= 0.92 if "out" not in s else 1
         notes.append(f"Listed {status}")
-    adj = 0.0
+    # Who's out is in the checks above (game environment, teammates out, opponent defenders out).
+    # A flat nudge after the blend used to push every pick toward the Over, for every stat,
+    # and counted the same absences twice.
     if mates_out:
-        adj += min(0.015 * len(mates_out), 0.06) * direction
         notes.append(f"{len(mates_out)} teammate(s) out: " + ", ".join(list(mates_out)[:4]))
     if opp_out:
-        adj += min(0.01 * len(opp_out), 0.04) * direction
         notes.append(f"{len(opp_out)} opponent player(s) out")
-    prob = max(0.01, min(0.99, prob + adj))
+    prob = max(0.01, min(0.99, prob))
     # Role-change guard: a book line far from his recent average usually means the market knows
     # something the game log doesn't (new starter, injury return).
     guard = None

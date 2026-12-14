@@ -1,9 +1,12 @@
 """Calibration, walk-forward check weights, Kelly sizing, CLV, and the picks CSV.
 
-Probabilities are calibrated per sport and per market. With 40+ graded bets in
-that bucket, isotonic regression. With 15–39, Platt scaling. Either way the
-result is shrunk toward the market price, and with a tiny sample it is mostly
-the market. Zero graded bets leave the model alone — there is nothing to shrink
+Probabilities are calibrated per sport and per market. With 200+ graded bets in
+that bucket, isotonic regression. With 15–199, Platt scaling (isotonic on fewer
+bets snaps to steps of 0% and 100%). Either way the result is blended with the
+market price. The model's share of that blend is picked on a held-out slice once
+there are enough bets with both prices; until then it grows with the sample but
+never passes half, because a bigger sample shows how sure we are, not that the
+model beats the market. Zero graded bets leave the model alone — there is nothing to shrink
 toward yet beyond the market price already on the row, and a 0-sample shrink
 would throw the model out.
 
@@ -18,7 +21,8 @@ from collections import defaultdict
 MIN_PLATT = 15
 # Market blend: only replace the 0.8 prior when a held-out slice says so.
 MIN_BLEND = 80
-MIN_ISO = 40
+MIN_ISO = 200
+MAX_MODEL_W = 0.5  # model's share of the market blend until a held-out slice says more
 SHRINK_K = 30
 MIN_TRAIN = 80
 
@@ -76,18 +80,19 @@ def fit_isotonic(ps, ys):
 
     def predict(p):
         p = float(p)
+        # (hits + 1) / (bets + 2): a block of all wins or all losses is not a certainty.
         for s, n, hi in blocks:
             if p <= hi + 1e-12:
-                return s / n
-        return blocks[-1][0] / blocks[-1][1]
+                return (s + 1) / (n + 2)
+        return (blocks[-1][0] + 1) / (blocks[-1][1] + 2)
 
     return predict
 
 
-def _shrink(p_model, p_market, n, k=SHRINK_K):
+def _shrink(p_model, p_market, n, k=SHRINK_K, market_w=None):
     if p_market is None or n <= 0:
         return p_model
-    w = n / (n + k)
+    w = (1 - market_w) if market_w is not None else min(MAX_MODEL_W, n / (n + k))
     return w * p_model + (1 - w) * p_market
 
 
@@ -167,6 +172,10 @@ def fit(rows):
         elif len(xs) >= MIN_PLATT:
             spec["kind"] = "platt"
             spec["a"], spec["b"] = fit_platt(ps, ys)
+        # Rows come oldest first. Let a held-out slice say how far to trust the model over the market.
+        mw, info = pick_blend([(m, p, y) for p, y, m in xs if m is not None], prior=1 - MAX_MODEL_W)
+        if mw is not None:
+            spec["market_w"] = mw
         models[key] = spec
     STATE["models"] = models
     return models
@@ -200,7 +209,7 @@ def calibrated(model_p, market_p, sport, market):
         raw = _sigmoid(spec["a"] + spec["b"] * _logit(model_p))
     else:
         raw = model_p
-    return min(0.99, max(0.01, _shrink(raw, market_p, spec["n"])))
+    return min(0.99, max(0.01, _shrink(raw, market_p, spec["n"], market_w=spec.get("market_w"))))
 
 
 def walk_forward(rows, base_weights, min_train=MIN_TRAIN):
