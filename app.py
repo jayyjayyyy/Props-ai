@@ -1563,7 +1563,7 @@ CHECK_NAMES = {
     "mateback": "Teammate returning", "luck": "Shooting luck", "nhlrole": "Ice role",
     "targets": "Target share", "defout": "Opponent missing defenders", "defense": "Opponent defense",
     "volume": "Volume model", "role": "Role change", "weather": "Weather", "starter": "Starting goalie/pitcher",
-    "lineup": "Starting lineup",
+    "lineup": "Starting lineup", "mates": "Teammates out",
 }
 
 

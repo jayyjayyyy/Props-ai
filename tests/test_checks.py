@@ -237,11 +237,23 @@ def test_calibration_shrinks_small_samples_and_leaves_zero_alone():
     p = learn.calibrated(0.62, 0.50, "NHL", "Goals")
     assert 0.01 <= p <= 0.99
     # Isotonic on a clean step: low predictions miss, high ones hit.
-    iso_rows = [{"sport": "NFL", "market": "Pass Yds", "model_prob": 0.3, "result": "loss"} for _ in range(20)]
-    iso_rows += [{"sport": "NFL", "market": "Pass Yds", "model_prob": 0.7, "result": "win"} for _ in range(20)]
+    iso_rows = [{"sport": "NFL", "market": "Pass Yds", "model_prob": 0.3, "result": "loss"} for _ in range(100)]
+    iso_rows += [{"sport": "NFL", "market": "Pass Yds", "model_prob": 0.7, "result": "win"} for _ in range(100)]
     learn.fit(iso_rows)
     assert learn.STATE["models"][("NFL", "Pass Yds")]["kind"] == "isotonic"
-    assert learn.calibrated(0.3, None, "NFL", "Pass Yds") < learn.calibrated(0.7, None, "NFL", "Pass Yds")
+    lo, hi = learn.calibrated(0.3, None, "NFL", "Pass Yds"), learn.calibrated(0.7, None, "NFL", "Pass Yds")
+    assert lo < hi and 0.0 < lo and hi < 1.0   # a clean step is still not a certainty
+    # 40 bets is Platt now, not isotonic.
+    learn.fit(iso_rows[:20] + iso_rows[100:120])
+    assert learn.STATE["models"][("NFL", "Pass Yds")]["kind"] == "platt"
+    # The model never gets more than half the market blend from sample size alone...
+    assert abs(learn._shrink(0.9, 0.5, 300) - 0.7) < 1e-9
+    # ...and when the record shows the market was right, the held-out slice hands it the blend.
+    big = [{"sport": "NBA", "market": "Rebounds", "model_prob": 0.9, "market_prob": 0.5,
+            "result": "win" if i % 2 else "loss"} for i in range(300)]
+    learn.fit(big)
+    assert learn.STATE["models"][("NBA", "Rebounds")].get("market_w") == 1.0
+    assert abs(learn.calibrated(0.9, 0.5, "NBA", "Rebounds") - 0.5) < 1e-9
     learn.STATE["models"] = {}
 
 
@@ -354,3 +366,23 @@ if __name__ == "__main__":
         if k.startswith("test_"):
             f()
             print("ok", k)
+
+
+def test_count_stats_are_wider_than_poisson_and_pushes_dont_count():
+    import model
+    vals = [8, 6, 10, 7, 9, 8, 5, 11, 8, 7]
+    # NBA rebounds use the negative binomial: a line well above his average is a bit likelier
+    # than a Poisson says, and the same line well below is a bit less likely to clear.
+    p_nb, mu = model.model_prob(vals, 12.5, "Over", "Rebounds", sport="NBA")
+    p_po, _ = model.model_prob(vals, 12.5, "Over", "Rebounds", sport="NHL")
+    assert p_nb > p_po
+    # A whole-number line: over and under sum to 1 once the push is taken out.
+    o, _ = model.model_prob(vals, 8, "Over", "Rebounds", sport="NBA")
+    u, _ = model.model_prob(vals, 8, "Under", "Rebounds", sport="NBA")
+    assert abs(o + u - 1) < 1e-9
+    # ...and the push is not an Over win: Over 8 is close to Over 8.5, not to Over 7.5.
+    o85, _ = model.model_prob(vals, 8.5, "Over", "Rebounds", sport="NBA")
+    o75, _ = model.model_prob(vals, 7.5, "Over", "Rebounds", sport="NBA")
+    assert o85 < o < o75 and abs(o - o85) < abs(o - o75)
+    assert model.hit_rate([8, 9, 7], 8, "Over") == 0.5
+    assert abs(model.nb_cdf(50, 8.0, 0.1) - 1) < 1e-6 and model.nb_cdf(3, 8.0, 0) == model.poisson_cdf(3, 8.0)

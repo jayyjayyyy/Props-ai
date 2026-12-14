@@ -193,7 +193,10 @@ def build(csv, today=None, decay=0.97, prior=None):
 # (high lines hit less often than that curve); 7.1 matches the holdout. b2b is points
 # the tired team scores below its rested games (−0.88 in the fit window, −0.67 after).
 # blow 0.60 lines up with starters losing about 4 minutes when the final margin is 15+.
-DEFAULTS = {"hfa": 2.4, "b2b": 0.75, "mw": 0, "injF": 0, "kShrink": 40, "recW": 0.35, "minSd": 0.13, "exitP": 0.02,
+# injM 0.5: with the real list of who sat, cutting the short team's scoring (injF) made totals
+# 4-5 points too low in 2024-25 and 2025-26, while moving the same edge into the margin
+# alone cut margin error (12.66 -> 12.10 and 9.80 -> 9.73 points) and left totals alone.
+DEFAULTS = {"hfa": 2.4, "b2b": 0.75, "mw": 0, "injF": 0, "injM": 0.5, "kShrink": 40, "recW": 0.35, "minSd": 0.13, "exitP": 0.02,
             "blow": 0.60, "benchBlow": 0.15,
             "gk": {"pts": 6.1, "reb": 11.5, "ast": 11.6, "fg3m": 8.6, "stl": 4.3, "blk": 4.8, "tov": 7.8},
             "teamK": 40,
@@ -222,6 +225,13 @@ def simulate(D, g, n=10000, seed=7, out=None, **kw):
         lost = jsum(prod(p) for p in fresh if is_out(p)) / tot_prod
         s["ppp"] = L["ppp"] + T["off"] + o["oppW"] * O["def"] - o["injF"] * lost * L["ppp"] * 0.25
         s["pace"] = T["pace"]; s["lost"] = lost
+    # A missing star moves the margin, not the total: replacements soak up most of the
+    # shots, so the team's own scoring barely drops while the opponent's edge grows.
+    # injM moves that much of the lost production from one side's rate to the other's.
+    if o["injM"]:
+        d0, d1 = (o["injM"] * s_["lost"] * L["ppp"] * 0.25 for s_ in sides)
+        sides[0]["ppp"] += d1 - d0
+        sides[1]["ppp"] += d0 - d1
     poss = sides[0]["pace"] * sides[1]["pace"] / L["poss"]
     hf = 0 if g.get("neutral") else o["hfa"] / 2
     eh, ea = poss * sides[0]["ppp"] + hf, poss * sides[1]["ppp"] - hf
