@@ -1305,6 +1305,14 @@ def parlay_tab(rows, n_games):
     parlay_chat_section(legs, summary)
 
 
+PARLAY_QS = [
+    "Which leg is the weakest link?",
+    "Any injury or lineup news that hurts these legs?",
+    "Are any of these legs correlated?",
+    "Is this worth it at the best price, or should I cut a leg?",
+]
+
+
 def parlay_chat_section(legs, summary):
     st.subheader("💬 Ask about this parlay")
     if not GEMINI_KEY:
