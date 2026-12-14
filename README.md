@@ -84,7 +84,7 @@ ODDS_API_KEY = "..."          # The Odds API. Also settable from the app, which 
 GEMINI_API_KEY = "..."
 SUPABASE_URL = "https://<project>.supabase.co"
 SUPABASE_KEY = "..."          # the secret key, server-side only
-APP_PIN = "..."               # passcode for the lock screen. Set a new one; the old one was in the app.
+APP_PIN = "5299"               # passcode for the lock screen. Set a new one; the old one was in the app.
 # APP_PIN_HASH = "..."        # optional SHA-256 hex of the passcode, instead of APP_PIN
 NTFY_TOPIC = "..."            # optional phone alerts
 ```
