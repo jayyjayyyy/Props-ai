@@ -26,6 +26,59 @@ def checks_html(r):
             f'<div class="profile-checks">{rows}</div></details>')
 
 
+def kalshi_quote(r):
+    """The Kalshi contract on this row, or None when the price is a sportsbook."""
+    k = r.get("kalshi")
+    if not isinstance(k, dict) or k.get("ask_cents") is None:
+        return None
+    return k
+
+
+def price_line(r):
+    """Headline price. Cents and implied % on Kalshi. American odds only for a sportsbook."""
+    k = kalshi_quote(r)
+    if not k:
+        odds, book = r.get("best odds") or "", r.get("book") or ""
+        return f"<b>{_esc(odds)}</b> at {_esc(book)}" if book else f"<b>{_esc(odds)}</b>"
+    action = (k.get("action") or "YES").upper()
+    cents = int(k["ask_cents"])
+    return f"<b>{_esc(action)} {cents}¢</b> · {cents}% implied"
+
+
+def price_vs(r):
+    k = kalshi_quote(r)
+    if not k:
+        return r.get("best odds") or ""
+    return f"{(k.get('action') or 'YES').upper()} {int(k['ask_cents'])}¢"
+
+
+def effective_verdict(r):
+    """A failed or pending blocking check overrides a PLAY stamp.
+
+    Justin's checks and the five gates both count. A row cannot read as a play
+    that cleared every check when one of them failed.
+    """
+    v = r.get("verdict") or "NO"
+    if v == "OUT":
+        return "OUT"
+    checks = r.get("profile_checks") or []
+    if checks:
+        def blocks(c):
+            return c.get("blocks", True)
+        if any(c.get("status") == "fail" and blocks(c) for c in checks):
+            return "NO"
+        if any(c.get("status") == "pending" and blocks(c) for c in checks):
+            return "PENDING"
+        return v
+    for pair in (r.get("gates") or {}).values():
+        status = pair[0] if isinstance(pair, (list, tuple)) and pair else None
+        if status == "fail" and v == "PLAY":
+            return "NO"
+        if status == "pending" and v == "PLAY":
+            return "PENDING"
+    return v
+
+
 def tags_html(r):
     bits = []
     kq = r.get("kalshi") or {}

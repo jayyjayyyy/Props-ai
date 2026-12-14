@@ -96,10 +96,7 @@ def _row(**extra):
         "recent_games": [("Points", [("MIA", 22), ("PHI", 31), ("MIL", 29), ("DET", 18),
                                      ("NYK", 34), ("CLE", 27), ("ORL", 33), ("ATL", 19),
                                      ("CHI", 30), ("TOR", 26)])],
-        "book_lines": [
-            {"book": "Kalshi", "sharp": True, "line": 27.5, "converted": False, "price": -115, "fair": 54},
-            {"book": "DraftKings", "sharp": False, "line": 27.5, "converted": False, "price": -120, "fair": 55},
-        ],
+        "book_lines": [],
         "gates": _gates(),
         "kalshi": {
             "ticker": "KXNBAPTS-26DEC14BOSNYK-BOSTATUM27",
@@ -113,7 +110,7 @@ def _row(**extra):
             {"status": "pass", "label": "L5", "detail": "4 of 5 over 27.5"},
             {"status": "pass", "label": "L10", "detail": "7 of 10"},
             {"status": "pass", "label": "Season", "detail": "28 of 45"},
-            {"status": "fail", "label": "Defense", "detail": "Knicks rank top 10 vs forwards"},
+            {"status": "pass", "label": "Defense", "detail": "Knicks are not a top-10 defense vs forwards"},
         ],
         "_corr": True,
     }
@@ -163,8 +160,8 @@ def sample_rows():
         },
         "profile_checks": [
             {"status": "pass", "label": "Model", "detail": "64% beats the no-ask"},
+            {"status": "fail", "label": "Defense", "detail": "Knicks rank top 10 vs this side", "blocks": True},
             {"status": "pass", "label": "Season", "detail": "Home favorites have held"},
-            {"status": "pending", "key": "goalies", "label": "Goalies", "detail": "Starter not confirmed"},
         ],
     })
     return [points, moneyline]

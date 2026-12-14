@@ -316,6 +316,21 @@ def test_blend_line_names_the_prior_until_a_bucket_qualifies():
     learn.LAST_BLEND = {"ran": False, "adopted": [], "waiting": [], "kept": []}
 
 
+def test_a_failed_check_is_not_a_play_and_kalshi_price_is_in_cents():
+    import ui_panels
+    failed = {"verdict": "PLAY", "lean": "Solid play", "conviction": 7,
+              "profile_checks": [{"status": "fail", "label": "Defense", "blocks": True}]}
+    assert ui_panels.effective_verdict(failed) == "NO"
+    pending = {"verdict": "PLAY", "profile_checks": [{"status": "pending", "blocks": True}]}
+    assert ui_panels.effective_verdict(pending) == "PENDING"
+    clear = {"verdict": "PLAY", "profile_checks": [{"status": "pass", "blocks": True}]}
+    assert ui_panels.effective_verdict(clear) == "PLAY"
+    line = ui_panels.price_line({"kalshi": {"action": "YES", "ask_cents": 42}, "best odds": "-115", "book": "Kalshi"})
+    assert "42¢" in line and "42%" in line and "-115" not in line
+    book = ui_panels.price_line({"best odds": "-110", "book": "DraftKings"})
+    assert "-110" in book and "DraftKings" in book
+
+
 def test_demo_board_stays_off_until_asked():
     import demo_board
     assert demo_board.enabled({}, {}) is False
@@ -326,7 +341,7 @@ def test_demo_board_stays_off_until_asked():
     rows = demo_board.sample_rows()
     assert rows[0]["kalshi"]["action"] == "YES" and rows[0]["kalshi"]["thin"]
     assert rows[1]["kalshi"]["action"] == "NO"
-    assert any(c.get("key") == "goalies" for c in rows[1]["profile_checks"])
+    assert any(c.get("status") == "fail" for c in rows[1]["profile_checks"])
     labels, predicted, actual = demo_board.calibration()
     assert len(labels) == len(predicted) == len(actual)
 

@@ -46,6 +46,13 @@ from core import (pk, conflict, parlay_math, american, list_events, tonight_game
 import ui_auth  # noqa: E402
 import ui_panels  # noqa: E402
 import demo_board  # noqa: E402
+for _mod in (ui_auth, ui_panels, demo_board):
+    try:
+        if os.path.getmtime(_mod.__file__) > getattr(_mod, "LOADED_AT", 0):
+            importlib.reload(_mod)
+            _mod.LOADED_AT = os.path.getmtime(_mod.__file__)
+    except Exception:
+        pass
 
 DEMO = demo_board.enabled(os.environ, getattr(st, "query_params", {}))
 
@@ -812,12 +819,27 @@ def gauge(pct, width=118, sub="to hit", big=False):
 def factors(r):
     """(label, 0-100 bar, value text) for every signal behind a pick."""
     clamp = lambda x: max(0.0, min(100.0, x))
-    out = [
-        ("Hit chance", r["prob"], f"{r['prob']:.0f}%"),
-        ("Edge vs fair", clamp(50 + r["ev"] * 5), f"{r['ev']:+.1f}%"),
-        ("Book agreement", clamp(100 - r.get("spread_pp", 0) * 10), r["agreement"]),
-        ("Market depth", clamp(r["books"] * 10), f"{r['books']} books"),
-    ]
+    k = ui_panels.kalshi_quote(r)
+    if k:
+        depth = k.get("depth")
+        thin = bool(k.get("thin"))
+        if depth is None:
+            depth_bar, depth_txt = (25, "Thin") if thin else (40, "Unknown")
+        else:
+            depth_bar = 30 if thin else min(100, 40 + depth / 5)
+            depth_txt = f"{depth} at ask" if not thin else f"Thin · {depth}"
+        out = [
+            ("Hit chance", r["prob"], f"{r['prob']:.0f}%"),
+            ("Edge vs ask", clamp(50 + r["ev"] * 5), f"{r['ev']:+.1f}%"),
+            ("Ask depth", depth_bar, depth_txt),
+        ]
+    else:
+        out = [
+            ("Hit chance", r["prob"], f"{r['prob']:.0f}%"),
+            ("Edge vs fair", clamp(50 + r["ev"] * 5), f"{r['ev']:+.1f}%"),
+            ("Book agreement", clamp(100 - r.get("spread_pp", 0) * 10), r["agreement"]),
+            ("Market depth", clamp(r["books"] * 10), f"{r['books']} books"),
+        ]
     if r.get("recent_n"):
         out.append(("Recent form", r["recent_rate"] * 100,
                     f"{round(r['recent_rate'] * r['recent_n'])}/{r['recent_n']}"))
@@ -866,7 +888,17 @@ def factor_why(lab, r):
         imp = implied(r["price"]) * 100
     except Exception:
         imp = None
-    if lab == "Edge vs fair":
+    if lab in ("Edge vs fair", "Edge vs ask"):
+        k = ui_panels.kalshi_quote(r)
+        if k:
+            action = (k.get("action") or "YES").upper()
+            cents = int(k["ask_cents"])
+            depth = "unknown" if k.get("depth") is None else f"{k['depth']} contracts"
+            thin = " The book is thin, so the stake is capped." if k.get("thin") else ""
+            return (f"<p>Buy <b>{action}</b> on Kalshi at <b>{cents}¢</b>, which is a <b>{cents}%</b> "
+                    f"implied chance before the fee. The model has this at <b>{p:.0f}%</b>.</p>"
+                    f"<p><b>{ev:+.1f}%</b> is the edge after the fee, against that ask. "
+                    f"Depth at the ask: {depth}.{thin}</p>")
         pays = f" pays like a <b>{imp:.0f}%</b> chance" if imp is not None else ""
         verdict = ("That's a real edge: the book is paying more than this bet is worth." if ev >= 2.5 else
                    "Slightly positive, but under the +2.5% needed to call it a play." if ev > 0 else
@@ -883,6 +915,13 @@ def factor_why(lab, r):
                    f"That's a wide gap: some books see {bet} very differently, so the {p:.0f}% is less trustworthy.")
         return (f"<p>The books' fair chances for <b>{bet}</b> are <b>{sp:.1f} points</b> apart "
                 f"(<b>{r['agreement']}</b>). {verdict}</p>")
+    if lab == "Ask depth":
+        k = ui_panels.kalshi_quote(r) or {}
+        depth = "unknown" if k.get("depth") is None else f"{k['depth']} contracts"
+        if k.get("thin"):
+            return (f"<p>Only <b>{depth}</b> are offered at this ask. That's a thin Kalshi book, "
+                    f"so the stake takes at most a quarter of it.</p>")
+        return f"<p><b>{depth}</b> are resting at this ask. That's enough size to take the price shown.</p>"
     if lab == "Market depth":
         return (f"<p><b>{r['books']}</b> books are offering <b>{bet}</b>. "
                 + ("That's plenty, so the fair chance is built from a lot of prices and is reliable."
@@ -981,6 +1020,18 @@ def fmt_line(x, market):
 
 
 def books_html(r):
+    lines = [b for b in r.get("book_lines", []) if str(b.get("book", "")).lower() != "kalshi"]
+    if ui_panels.kalshi_quote(r):
+        if not lines:
+            return ""
+        rows = "".join(
+            f'<div class="bk"><span>{b["book"]}{" ⭐" if b["sharp"] else ""}</span>'
+            f'<span>{r["side"] if core.base_market(r["market"]) not in ("Moneyline", "Spread") else ""} {fmt_line(b["line"], r["market"])}'
+            f'{" (converted)" if b["converted"] else ""}</span>'
+            f'<b>{fmt_odds(b["price"])}</b><span>fair {b["fair"]:.0f}%</span></div>'
+            for b in lines)
+        return (f'<details class="bks"><summary>Sportsbook prices ({len(lines)})</summary>'
+                f'{rows}<div class="hist-n">American odds. Justin\'s price is the Kalshi ask above.</div></details>')
     rows = "".join(
         f'<div class="bk"><span>{b["book"]}{" ⭐" if b["sharp"] else ""}</span>'
         f'<span>{r["side"] if core.base_market(r["market"]) not in ("Moneyline", "Spread") else ""} {fmt_line(b["line"], r["market"])}'
@@ -996,7 +1047,9 @@ def read_strip(r):
     """Vantic-style read: tier + stake, 1-10 conviction, edge, EV per unit, what the bet is worth."""
     if r.get("conviction") is None:
         return ""
-    lean, c = r.get("lean", ""), r["conviction"]
+    v = ui_panels.effective_verdict(r)
+    lean = core.lean_word(r["conviction"], v)
+    c = r["conviction"]
     col = LEAN_COL.get(lean, "#64748b")
     dots = "".join(f'<i style="background:{col if i < c else "rgba(255,255,255,.14)"}"></i>' for i in range(10))
     edge, evu = r.get("edge_pp"), r.get("ev_units")
@@ -1012,19 +1065,23 @@ def read_strip(r):
         bits.append(f'EV <b style="color:{"#2BD47D" if evu > 0 else "#FF5A5F"}">{evu:+.2f}u</b>'
                     f' <span class="vr-s">per 1u</span>')
     if r.get("worth"):
-        bits.append(f'Worth <b>{r["worth"]}</b> <span class="vr-s">vs {r.get("best odds", "")}</span>')
+        worth = r["worth"]
+        if ui_panels.kalshi_quote(r) and worth == "Plus money":
+            worth = "Above the ask"
+        bits.append(f'Worth <b>{worth}</b> <span class="vr-s">vs {ui_panels.price_vs(r)}</span>')
     stake = r.get("tier_units")
-    stake = f" · {stake:g}u" if stake else ""
+    stake = f" · {stake:g}u" if stake and v == "PLAY" else ""
     return (f'<div class="vr"><div class="vr-top"><span class="vr-l" style="color:{col}">{lean}{stake}</span>'
             f'<span class="vr-c">Conviction <b>{c}</b>/10</span></div><div class="vr-d">{dots}</div>'
             f'<div class="vr-b">{" · ".join(bits)}</div></div>')
 
 
 def verdict_pill(r):
-    if "verdict" not in r:
+    v = ui_panels.effective_verdict(r)
+    if v not in VERDICT:
         return ""
-    lab, col = VERDICT[r["verdict"]]
-    units = f" · {r['units']:g}u" if r["verdict"] == "PLAY" and r.get("units") else ""
+    lab, col = VERDICT[v]
+    units = f" · {r['units']:g}u" if v == "PLAY" and r.get("units") else ""
     return f'<span class="vd" style="background:{col}">{lab}{units}</span>'
 
 
@@ -1128,8 +1185,15 @@ def stat_strip(r):
         be = 50.0
     m = r.get("model") or {}
     proj = r.get("proj") if r.get("proj") is not None else m.get("proj")
-    tiles = [("Odds", f"{r.get('best odds', '')}", "")]
-    tiles.append(("Implied", f"{be:.1f}%", ""))
+    k = ui_panels.kalshi_quote(r)
+    if k:
+        action = (k.get("action") or "YES").upper()
+        tiles = [("Ask", f"{action} {int(k['ask_cents'])}¢", "")]
+        tiles.append(("Implied", f"{int(k['ask_cents'])}%", ""))
+        be = float(k["ask_cents"])
+    else:
+        tiles = [("Odds", f"{r.get('best odds', '')}", "")]
+        tiles.append(("Implied", f"{be:.1f}%", ""))
     if proj is not None and r.get("point") is not None and r["market"] not in TEAM_MARKETS:
         d = float(proj) - float(r["point"])
         good = d > 0 if r.get("side") != "Under" else d < 0
@@ -1188,7 +1252,7 @@ def card(r, highlight, compact=False):
       <div>
         <div class="tk-who">{img(r.get('head'), 'hs') if player else ''}<div style="min-width:0">
           <div class="tk-name">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
-        <div class="tk-odds"><b>{r['best odds']}</b> at {r['book']}</div>
+        <div class="tk-odds">{ui_panels.price_line(r)}</div>
         {ui_panels.kalshi_line(r)}
         {ui_panels.edge_html(r)}
         {ui_panels.tags_html(r)}
@@ -1820,7 +1884,7 @@ def side_cell(r):
     tag = f'<div class="tg" style="color:{col}">{lab if r.get("verdict") != "NO" else ""}</div>'
     icons = "".join(GATE_ICON[r["gates"][g][0]] for g in GATES) if r.get("gates") else ""
     return H(f"""<div class="sd{cls}"><div class="pc" style="color:{level_color(r['prob'])}">{r['prob']:.0f}%</div>
-    <div class="od">{side_label(r)} · <b>{r['best odds']}</b></div><div class="od">{r['book']}</div>
+    <div class="od">{side_label(r)} · <b>{ui_panels.price_vs(r)}</b></div><div class="od">{'Kalshi' if ui_panels.kalshi_quote(r) else r['book']}</div>
     <div class="od">{dots_html(r.get('l10_marks'))}</div>{model_tag(r)}<div class="od gi">{icons}</div>{tag}</div>""")
 
 
@@ -1831,7 +1895,7 @@ def side_detail(r):
     extra = f" · season {f['season'][1]}/{f['season'][2]}" if f.get("season") and f["season"][2] else ""
     xl = "".join(f'<div class="xl">{x}</div>' for x in extra_lines(r))
     return H(f"""<div class="gw" style="margin-top:6px"><b>{r['pick']} —
-    {r['prob']:.0f}% fair · {r['ev']:+.1f}% EV at {r['best odds']}</b>{extra}</div>{xl}{gates_html(r)}{model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))}""")
+    {r['prob']:.0f}% fair · {r['ev']:+.1f}% EV at {ui_panels.price_vs(r)}</b>{extra}</div>{xl}{gates_html(r)}{model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))}""")
 
 
 def market_rows(rows):
@@ -1854,7 +1918,7 @@ def market_rows(rows):
 def alt_table(mk, alts):
     if not alts:
         return ""
-    cell = lambda r: (f'<span style="color:{level_color(r["prob"])}">{r["prob"]:.0f}%</span> {r["best odds"]}'
+    cell = lambda r: (f'<span style="color:{level_color(r["prob"])}">{r["prob"]:.0f}%</span> {ui_panels.price_vs(r)}'
                       + (" ✅" if r.get("verdict") == "PLAY" else " 🔥" if r.get("verdict") == "HIGH" else "")
                       ) if r else "—"
     body = "".join(f'<div class="alt"><span>{fmt_line(k, mk)}</span><span>O {cell(s.get("Over"))}</span>'
@@ -1938,13 +2002,17 @@ def openers_button(gv, min_prob):
 
 def game_view(gv, min_prob):
     rows = gv["rows"]
+    for r in rows:
+        r["verdict"] = ui_panels.effective_verdict(r)
+        if r.get("conviction") is not None:
+            r["lean"] = core.lean_word(int(r["conviction"]), r["verdict"])
     st.markdown(ui_panels.hero_html(rows, gv.get("game", {}).get("home_team") and
                                  f"{gv['game'].get('away_team', '')} @ {gv['game'].get('home_team', '')}"
                                  or "Tonight's plays"), unsafe_allow_html=True)
     st.markdown(game_header(gv), unsafe_allow_html=True)
     openers_button(gv, min_prob)
     count = lambda v: sum(r.get("verdict") == v for r in rows)
-    tiles = [("Bets priced", len(rows), ""), ("✅ Pass all 5 gates", count("PLAY"), "#4ade80"),
+    tiles = [("Bets priced", len(rows), ""), ("✅ Pass every check", count("PLAY"), "#4ade80"),
              (f"🔥 {min_prob}%+ to hit", count("HIGH"), "#fbbf24"),
              ("⏳ Pending news", count("PENDING"), "#c4b5fd")]
     st.markdown(H('<div class="tiles">' + "".join(
@@ -1965,7 +2033,7 @@ def game_view(gv, min_prob):
     hl = sorted([r for r in rows if r.get("verdict") in ("PLAY", "HIGH") and keep(r)],
                 key=lambda r: (r["verdict"] != "PLAY", -r["prob"]))
     st.subheader("Highlighted bets")
-    st.caption("✅ PLAY = passes all 5 gates. "
+    st.caption("✅ PLAY = every check passed. A failed check is not a play. "
                f"🔥 HIGH % = {min_prob}%+ to hit and clears the matchup and situation checks, but the "
                "price is short of +2.5% EV.")
     if hl:
@@ -1973,6 +2041,11 @@ def game_view(gv, min_prob):
     else:
         st.info("Nothing passes the checks here right now — no forced picks. "
                 "Tap any bet below to see what price it would need.")
+    missed = [r for r in rows if r.get("verdict") == "NO" and keep(r)]
+    if missed:
+        st.subheader("Didn't clear a check")
+        st.caption("One of the checks failed, so this is not a play.")
+        show(missed, "gate", "no", limit=4, compact=True)
     with st.expander("ℹ️ What the gates and numbers mean"):
         st.markdown(GATE_LEGEND + LEGEND)
 
