@@ -2,6 +2,7 @@ import json
 import os
 import re
 import requests
+import zlib
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -1498,12 +1499,59 @@ def parlay_tab(rows, n_games):
                    unsafe_allow_html=True)
         b.button("✕", key=f"rm_{pk(l)}", on_click=toggle_leg, args=(pk(l), l))
     st.button("Clear parlay", on_click=lambda: st.session_state.update(parlay={}))
+    place_bet_ui(legs, dec, book)
     price = f"{american(dec)} at {book}" if book else "no single book offers every leg"
     summary = (f"{len(legs)} legs; app's chance all hit {prob:.1%} ({indep:.1%} if unrelated); fair odds "
                f"{american(1 / prob) if prob > 0 else 'n/a'}; best price {price}"
                + (f"; edge {prob * dec - 1:+.1%}" if book else "")
                + ("; includes same-game legs" if same_game else ""))
     parlay_chat_section(legs, summary)
+
+
+def _american_int(dec):
+    """Decimal odds -> American odds as a whole number (+250, -130)."""
+    return int(round((dec - 1) * 100)) if dec >= 2 else int(round(-100 / (dec - 1)))
+
+
+def place_bet_ui(legs, dec, book):
+    """Record the parlay you're about to bet so it's graded after the games and feeds the learning.
+
+    Only saves it in the app. Nothing is sent to a sportsbook."""
+    if not SB_ON:
+        st.caption("Turn on Supabase in ⚙️ Settings to save and grade the bets you place.")
+        return
+    sig = "|".join(sorted(pk(l) for l in legs))
+    placed = st.session_state.setdefault("placed_parlays", {})
+    if sig in placed:
+        st.success(placed[sig])
+        return
+    with st.form(f"place_{zlib.crc32(sig.encode())}"):
+        st.markdown("**📝 Place bet**: save these legs as a bet you're placing. They're checked against the "
+                    "box scores after the games (by the next morning), the result shows in 📈 Record, and "
+                    "every leg feeds the learning. This only records it here; place the bet at your book.")
+        a, b, c = st.columns(3)
+        odds = a.text_input("Odds you got", value=american(dec) if book and dec and dec > 1 else "",
+                            placeholder="+250")
+        stake = b.number_input("Stake $ (optional)", min_value=0.0, value=0.0, step=5.0)
+        where = c.text_input("Book (optional)", value=book or "", placeholder="FanDuel, Underdog…")
+        go = st.form_submit_button("📝 Place bet", type="primary", width="stretch")
+    if not go:
+        return
+    price = parse_odds(odds) if odds.strip() else None
+    if odds.strip() and price is None:
+        st.error("Odds look off. Use American odds like +250 or -130, or leave it empty.")
+        return
+    if price is None and book and dec and dec > 1:
+        price = _american_int(dec)
+    err = core.save_ticket([dict(l) for l in legs], price=price, stake=stake or None,
+                           book=where.strip() or None, source="parlay")
+    refresh_record()
+    if err and not err.startswith(tuple("0123456789")):
+        st.error(err)
+        return
+    placed[sig] = (f"✅ Saved your {len(legs)}-leg bet. It's graded after the games and shows in 📈 Record."
+                   + (f" ⚠️ {err}" if err else ""))
+    st.rerun()
 
 
 PARLAY_QS = [
