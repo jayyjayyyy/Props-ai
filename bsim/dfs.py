@@ -203,16 +203,22 @@ def _dollars(d, c):
 
 
 def kalshi_price(m):
-    bid, ask = _dollars(m.get("yes_bid_dollars"), m.get("yes_bid")), _dollars(m.get("yes_ask_dollars"), m.get("yes_ask"))
-    last = _dollars(m.get("last_price_dollars"), m.get("last_price"))
-    if bid and ask and bid > 0 and 0 < ask < 1 and ask - bid <= 0.15:
-        return (bid + ask) / 2
-    if last and 0 < last < 1:
-        return last
+    """The YES ask. The bid/ask mid is not a price anyone can buy."""
+    ask = _dollars(m.get("yes_ask_dollars"), m.get("yes_ask"))
+    if ask and 0 < ask < 1:
+        return ask
     return None
 
 
 def over_point(m, k, text):
+    # The title / yes_sub_title wins. A ticker suffix is not a line.
+    try:
+        import kalshi_client
+        line = kalshi_client.line_from_text(m.get("yes_sub_title"), m.get("title"), text)
+        if line is not None:
+            return line
+    except Exception:
+        pass
     fs, st = _numv(m.get("floor_strike")), str(m.get("strike_type") or "").lower()
     if fs is not None and st == "greater":
         return fs

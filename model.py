@@ -278,7 +278,38 @@ def defense_factor(espn_path, kind, opp_id, grp, market):
     if len(a) < 3 or len(b) < 6 or not sum(b):
         return None
     aa, bb = sum(a) / len(a), sum(b) / len(b)
-    return {"factor": max(0.6, min(1.5, aa / bb)), "allowed": aa, "baseline": bb, "games": len(a)}
+    rank, n_teams = _defense_rank(espn_path, kind, str(opp_id), grp, market, lg)
+    return {"factor": max(0.6, min(1.5, aa / bb)), "allowed": aa, "baseline": bb, "games": len(a),
+            "rank": rank, "of": n_teams}
+
+
+def _game_allowed(espn_path, kind, eid, grp, market):
+    """{defending team id: stat that team allowed to this position group}."""
+    produced = {}
+    for tid, g, st in box_lines(espn_path, kind, eid):
+        if g != grp:
+            continue
+        v = value(market, st)
+        if v is not None:
+            produced[tid] = produced.get(tid, 0) + v
+    if len(produced) != 2:
+        return {}
+    (a, av), (b, bv) = produced.items()
+    return {a: bv, b: av}
+
+
+def _defense_rank(espn_path, kind, opp_id, grp, market, league_ids):
+    """1 = stingiest. None when there aren't enough teams to rank."""
+    per = {}
+    for eid in league_ids or []:
+        for tid, allowed in _game_allowed(espn_path, kind, eid, grp, market).items():
+            per.setdefault(tid, []).append(allowed)
+    avgs = {t: sum(v) / len(v) for t, v in per.items() if len(v) >= 2}
+    if opp_id not in avgs or len(avgs) < 8:
+        return None, len(avgs)
+    opp = avgs[opp_id]
+    rank = 1 + sum(1 for v in avgs.values() if v < opp - 1e-9)
+    return rank, len(avgs)
 
 
 # ---------- role, starters, lineups ----------
@@ -788,9 +819,12 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             p_def, _ = model_prob(vals[:20], line, side, market, scale)
             blend.append((p_def, W("defense", 0.18)))
             pct = (dfn["factor"] - 1) * 100
-            checks.append({"key": "defense", "label": f"{opp_abbr or 'Opponent'} defense", "prob": p_def, "n": dfn["games"],
-                           "avg": dfn["allowed"], "detail": f"Allows {abs(pct):.0f}% {'more' if pct >= 0 else 'less'} "
-                           f"than league average to this position ({dfn['allowed']:.1f} vs {dfn['baseline']:.1f}/gm)"})
+            rank_bit = f" · rank {dfn['rank']} of {dfn['of']} defending this stat" if dfn.get("rank") else ""
+            checks.append({"key": "defense", "label": f"{opp_abbr or 'Opponent'} defense", "prob": p_def,
+                           "n": dfn["games"], "avg": dfn["allowed"], "rank": dfn.get("rank"),
+                           "detail": f"Allows {abs(pct):.0f}% {'more' if pct >= 0 else 'less'} "
+                           f"than league average to this position ({dfn['allowed']:.1f} vs {dfn['baseline']:.1f}/gm)"
+                           + rank_bit})
     # Your what-if: expected minutes / role tonight (late scratches, minutes limits, promotions)
     if minutes or usage_pct:
         if minutes and kind in USAGE_STAT and kind != "mlb":

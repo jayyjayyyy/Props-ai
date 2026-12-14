@@ -2,4 +2,11 @@ android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
+__pycache__/
+*.py[cod]
+.env
+.streamlit/secrets.toml
+secrets.toml
+*.apk
+releases/*.apk
 bsim/__pycache__/

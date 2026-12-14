@@ -43,38 +43,19 @@ from core import (pk, conflict, parlay_math, american, list_events, tonight_game
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
                   grade_bets, closing_line_value)
 
-# Passcode lock. The Android app opens with ?pin=… so it unlocks itself; anyone else gets this
-# screen. Only a SHA-256 fingerprint of the passcode lives here.
-import hashlib  # noqa: E402
-import hmac  # noqa: E402
+import ui_auth  # noqa: E402
+import ui_panels  # noqa: E402
+import demo_board  # noqa: E402
+for _mod in (ui_auth, ui_panels, demo_board):
+    try:
+        if os.path.getmtime(_mod.__file__) > getattr(_mod, "LOADED_AT", 0):
+            importlib.reload(_mod)
+            _mod.LOADED_AT = os.path.getmtime(_mod.__file__)
+    except Exception:
+        pass
 
-PIN_HASH = "ea1d65051eacb4b9250829f17c474fa5e75c432efc20147f99176ab7fef05dce"
-
-
-def pin_ok(code):
-    code = (code or "").strip().lower()
-    return bool(code) and hmac.compare_digest(hashlib.sha256(code.encode()).hexdigest(), PIN_HASH)
-
-
-if not st.session_state.get("unlocked"):
-    if pin_ok(st.query_params.get("pin")):
-        st.session_state.unlocked = True
-    else:
-        st.markdown("## Better Bets AI is locked")
-        st.caption("Open it from the Better Bets AI app on your phone, or enter the passcode.")
-        code = st.text_input("Passcode", type="password")
-        if st.button("Unlock", type="primary"):
-            if pin_ok(code):
-                st.session_state.unlocked = True
-                st.query_params["pin"] = code.strip().lower()
-                st.rerun()
-            else:
-                st.error("That passcode doesn't match.")
-        st.stop()
-
-if not core.odds_key() and not core.SB_ON:
-    st.error("Add ODDS_API_KEY to the app's secrets.")
-    st.stop()
+DEMO_MODE = demo_board.board_mode(os.environ, getattr(st, "query_params", {}))
+DEMO = bool(DEMO_MODE)
 
 FONTS = "".join(
     f"@font-face {{font-family: '{fam}'; font-weight: {w}; font-style: normal; font-display: swap; "
@@ -84,9 +65,9 @@ FONTS = "".join(
 
 st.markdown("<style>" + FONTS + """
   :root {
-    --night: #0D1B2A; --rink: #15263A; --rink2: #1B2F48; --line: rgba(138,155,176,.18);
-    --chalk: #F2EFE6; --fog: #8A9BB0; --hit: #2BD47D; --miss: #FF5A5F; --heat: #FFB020;
-    --wait: #B9A6FF; --display: 'Big Shoulders Display', 'Arial Narrow', sans-serif;
+    --night: #070D14; --rink: #101C2C; --rink2: #17283A; --line: rgba(245,193,74,.16);
+    --chalk: #F4F1E8; --fog: #9AABBC; --hit: #3DDC97; --miss: #FF5C6C; --heat: #F5C14A;
+    --gold: #F5C14A; --wait: #C4B5FD; --display: 'Big Shoulders Display', 'Arial Narrow', sans-serif;
     --body: 'Barlow', system-ui, sans-serif;
   }
   [data-testid="stAppViewContainer"] {
@@ -99,8 +80,16 @@ st.markdown("<style>" + FONTS + """
   }
   h1, h2, h3, [data-testid="stHeading"] * {font-family: var(--display) !important; letter-spacing: .01em;}
   h2, h3 {font-weight: 800 !important;}
-  .block-container {padding-top: 2.6rem; padding-bottom: 6.5rem; max-width: 760px;}
-  @media (max-width: 640px) {.block-container {padding-left: .75rem; padding-right: .75rem;}}
+  .block-container {padding-top: 2.2rem; padding-bottom: 6.5rem; max-width: 760px;}
+  html, body, [data-testid="stAppViewContainer"] {overflow-x: hidden;}
+  @media (max-width: 640px) {
+    .block-container {padding-left: .7rem; padding-right: .7rem;}
+    .stButton button, [data-testid="stPopover"] button, [data-baseweb="tab"] {min-height: 44px;}
+    .tk-body {grid-template-columns: 108px minmax(0, 1fr) !important; align-items: start;}
+    .bars {grid-template-columns: 92px 1fr 52px;}
+    .tiles, .hero-stats {grid-template-columns: repeat(2, 1fr) !important;}
+    .mast .wm {font-size: 2.15rem;}
+  }
 
   /* masthead */
   .mast {display: flex; align-items: flex-end; justify-content: space-between; gap: 12px;
@@ -557,75 +546,76 @@ st.markdown("<style>" + FONTS + """
   [data-testid="stHeading"] h3::after {content: ""; position: absolute; left: 0; bottom: 0; width: 56px; height: 3px;
       border-radius: 3px; background: linear-gradient(90deg, #2BD47D, #40AAFF); box-shadow: 0 0 12px rgba(43,212,125,.6);}
 
-  /* ================= v5: purple research-app look ================= */
+  /* ================= sportsbook board ================= */
   :root {
-    --night: #12061F; --rink: #1C0D2E; --rink2: #28133F; --line: rgba(200,150,255,.16);
-    --chalk: #F5F0FF; --fog: #A898C2; --hit: #2EE59D; --miss: #FF4D6D; --heat: #FFB020;
-    --wait: #C4A6FF; --fuchsia: #D946EF; --violet: #8B5CF6; --edge: rgba(200,150,255,.22);
-    --gloss: linear-gradient(180deg, rgba(255,255,255,.06) 0%, rgba(255,255,255,0) 40%);
+    --night: #070D14; --rink: #101C2C; --rink2: #17283A; --line: rgba(245,193,74,.18);
+    --chalk: #F4F1E8; --fog: #9AABBC; --hit: #3DDC97; --miss: #FF5C6C; --heat: #F5C14A;
+    --gold: #F5C14A; --wait: #C4B5FD; --fuchsia: #F5C14A; --violet: #3DDC97;
+    --edge: rgba(245,193,74,.22);
+    --gloss: linear-gradient(180deg, rgba(255,255,255,.05) 0%, rgba(255,255,255,0) 40%);
   }
   [data-testid="stAppViewContainer"] {
     background:
-      radial-gradient(70% 45% at 100% 0%, rgba(217,70,239,.38), transparent 70%),
-      radial-gradient(60% 40% at 0% 30%, rgba(139,92,246,.30), transparent 70%),
-      radial-gradient(80% 50% at 50% 115%, rgba(217,70,239,.28), transparent 70%),
-      linear-gradient(180deg, #0E0418 0%, #1E0838 55%, #2B0A4E 100%) !important;
+      radial-gradient(70% 40% at 100% 0%, rgba(245,193,74,.16), transparent 68%),
+      radial-gradient(55% 40% at 0% 20%, rgba(61,220,151,.10), transparent 70%),
+      linear-gradient(180deg, #070D14 0%, #0C1622 60%, #101C2C 100%) !important;
     background-attachment: fixed !important;
   }
-  [data-testid="stHeader"] {background: rgba(18,6,31,.86) !important;}
-  [data-testid="stSidebar"] {background: #160827 !important;}
+  [data-testid="stHeader"] {background: rgba(7,13,20,.9) !important;}
+  [data-testid="stSidebar"] {background: #0B1520 !important;}
 
   /* dark plum rows */
   .mu, details.pl, .tiles, .gh, .rstrip, .hist, .gzc, .lk {
-      background: var(--gloss), rgba(22,10,38,.86) !important;
+      background: var(--gloss), rgba(16,28,44,.92) !important;
       border: 1px solid var(--edge) !important;
       box-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 10px 26px rgba(8,0,20,.45) !important;}
   .mu {background: radial-gradient(50% 150% at 0% 50%, var(--ga, transparent), transparent 72%),
                    radial-gradient(50% 150% at 100% 50%, var(--gb, transparent), transparent 72%),
-                   rgba(22,10,38,.86) !important;
+                   rgba(16,28,44,.92) !important;
        box-shadow: inset 4px 0 0 var(--ca, transparent), inset -4px 0 0 var(--cb, transparent),
                    0 10px 26px rgba(8,0,20,.45) !important;}
-  .sb, .sd {background: rgba(10,3,20,.72) !important; border-color: var(--edge) !important;}
-  details.pl[open] {border-color: rgba(217,70,239,.55) !important;}
+  .sb, .sd {background: rgba(7,13,20,.72) !important; border-color: var(--edge) !important;}
+  details.pl[open] {border-color: rgba(245,193,74,.55) !important;}
   div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) {
-      background: var(--gloss), linear-gradient(160deg, rgba(40,16,66,.95), rgba(24,9,42,.97) 60%, rgba(17,6,31,.98)) !important;
+      background: var(--gloss), linear-gradient(160deg, rgba(23,40,58,.96), rgba(12,22,34,.98) 60%, rgba(7,13,20,.99)) !important;
       box-shadow: inset 0 0 0 1px var(--edge), 0 12px 30px rgba(8,0,20,.5) !important;}
   div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-play) {
       background: var(--gloss) padding-box, linear-gradient(160deg, rgba(40,16,66,.97), rgba(24,9,42,.98)) padding-box,
-                  conic-gradient(from var(--spin), #2EE59D, #D946EF, #8B5CF6, #2EE59D) border-box !important;}
+                  conic-gradient(from var(--spin), #3DDC97, #F5C14A, #3DDC97) border-box !important;}
   div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-high) {
-      background: var(--gloss) padding-box, linear-gradient(160deg, rgba(40,16,66,.97), rgba(24,9,42,.98)) padding-box,
-                  linear-gradient(120deg, #FFB020, #D946EF) border-box !important;}
+      background: var(--gloss) padding-box, linear-gradient(160deg, rgba(23,40,58,.97), rgba(12,22,34,.98)) padding-box,
+                  linear-gradient(120deg, #F5C14A, #3DDC97) border-box !important;}
   .perf {border-top-color: rgba(200,150,255,.25);}
 
   /* pill buttons, outlined dropdowns */
   .stButton button, [data-testid="stPopover"] button, .stDownloadButton button {
-      background: rgba(30,12,52,.75) !important; border: 1.5px solid rgba(139,92,246,.75) !important;
-      border-radius: 999px !important; color: var(--chalk) !important; box-shadow: none !important;}
-  .stButton button:hover, [data-testid="stPopover"] button:hover {border-color: var(--fuchsia) !important;}
-  .stButton button[kind="primary"] {background: linear-gradient(90deg, #D946EF, #8B5CF6) !important;
-      border-color: transparent !important; color: #fff !important;
-      box-shadow: 0 0 20px rgba(217,70,239,.45) !important;}
+      background: rgba(16,28,44,.9) !important; border: 1.5px solid rgba(245,193,74,.7) !important;
+      border-radius: 999px !important; color: var(--chalk) !important; box-shadow: none !important;
+      min-height: 44px;}
+  .stButton button:hover, [data-testid="stPopover"] button:hover {border-color: var(--gold) !important;}
+  .stButton button[kind="primary"] {background: linear-gradient(90deg, #F5C14A, #E09A1B) !important;
+      border-color: transparent !important; color: #070D14 !important;
+      box-shadow: 0 0 18px rgba(245,193,74,.35) !important;}
   [data-baseweb="select"] > div, [data-baseweb="input"], .stTextInput input, .stNumberInput input {
-      background: rgba(20,8,36,.8) !important; border: 1.5px solid rgba(139,92,246,.6) !important;
-      border-radius: 999px !important;}
-  [data-testid="stButtonGroup"] button {background: rgba(30,12,52,.7) !important;
-      border: 1.5px solid rgba(139,92,246,.55) !important; border-radius: 999px !important;}
+      background: rgba(7,13,20,.85) !important; border: 1.5px solid rgba(245,193,74,.45) !important;
+      border-radius: 12px !important; min-height: 44px;}
+  [data-testid="stButtonGroup"] button {background: rgba(16,28,44,.85) !important;
+      border: 1.5px solid rgba(245,193,74,.4) !important; border-radius: 999px !important; min-height: 44px;}
   [data-testid="stButtonGroup"] button[kind*="Active"], [data-testid="stButtonGroup"] button[aria-checked="true"],
   [data-testid="stButtonGroup"] button[aria-pressed="true"] {
-      background: linear-gradient(90deg, #D946EF, #8B5CF6) !important; border-color: transparent !important;
-      color: #fff !important; box-shadow: 0 0 16px rgba(217,70,239,.45) !important;}
-  [data-baseweb="tab-highlight"] {background: var(--fuchsia) !important; box-shadow: 0 0 12px rgba(217,70,239,.8);}
-  [data-baseweb="tab"][aria-selected="true"] p {text-shadow: 0 0 12px rgba(217,70,239,.6);}
-  .mast::after {background: linear-gradient(90deg, transparent, var(--fuchsia) 20%, var(--violet) 60%, transparent);
-      box-shadow: 0 0 14px rgba(217,70,239,.55);}
-  .mast .wm i {background: linear-gradient(90deg, #D946EF, #F0ABFC, #8B5CF6, #2EE59D, #D946EF); background-size: 300% 100%;
-      -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 0 12px rgba(217,70,239,.55));}
-  [data-testid="stHeading"] h3::after {background: linear-gradient(90deg, #D946EF, #8B5CF6);
-      box-shadow: 0 0 12px rgba(217,70,239,.6);}
-  .hs {box-shadow: 0 0 0 2px rgba(217,70,239,.45), 0 0 14px rgba(217,70,239,.3);}
-  .slip {box-shadow: 0 0 0 1px rgba(217,70,239,.7), 0 0 26px rgba(217,70,239,.35), 0 12px 30px rgba(0,0,0,.5);}
-  .gt {background: rgba(139,92,246,.14);}
+      background: linear-gradient(90deg, #F5C14A, #E09A1B) !important; border-color: transparent !important;
+      color: #070D14 !important; box-shadow: 0 0 14px rgba(245,193,74,.4) !important;}
+  [data-baseweb="tab-highlight"] {background: var(--gold) !important; box-shadow: 0 0 12px rgba(245,193,74,.7);}
+  [data-baseweb="tab"][aria-selected="true"] p {text-shadow: 0 0 12px rgba(245,193,74,.45);}
+  .mast::after {background: linear-gradient(90deg, transparent, var(--gold) 20%, var(--hit) 70%, transparent);
+      box-shadow: 0 0 14px rgba(245,193,74,.4);}
+  .mast .wm i {background: linear-gradient(90deg, #F5C14A, #FFF1C2, #3DDC97, #F5C14A); background-size: 300% 100%;
+      -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 0 10px rgba(245,193,74,.45));}
+  [data-testid="stHeading"] h3::after {background: linear-gradient(90deg, #F5C14A, #3DDC97);
+      box-shadow: 0 0 12px rgba(245,193,74,.45);}
+  .hs {box-shadow: 0 0 0 2px rgba(245,193,74,.4), 0 0 12px rgba(245,193,74,.2);}
+  .slip {box-shadow: 0 0 0 1px rgba(245,193,74,.65), 0 0 22px rgba(245,193,74,.22), 0 12px 30px rgba(0,0,0,.5);}
+  .gt {background: rgba(245,193,74,.12);}
 
   /* stat tiles + hit-rate chips */
   .ps {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 12px 0 6px;}
@@ -649,8 +639,106 @@ st.markdown("<style>" + FONTS + """
   .bx b {font-size: .9rem; color: var(--chalk); font-family: var(--display); font-weight: 800;}
   @media (max-width: 380px) {.pt b {font-size: 1rem;} .hc {font-size: .68rem;}}
   @media (prefers-reduced-motion: reduce) {* {transition: none !important; animation: none !important;}}
+  /* board: hero, kalshi ticket, checks, tags */
+  .hero {margin: 4px 0 14px; padding: 16px 16px 14px; border-radius: 16px;
+      background: linear-gradient(145deg, #1A2C22 0%, #101C2C 55%, #1A2433 100%);
+      border: 1px solid rgba(245,193,74,.35);
+      box-shadow: 0 0 0 1px rgba(61,220,151,.08), 0 16px 40px rgba(0,0,0,.35);}
+  .hero-k {font-family: var(--display); font-weight: 800; letter-spacing: .14em;
+      font-size: .78rem; color: var(--gold); text-transform: uppercase;}
+  .hero h2, .hero .hero-t {font-family: var(--display); font-weight: 900; font-size: 2rem;
+      line-height: .95; margin: 4px 0 10px; color: var(--chalk);}
+  .hero-stats {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;}
+  .hero-stats div {background: rgba(0,0,0,.28); border-radius: 10px; padding: 8px 8px 7px; min-width: 0;}
+  .hero-stats b {display: block; font-family: var(--display); font-size: 1.55rem; font-weight: 900;
+      color: var(--hit); line-height: 1;}
+  .hero-stats span {font-size: .68rem; color: var(--fog); letter-spacing: .02em;}
+  .kx {display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding: 10px 12px;
+      border-radius: 12px; background: #070D14; border: 1px solid rgba(245,193,74,.4);}
+  .kx-top {display: flex; align-items: center; gap: 10px; width: 100%;}
+  .kx-badge {flex: 0 0 auto; font-family: var(--display); font-weight: 900; font-size: 1.05rem;
+      letter-spacing: .06em; padding: 6px 10px; border-radius: 8px; color: #070D14;}
+  .kx-badge.yes {background: var(--hit);}
+  .kx-badge.no {background: var(--miss); color: #fff;}
+  .kx-tick {flex: 1 0 100%; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-weight: 700; font-size: .84rem; line-height: 1.3; color: var(--gold); overflow-wrap: anywhere;}
+  .kx-ask {font-family: var(--display); font-weight: 900; font-size: 1.55rem; color: var(--chalk); line-height: 1;}
+  .kx-ask small {font-family: var(--body); font-weight: 600; font-size: .72rem; color: var(--fog); margin-left: 6px;}
+  .ckmore {margin-top: 6px;}
+  .ckmore summary {cursor: pointer; color: var(--fog); font-size: .78rem; min-height: 44px;
+      display: flex; align-items: center;}
+  .ckrow {display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0 2px;}
+  .ck {font-size: .68rem; font-weight: 700; padding: 3px 7px; border-radius: 999px;
+      background: rgba(154,171,188,.12); color: var(--fog); max-width: 100%;}
+  .ck.pass {background: rgba(61,220,151,.16); color: var(--hit);}
+  .ck.fail {background: rgba(255,92,108,.16); color: var(--miss);}
+  .ck.pending {background: rgba(196,181,253,.18); color: var(--wait);}
+  .tag {display: inline-block; margin: 6px 6px 0 0; padding: 3px 8px; border-radius: 999px;
+      font-size: .7rem; font-weight: 800; letter-spacing: .03em;}
+  .tag.thin {background: rgba(255,92,108,.18); color: #FFB3BA;}
+  .tag.corr {background: rgba(245,193,74,.16); color: var(--gold);}
+  .tag.goalie {background: rgba(196,181,253,.2); color: var(--wait);}
+  .spark {display: inline-flex; align-items: flex-end; gap: 2px; height: 18px; margin-right: 6px; vertical-align: middle;}
+  .spark i {width: 4px; border-radius: 1px; display: block;}
+  .spark i.h {background: var(--hit);} .spark i.m {background: var(--miss);}
+  .edge {height: 8px; border-radius: 99px; background: rgba(154,171,188,.16); overflow: hidden; margin-top: 8px;}
+  .edge i {display: block; height: 100%; background: linear-gradient(90deg, var(--hit), var(--gold));}
+  .lock-hero {text-align: center; padding: 28px 12px 8px;}
+  .lock-hero .mark {font-family: var(--display); font-weight: 900; font-size: 2.8rem; letter-spacing: -.02em;
+      line-height: .9; color: var(--chalk);}
+  .lock-hero .mark i {font-style: normal; color: var(--gold);}
+  .lock-hero p {color: var(--fog); margin-top: 8px;}
+  .roi-bars {display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px;}
+  .roi-row {display: grid; grid-template-columns: minmax(0,1.4fr) minmax(0,2fr) 64px; gap: 8px; align-items: center;
+      font-size: .78rem;}
+  .roi-row .nm {color: var(--chalk); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+  .roi-track {height: 8px; border-radius: 99px; background: rgba(154,171,188,.15); position: relative;}
+  .roi-track i {position: absolute; top: 0; height: 100%; border-radius: 99px;}
+  .cal-panel {background: #101C2C; border: 1px solid rgba(245,193,74,.35); border-radius: 14px;
+      padding: 8px 10px 4px; max-width: 520px;}
+  .cal-svg {width: 100%; height: auto; max-height: 240px; display: block;}
+  .empty {margin: 8px 0 16px; padding: 22px 16px 18px; border-radius: 16px; text-align: center;
+      background: linear-gradient(160deg, rgba(245,193,74,.12), #101C2C 42%);
+      border: 1px solid rgba(245,193,74,.4);}
+  .empty b {display: block; font-family: var(--display); font-weight: 800; font-size: 1.45rem;
+      color: var(--chalk); letter-spacing: .02em;}
+  .empty span {display: block; margin-top: 6px; color: #C5D0DC; font-size: .92rem; line-height: 1.35;}
+  .tk-name {font-family: var(--display) !important; font-size: 1.45rem !important; font-weight: 800 !important;
+      color: var(--chalk) !important; line-height: 1.05 !important;}
+  .tk-pick {color: var(--gold) !important;}
+  .hero-stats div {overflow: visible;}
+  .hero-stats span, .hero-stats b {overflow: visible; white-space: normal;}
+  .sb.rg {width: 112px; max-width: 100%; height: 112px; margin: 0 auto; overflow: hidden;
+      display: flex; align-items: center; justify-content: center;}
+  .sb.rg .ring {width: 104px !important; height: 104px !important; max-width: 100%;}
+  .pt {background: #0A1522 !important; color: #F4F1E8 !important; border: 1px solid rgba(245,193,74,.28);
+      box-shadow: none !important;}
+  .pt span {color: #C5D0DC !important;}
+  .pt b {color: #F4F1E8 !important;}
+  .pt b.up {color: #3DDC97 !important;}
+  .pt b.dn {color: #FF8A93 !important;}
+  html, body, .stApp {
+      background: #070D14 !important;
+      color: #F4F1E8;
+  }
+  @media (max-width: 640px) {
+    .tk-body {grid-template-columns: 108px minmax(0, 1fr) !important; align-items: start !important; gap: 10px !important;}
+    .hero-stats, .tiles {grid-template-columns: repeat(2, minmax(0, 1fr)) !important;}
+    .hero-stats b {font-size: 1.35rem;}
+    .block-container {padding-left: .7rem !important; padding-right: .7rem !important;}
+    .sb.rg, .sb.rg .ring {width: 96px !important; height: 96px !important;}
+  }
 </style>
 """, unsafe_allow_html=True)
+ui_auth.gate()
+
+if not DEMO and not core.odds_key() and not core.SB_ON:
+    st.markdown(
+        '<div class="mast"><div class="wm">Better Bets <i>AI</i></div></div>',
+        unsafe_allow_html=True)
+    st.error("Add ODDS_API_KEY to the app's secrets.")
+    st.stop()
+
 
 
 # ---------- display ----------
@@ -738,12 +826,27 @@ def gauge(pct, width=118, sub="to hit", big=False):
 def factors(r):
     """(label, 0-100 bar, value text) for every signal behind a pick."""
     clamp = lambda x: max(0.0, min(100.0, x))
-    out = [
-        ("Hit chance", r["prob"], f"{r['prob']:.0f}%"),
-        ("Edge vs fair", clamp(50 + r["ev"] * 5), f"{r['ev']:+.1f}%"),
-        ("Book agreement", clamp(100 - r.get("spread_pp", 0) * 10), r["agreement"]),
-        ("Market depth", clamp(r["books"] * 10), f"{r['books']} books"),
-    ]
+    k = ui_panels.kalshi_quote(r)
+    if k:
+        depth = k.get("depth")
+        thin = bool(k.get("thin"))
+        if depth is None:
+            depth_bar, depth_txt = (25, "Thin") if thin else (40, "Unknown")
+        else:
+            depth_bar = 30 if thin else min(100, 40 + depth / 5)
+            depth_txt = f"{depth} at ask" if not thin else f"Thin · {depth}"
+        out = [
+            ("Hit chance", r["prob"], f"{r['prob']:.0f}%"),
+            ("Edge vs ask", clamp(50 + r["ev"] * 5), f"{r['ev']:+.1f}%"),
+            ("Ask depth", depth_bar, depth_txt),
+        ]
+    else:
+        out = [
+            ("Hit chance", r["prob"], f"{r['prob']:.0f}%"),
+            ("Edge vs fair", clamp(50 + r["ev"] * 5), f"{r['ev']:+.1f}%"),
+            ("Book agreement", clamp(100 - r.get("spread_pp", 0) * 10), r["agreement"]),
+            ("Market depth", clamp(r["books"] * 10), f"{r['books']} books"),
+        ]
     if r.get("recent_n"):
         out.append(("Recent form", r["recent_rate"] * 100,
                     f"{round(r['recent_rate'] * r['recent_n'])}/{r['recent_n']}"))
@@ -792,7 +895,17 @@ def factor_why(lab, r):
         imp = implied(r["price"]) * 100
     except Exception:
         imp = None
-    if lab == "Edge vs fair":
+    if lab in ("Edge vs fair", "Edge vs ask"):
+        k = ui_panels.kalshi_quote(r)
+        if k:
+            action = (k.get("action") or "YES").upper()
+            cents = int(k["ask_cents"])
+            depth = "unknown" if k.get("depth") is None else f"{k['depth']} contracts"
+            thin = " The book is thin, so the stake is capped." if k.get("thin") else ""
+            return (f"<p>Buy <b>{action}</b> on Kalshi at <b>{cents}¢</b>, which is a <b>{cents}%</b> "
+                    f"implied chance before the fee. The model has this at <b>{p:.0f}%</b>.</p>"
+                    f"<p><b>{ev:+.1f}%</b> is the edge after the fee, against that ask. "
+                    f"Depth at the ask: {depth}.{thin}</p>")
         pays = f" pays like a <b>{imp:.0f}%</b> chance" if imp is not None else ""
         verdict = ("That's a real edge: the book is paying more than this bet is worth." if ev >= 2.5 else
                    "Slightly positive, but under the +2.5% needed to call it a play." if ev > 0 else
@@ -809,6 +922,13 @@ def factor_why(lab, r):
                    f"That's a wide gap: some books see {bet} very differently, so the {p:.0f}% is less trustworthy.")
         return (f"<p>The books' fair chances for <b>{bet}</b> are <b>{sp:.1f} points</b> apart "
                 f"(<b>{r['agreement']}</b>). {verdict}</p>")
+    if lab == "Ask depth":
+        k = ui_panels.kalshi_quote(r) or {}
+        depth = "unknown" if k.get("depth") is None else f"{k['depth']} contracts"
+        if k.get("thin"):
+            return (f"<p>Only <b>{depth}</b> are offered at this ask. That's a thin Kalshi book, "
+                    f"so the stake takes at most a quarter of it.</p>")
+        return f"<p><b>{depth}</b> are resting at this ask. That's enough size to take the price shown.</p>"
     if lab == "Market depth":
         return (f"<p><b>{r['books']}</b> books are offering <b>{bet}</b>. "
                 + ("That's plenty, so the fair chance is built from a lot of prices and is reliable."
@@ -907,6 +1027,18 @@ def fmt_line(x, market):
 
 
 def books_html(r):
+    lines = [b for b in r.get("book_lines", []) if str(b.get("book", "")).lower() != "kalshi"]
+    if ui_panels.kalshi_quote(r):
+        if not lines:
+            return ""
+        rows = "".join(
+            f'<div class="bk"><span>{b["book"]}{" ⭐" if b["sharp"] else ""}</span>'
+            f'<span>{r["side"] if core.base_market(r["market"]) not in ("Moneyline", "Spread") else ""} {fmt_line(b["line"], r["market"])}'
+            f'{" (converted)" if b["converted"] else ""}</span>'
+            f'<b>{fmt_odds(b["price"])}</b><span>fair {b["fair"]:.0f}%</span></div>'
+            for b in lines)
+        return (f'<details class="bks"><summary>Sportsbook prices ({len(lines)})</summary>'
+                f'{rows}<div class="hist-n">American odds. Justin\'s price is the Kalshi ask above.</div></details>')
     rows = "".join(
         f'<div class="bk"><span>{b["book"]}{" ⭐" if b["sharp"] else ""}</span>'
         f'<span>{r["side"] if core.base_market(r["market"]) not in ("Moneyline", "Spread") else ""} {fmt_line(b["line"], r["market"])}'
@@ -922,7 +1054,9 @@ def read_strip(r):
     """Vantic-style read: tier + stake, 1-10 conviction, edge, EV per unit, what the bet is worth."""
     if r.get("conviction") is None:
         return ""
-    lean, c = r.get("lean", ""), r["conviction"]
+    v = ui_panels.effective_verdict(r)
+    lean = core.lean_word(r["conviction"], v)
+    c = r["conviction"]
     col = LEAN_COL.get(lean, "#64748b")
     dots = "".join(f'<i style="background:{col if i < c else "rgba(255,255,255,.14)"}"></i>' for i in range(10))
     edge, evu = r.get("edge_pp"), r.get("ev_units")
@@ -938,26 +1072,30 @@ def read_strip(r):
         bits.append(f'EV <b style="color:{"#2BD47D" if evu > 0 else "#FF5A5F"}">{evu:+.2f}u</b>'
                     f' <span class="vr-s">per 1u</span>')
     if r.get("worth"):
-        bits.append(f'Worth <b>{r["worth"]}</b> <span class="vr-s">vs {r.get("best odds", "")}</span>')
+        worth = r["worth"]
+        if ui_panels.kalshi_quote(r) and worth == "Plus money":
+            worth = "Above the ask"
+        bits.append(f'Worth <b>{worth}</b> <span class="vr-s">vs {ui_panels.price_vs(r)}</span>')
     stake = r.get("tier_units")
-    stake = f" · {stake:g}u" if stake else ""
+    stake = f" · {stake:g}u" if stake and v == "PLAY" else ""
     return (f'<div class="vr"><div class="vr-top"><span class="vr-l" style="color:{col}">{lean}{stake}</span>'
             f'<span class="vr-c">Conviction <b>{c}</b>/10</span></div><div class="vr-d">{dots}</div>'
             f'<div class="vr-b">{" · ".join(bits)}</div></div>')
 
 
 def verdict_pill(r):
-    if "verdict" not in r:
+    v = ui_panels.effective_verdict(r)
+    if v not in VERDICT:
         return ""
-    lab, col = VERDICT[r["verdict"]]
-    units = f" · {r['units']:g}u" if r["verdict"] == "PLAY" and r.get("units") else ""
+    lab, col = VERDICT[v]
+    units = f" · {r['units']:g}u" if v == "PLAY" and r.get("units") else ""
     return f'<span class="vd" style="background:{col}">{lab}{units}</span>'
 
 
 def gates_html(r, detail=True):
     """The 5 gates as chips, plus the reason behind each one and the devil's-advocate list."""
     if "gates" not in r:
-        return ""
+        return ui_panels.checks_html(r)
     chips = "".join(f'<span class="gt g-{r["gates"][g][0]}">{GATE_ICON[r["gates"][g][0]]} {g}</span>'
                     for g in GATES)
     if not detail:
@@ -967,7 +1105,7 @@ def gates_html(r, detail=True):
     risks = "".join(f"<li>{x}</li>" for x in r.get("risks", []))
     risks = f'<div class="gw"><b>😈 Devil\'s advocate</b><ul>{risks}</ul></div>' if risks else ""
     return (f'<div class="gates">{chips}</div><details class="bks"><summary>Why — every check</summary>'
-            f'{why}{risks}</details>')
+            f'{why}{risks}</details>' + ui_panels.checks_html(r))
 
 
 def dots_html(marks):
@@ -1054,8 +1192,15 @@ def stat_strip(r):
         be = 50.0
     m = r.get("model") or {}
     proj = r.get("proj") if r.get("proj") is not None else m.get("proj")
-    tiles = [("Odds", f"{r.get('best odds', '')}", "")]
-    tiles.append(("Implied", f"{be:.1f}%", ""))
+    k = ui_panels.kalshi_quote(r)
+    if k:
+        action = (k.get("action") or "YES").upper()
+        tiles = [("Ask", f"{action} {int(k['ask_cents'])}¢", "")]
+        tiles.append(("Implied", f"{int(k['ask_cents'])}%", ""))
+        be = float(k["ask_cents"])
+    else:
+        tiles = [("Odds", f"{r.get('best odds', '')}", "")]
+        tiles.append(("Implied", f"{be:.1f}%", ""))
     if proj is not None and r.get("point") is not None and r["market"] not in TEAM_MARKETS:
         d = float(proj) - float(r["point"])
         good = d > 0 if r.get("side") != "Under" else d < 0
@@ -1114,8 +1259,11 @@ def card(r, highlight, compact=False):
       <div>
         <div class="tk-who">{img(r.get('head'), 'hs') if player else ''}<div style="min-width:0">
           <div class="tk-name">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
-        <div class="tk-odds"><b>{r['best odds']}</b> at {r['book']}</div>
-        {f'<div class="pc-sub">{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
+        <div class="tk-odds">{ui_panels.price_line(r)}</div>
+        {ui_panels.kalshi_line(r)}
+        {ui_panels.edge_html(r)}
+        {ui_panels.tags_html(r)}
+        {f'<div class="pc-sub">{ui_panels.spark_html(r.get("l10_marks"))}{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
       </div>
     </div>
     {stat_strip(r)}
@@ -1236,6 +1384,9 @@ def show(picks, highlight, tab, limit=8, compact=False):
         k = pk(r)
         with st.container(border=True):
             st.markdown(card(r, highlight, compact), unsafe_allow_html=True)
+            clip = ui_panels.copy_text(r)
+            if clip:
+                st.code(clip, language=None)
             a, b, c = st.columns(3)
             a.button("✓ In parlay" if k in legs else "➕ Parlay", key=f"{tab}_{k}",
                      on_click=toggle_leg, args=(k, r), type="primary" if k in legs else "secondary",
@@ -1285,6 +1436,8 @@ def parlay_tab(rows, n_games):
     c2.button("⚡ Best value", on_click=auto_parlay, args=(rows, n, "ev"), width="stretch")
     c3.button("🛡️ Safest", on_click=auto_parlay, args=(rows, n, "prob"), width="stretch")
     legs = list(st.session_state.get("parlay", {}).values())
+    if len(legs) > 1:
+        ui_panels.slip_warning(legs)
     if not legs:
         st.info("No legs yet.")
         return
@@ -1323,12 +1476,20 @@ def parlay_tab(rows, n_games):
     links_html(legs, prob, indep)
     if any(l.get("alerts") for l in legs):
         st.warning("At least one leg has an alert (injury, weather, rest or books disagreeing).")
+    team_mkts = ("Moneyline", "Spread", "Game Total", "Team Total")
+    dup_sel = {}
+    for l in legs:
+        if l.get("market") not in team_mkts:
+            k = (l.get("event_id"), (l.get("selection") or "").lower())
+            dup_sel[k] = dup_sel.get(k, 0) + 1
     st.markdown("**Legs**")
     for l in legs:
         a, b = st.columns([5, 1])
+        corr = same_game or dup_sel.get((l.get("event_id"), (l.get("selection") or "").lower()), 0) > 1
+        tag = '<span class="tag corr">Correlated</span>' if corr else ""
         a.markdown(H(f'<div class="leg"><div>{img(l.get("head"), "hs sm")}<b>{l["player/team"]}</b> '
                      f'{l["pick"] if not l["pick"].startswith(l["player/team"]) else l["pick"][len(l["player/team"]):]} '
-                     f'<span>· {l["market"]} · {l["game"]}</span></div><div><b>{l["prob"]:.0f}%</b></div></div>'),
+                     f'<span>· {l["market"]} · {l["game"]}</span>{tag}</div><div><b>{l["prob"]:.0f}%</b></div></div>'),
                    unsafe_allow_html=True)
         b.button("✕", key=f"rm_{pk(l)}", on_click=toggle_leg, args=(pk(l), l))
     st.button("Clear parlay", on_click=lambda: st.session_state.update(parlay={}))
@@ -1522,9 +1683,12 @@ def tickets_section():
 
 
 def track_record():
+    ui_panels.import_picks(core.save_imported_picks if core.SB_ON else None)
+    if st.session_state.get("imported_picks") and not core.SB_ON:
+        pass  # the importer already drew the ROI panel
     if not SB_ON:
         st.info("Add `SUPABASE_URL` and `SUPABASE_KEY` to your Streamlit secrets to turn on "
-                "line movement and the track record.")
+                "line movement and the track record. A CSV import above still shows ROI.")
         return
     if st.button("Grade finished picks and bets"):
         with st.spinner("Checking final scores and box scores…"):
@@ -1598,6 +1762,11 @@ def track_record():
                            "the best long-run sign a system is real.")
             c2.metric("Beat the close", f"{clv['beat']:.0%}")
             c3.metric("Picks with a closing price", clv["n"])
+        kclv = core.kalshi_clv(done.to_dict("records")) if "event_id" in done.columns else None
+        if kclv:
+            st.caption(f"Kalshi CLV: {kclv['avg']:+.1f}¢ on average "
+                       f"({kclv['beat']:.0%} of prices beat the closing ask, {kclv['n']} picks). "
+                       "That's the closing ask minus the ask that was on the board.")
 
         st.subheader("Calibration")
         st.caption("If the probabilities are accurate, each bar pair should be about equal.")
@@ -1605,6 +1774,10 @@ def track_record():
         cal = done.groupby("bucket", observed=True).agg(
             picks=("hit", "size"), predicted=("prob", "mean"), actual=("hit", "mean"))
         cal.index = cal.index.astype(str)
+        st.markdown(ui_panels.calibration_svg(
+            list(cal.index.astype(str)),
+            [float(x) for x in cal["predicted"]],
+            [float(x) for x in cal["actual"]]), unsafe_allow_html=True)
         st.bar_chart(cal[["predicted", "actual"]], stack=False)
 
         st.subheader("By market")
@@ -1617,9 +1790,13 @@ def track_record():
 
         st.subheader("🧠 What the app has learned")
         n = core.learn()
+        st.caption(core.learn_mod.blend_line())
+        wf = core.learn_mod.LAST_WF
         if n < 150:
-            st.caption(f"{n} graded picks so far. At 150 the app starts re-weighting books by how "
-                       "accurate they've been; at 300 it starts correcting its own probabilities.")
+            st.caption(f"{n} graded picks so far. Book weights wait for 150. "
+                       f"Probabilities are calibrated per sport and market as soon as a bucket has results, "
+                       f"shrunk toward the market while the sample is small. "
+                       f"Check weights: {wf.get('reason') or 'not run'}.")
         else:
             if core.LEARNED_WEIGHT:
                 st.caption("Book weights from their accuracy on your graded picks (1.0 = unchanged):")
@@ -1750,7 +1927,7 @@ def side_cell(r):
     tag = f'<div class="tg" style="color:{col}">{lab if r.get("verdict") != "NO" else ""}</div>'
     icons = "".join(GATE_ICON[r["gates"][g][0]] for g in GATES) if r.get("gates") else ""
     return H(f"""<div class="sd{cls}"><div class="pc" style="color:{level_color(r['prob'])}">{r['prob']:.0f}%</div>
-    <div class="od">{side_label(r)} · <b>{r['best odds']}</b></div><div class="od">{r['book']}</div>
+    <div class="od">{side_label(r)} · <b>{ui_panels.price_vs(r)}</b></div><div class="od">{'Kalshi' if ui_panels.kalshi_quote(r) else r['book']}</div>
     <div class="od">{dots_html(r.get('l10_marks'))}</div>{model_tag(r)}<div class="od gi">{icons}</div>{tag}</div>""")
 
 
@@ -1761,7 +1938,7 @@ def side_detail(r):
     extra = f" · season {f['season'][1]}/{f['season'][2]}" if f.get("season") and f["season"][2] else ""
     xl = "".join(f'<div class="xl">{x}</div>' for x in extra_lines(r))
     return H(f"""<div class="gw" style="margin-top:6px"><b>{r['pick']} —
-    {r['prob']:.0f}% fair · {r['ev']:+.1f}% EV at {r['best odds']}</b>{extra}</div>{xl}{gates_html(r)}{model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))}""")
+    {r['prob']:.0f}% fair · {r['ev']:+.1f}% EV at {ui_panels.price_vs(r)}</b>{extra}</div>{xl}{gates_html(r)}{model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))}""")
 
 
 def market_rows(rows):
@@ -1784,7 +1961,7 @@ def market_rows(rows):
 def alt_table(mk, alts):
     if not alts:
         return ""
-    cell = lambda r: (f'<span style="color:{level_color(r["prob"])}">{r["prob"]:.0f}%</span> {r["best odds"]}'
+    cell = lambda r: (f'<span style="color:{level_color(r["prob"])}">{r["prob"]:.0f}%</span> {ui_panels.price_vs(r)}'
                       + (" ✅" if r.get("verdict") == "PLAY" else " 🔥" if r.get("verdict") == "HIGH" else "")
                       ) if r else "—"
     body = "".join(f'<div class="alt"><span>{fmt_line(k, mk)}</span><span>O {cell(s.get("Over"))}</span>'
@@ -1868,17 +2045,27 @@ def openers_button(gv, min_prob):
 
 def game_view(gv, min_prob):
     rows = gv["rows"]
+    for r in rows:
+        r["verdict"] = ui_panels.effective_verdict(r)
+        if r.get("conviction") is not None:
+            r["lean"] = core.lean_word(int(r["conviction"]), r["verdict"])
+    st.markdown(ui_panels.hero_html(rows, gv.get("game", {}).get("home_team") and
+                                 f"{gv['game'].get('away_team', '')} @ {gv['game'].get('home_team', '')}"
+                                 or "Tonight's plays"), unsafe_allow_html=True)
     st.markdown(game_header(gv), unsafe_allow_html=True)
     openers_button(gv, min_prob)
     count = lambda v: sum(r.get("verdict") == v for r in rows)
-    tiles = [("Bets priced", len(rows), ""), ("✅ Pass all 5 gates", count("PLAY"), "#4ade80"),
+    tiles = [("Bets priced", len(rows), ""), ("✅ Pass every check", count("PLAY"), "#4ade80"),
              (f"🔥 {min_prob}%+ to hit", count("HIGH"), "#fbbf24"),
              ("⏳ Pending news", count("PENDING"), "#c4b5fd")]
     st.markdown(H('<div class="tiles">' + "".join(
         f'<div class="tile"><div class="tl">{a}</div><div class="tv" style="color:{col or "#f8fafc"}">{b}</div></div>'
         for a, b, col in tiles) + "</div>"), unsafe_allow_html=True)
     if not rows:
-        st.warning("No books have odds up for this game yet. Props usually post the morning of the game.")
+        st.markdown(ui_panels.empty_html(
+            "No prices yet",
+            "Books have not posted this game. Props usually show up the morning of."),
+            unsafe_allow_html=True)
         return
 
     view = st.segmented_control("Show", VIEW_OPTS, default="All", key="view", label_visibility="collapsed")
@@ -1892,14 +2079,21 @@ def game_view(gv, min_prob):
     hl = sorted([r for r in rows if r.get("verdict") in ("PLAY", "HIGH") and keep(r)],
                 key=lambda r: (r["verdict"] != "PLAY", -r["prob"]))
     st.subheader("Highlighted bets")
-    st.caption("✅ PLAY = passes all 5 gates. "
+    st.caption("✅ PLAY = every check passed. A failed check is not a play. "
                f"🔥 HIGH % = {min_prob}%+ to hit and clears the matchup and situation checks, but the "
                "price is short of +2.5% EV.")
     if hl:
         show(hl, "gate", "g")
     else:
-        st.info("Nothing passes the checks here right now — no forced picks. "
-                "Tap any bet below to see what price it would need.")
+        st.markdown(ui_panels.empty_html(
+            "No plays in the highlights",
+            "Nothing cleared every check. That is a result, not a miss. The prices below show what it would take."),
+            unsafe_allow_html=True)
+    missed = [r for r in rows if r.get("verdict") == "NO" and keep(r)]
+    if missed:
+        st.subheader("Didn't clear a check")
+        st.caption("One of the checks failed, so this is not a play.")
+        show(missed, "gate", "no", limit=4, compact=True)
     with st.expander("ℹ️ What the gates and numbers mean"):
         st.markdown(GATE_LEGEND + LEGEND)
 
@@ -2114,7 +2308,10 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         st.error(f"Odds API error: {e}. Check your key.")
         return []
     if not games:
-        st.info(f"No upcoming {sport} games on the board.")
+        st.markdown(ui_panels.empty_html(
+            f"No {sport} games up",
+            "Nothing is on the board for this sport. The next slate usually posts the day before."),
+            unsafe_allow_html=True)
         return []
     boards = boards_cached(sport)
     strip = record_strip()
@@ -2151,7 +2348,9 @@ def toggle_leg(k, r):
 
 def auto_parlay(rows, n, by):
     chosen, games = [], set()
-    pool = [r for r in rows if not r["alerts"] and (by == "prob" or r["ev"] > 0)]
+    # Kalshi combos cannot include an NHL team total, so a suggested slip never does.
+    pool = [r for r in rows if not r["alerts"] and (by == "prob" or r["ev"] > 0)
+            and not (r.get("sport") == "NHL" and r.get("market") == "Team Total")]
     for r in sorted(pool, key=lambda r: r[by], reverse=True):
         if r["event_id"] in games:  # one leg per game keeps legs independent
             continue
@@ -3657,17 +3856,22 @@ def sim_tab(sport):
         return
     thru = f"stats through week {D['through_week']:g}" if sport == "NFL" else f"stats through {D['through']}"
     st.caption(f"{sport} simulator · {thru} · {D.get('inj_msg', '')}")
-    r_, w_, a, b, c = st.tabs(["📰 Injuries & matchups", "👥 Teammate splits", "🎯 Flex picks", "🏟️ Game sim",
-                               "📊 Totals & moneyline"])
-    with r_:
+    labels = ["📰 Injuries & matchups", "👥 Teammate splits", "🏟️ Game sim", "📊 Totals & moneyline"]
+    if st.session_state.get("show_flex"):
+        labels.insert(2, "🎯 Flex picks")
+    tabs = st.tabs(labels)
+    with tabs[0]:
         sim_report(sport, D)
-    with w_:
+    with tabs[1]:
         sim_splits(sport, D)
-    with a:
-        sim_flex(sport, D)
-    with b:
+    n = 2
+    if st.session_state.get("show_flex"):
+        with tabs[2]:
+            sim_flex(sport, D)
+        n = 3
+    with tabs[n]:
         sim_game(sport, D)
-    with c:
+    with tabs[n + 1]:
         sim_totals(sport, D)
 
 
@@ -3689,8 +3893,36 @@ def games_tonight(sp):
 st.markdown(H(f"""<div class="mast"><div class="wm">Better Bets <i>AI</i></div>
 <div class="dt"><b>{datetime.now(LOCAL_TZ):%A night}</b>{datetime.now(LOCAL_TZ):%b %-d}</div></div>"""),
             unsafe_allow_html=True)
+ui_panels.health_banner()
+
+
+def render_demo():
+    """Real cards and charts, filled with sample picks. Off unless DEMO or ?demo=1."""
+    if DEMO_MODE == "empty":
+        st.markdown(ui_panels.empty_html(
+            "No plays tonight",
+            "Nothing cleared every check. That is a result, not a miss. Check back after the next pull."),
+            unsafe_allow_html=True)
+        return
+    st.caption("Demo board. These picks are samples, not live odds. "
+               "Leave DEMO unset and drop ?demo=1 to use the real board.")
+    st.markdown(ui_panels.slate_html(demo_board.slate()), unsafe_allow_html=True)
+    game_view(demo_board.game(), 60)
+    st.subheader("Sport and market ROI")
+    st.markdown(ui_panels.roi_bars(demo_board.roi_rows()), unsafe_allow_html=True)
+    st.subheader("Calibration")
+    st.caption("Bottom axis is the model's chance. Side axis is how often those picks hit. "
+               "The green line is perfect calibration.")
+    labels, predicted, actual = demo_board.calibration()
+    st.markdown(ui_panels.calibration_svg(labels, predicted, actual), unsafe_allow_html=True)
+
+
+if DEMO:
+    render_demo()
+    st.stop()
 
 counts = {sp: games_tonight(sp) for sp in SPORTS}
+st.markdown(ui_panels.slate_html(counts), unsafe_allow_html=True)
 today = datetime.now(LOCAL_TZ).date()
 if "sport" not in st.session_state:  # open on the sport with the most games tonight
     st.session_state.sport = max(SPORTS, key=lambda sp: (counts[sp][1] == today, counts[sp][0]))
@@ -3713,12 +3945,35 @@ sport = st.session_state.sport
 
 with st.sidebar:
     st.header("Settings")
+    profile_name = st.radio("Check profile", ["justin", "standard"],
+                            format_func=lambda k: "Justin (default)" if k == "justin" else "Standard 5 gates",
+                            horizontal=True, key="profile_name")
+    core.ACTIVE_PROFILE = profile_name
+    if profile_name == "justin":
+        core.H2H_MIN = st.slider("Head-to-head minimum", 0.40, 0.70, 0.55, 0.05,
+                                 help="Hit rate vs this opponent, once there are 2+ games. "
+                                      "55% means he has beaten them more often than not. "
+                                      "The old bar was 34%, which a 1-for-3 clears.")
+        st.caption("Justin: model must beat the Kalshi ask after fees, 70% floor on player props, "
+                   "strong L5 and L10 vs the live line, no NBA threes, no 0.5 lines, "
+                   "NHL player props off, NHL moneylines need starting goalies.")
+    else:
+        core.H2H_MIN = None
     min_prob = st.slider("Highlight bets that hit at least (%)", 50, 85, 60,
-                         help="🔥 HIGH % — the market's fair chance has to be at least this")
-    markets = st.multiselect("Props to pull per game", PROP_MARKETS[sport],
-                             default=PROP_MARKETS[sport][:DEFAULT_PROPS[sport]],
-                             format_func=lambda k: MARKET_NAMES.get(k, k), key=f"mk_{sport}",
-                             help="Each prop type costs API credits per game opened")
+                         help="🔥 HIGH % on the Standard profile. Justin's profile uses hard checks instead, "
+                              "including a 70% model floor on player props.")
+    _prop_opts = PROP_MARKETS[sport]
+    if profile_name == "justin" and sport == "NHL":
+        _prop_default = []
+    elif profile_name == "justin" and sport == "NBA":
+        _prop_default = [m for m in _prop_opts[:DEFAULT_PROPS[sport]] if m != "player_threes"]
+    else:
+        _prop_default = _prop_opts[:DEFAULT_PROPS[sport]]
+    markets = st.multiselect("Props to pull per game", _prop_opts,
+                             default=_prop_default,
+                             format_func=lambda k: MARKET_NAMES.get(k, k), key=f"mk_{sport}_{profile_name}",
+                             help="Each prop type costs API credits per game opened. "
+                                  "NHL player props start off in Justin's profile.")
     alts = st.toggle("Include alt lines", value=False,
                      help="Every line books hang (e.g. 19.5 → 34.5 points). Sharpens the % and finds "
                           "mispriced lines. Roughly doubles credits per game.")
@@ -3735,8 +3990,15 @@ with st.sidebar:
             core.save_setting("team_props", "1" if team_props else "0")
         except Exception:
             pass
+    try:
+        core._fit_market_blend([])
+    except Exception:
+        pass
+    st.caption(core.learn_mod.blend_line())
     stale_min = st.slider("Drop prices older than (min)", 5, 120, 30,
                           help="A book that hasn't updated since news broke can show fake value")
+    st.toggle("Show Underdog Flex", value=False, key="show_flex",
+              help="Off by default. Justin doesn't use Underdog Flex.")
     st.caption(f"≈ {credits_per_game(markets, sharp, exchanges, alts)} credits per game pulled")
     st.divider()
     st.caption("Multi-game scan")

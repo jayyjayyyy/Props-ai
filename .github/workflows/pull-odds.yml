@@ -36,3 +36,10 @@ jobs:
           PULL_SHARP: ${{ vars.PULL_SHARP }}
           PULL_EXCHANGES: ${{ vars.PULL_EXCHANGES }}
           PULL_ALTS: ${{ vars.PULL_ALTS }}
+      - name: Alert if the pull failed
+        if: failure()
+        run: python -c "import core; core.notify('Scheduled pull failed', 'The GitHub Action did not finish. Check the run log.', tags='warning')"
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}

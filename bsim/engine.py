@@ -6,8 +6,20 @@ from . import data, dfs, matchup, nba, nfl, nhl
 from .common import GAME_RUNS, DEEP_BAND, DEEP_RUNS, FIRST_RUNS, am_to_prob, close_call, norm, over_prob, median
 
 SPORTS = ("NFL", "NBA", "NHL")
-MKT = 0.8          # how far the game score leans on the Vegas spread and total (Betting Sim's default, backtested)
+# Prior: how far a total leans on the posted line when one is there. A walk-forward
+# against a trailing league average (not a Kalshi line) prefers trusting the model
+# more than this. The prior stays until graded bets with both a market price and a
+# sim price say otherwise, out of sample. See learn.pick_blend.
+MKT = 0.8
+BLEND = {}         # (sport, market) -> weight on the market, filled from graded results
 LEAN = 0.04        # a total is a Lean when the sim beats the books' chance by this much
+
+
+def market_weight(sport, market="Game Total"):
+    for key in ((sport, market), (sport, "*"), ("*", "*")):
+        if key in BLEND:
+            return BLEND[key]
+    return MKT
 
 
 def start_of(g):
@@ -101,8 +113,10 @@ def lines_from_odds(ev):
     return L
 
 
-def run(sport, D, g, L=None, n=8000, mkt=MKT, out=None, goalie=None, weather=None, seed=7, use_matchup=True):
+def run(sport, D, g, L=None, n=8000, mkt=None, out=None, goalie=None, weather=None, seed=7, use_matchup=True):
     """Simulate one game. L: lines (tot / spread / fairH...). Returns the sim result with win chances added."""
+    if mkt is None:
+        mkt = market_weight(sport, "Game Total")
     L = L or {}
     mu = matchup.factors(D, sport, g["home"], g["away"]) if use_matchup else matchup.neutral()
     g = {**g, "adj": mu}

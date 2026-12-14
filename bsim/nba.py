@@ -162,7 +162,9 @@ def build(csv, today=None, decay=0.97, prior=None):
             pa[s] = pa[s] / pa["m"] if pa["m"] else 0
     for t in players:
         players[t].sort(key=lambda p: -p["min"])
-    done = {r["game_id"] for r in tb}
+    # Only games already played before `today` are finished. A full-season file still
+    # replays cleanly when today is set in the past.
+    done = {r["game_id"] for r in tb if r.get("game_date", "") < today}
     last_play = {}
     for r in games:
         if r["t"] not in last_play or r["d"] > last_play[r["t"]]:
@@ -185,8 +187,16 @@ def build(csv, today=None, decay=0.97, prior=None):
             "posAvg": pos_avg, "games": out, "log": log, "built": date.today().isoformat()}
 
 
-DEFAULTS = {"hfa": 2.4, "b2b": 0, "mw": 0, "injF": 0, "kShrink": 40, "recW": 0.35, "minSd": 0.13, "exitP": 0.02,
-            "blow": 0.35, "gk": {"pts": 9, "reb": 7, "ast": 6, "fg3m": 4, "stl": 3, "blk": 2.5, "tov": 5},
+# gk shapes are gamma-Poisson (negative binomial) dispersion, fit on 2025-26 player-games
+# before 2026-02-21 and checked on the rest of the season. Points k≈5.3 once the shared
+# team night (teamK) is included: 1/6.1 + 1/40 ≈ 1/5.3. Threes were too fat at k=4
+# (high lines hit less often than that curve); 7.1 matches the holdout. b2b is points
+# the tired team scores below its rested games (−0.88 in the fit window, −0.67 after).
+# blow 0.60 lines up with starters losing about 4 minutes when the final margin is 15+.
+DEFAULTS = {"hfa": 2.4, "b2b": 0.75, "mw": 0, "injF": 0, "kShrink": 40, "recW": 0.35, "minSd": 0.13, "exitP": 0.02,
+            "blow": 0.60, "benchBlow": 0.15,
+            "gk": {"pts": 6.1, "reb": 11.5, "ast": 11.6, "fg3m": 8.6, "stl": 4.3, "blk": 4.8, "tov": 7.8},
+            "teamK": 40,
             "ppSd": 0.065, "possSd": 3.5, "oppW": 1, "freshN": 1}
 
 
@@ -275,13 +285,18 @@ def simulate(D, g, n=10000, seed=7, out=None, **kw):
     margin, total = (s0 - s1).astype(np.int16), (s0 + s1).astype(np.int16)
     pace_f = poss_i / L["poss"]
     blow = np.maximum(0, np.abs(s0 - s1) - 14)
+    # One shooting night per team, shared by every teammate, so points move together
+    # and with the total. Mean 1, so a single player's rate is unchanged.
+    for s in sides:
+        s["teamHot"] = _gamma(rng, o["teamK"], N)
     for s in sides:
         act, P = s["act"], len(s["act"])
         tm = 240 + 25 * ot
         mexp = s["mExp"][:, None]                                    # P x 1
         x = mexp * np.exp(o["minSd"] * rng.standard_normal((P, N)) - o["minSd"] ** 2 / 2)
         x = x - (blow > 0) * (mexp > 26) * (o["blow"] * blow * (mexp - 20) / 15)
-        x = x + (blow > 0) * (mexp < 16) * (o["blow"] * blow * 0.5)
+        # Rotation players do not gain minutes in blowouts; only a thin garbage-time bump.
+        x = x + (blow > 0) * (mexp < 16) * (o["benchBlow"] * blow * 0.5)
         ex = rng.random((P, N)) < o["exitP"]
         x = np.where(ex, x * rng.random((P, N)), x)
         mm = np.maximum(0, x)
@@ -293,13 +308,14 @@ def simulate(D, g, n=10000, seed=7, out=None, **kw):
             mj = np.minimum(53, mm[j] * f)
             R, on = s["rate"][j], mj > 0
             hot = _gamma(rng, o["gk"]["pts"], N)
+            night = s["teamHot"]
             g_ = lambda k: _gamma(rng, o["gk"][k], N)
             lam = lambda v: np.where(on, np.maximum(v, 0), 0)
             st = {"min": mj.astype(np.float32)}
-            st["pts"] = np.minimum(255, rng.poisson(lam(R["pts"] * mj * s["ptsScale"] * sF * hot)))
-            st["fg3m"] = np.minimum(255, rng.poisson(lam(R["fg3m"] * mj * s["env"]["fg3m"] * pace_f * hot ** 0.8 * g_("fg3m"))))
+            st["pts"] = np.minimum(255, rng.poisson(lam(R["pts"] * mj * s["ptsScale"] * sF * night * hot)))
+            st["fg3m"] = np.minimum(255, rng.poisson(lam(R["fg3m"] * mj * s["env"]["fg3m"] * pace_f * night * hot ** 0.8 * g_("fg3m"))))
             st["reb"] = np.minimum(255, rng.poisson(lam(R["reb"] * mj * s["env"]["reb"] * pace_f * g_("reb"))))
-            st["ast"] = np.minimum(255, rng.poisson(lam(R["ast"] * mj * s["env"]["ast"] * pace_f * g_("ast"))))
+            st["ast"] = np.minimum(255, rng.poisson(lam(R["ast"] * mj * s["env"]["ast"] * pace_f * night * g_("ast"))))
             st["stl"] = rng.poisson(lam(R["stl"] * mj * pace_f * g_("stl")))
             st["blk"] = rng.poisson(lam(R["blk"] * mj * pace_f * g_("blk")))
             st["tov"] = rng.poisson(lam(R["tov"] * mj * pace_f * g_("tov")))
