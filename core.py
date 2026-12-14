@@ -18,6 +18,15 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+import gates
+import grading
+import kalshi_client
+import learn as learn_mod
+import pricing
+import profiles
+from logutil import log_fail
+from pricing import decimal, devig, fmt_odds, implied
+
 from bsim import engine as bsim_engine
 
 import time as _time
@@ -31,7 +40,8 @@ def secret(name, default=""):
     try:
         import streamlit as st
         return st.secrets.get(name, default)
-    except Exception:
+    except Exception as exc:
+        log_fail("secret", exc, level="debug")
         return default
 
 
@@ -234,16 +244,7 @@ STAT_KEYS = {
 
 
 # ---------- helpers ----------
-def implied(odds):
-    return 100 / (odds + 100) if odds > 0 else -odds / (-odds + 100)
-
-
-def decimal(odds):
-    return 1 + (odds / 100 if odds > 0 else 100 / -odds)
-
-
-def fmt_odds(odds):
-    return f"+{odds}" if odds > 0 else str(odds)
+# implied, decimal, fmt_odds, and devig live in pricing.py and are re-exported above.
 
 
 def ts(s):
@@ -263,21 +264,6 @@ def pkey(name):
     """Player match key: lowercase, no punctuation, no Jr./III suffixes."""
     w = re.sub(r"[^a-z ]", "", name.lower()).split()
     return " ".join(x for x in w if x not in {"jr", "sr", "ii", "iii", "iv", "v"})
-
-
-def devig(prices):
-    """Power method: raise both implied probs to the power k that makes them sum to 1.
-    Unlike splitting the vig evenly, this takes more of it from the longshot, which is
-    where books actually put it."""
-    raw = [implied(x) for x in prices]
-    lo, hi = 0.3, 4.0
-    for _ in range(60):
-        k = (lo + hi) / 2
-        if sum(p ** k for p in raw) > 1:
-            lo = k
-        else:
-            hi = k
-    return [p ** k for p in raw]
 
 
 def sigma_for(mk, sport, line):
@@ -319,7 +305,8 @@ def setting(name):
         try:
             _SETTINGS["v"] = {r["key"]: r["value"] for r in sb("GET", "props_settings",
                                                                   params={"select": "key,value"}) or []}
-        except Exception:
+        except Exception as _exc:
+            log_fail("core", _exc)
             pass
         _SETTINGS["t"] = time.time()
     return _SETTINGS["v"].get(name)
@@ -490,7 +477,8 @@ def injuries(espn_path, team_keys):
                             "status": i.get("status", ""),
                             "detail": i.get("shortComment", "")[:140]})
         return out
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return []
 
 
@@ -498,7 +486,8 @@ def espn_day(espn_path, day):
     try:
         data, _ = get(f"{ESPN}/{espn_path}/scoreboard", dates=day)
         return data.get("events", [])
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return []
 
 
@@ -530,7 +519,8 @@ def weather(city, start_iso):
         i = min(range(len(times)), key=lambda k: abs(times[k] - target))
         return {"temp_f": round(h["temperature_2m"][i]), "rain_pct": h["precipitation_probability"][i],
                 "wind_mph": round(h["wind_speed_10m"][i]), "gust_mph": round(h["wind_gusts_10m"][i])}
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return None
 
 
@@ -582,7 +572,8 @@ def news(espn_path, words):
     """Latest ESPN headlines that mention a team or player we're betting on."""
     try:
         data, _ = get(f"{ESPN}/{espn_path}/news", limit=50)
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return []
     out = []
     for a in data.get("articles", []):
@@ -618,7 +609,8 @@ def roster_info(espn_path, team_id):
     """{player key: {id, pos, head}} for a team (head = ESPN headshot URL)."""
     try:
         data, _ = get(f"{ESPN}/{espn_path}/teams/{team_id}/roster")
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return {}
     ath = data.get("athletes", [])
     if ath and "items" in ath[0]:  # NFL / MLB rosters are grouped by position
@@ -637,7 +629,8 @@ def gamelog(espn_path, athlete_id):
     """Most recent regular-season games, newest first, as {statName: value} dicts."""
     try:
         data, _ = get(f"{ESPN_WEB}/{espn_path}/athletes/{athlete_id}/gamelog")
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return []
     names, evmap, seen, games = data.get("names", []), data.get("events", {}), set(), []
     for stype in data.get("seasonTypes", []):
@@ -667,7 +660,8 @@ def team_games(espn_path, team_id):
     """A team's last 10 finished games, newest first: date, opponent, points for/against."""
     try:
         data, _ = get(f"{ESPN}/{espn_path}/teams/{team_id}/schedule")
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return []
     out = []
     for e in data.get("events", []):
@@ -797,7 +791,8 @@ def line_moves(rows):
         hist = sb("GET", "props_snapshots", params={
             "select": "event_id,market,selection,side,point,fair_prob,taken_at",
             "event_id": f"in.({','.join(ids)})", "order": "taken_at.asc", "limit": "20000"})
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         hist = []
     num = lambda x: None if x is None else float(x)
     first_at, first_any = {}, {}
@@ -828,12 +823,24 @@ def line_moves(rows):
             # A line moving away from your side means the market is backing it.
             r["move_pp"] = 3.0 if ((r["point"] > fp) == (r["side"] == "Over")) else -3.0
     try:
-        sb("POST", "props_snapshots", json=[{
-            "sport": r["sport"], "event_id": r["event_id"], "market": r["market"],
-            "selection": r["selection"], "side": r["side"], "point": r["point"],
-            "fair_prob": round(r["prob"] / 100, 4), "best_price": r["price"],
-            "best_book": r["book"], "n_books": r["books"]} for r in rows], prefer="return=minimal")
-    except Exception:
+        snap = []
+        for r in rows:
+            snap.append({
+                "sport": r["sport"], "event_id": r["event_id"], "market": r["market"],
+                "selection": r["selection"], "side": r["side"], "point": r["point"],
+                "fair_prob": round(r["prob"] / 100, 4), "best_price": r["price"],
+                "best_book": r["book"], "n_books": r["books"]})
+            kq = r.get("kalshi")
+            if kq and kq.get("ask"):
+                # Separate row so the book-consensus CLV is unchanged. best_price is the ask in cents.
+                snap.append({
+                    "sport": r["sport"], "event_id": r["event_id"], "market": r["market"],
+                    "selection": "Kalshi|" + (r["selection"] or ""), "side": r["side"], "point": r["point"],
+                    "fair_prob": round(kq["ask"], 4), "best_price": kq["ask_cents"],
+                    "best_book": "Kalshi", "n_books": kq.get("depth") or 0})
+        sb("POST", "props_snapshots", json=snap, prefer="return=minimal")
+    except Exception as _exc:
+        log_fail("core", _exc)
         pass
 
 
@@ -852,7 +859,10 @@ def log_picks(picks):
             "market": r["market"], "selection": r["selection"], "side": r["side"],
             "point": r["point"], "prob": round(r["prob"] / 100, 4), "price": r["price"],
             "book": r["book"], "ev": r["ev"], "alerts": r.get("alerts", ""),
-            "book_probs": r["book_probs"], "verdict": r.get("verdict"),
+            "book_probs": {**(r.get("book_probs") or {}),
+                           **({"kalshi_ask_cents": r["kalshi"]["ask_cents"],
+                               "kalshi_ticker": r["kalshi"]["ticker"]} if r.get("kalshi") else {})},
+            "verdict": r.get("verdict"),
             "model_prob": round(r["model"]["prob"] / 100, 4) if r.get("model") else None,
             "model_checks": {c["key"]: round(c["prob"], 4) for c in r["model"]["checks"]
                              if c.get("key") and c.get("prob") is not None} if r.get("model") else None,
@@ -868,7 +878,8 @@ def box_stats(espn_path, espn_event_id):
     """{player key: {statName: value}} from an ESPN box score."""
     try:
         data, _ = get(f"{ESPN}/{espn_path}/summary", event=espn_event_id)
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return {}
     out = defaultdict(dict)
     for team in data.get("boxscore", {}).get("players", []):
@@ -879,6 +890,8 @@ def box_stats(espn_path, espn_event_id):
                 d = out[pkey(a.get("athlete", {}).get("displayName", ""))]
                 for k, v in zip(keys, a.get("stats", [])):
                     d[("p_" + k) if pitching else k] = v
+                # On the sheet but 0:00, or flagged did-not-play: a void, not a zero.
+                d["__played"] = "0" if (a.get("didNotPlay") or not grading.player_played(a, d)) else "1"
     return out
 
 
@@ -891,7 +904,8 @@ def grade_pending(limit=80):
         pend = sb("GET", "props_picks", params={
             "select": "id,sport,home_team,away_team,commence_time,market,selection,side,point",
             "result": "is.null", "commence_time": f"lt.{cutoff}", "limit": str(limit)})
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return 0
     graded, boxes = 0, {}
     for p in pend:
@@ -907,7 +921,8 @@ def grade_pending(limit=80):
             sb("PATCH", "props_picks", params={"id": f"eq.{p['id']}"},
                json={"result": res, "graded_at": datetime.now(timezone.utc).isoformat()})
             graded += 1
-        except Exception:
+        except Exception as _exc:
+            log_fail("core", _exc)
             pass
     return graded
 
@@ -921,10 +936,13 @@ def grade_one(p, espn, e, comp, boxes):
         period, bm = split_market(p["market"])
         sc = {}
         for c in comp.get("competitors", []):
-            v = float((c.get("score") or {}).get("value", 0) if isinstance(c.get("score"), dict)
-                      else c.get("score") or 0)
+            raw = c.get("score")
+            display = float(raw.get("value", 0) if isinstance(raw, dict) else raw or 0)
             if period:
                 v = period_points(_lines(c), period, p["sport"])
+            else:
+                # NHL totals and spreads drop the shootout goal ESPN adds to the winner.
+                v = grading.counting_score(display, c.get("linescores"), p.get("sport"), bm)
             sc[tkey(c["team"]["displayName"])] = v
         if any(v is None for v in sc.values()):
             return None, None  # period scores not posted yet
@@ -947,6 +965,8 @@ def grade_one(p, espn, e, comp, boxes):
         if e["id"] not in boxes:
             boxes[e["id"]] = box_stats(espn, e["id"])
         d = boxes[e["id"]].get(pkey(p["selection"]))
+        if d is not None and (d.get("__played") == "0" or not grading.player_played({}, d)):
+            return "void", None  # listed, but did not play
         val = actual = stat_value(d, p["market"]) if d else None
         if val is None:
             return None, None  # can't find the player - leave for manual grading
@@ -978,7 +998,8 @@ def grade_boards(max_games=20):
             "select": "event_id,sport,home_team,away_team,commence_time,pulled_at,rows",
             "graded_at": "is.null", "commence_time": f"lt.{cutoff}",
             "order": "commence_time.asc", "limit": str(max_games)}) or []
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return 0, 0
     games = saved = 0
     for b in boards:
@@ -988,7 +1009,8 @@ def grade_boards(max_games=20):
         espn = SPORTS[sport][1]
         try:
             e, comp = espn_match(espn, ts(b["commence_time"]), b["home_team"], b["away_team"])
-        except Exception:
+        except Exception as _exc:
+            log_fail("core", _exc)
             continue
         status = ((comp or {}).get("status") or (e or {}).get("status") or {}).get("type", {})
         if not comp or not status.get("completed"):
@@ -997,7 +1019,8 @@ def grade_boards(max_games=20):
                 try:
                     sb("PATCH", "props_board", params={"event_id": f"eq.{b['event_id']}"},
                        json={"graded_at": datetime.now(timezone.utc).isoformat()})
-                except Exception:
+                except Exception as _exc:
+                    log_fail("core", _exc)
                     pass
             continue
         boxes, out, seen = {}, [], set()
@@ -1010,7 +1033,8 @@ def grade_boards(max_games=20):
                     continue
                 seen.add(k)
                 res, actual = grade_one(p, espn, e, comp, boxes)
-            except Exception:
+            except Exception as _exc:
+                log_fail("core", _exc)
                 continue
             if res is None:
                 continue
@@ -1065,13 +1089,27 @@ def status_kind(s):
 
 
 def kalshi_max_cents(p):
-    """Highest Kalshi price (cents) that still clears the EV gate after the taker fee."""
+    """Highest Kalshi ask (cents) that still clears the EV gate after the taker fee."""
     best = None
     for c in range(1, 100):
-        cost = c / 100 + 0.07 * (c / 100) * (1 - c / 100)
-        if p / cost - 1 >= EV_MIN / 100:
+        cost = pricing.cost_per_contract(c / 100)
+        if cost > 0 and p / cost - 1 >= EV_MIN / 100:
             best = c
     return best
+
+
+# Justin's profile is the default. The app's sidebar can switch this, and the
+# head-to-head slider overrides h2h_min without editing the profile.
+ACTIVE_PROFILE = profiles.DEFAULT
+H2H_MIN = None
+KALSHI_WARNINGS = []
+
+
+def active_profile():
+    p = profiles.get(ACTIVE_PROFILE)
+    if H2H_MIN is not None:
+        p["h2h_min"] = float(H2H_MIN)
+    return p
 
 
 def american(dec):
@@ -1197,7 +1235,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 mate_logs=[logs.get(ix[pkey(i["player"])][0]) for i in mates if pkey(i["player"]) in ix],
                 team_id=tm.get(tk), returning=[x for x in returning[(r["event_id"], tk)]
                                                if pkey(x[0]) != pkey(r["selection"])])
-        except Exception:
+        except Exception as _exc:
+            log_fail("core", _exc)
             r["model"] = None
         if r.get("model") and BLEND_W:  # learned from results: blend the two opinions
             r.setdefault("prob_market", r["prob"])
@@ -1240,7 +1279,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 sport, base_mk, r["side"], r["point"], home_id=tm[hk], away_id=tm[ak],
                 side_is_home=tkey(who) == hk, b2b_home=hk in tired, b2b_away=ak in tired,
                 out_home=out_h, out_away=out_a, period=period)
-        except Exception:
+        except Exception as _exc:
+            log_fail("core", _exc)
             r["model"] = None
 
     # Game simulation: 10,000 runs of each game; every bet read off the same game scripts. Bets that are
@@ -1251,7 +1291,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         return h[1] if h else None
     try:
         sim.run(sport, rows, team_of)
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         pass
     # NFL / NBA / NHL props: the full-roster simulator (from Betting Sim) replaces the light game-script sim's
     # number. It plays every snap / possession / shift with tonight's actual lineups and is calibrated on
@@ -1263,7 +1304,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         for rs in by_ev.values():
             try:
                 bsim_engine.prop_checks(sport, rs, rs[0].get("home", ""), rs[0].get("away", ""))
-            except Exception:
+            except Exception as _exc:
+                log_fail("core", _exc)
                 continue
         for r in rows:
             rs_ = r.pop("rsim", None)
@@ -1343,6 +1385,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             vals = [(g, v) for g in logs[hit[0]] if (v := stat_value(g["stats"], r["market"])) is not None]
             line, side = r["point"], r["side"]
             l10 = vals[:10]
+            form["l5"] = rate([v for _, v in vals[:5]], line, side)
             form["l10"] = rate([v for _, v in l10], line, side)
             form["season"] = rate([v for _, v in vals], line, side)
             away = (c.get("home_away") or {}).get(tk) == "away"
@@ -1379,6 +1422,9 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                     form["defense"] = dfn["detail"]
         elif team_mk and r.get("recent_n"):
             form["l10"] = (r["recent_rate"], round(r["recent_rate"] * r["recent_n"]), r["recent_n"])
+            series = [v for _, gs in (r.get("recent_games") or []) for _, v in gs]
+            if series and r.get("point") is not None:
+                form["l5"] = rate(series[:5], r["point"], r["side"])
         if r["event_id"] not in pace_memo:
             pace_memo[r["event_id"]] = pace_ratio(espn, c, totals.get(r["event_id"]))
         if pace_memo[r["event_id"]] and bm != "Moneyline":
@@ -1471,7 +1517,74 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                              f"{r['units']:g}u (¼ Kelly, max {MAX_UNITS:g}u)")
         r["risks"] = risks
         r["gates"] = gates
+        _stamp_profile(r, sport, c, form, logs, hit, espn, ix, tk, team_mk, by_team, avg_usage)
         set_verdict(r, min_prob)
+        prof = active_profile()
+        if prof["id"] == "justin" and r.get("_profile_stamped"):
+            gates.evaluate(r, prof)
+            gates.justin_verdict(r)
+    if active_profile()["id"] == "justin":
+        learn_mod.size_rows(rows, active_profile())
+
+
+def _present(triple):
+    return triple if triple and triple[2] else None
+
+
+def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team, avg_usage):
+    """Numbers Justin's checks read. Stored on the row so a saved board can be re-judged."""
+    r["_l5"] = _present(form.get("l5"))
+    r["_l10"] = _present(form.get("l10"))
+    r["_season"] = _present(form.get("season"))
+    r["_h2h"] = _present(form.get("h2h"))
+    r["_just_back"] = False
+    r["_jb_detail"] = ""
+    prof = active_profile()
+    if hit and hit[0] in logs:
+        tid = (c.get("team_map") or {}).get(hit[1])
+        if tid:
+            import model
+            missed, since = model.absence(logs[hit[0]], team_games(espn, tid))
+            if missed >= prof["return_miss_min"] and since <= prof["return_since_max"]:
+                r["_just_back"] = True
+                r["_jb_detail"] = f"Missed {missed} team games, {since} played since"
+    mates = []
+    if not team_mk and tk:
+        star_cut = prof["star_minutes"].get(sport, 24)
+        seen = set()
+        for w in form.get("without") or []:
+            mates.append({"name": w["name"], "rate": w.get("rate"), "hits": w.get("hits"),
+                          "n": w.get("n"), "star": False})
+            seen.add(w["name"])
+        for i in by_team.get(tk, []):
+            if status_kind(i["status"]) != "out" or pkey(i["player"]) == pkey(r.get("selection")):
+                continue
+            mate = idx.get(pkey(i["player"])) if idx else None
+            mins = avg_usage(mate[0]) if mate else None
+            star = mins is not None and mins >= star_cut
+            known = next((m for m in mates if m["name"] == i["player"]), None)
+            if known:
+                known["star"] = star
+            elif star and i["player"] not in seen:
+                mates.append({"name": i["player"], "rate": None, "hits": None, "n": 0, "star": True})
+    r["_mates"] = mates
+    dfn = next((x for x in ((r.get("model") or {}).get("checks") or []) if x.get("key") == "defense"), None)
+    r["_def_rank"] = dfn.get("rank") if dfn else None
+    if sport == "NHL" and base_market(r["market"]) == "Moneyline":
+        r["_goalies"] = len(c.get("probables") or {}) >= 2
+    else:
+        r["_goalies"] = None
+    raw = (r.get("model") or {}).get("prob")
+    r["p_cal"] = learn_mod.calibrated(raw / 100.0 if raw is not None else None, r["prob"] / 100.0,
+                                      sport, r["market"]) if raw is not None else None
+    kq = r.get("kalshi")
+    if kq and kq.get("ask") is not None:
+        kq["model_p"] = r["p_cal"]
+        kq["beats"] = pricing.beats_ask(r["p_cal"], kq["ask"]) if r["p_cal"] is not None else False
+        ev = pricing.ev_pct(r["p_cal"], kq["ask"]) if r["p_cal"] is not None else None
+        kq["ev"] = None if ev is None else round(ev, 1)
+        kq["implied"] = pricing.cost_per_contract(kq["ask"])
+    r["_profile_stamped"] = True
 
 
 def set_verdict(r, min_prob):
@@ -1700,7 +1813,8 @@ def gemini_models(client):
                     continue
                 ver = re.search(r"gemini-(\d+(?:\.\d+)?)", name)
                 found.append((-float(ver.group(1)) if ver else 0.0, "lite" in name, name.endswith("latest"), name))
-        except Exception:
+        except Exception as _exc:
+            log_fail("core", _exc)
             pass
         found.sort()
         _GEMINI_MODELS = [f[-1] for f in found]
@@ -1802,7 +1916,8 @@ def _paged(table, params, cap=20000):
     while len(out) < cap:
         try:
             got = sb("GET", table, params={**params, "limit": "1000", "offset": str(len(out))}) or []
-        except Exception:
+        except Exception as _exc:
+            log_fail("core", _exc)
             break
         out += got
         if len(got) < 1000:
@@ -1829,30 +1944,27 @@ def _graded_picks():
 
 
 def learn():
-    """Re-weight books by how accurate their own prices have been, and measure how far our
-    probabilities drift from what actually happens. Needs a few hundred graded picks; until
-    then everything stays at the defaults."""
+    """Re-weight books by how accurate their own prices have been, and fit per-market calibration.
+
+    Check weights are chosen on older picks and kept only when they improve the held-out
+    picks (see learn.walk_forward). Under that minimum they stay at 1. Calibration does
+    not wait for 300 graded picks.
+    """
     global BLEND_W
     import model
     load_user_weights()
     done = _graded_picks()
+    oldest = list(reversed(done))
     LEARNED_WEIGHT.clear()
     CALIBRATION.clear()
     model.CHECK_W.clear()
     BLEND_W = 0.0
+    learn_mod.fit(oldest)
+    weights, _report = learn_mod.walk_forward(oldest, model.BASE_W)
+    if weights:
+        model.CHECK_W.update(weights)
     if len(done) < 150:
         return len(done)
-    # Which stats-model checks actually predict? Re-weight each by its accuracy.
-    per = defaultdict(list)
-    for p in done:
-        hit = 1.0 if p["result"] == "win" else 0.0
-        for k, q in (p.get("model_checks") or {}).items():
-            per[k].append((float(q) - hit) ** 2)
-    sc = {k: sum(v) / len(v) for k, v in per.items() if len(v) >= 60}
-    if len(sc) >= 3:
-        med = sorted(sc.values())[len(sc) // 2]
-        for k, v in sc.items():
-            model.CHECK_W[k] = min(2.0, max(0.4, 1 + 15 * (med - v) / med))
     # How much should the stats model move the market number? Pick the mix with the best record.
     both = [(float(p["prob"]), float(p["model_prob"]), 1.0 if p["result"] == "win" else 0.0)
             for p in done if p.get("model_prob") is not None]
@@ -1865,20 +1977,18 @@ def learn():
     for p in done:
         hit = 1.0 if p["result"] == "win" else 0.0
         for b, q in (p.get("book_probs") or {}).items():
-            briers[b].append((float(q) - hit) ** 2)
+            if str(b).startswith("kalshi"):
+                continue
+            try:
+                q = float(q)
+            except (TypeError, ValueError):
+                continue
+            briers[b].append((q - hit) ** 2)
     scores = {b: sum(v) / len(v) for b, v in briers.items() if len(v) >= 40}
     if len(scores) >= 3:
         med = sorted(scores.values())[len(scores) // 2]
         for b, sc in scores.items():
             LEARNED_WEIGHT[b] = min(2.0, max(0.5, 1 + 20 * (med - sc) / med))
-    if len(done) >= 300:
-        for lo, hi in ((0, .4), (.4, .5), (.5, .55), (.55, .6), (.6, .65), (.65, .7), (.7, .8), (.8, 1)):
-            band = [p for p in done if lo <= float(p["prob"]) < hi]
-            if len(band) >= 30:
-                pred = sum(float(p["prob"]) for p in band) / len(band)
-                act = sum(p["result"] == "win" for p in band) / len(band)
-                shrink = len(band) / (len(band) + 150)  # trust it more as the sample grows
-                CALIBRATION.append((lo, hi, (act - pred) * shrink))
     return len(done)
 
 
@@ -2035,7 +2145,8 @@ def load_raw(event_id):
         return None
     try:
         got = sb("GET", "props_board", params={"select": "raw,pulled_at", "event_id": f"eq.{event_id}"}) or []
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return None
     return (got[0].get("raw"), got[0].get("pulled_at")) if got and got[0].get("raw") else None
 
@@ -2088,6 +2199,10 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
             "sport": sport, "event_id": g["id"], "home": g["home_team"],
             "away": g["away_team"], "commence": g["commence_time"]}
     rows = [{**base, **r} for r in got]
+    try:
+        kalshi_client.attach(rows, kalshi_board(sport), _team_abbr(sport))
+    except Exception as exc:
+        log_fail("kalshi attach", exc)
     ctx = game_context(sport, espn, [g])
     inj = injuries(espn, tuple(sorted({tkey(g["home_team"]), tkey(g["away_team"])})))
     for r in rows:
@@ -2122,7 +2237,8 @@ def save_board(gv):
             sb("POST", "props_board", params={"on_conflict": "event_id"},
                prefer="resolution=merge-duplicates,return=minimal", json=[{**row, **extra}])
             return
-        except Exception:
+        except Exception as _exc:
+            log_fail("core", _exc)
             continue
 
 
@@ -2136,7 +2252,8 @@ def load_boards(sport, event_ids=None):
         params["event_id"] = f"in.({','.join(event_ids)})"
     try:
         data = sb("GET", "props_board", params=params) or []
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return {}
     out = {}
     for b in data:
@@ -2155,12 +2272,89 @@ def board_age_min(gv):
 
 
 def rejudge(gv, min_prob):
-    """Re-apply the highlight threshold to a stored board (the gates don't change)."""
+    """Re-apply the profile. Justin's checks are re-run when the board stored their inputs."""
+    prof = active_profile()
     for r in gv["rows"]:
         if r.get("gates"):
             set_verdict(r, min_prob)
+        if prof["id"] == "justin" and r.get("_profile_stamped"):
+            gates.evaluate(r, prof)
+            gates.justin_verdict(r)
+        elif prof["id"] != "justin":
+            r.pop("profile_checks", None)
+    if prof["id"] == "justin":
+        learn_mod.size_rows(gv["rows"], prof)
     gv["min_prob"] = min_prob
     return gv
+
+
+@cache(120)
+def kalshi_board(sport):
+    """Open Kalshi markets for this sport. Warnings are kept for the stale-data badge."""
+    global KALSHI_WARNINGS
+    try:
+        quotes, warnings = kalshi_client.load(sport)
+    except Exception as exc:
+        log_fail("kalshi board", exc)
+        KALSHI_WARNINGS = [str(exc)]
+        return []
+    KALSHI_WARNINGS = warnings
+    for w in warnings:
+        log_fail("kalshi", Exception(w))
+    return quotes
+
+
+def _team_abbr(sport):
+    try:
+        from bsim.data import TEAMS
+        return TEAMS.get(sport) or {}
+    except Exception as exc:
+        log_fail("team abbreviations", exc)
+        return {}
+
+
+def import_picks_csv(text):
+    """Parse a historical picks CSV. Saving is separate so the ROI panel works with Supabase off."""
+    return learn_mod.parse_picks_csv(text)
+
+
+def save_imported_picks(rows):
+    """Best-effort insert into props_picks. Returns an error string, or None."""
+    if not SB_ON:
+        return "Turn on Supabase to save the log. The ROI panel above still works."
+    payload = []
+    for i, r in enumerate(rows):
+        if r.get("result") not in ("win", "loss", "void"):
+            continue
+        payload.append({
+            "pick_key": f"csv|{r.get('date')}|{r.get('sport')}|{r.get('game')}|{r.get('selection')}|{r.get('market')}|{r.get('side')}|{r.get('point')}|{i}",
+            "sport": r.get("sport") or "",
+            "event_id": "csv",
+            "game": r.get("game") or "",
+            "home_team": "",
+            "away_team": "",
+            "commence_time": (r.get("date") or "1970-01-01") + "T00:00:00+00:00",
+            "market": r.get("market") or "",
+            "selection": r.get("selection") or "",
+            "side": r.get("side") or "",
+            "point": r.get("point"),
+            "prob": None,
+            "price": r.get("price"),
+            "book": r.get("book") or "",
+            "ev": None,
+            "verdict": "HIST",
+            "result": r.get("result"),
+        })
+    if not payload:
+        return "Nothing settled to save."
+    try:
+        for i in range(0, len(payload), 400):
+            sb("POST", "props_picks", params={"on_conflict": "pick_key"}, json=payload[i:i + 400],
+               prefer="resolution=merge-duplicates,return=minimal")
+    except Exception as exc:
+        log_fail("import picks", exc)
+        return f"Couldn't save the log: {exc}"
+    return None
 
 
 # ---------- parlays (correlation-aware) ----------
@@ -2369,7 +2563,8 @@ def grade_bets():
     try:
         bets = sb("GET", "props_bets", params={"select": "id,pick_key", "result": "is.null",
                                                 "limit": "500"}) or []
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return 0
     if not bets:
         return 0
@@ -2382,7 +2577,8 @@ def grade_bets():
                                                       "pick_key": f"in.({chunk})",
                                                       "result": "not.is.null"}) or []:
                 res[p["pick_key"]] = p["result"]
-        except Exception:
+        except Exception as _exc:
+            log_fail("core", _exc)
             pass
     n = 0
     for b in bets:
@@ -2391,7 +2587,8 @@ def grade_bets():
                 sb("PATCH", "props_bets", params={"id": f"eq.{b['id']}"},
                    json={"result": res[b["pick_key"]], "graded_at": datetime.now(timezone.utc).isoformat()})
                 n += 1
-            except Exception:
+            except Exception as _exc:
+                log_fail("core", _exc)
                 pass
     return n
 
@@ -2440,7 +2637,8 @@ def grade_tickets():
         return 0
     try:
         tix = sb("GET", "props_tickets", params={"select": "id,legs", "result": "is.null", "limit": "300"}) or []
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return 0
     keys = sorted({l_["pick_key"] for t in tix for l_ in t["legs"] if l_.get("pick_key")})
     res = {}
@@ -2450,7 +2648,8 @@ def grade_tickets():
             for p in sb("GET", "props_picks", params={"select": "pick_key,result", "pick_key": f"in.({chunk})",
                                                       "result": "not.is.null"}) or []:
                 res[p["pick_key"]] = p["result"]
-        except Exception:
+        except Exception as _exc:
+            log_fail("core", _exc)
             pass
     n = 0
     for t in tix:
@@ -2470,7 +2669,8 @@ def grade_tickets():
             sb("PATCH", "props_tickets", params={"id": f"eq.{t['id']}"},
                json={"result": out, "leg_results": lr, "graded_at": datetime.now(timezone.utc).isoformat()})
             n += 1
-        except Exception:
+        except Exception as _exc:
+            log_fail("core", _exc)
             pass
     return n
 
@@ -2480,7 +2680,8 @@ def my_tickets():
         return []
     try:
         return sb("GET", "props_tickets", params={"select": "*", "order": "created_at.desc", "limit": "500"}) or []
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return []
 
 
@@ -2490,7 +2691,8 @@ def my_bets():
     try:
         return sb("GET", "props_bets", params={"select": "*", "order": "created_at.desc",
                                                 "limit": "1000"}) or []
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return []
 
 
@@ -2505,7 +2707,8 @@ def closing_line_value(done):
                 "select": "event_id,market,selection,side,point,fair_prob,taken_at",
                 "event_id": f"in.({','.join(ids[i:i + 40])})", "order": "taken_at.asc",
                 "limit": "20000"}) or []
-        except Exception:
+        except Exception as _exc:
+            log_fail("core", _exc)
             return None
     hist = defaultdict(list)
     num = lambda x: None if x is None else float(x)
@@ -2523,6 +2726,49 @@ def closing_line_value(done):
     return {"avg": sum(vals) / len(vals), "beat": sum(v > 0 for v in vals) / len(vals), "n": len(vals)}
 
 
+def kalshi_clv(done):
+    """Cents of closing-line value versus the Kalshi ask that was available and the closing ask.
+
+    Paid cents come from the pick (book_probs.kalshi_ask_cents) when we logged it, otherwise
+    the first Kalshi snapshot. The close is the last Kalshi snapshot before tip.
+    """
+    ids = sorted({p["event_id"] for p in done if p.get("event_id")})
+    snaps = []
+    for i in range(0, len(ids), 40):
+        try:
+            snaps += sb("GET", "props_snapshots", params={
+                "select": "event_id,market,selection,side,point,best_price,best_book,taken_at",
+                "event_id": f"in.({','.join(ids[i:i + 40])})", "best_book": "eq.Kalshi",
+                "order": "taken_at.asc", "limit": "20000"}) or []
+        except Exception as exc:
+            log_fail("kalshi clv", exc)
+            return None
+    hist = defaultdict(list)
+    num = lambda x: None if x is None else float(x)
+    for s_ in snaps:
+        sel = s_.get("selection") or ""
+        if sel.startswith("Kalshi|"):
+            sel = sel[len("Kalshi|"):]
+        hist[(s_["event_id"], s_["market"], sel, s_["side"], num(s_["point"]))].append(s_)
+    pairs = []
+    for p in done:
+        h = hist.get((p.get("event_id"), p.get("market"), p.get("selection"), p.get("side"), num(p.get("point"))), [])
+        before = [s_ for s_ in h if p.get("commence_time") and ts(s_["taken_at"]) < ts(p["commence_time"])]
+        if not before:
+            continue
+        paid = None
+        bp = p.get("book_probs") or {}
+        if isinstance(bp, dict) and bp.get("kalshi_ask_cents") is not None:
+            paid = int(bp["kalshi_ask_cents"])
+        else:
+            paid = int(before[0]["best_price"])
+        close = int(before[-1]["best_price"])
+        if paid is None:
+            continue
+        pairs.append((paid, close))
+    return learn_mod.clv_summary(pairs)
+
+
 # ---------- push alerts ----------
 NTFY_TOPIC = secret("NTFY_TOPIC")
 
@@ -2536,7 +2782,8 @@ def notify(title, body, tags="dart", click=""):
             "topic": NTFY_TOPIC, "title": title, "message": body, "tags": tags.split(","),
             "priority": 4, **({"click": click} if click else {})})
         return True
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return False
 
 
@@ -2572,7 +2819,8 @@ def save_snapshots(rows, taken_at):
     for i in range(0, len(payload), 500):
         try:
             sb("POST", "props_snapshots", json=payload[i:i + 500], prefer="return=minimal")
-        except Exception:
+        except Exception as _exc:
+            log_fail("core", _exc)
             pass
 
 
@@ -2665,7 +2913,8 @@ def line_history(sport, name, team_name, market, games, n=8, sharp=False):
                     "select": "*", "sport": f"eq.{sport}", "player": f"eq.{pk_}", "market": f"eq.{market}",
                     "game_id": f"in.({','.join(g['id'] for g in recent)})"}) or []:
                 have[h["game_id"]] = h
-        except Exception:
+        except Exception as _exc:
+            log_fail("core", _exc)
             pass
     out, used, new_rows = [], 0, []
     for g in recent:
@@ -2702,7 +2951,8 @@ def line_history(sport, name, team_name, market, games, n=8, sharp=False):
         try:
             sb("POST", "props_hist_lines", params={"on_conflict": "sport,player,market,game_id"},
                prefer="resolution=merge-duplicates,return=minimal", json=new_rows)
-        except Exception:
+        except Exception as _exc:
+            log_fail("core", _exc)
             pass
     return out, used
 
@@ -2753,6 +3003,7 @@ def backfilled_events(sport):
     try:
         rows = sb("GET", "props_picks", params={"select": "event_id", "sport": f"eq.{sport}",
                                                  "verdict": "eq.HIST", "limit": "20000"}) or []
-    except Exception:
+    except Exception as _exc:
+        log_fail("core", _exc)
         return set()
     return {r["event_id"] for r in rows}

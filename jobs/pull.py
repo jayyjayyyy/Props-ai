@@ -53,11 +53,29 @@ def known_keys(event_id):
         return set()
 
 
+def _heartbeat_gap():
+    """Minutes since the last successful pull, or None when there isn't one yet."""
+    raw = core.setting("pull_ok_at")
+    if not raw:
+        return None
+    try:
+        return (datetime.now(timezone.utc) - core.ts(raw)).total_seconds() / 60
+    except (TypeError, ValueError):
+        return None
+
+
 def main():
     if not (core.odds_key() and core.SB_ON):
         print("Missing ODDS_API_KEY / SUPABASE_URL / SUPABASE_KEY secrets — nothing to do.")
+        core.notify("Odds pull did not run", "Missing ODDS_API_KEY or Supabase secrets.", tags="warning")
         return
+    gap = _heartbeat_gap()
+    if gap is not None and gap > 75:
+        core.notify("Odds pull missed a run",
+                    f"The last successful pull was {gap:.0f} minutes ago. The schedule is every 30 minutes.",
+                    tags="warning")
     now = datetime.now(timezone.utc)
+    failures = []
     left = None
     for sport in SPORTS:
         if sport not in core.SPORTS:
@@ -67,6 +85,7 @@ def main():
             events = core.list_events(sport)
         except Exception as e:
             print(sport, "events failed:", e)
+            failures.append(f"{sport} events: {e}")
             continue
         soon = [e for e in events if now < core.ts(e["commence_time"]) < now + timedelta(hours=14)]
         if not soon:
@@ -88,6 +107,7 @@ def main():
                 print(sport, "main lines:", len(rows), "credits left:", left)
             except Exception as e:
                 print(sport, "main lines failed:", e)
+                failures.append(f"{sport} main lines: {e}")
 
         # 2. Props boards when due.
         boards = core.load_boards(sport, [e["id"] for e in soon])
@@ -113,6 +133,7 @@ def main():
                 gv = fn(sport, g, markets, SHARP, EXCH, 30, MIN_PROB, alts=ALTS, team_props=TEAM_PROPS)
             except Exception as e:
                 print(sport, g["id"], "board failed:", e)
+                failures.append(f"{sport} {g.get('id')}: {e}")
                 continue
             left = gv["credits"] or left
             new = [r for r in gv["rows"] if r["verdict"] == "PLAY" or (ALERT_HIGH and r["verdict"] == "HIGH")]
@@ -134,6 +155,14 @@ def main():
     # 5. Every finished game: grade every bet on its last pre-game board and save it for learning.
     g, n = core.grade_boards()
     print("graded boards:", g, "games,", n, "bets saved for learning")
+    try:
+        core.save_setting("pull_ok_at", datetime.now(timezone.utc).isoformat())
+    except Exception as e:
+        print("could not save pull heartbeat:", e)
+        failures.append(f"heartbeat: {e}")
+    if failures:
+        core.notify("Odds pull had failures", "\n".join(failures)[:1500], tags="warning")
+        print("failures:", len(failures))
 
 
 if __name__ == "__main__":

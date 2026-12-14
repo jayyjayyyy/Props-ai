@@ -1,0 +1,398 @@
+"""Calibration, walk-forward check weights, Kelly sizing, CLV, and the picks CSV.
+
+Probabilities are calibrated per sport and per market. With 40+ graded bets in
+that bucket, isotonic regression. With 15–39, Platt scaling. Either way the
+result is shrunk toward the market price, and with a tiny sample it is mostly
+the market. Zero graded bets leave the model alone — there is nothing to shrink
+toward yet beyond the market price already on the row, and a 0-sample shrink
+would throw the model out.
+
+Check weights are chosen on the first part of the record and kept only when they
+improve the held-out part. Under 80 training picks, the weights stay at 1.
+"""
+import csv
+import io
+import math
+from collections import defaultdict
+
+MIN_PLATT = 15
+MIN_ISO = 40
+SHRINK_K = 30
+MIN_TRAIN = 80
+
+STATE = {"models": {}}
+LAST_WF = {"adopted": False, "reason": "not run"}
+
+
+def _logit(p):
+    p = min(max(float(p), 1e-4), 1 - 1e-4)
+    return math.log(p / (1 - p))
+
+
+def _sigmoid(z):
+    if z >= 0:
+        ez = math.exp(-z)
+        return 1 / (1 + ez)
+    ez = math.exp(z)
+    return ez / (1 + ez)
+
+
+def fit_platt(ps, ys, steps=30):
+    """logit(p_hat) = a + b · logit(p). Returns (a, b)."""
+    a, b = 0.0, 1.0
+    xs = [_logit(p) for p in ps]
+    for _ in range(steps):
+        ga = gb = haa = hab = hbb = 0.0
+        for x, y in zip(xs, ys):
+            pr = _sigmoid(a + b * x)
+            w = max(pr * (1 - pr), 1e-6)
+            ga += pr - y
+            gb += (pr - y) * x
+            haa += w
+            hab += w * x
+            hbb += w * x * x
+        det = haa * hbb - hab * hab
+        if det < 1e-8:
+            break
+        a -= (hbb * ga - hab * gb) / det
+        b -= (haa * gb - hab * ga) / det
+        b = min(max(b, 0.15), 3.0)
+    return a, b
+
+
+def fit_isotonic(ps, ys):
+    """Pool-adjacent-violators on (probability, hit). Returns a function p → calibrated p."""
+    order = sorted(range(len(ps)), key=lambda i: float(ps[i]))
+    blocks = []  # sum of hits, count, highest x in the block
+    for i in order:
+        blocks.append([float(ys[i]), 1, float(ps[i])])
+        while len(blocks) >= 2 and blocks[-2][0] / blocks[-2][1] > blocks[-1][0] / blocks[-1][1] + 1e-12:
+            a, b = blocks[-2], blocks[-1]
+            blocks[-2] = [a[0] + b[0], a[1] + b[1], b[2]]
+            blocks.pop()
+
+    def predict(p):
+        p = float(p)
+        for s, n, hi in blocks:
+            if p <= hi + 1e-12:
+                return s / n
+        return blocks[-1][0] / blocks[-1][1]
+
+    return predict
+
+
+def _shrink(p_model, p_market, n, k=SHRINK_K):
+    if p_market is None or n <= 0:
+        return p_model
+    w = n / (n + k)
+    return w * p_model + (1 - w) * p_market
+
+
+def fit(rows):
+    """Learn one calibrator per (sport, market) from graded rows. `prob` is the model's probability."""
+    buckets = defaultdict(list)
+    for r in rows or []:
+        if r.get("result") not in ("win", "loss", "hit"):
+            continue
+        p = r.get("model_prob", r.get("prob"))
+        if p is None:
+            continue
+        p = float(p)
+        if p > 1:
+            p = p / 100.0
+        buckets[(r.get("sport") or "", r.get("market") or "")].append(
+            (p, 1.0 if r["result"] in ("win", "hit") else 0.0, _market_p(r)))
+    models = {}
+    for key, xs in buckets.items():
+        ps = [a for a, _, _ in xs]
+        ys = [b for _, b, _ in xs]
+        spec = {"n": len(xs), "kind": "shrink"}
+        if len(xs) >= MIN_ISO:
+            spec["kind"] = "isotonic"
+            spec["fn"] = fit_isotonic(ps, ys)
+        elif len(xs) >= MIN_PLATT:
+            spec["kind"] = "platt"
+            spec["a"], spec["b"] = fit_platt(ps, ys)
+        models[key] = spec
+    STATE["models"] = models
+    return models
+
+
+def _market_p(r):
+    for k in ("market_prob", "prob_market"):
+        if r.get(k) is not None:
+            v = float(r[k])
+            return v / 100.0 if v > 1 else v
+    return None
+
+
+def calibrated(model_p, market_p, sport, market):
+    """The probability the gates and the stake both use."""
+    if model_p is None:
+        return None
+    model_p = float(model_p)
+    if model_p > 1:
+        model_p = model_p / 100.0
+    if market_p is not None:
+        market_p = float(market_p)
+        if market_p > 1:
+            market_p = market_p / 100.0
+    spec = STATE["models"].get((sport or "", market or ""))
+    if not spec:
+        return model_p
+    if spec["kind"] == "isotonic":
+        raw = spec["fn"](model_p)
+    elif spec["kind"] == "platt":
+        raw = _sigmoid(spec["a"] + spec["b"] * _logit(model_p))
+    else:
+        raw = model_p
+    return min(0.99, max(0.01, _shrink(raw, market_p, spec["n"])))
+
+
+def walk_forward(rows, base_weights, min_train=MIN_TRAIN):
+    """Re-weight checks on the older picks; keep the weights only if the newer picks get better.
+
+    `rows` must be oldest first. Each row needs model_checks and a win/loss.
+    Returns (weights or None, report).
+    """
+    global LAST_WF
+    usable = []
+    for r in rows or []:
+        checks = r.get("model_checks") or {}
+        if not checks or r.get("result") not in ("win", "loss", "hit"):
+            continue
+        usable.append((
+            {k: float(v) for k, v in checks.items() if v is not None and k in base_weights},
+            1.0 if r["result"] in ("win", "hit") else 0.0,
+        ))
+    report = {"n": len(usable), "adopted": False, "reason": "", "holdout_brier": None, "base_brier": None}
+    split = int(len(usable) * 0.7)
+    if split < min_train or len(usable) - split < 20:
+        report["reason"] = f"{len(usable)} graded picks with check numbers; need {min_train} in the training slice and 20 held out"
+        LAST_WF = report
+        return None, report
+    train, hold = usable[:split], usable[split:]
+
+    def brier(weights, sample):
+        err = 0.0
+        for checks, y in sample:
+            ws = {k: base_weights[k] * weights.get(k, 1.0) for k in checks if k in base_weights}
+            tot = sum(ws.values())
+            if not tot:
+                continue
+            p = sum(checks[k] * ws[k] for k in ws) / tot
+            err += (p - y) ** 2
+        return err / len(sample)
+
+    # Same idea as the old in-sample reweight, but scored only on the training slice.
+    per = defaultdict(list)
+    for checks, y in train:
+        for k, q in checks.items():
+            per[k].append((q - y) ** 2)
+    scores = {k: sum(v) / len(v) for k, v in per.items() if len(v) >= 25}
+    weights = {k: 1.0 for k in base_weights}
+    if len(scores) >= 3:
+        med = sorted(scores.values())[len(scores) // 2]
+        for k, v in scores.items():
+            weights[k] = min(2.0, max(0.4, 1 + 15 * (med - v) / med)) if med else 1.0
+    base_b = brier({k: 1.0 for k in base_weights}, hold)
+    new_b = brier(weights, hold)
+    report["holdout_brier"] = new_b
+    report["base_brier"] = base_b
+    report["train"] = split
+    report["holdout"] = len(hold)
+    if new_b < base_b - 0.001:
+        report["adopted"] = True
+        report["reason"] = f"held-out Brier {new_b:.4f} vs {base_b:.4f} at equal weights"
+        LAST_WF = report
+        return weights, report
+    report["reason"] = f"held-out Brier did not improve ({new_b:.4f} vs {base_b:.4f}); weights left at 1"
+    LAST_WF = report
+    return None, report
+
+
+def quarter_kelly_units(model_p, ask, frac=0.25, max_units=2.0):
+    """Quarter-Kelly stake in units, from the fee-adjusted Kalshi cost. 0 when there is no edge."""
+    if model_p is None or ask is None:
+        return 0.0
+    from pricing import cost_per_contract
+    cost = cost_per_contract(ask)
+    if cost <= 0 or cost >= 1:
+        return 0.0
+    dd = 1.0 / cost  # decimal odds including the fee
+    kelly = (model_p * dd - 1) / (dd - 1)
+    if kelly <= 0:
+        return 0.0
+    return min(max_units, frac * kelly * 100)
+
+
+def depth_units(ask, depth, fraction, unit_dollars):
+    """Units that stay inside `fraction` of the contracts sitting at the ask."""
+    if depth is None or ask is None or unit_dollars <= 0:
+        return None
+    dollars = fraction * float(depth) * float(ask)
+    return dollars / unit_dollars
+
+
+def size_rows(rows, profile):
+    """Stake every PLAY together: one Kelly budget per game, split by edge, then a day cap.
+
+    Correlated legs (same game) share the single best leg's Kelly instead of adding up.
+    Depth clips each leg. A PLAY that sizes to 0 is no longer a play.
+    """
+    frac = float(profile.get("kelly_frac") or 0.25)
+    max_u = float(profile.get("max_units") or 2)
+    game_cap = float(profile.get("game_cap") or 3)
+    day_cap = float(profile.get("day_cap") or 8)
+    depth_f = float(profile.get("depth_fraction") or 0.25)
+    unit = float(profile.get("unit_dollars") or 10)
+    groups = defaultdict(list)
+    for r in rows:
+        ask = (r.get("kalshi") or {}).get("ask")
+        raw = quarter_kelly_units(r.get("p_cal"), ask, frac, max_u) if r.get("verdict") == "PLAY" else 0.0
+        cap = depth_units(ask, (r.get("kalshi") or {}).get("depth"), depth_f, unit)
+        if cap is not None:
+            raw = min(raw, cap)
+        r["_raw_u"] = raw
+        groups[r.get("event_id")].append(r)
+    day_left = day_cap
+    for legs in groups.values():
+        plays = [r for r in legs if r["_raw_u"] > 0]
+        budget = min(game_cap, max((r["_raw_u"] for r in plays), default=0.0), day_left)
+        total = sum(r["_raw_u"] for r in plays) or 1.0
+        used = 0.0
+        for r in legs:
+            if r not in plays or budget <= 0:
+                r["units"] = 0.0
+                continue
+            share = budget * r["_raw_u"] / total
+            units = math.floor(share * 4 + 1e-9) / 4
+            r["units"] = units
+            used += units
+        day_left -= used
+        for r in plays:
+            if r.get("verdict") == "PLAY" and r["units"] <= 0:
+                r["verdict"] = "NO"
+                r.setdefault("profile_checks", []).append({
+                    "key": "size", "label": "Stake", "status": "fail", "blocks": True,
+                    "detail": "Sized at 0u after fees, depth, and the per-game / per-day caps"})
+            elif r["units"] > 0:
+                r.setdefault("profile_checks", []).append({
+                    "key": "size", "label": "Stake", "status": "pass", "blocks": True,
+                    "detail": f"{r['units']:g}u · same-game legs share one Kelly budget "
+                              f"(max {game_cap:g}u/game, {day_cap:g}u/day)"})
+
+
+def clv_cents(paid_cents, close_cents):
+    """Closing-line value in cents. Positive means the contract closed higher than the price paid."""
+    if paid_cents is None or close_cents is None:
+        return None
+    return int(close_cents) - int(paid_cents)
+
+
+def clv_summary(pairs):
+    """pairs: (paid_cents, close_cents). Average cents and the share that beat the close."""
+    vals = [clv_cents(a, b) for a, b in pairs if a is not None and b is not None]
+    vals = [v for v in vals if v is not None]
+    if not vals:
+        return None
+    return {"avg": sum(vals) / len(vals), "beat": sum(v > 0 for v in vals) / len(vals), "n": len(vals)}
+
+
+# ---------- historical picks CSV (Justin's log) ----------
+_PROP = {
+    "points": "Points", "points (g+a)": "Points", "assists": "Assists", "rebounds": "Rebounds",
+    "threes": "3PM", "made threes": "3PM", "3pm": "3PM", "pra": "Pts+Reb+Ast",
+    "p+a": "Pts+Ast", "points + assists": "Pts+Ast", "p+r": "Pts+Reb",
+    "points + rebounds": "Pts+Reb", "r+a": "Reb+Ast", "sog": "Shots on Goal",
+    "shots on goal": "Shots on Goal", "saves": "Saves", "moneyline": "Moneyline", "ml": "Moneyline",
+    "total": "Game Total", "game total": "Game Total", "spread": "Spread", "puck line": "Spread",
+    "passing tds": "Pass TDs", "passing yards": "Pass Yds", "rushing yards": "Rush Yds",
+    "rushing yds": "Rush Yds", "receiving yards": "Rec Yds", "receptions": "Receptions",
+    "anytime td": "Anytime TD", "steals": "Steals", "blocks": "Blocks",
+}
+_WIN = {"win", "hit", "won"}
+_LOSS = {"loss", "lost", "lose"}
+_SKIP = {"void", "push", "dnp", "dnp/void"}
+
+
+def _clean_prop(raw):
+    text = (raw or "").strip()
+    if ":" in text:
+        text = text.split(":")[-1].strip()
+    # "Assists (4+ / Over 3.5)" → the stat name
+    text = text.split("(")[0].strip().lower()
+    return _PROP.get(text, (raw or "").split(":")[-1].strip())
+
+
+def parse_picks_csv(text):
+    """Rows from a picks log. Columns: date, league, game, player, prop, side, line, odds, book, result, actual_stat.
+
+    `result` may be win, hit, loss, or void. Parlay labels ('Parlay15: Points') keep the stat after the colon.
+    """
+    f = io.StringIO(text.lstrip("\ufeff"))
+    out = []
+    for row in csv.DictReader(f):
+        if not row:
+            continue
+        key = { (k or "").strip().lower(): v for k, v in row.items() }
+        result = (key.get("result") or "").strip().lower()
+        if result in _WIN:
+            result = "win"
+        elif result in _LOSS:
+            result = "loss"
+        elif result in _SKIP or result.startswith("dnp"):
+            result = "void"
+        try:
+            odds = int(float(str(key.get("odds") or "").replace("+", "")))
+        except ValueError:
+            odds = None
+        try:
+            line = float(key.get("line"))
+        except (TypeError, ValueError):
+            line = None
+        side = (key.get("side") or "").strip()
+        if side.upper() == "ML":
+            side = "Moneyline"
+        out.append({
+            "date": (key.get("date") or "").strip(),
+            "sport": (key.get("league") or key.get("sport") or "").strip().upper(),
+            "game": (key.get("game") or "").strip(),
+            "selection": (key.get("player") or key.get("selection") or "").strip(),
+            "market": _clean_prop(key.get("prop") or key.get("market") or ""),
+            "side": side,
+            "point": line,
+            "price": odds,
+            "book": (key.get("book") or "").strip(),
+            "result": result,
+            "actual": (key.get("actual_stat") or key.get("actual") or "").strip(),
+            "best_bet": (key.get("best_bet") or "").strip().lower(),
+        })
+    return out
+
+
+def roi_table(rows, stake=1.0):
+    """Profit at 1 unit per settled bet, by sport and by market. Voids are left out."""
+    from pricing import decimal
+    buckets = defaultdict(lambda: {"n": 0, "wins": 0, "staked": 0.0, "profit": 0.0})
+    for r in rows:
+        if r.get("result") not in ("win", "loss") or r.get("price") is None:
+            continue
+        profit = stake * (decimal(r["price"]) - 1) if r["result"] == "win" else -stake
+        for key in ((r.get("sport") or "?", r.get("market") or "?"), ("All", "All")):
+            b = buckets[key]
+            b["n"] += 1
+            b["wins"] += r["result"] == "win"
+            b["staked"] += stake
+            b["profit"] += profit
+    table = []
+    for (sport, market), b in buckets.items():
+        table.append({
+            "sport": sport, "market": market, "bets": b["n"],
+            "wins": b["wins"],
+            "hit": b["wins"] / b["n"] if b["n"] else None,
+            "profit": round(b["profit"], 2),
+            "roi": b["profit"] / b["staked"] if b["staked"] else None,
+        })
+    table.sort(key=lambda r: (r["sport"] != "All", r["sport"], -r["bets"]))
+    return table

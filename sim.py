@@ -115,7 +115,9 @@ class Game:
         self.z_m, self.z_t = z_m, z_t
         self.M = gp["margin"] + gp["sd"] * z_m           # home margin
         self.T = np.maximum(gp["total"] + gp["tsd"] * z_t, 0)
-        self.H, self.A = (self.T + self.M) / 2, (self.T - self.M) / 2
+        # A huge margin used to push one side below zero. Clip, then the other side keeps the points.
+        self.H = np.maximum((self.T + self.M) / 2, 0)
+        self.A = np.maximum((self.T - self.M) / 2, 0)
         self._period, self._form, self._passing = {}, {}, {}
 
     def period(self, p):

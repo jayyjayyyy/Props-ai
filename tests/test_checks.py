@@ -1,0 +1,313 @@
+"""Gates, de-vig, Kalshi strikes and fees, grading, calibration, Kelly, CSV import. No network."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import core  # noqa: E402
+import gates  # noqa: E402
+import grading  # noqa: E402
+import kalshi_client  # noqa: E402
+import learn  # noqa: E402
+import pricing  # noqa: E402
+import profiles  # noqa: E402
+
+
+def test_devig_even_money():
+    a, b = pricing.devig([-110, -110])
+    assert abs(a - 0.5) < 0.01 and abs(b - 0.5) < 0.01
+    assert abs(a + b - 1) < 1e-6
+
+
+def test_devig_takes_more_from_the_longshot():
+    fav, dog = pricing.devig([-200, 170])
+    # The longshot's implied price is cut by more than the favorite's.
+    raw_f, raw_d = pricing.implied(-200), pricing.implied(170)
+    assert raw_f - fav < raw_d - dog
+
+
+def test_kalshi_fee_rounds_up():
+    assert pricing.kalshi_fee(0.50) == 0.02          # 1.75¢ rounds up to 2¢
+    assert pricing.kalshi_fee(0.08) == 0.01          # 0.515¢ rounds up to 1¢
+    assert abs(pricing.cost_per_contract(0.50) - 0.52) < 1e-9
+    assert pricing.beats_ask(0.60, 0.50)
+    assert not pricing.beats_ask(0.51, 0.50)         # 51% does not clear a 52% all-in cost
+    assert round(pricing.ev_pct(0.60, 0.50), 1) > 0
+
+
+def test_strike_comes_from_the_title_not_the_ticker():
+    # Suffix VAN6 means 6+ goals, i.e. over 5.5. The title says so. floor_strike is wrong on purpose.
+    m = {
+        "ticker": "KXNHLTEAMTOTAL-26DEC14VANSJ-VAN6",
+        "event_ticker": "KXNHLTEAMTOTAL-26DEC14VANSJ",
+        "title": "Vancouver over 5.5 goals scored",
+        "yes_sub_title": "Vancouver over 5.5",
+        "floor_strike": 6,
+        "yes_ask_dollars": "0.4200",
+        "no_ask_dollars": "0.6000",
+        "yes_ask_size_fp": "40",
+        "yes_bid_size_fp": "800",
+    }
+    q = kalshi_client.parse_market(m, "NHL", "Team Total", "team")
+    assert q["line"] == 5.5
+    assert "VAN6" not in str(q["line"])
+    # "20+" is over 19.5, not a line of 20 read off the ticker.
+    player = {
+        "ticker": "KXNBAPTS-26DEC14BKNDET-BKNNCLOWNEY21-20",
+        "title": "Noah Clowney: 20+ points",
+        "yes_sub_title": "Noah Clowney: 20+",
+        "floor_strike": 20,
+        "yes_ask_dollars": "0.4000",
+        "no_ask_dollars": "0.6200",
+        "yes_ask_size_fp": "250",
+        "yes_bid_size_fp": "100",
+    }
+    pq = kalshi_client.parse_market(player, "NBA", "Points", "player")
+    assert pq["line"] == 19.5 and pq["player"] == "Noah Clowney"
+    assert kalshi_client.line_from_text("4+") == 3.5
+    assert kalshi_client.line_from_text("Over 6.5 goals scored") == 6.5
+
+
+def test_ask_not_mid_and_thin_book():
+    m = {
+        "ticker": "KXNHLGAME-26DEC14VANSJ-VAN",
+        "event_ticker": "KXNHLGAME-26DEC14VANSJ",
+        "title": "Vancouver wins",
+        "yes_sub_title": "Vancouver",
+        "yes_ask_dollars": "0.4000",
+        "yes_bid_dollars": "0.3000",
+        "no_ask_dollars": "0.7000",
+        "yes_ask_size_fp": "40",
+        "yes_bid_size_fp": "500",
+    }
+    q = kalshi_client.parse_market(m, "NHL", "Moneyline", "ml")
+    order = kalshi_client._order(q, "YES", q["yes_ask"], q["yes_depth"])
+    assert order["ask_cents"] == 40          # the ask, not the 35¢ mid
+    assert order["thin"]                     # 40 contracts
+    under = kalshi_client._order(q, "NO", q["no_ask"], q["no_depth"])
+    assert under["ask_cents"] == 70 and under["depth"] == 500 and not under["thin"]
+
+
+def test_ticker_teams_match_the_game():
+    abbr = {"Vancouver Canucks": "VAN", "San Jose Sharks": "SJS", "Boston Bruins": "BOS",
+            "Ottawa Senators": "OTT", "Buffalo Sabres": "BUF"}
+    q = {"kind": "total", "team": "", "event_ticker": "KXNHLTOTAL-26DEC14BUFOTT", "ticker": "KXNHLTOTAL-26DEC14BUFOTT-6",
+         "market": "Game Total", "line": 5.5}
+    row = {"market": "Game Total", "side": "Over", "point": 5.5, "selection": "Over",
+           "home": "Ottawa Senators", "away": "Buffalo Sabres"}
+    assert kalshi_client._same_game(q, row, abbr)
+    other = dict(row, home="Boston Bruins", away="Vancouver Canucks")
+    assert not kalshi_client._same_game(q, other, abbr)
+    team = {"kind": "team", "team": "Vancouver", "event_ticker": "KXNHLTEAMTOTAL-26DEC14VANSJ",
+            "ticker": "KXNHLTEAMTOTAL-26DEC14VANSJ-VAN6", "market": "Team Total", "line": 5.5}
+    van = {"market": "Team Total", "side": "Over", "point": 5.5, "selection": "Vancouver Canucks",
+           "home": "San Jose Sharks", "away": "Vancouver Canucks"}
+    assert kalshi_client._same_game(team, van, abbr)
+
+
+def test_nhl_team_total_not_in_a_combo():
+    legs = [
+        {"sport": "NHL", "market": "Team Total", "event_id": "a"},
+        {"sport": "NHL", "market": "Moneyline", "event_id": "b"},
+    ]
+    assert not kalshi_client.combo_allows(legs)
+    assert kalshi_client.combo_allows(legs[:1])
+    assert kalshi_client.combo_allows([
+        {"sport": "NBA", "market": "Team Total"}, {"sport": "NBA", "market": "Moneyline"}])
+
+
+def test_justin_gates_are_hard():
+    p = profiles.get("justin")
+    base = {
+        "sport": "NBA", "market": "Points", "side": "Over", "point": 22.5, "price": -110,
+        "p_cal": 0.74, "selection": "Jayson Tatum",
+        "kalshi": {"ticker": "KXNBAPTS-TEST", "action": "YES", "ask": 0.55, "ask_cents": 55,
+                   "depth": 400, "thin": False, "implied": pricing.cost_per_contract(0.55), "ev": 10},
+        "_l5": (0.80, 4, 5), "_l10": (0.70, 7, 10), "_season": (0.62, 20, 32),
+        "_h2h": (0.67, 2, 3), "_def_rank": 18, "_just_back": False, "_mates": [], "_goalies": None,
+    }
+    checks = {c["key"]: c for c in gates.evaluate(dict(base), p)}
+    assert checks["floor"]["status"] == "pass"
+    assert checks["kalshi"]["status"] == "pass"
+    assert checks["l5"]["status"] == "pass" and checks["l10"]["status"] == "pass"
+    assert checks["h2h"]["status"] == "pass"
+    low = dict(base, p_cal=0.66)
+    assert {c["key"]: c["status"] for c in gates.evaluate(low, p)}["floor"] == "fail"
+    # 1 hit in 3 is 33%, which cleared the old 34% bar and does not clear 55%.
+    soft = dict(base, _h2h=(1 / 3, 1, 3))
+    h2h = {c["key"]: c for c in gates.evaluate(soft, p)}["h2h"]
+    assert h2h["status"] == "fail" and "55%" in h2h["detail"]
+    # Two meetings is enough to judge; one is not, and it does not block.
+    one = dict(base, _h2h=(1.0, 1, 1))
+    lone = {c["key"]: c for c in gates.evaluate(one, p)}["h2h"]
+    assert lone["status"] == "na" and lone["blocks"] is False
+    tough = dict(base, _def_rank=4)
+    assert {c["key"]: c["status"] for c in gates.evaluate(tough, p)}["defense"] == "fail"
+    baby = dict(base, point=0.5)
+    assert {c["key"]: c["status"] for c in gates.evaluate(baby, p)}["baby"] == "fail"
+    threes = dict(base, market="3PM")
+    assert {c["key"]: c["status"] for c in gates.evaluate(threes, p)}["no_threes"] == "fail"
+    back = dict(base, _just_back=True, _jb_detail="Missed 5 team games, 0 played since")
+    assert {c["key"]: c["status"] for c in gates.evaluate(back, p)}["return"] == "fail"
+    star = dict(base, _mates=[{"name": "Jaylen Brown", "rate": None, "n": 0, "star": True}])
+    assert {c["key"]: c["status"] for c in gates.evaluate(star, p)}["mates"] == "fail"
+    nhl = dict(base, sport="NHL", market="Points")
+    assert {c["key"]: c["status"] for c in gates.evaluate(nhl, p)}["nhl_props"] == "fail"
+    ml = dict(base, sport="NHL", market="Moneyline", side="Boston Bruins", point=None, _goalies=False)
+    g = {c["key"]: c for c in gates.evaluate(ml, p)}["goalies"]
+    assert g["status"] == "pending"
+    # A price the model does not clear.
+    short = dict(base, kalshi=dict(base["kalshi"], ask=0.80, ask_cents=80,
+                                   implied=pricing.cost_per_contract(0.80)))
+    assert {c["key"]: c["status"] for c in gates.evaluate(short, p)}["kalshi"] == "fail"
+    # L5 has to be strong versus the live line, not merely above 34%.
+    cold = dict(base, _l5=(0.40, 2, 5))
+    assert {c["key"]: c["status"] for c in gates.evaluate(cold, p)}["l5"] == "fail"
+
+
+def test_slip_flags_same_player_and_same_game():
+    legs = [
+        {"event_id": "g1", "selection": "A", "market": "Points", "game": "BOS @ NYK", "sport": "NBA"},
+        {"event_id": "g1", "selection": "A", "market": "Assists", "game": "BOS @ NYK", "sport": "NBA"},
+        {"event_id": "g1", "selection": "B", "market": "Points", "game": "BOS @ NYK", "sport": "NBA"},
+    ]
+    kinds = {f["kind"] for f in gates.slip_flags(legs)}
+    assert "same_player" in kinds and "same_game" in kinds
+
+
+def test_shootout_goal_does_not_count_for_totals():
+    # ESPN shows 4-3 after a shootout. The three periods were 3-3.
+    home = [{"period": 1, "value": 1}, {"period": 2, "value": 1}, {"period": 3, "value": 1}]
+    away = [{"period": 1, "value": 1}, {"period": 2, "value": 1}, {"period": 3, "value": 1}]
+    assert grading.regulation_score(4, home) == 3
+    assert grading.regulation_score(3, away) == 3
+    # A shootout period stuck on the end is ignored, and the moneyline still uses the displayed score.
+    with_so = home + [{"period": 5, "value": 1}]
+    assert grading.regulation_score(4, with_so) == 3
+    assert grading.counting_score(4, home, "NHL", "Moneyline") == 4
+    assert grading.counting_score(4, home, "NHL", "Game Total") == 3
+    assert grading.counting_score(112, [], "NBA", "Game Total") == 112
+
+
+def test_grade_one_shootout_and_dnp():
+    comp = {"competitors": [
+        {"team": {"displayName": "Boston Bruins"}, "score": "4", "linescores": [
+            {"period": 1, "value": 1}, {"period": 2, "value": 1}, {"period": 3, "value": 1}]},
+        {"team": {"displayName": "New York Rangers"}, "score": "3", "linescores": [
+            {"period": 1, "value": 1}, {"period": 2, "value": 1}, {"period": 3, "value": 1}]},
+    ]}
+    e = {"id": "eh"}
+    total = {"market": "Game Total", "selection": "Over", "side": "Over", "point": 6.5, "sport": "NHL"}
+    res, actual = core.grade_one(total, "hockey/nhl", e, comp, {})
+    assert res == "loss" and actual == 6          # 3+3, not the displayed 4+3
+    ml = {"market": "Moneyline", "selection": "Boston Bruins", "side": "Boston Bruins", "point": None, "sport": "NHL"}
+    res, _ = core.grade_one(ml, "hockey/nhl", e, comp, {})
+    assert res == "win"                           # the shootout winner still wins the moneyline
+    tt = {"market": "Team Total", "selection": "Boston Bruins", "side": "Over", "point": 3.5, "sport": "NHL"}
+    res, actual = core.grade_one(tt, "hockey/nhl", e, comp, {})
+    assert res == "loss" and actual == 3
+    boxes = {"e1": {core.pkey("Yves Missi"): {"points": "0", "minutes": "0:00"}}}
+    prop = {"market": "Points", "selection": "Yves Missi", "side": "Over", "point": 6.5, "sport": "NBA"}
+    res, actual = core.grade_one(prop, "basketball/nba", {"id": "e1"}, {"competitors": []}, boxes)
+    assert res == "void" and actual is None
+    played = {"e1": {core.pkey("Jalen Brunson"): {"points": "31", "minutes": "34:12"}}}
+    prop = {"market": "Points", "selection": "Jalen Brunson", "side": "Over", "point": 25.5, "sport": "NBA"}
+    res, actual = core.grade_one(prop, "basketball/nba", {"id": "e1"}, {"competitors": []}, played)
+    assert res == "win" and actual == 31
+    assert grading.player_played({"didNotPlay": True}, {"points": "0"}) is False
+    assert grading.player_played({}, {"minutes": "28:00", "points": "12"}) is True
+
+
+def test_calibration_shrinks_small_samples_and_leaves_zero_alone():
+    learn.STATE["models"] = {}
+    assert learn.calibrated(0.70, 0.52, "NBA", "Points") == 0.70
+    rows = [{"sport": "NBA", "market": "Points", "model_prob": 0.8, "market_prob": 0.55,
+             "result": "win" if i < 3 else "loss"} for i in range(12)]
+    learn.fit(rows)
+    # 12 is under the Platt minimum, so this bucket only shrinks toward the market.
+    spec = learn.STATE["models"][("NBA", "Points")]
+    assert spec["kind"] == "shrink" and spec["n"] == 12
+    blended = learn.calibrated(0.80, 0.55, "NBA", "Points")
+    assert 0.55 < blended < 0.80
+    # Platt once the bucket is big enough, and it stays a probability.
+    more = [{"sport": "NHL", "market": "Goals", "model_prob": 0.3 + (i % 5) * 0.1,
+             "result": "win" if (i % 5) >= 3 else "loss"} for i in range(20)]
+    learn.fit(rows + more)
+    assert learn.STATE["models"][("NHL", "Goals")]["kind"] == "platt"
+    p = learn.calibrated(0.62, 0.50, "NHL", "Goals")
+    assert 0.01 <= p <= 0.99
+    # Isotonic on a clean step: low predictions miss, high ones hit.
+    iso_rows = [{"sport": "NFL", "market": "Pass Yds", "model_prob": 0.3, "result": "loss"} for _ in range(20)]
+    iso_rows += [{"sport": "NFL", "market": "Pass Yds", "model_prob": 0.7, "result": "win"} for _ in range(20)]
+    learn.fit(iso_rows)
+    assert learn.STATE["models"][("NFL", "Pass Yds")]["kind"] == "isotonic"
+    assert learn.calibrated(0.3, None, "NFL", "Pass Yds") < learn.calibrated(0.7, None, "NFL", "Pass Yds")
+    learn.STATE["models"] = {}
+
+
+def test_walk_forward_refuses_a_small_or_in_sample_only_win():
+    base = {"l5": 0.5, "l10": 0.5}
+    tiny = [{"model_checks": {"l5": 0.8}, "result": "win"} for _ in range(10)]
+    w, report = learn.walk_forward(tiny, base, min_train=80)
+    assert w is None and report["adopted"] is False
+    # Training slice: l5 above 0.5 always hits. Holdout: it always misses. Don't adopt.
+    train = [{"model_checks": {"l5": 0.8, "l10": 0.5}, "result": "win"} for _ in range(90)]
+    hold = [{"model_checks": {"l5": 0.8, "l10": 0.5}, "result": "loss"} for _ in range(40)]
+    w, report = learn.walk_forward(train + hold, base, min_train=80)
+    assert w is None and report["adopted"] is False
+    assert report["holdout_brier"] >= report["base_brier"] - 1e-9
+
+
+def test_kelly_uses_fees_depth_and_groups():
+    units = learn.quarter_kelly_units(0.60, 0.50)
+    # Cost is 0.52, not the raw 0.50, so the stake is smaller than a no-fee 50¢ contract.
+    no_fee_odds = 1 / 0.50
+    fee_odds = 1 / pricing.cost_per_contract(0.50)
+    assert fee_odds < no_fee_odds
+    assert units > 0
+    # Two same-game legs share one budget: the sum cannot exceed the larger leg's own Kelly.
+    prof = profiles.get("justin")
+    a = {"event_id": "g", "verdict": "PLAY", "p_cal": 0.70, "kalshi": {"ask": 0.50, "depth": 5000},
+         "profile_checks": []}
+    b = {"event_id": "g", "verdict": "PLAY", "p_cal": 0.66, "kalshi": {"ask": 0.50, "depth": 5000},
+         "profile_checks": []}
+    learn.size_rows([a, b], prof)
+    assert a["units"] + b["units"] <= max(a["_raw_u"], b["_raw_u"]) + 0.01
+    assert a["units"] + b["units"] <= prof["game_cap"]
+    thin = {"event_id": "h", "verdict": "PLAY", "p_cal": 0.80,
+            "kalshi": {"ask": 0.40, "depth": 1}, "profile_checks": []}
+    learn.size_rows([thin], prof)
+    assert thin["units"] == 0 or thin["verdict"] == "NO"
+
+
+def test_clv_is_close_minus_paid():
+    assert learn.clv_cents(40, 48) == 8
+    assert learn.clv_cents(55, 50) == -5
+    s = learn.clv_summary([(40, 48), (55, 50)])
+    assert s["n"] == 2 and s["beat"] == 0.5
+
+
+def test_csv_import_and_roi():
+    text = (
+        "date,league,game,player,prop,side,line,odds,book,best_bet,result,actual_stat\n"
+        "2026-11-30,NBA,BOS @ NYK,Jayson Tatum,Points,Over,27.5,-110,Kalshi,yes,win,31\n"
+        "2026-11-30,NBA,BOS @ NYK,Jalen Brunson,Parlay15: Assists,Under,6.5,+100,FanDuel,no,loss,8\n"
+        "2026-11-30,NHL,BOS @ NYR,Goalie,Saves,Over,28.5,-120,DK,no,void,DNP/void\n"
+        "2026-11-30,NHL,BOS @ NYR,David Pastrnak,Points (G+A),Over,1.5,-130,Kalshi,yes,hit,2\n"
+    )
+    rows = learn.parse_picks_csv(text)
+    assert len(rows) == 4
+    assert rows[1]["market"] == "Assists" and rows[1]["result"] == "loss"
+    assert rows[2]["result"] == "void"
+    assert rows[3]["market"] == "Points" and rows[3]["result"] == "win"
+    table = {(r["sport"], r["market"]): r for r in learn.roi_table(rows)}
+    assert table[("All", "All")]["bets"] == 3          # void left out
+    assert table[("NBA", "Points")]["wins"] == 1
+    assert table[("NHL", "Points")]["hit"] == 1
+
+
+if __name__ == "__main__":
+    for k, f in list(globals().items()):
+        if k.startswith("test_"):
+            f()
+            print("ok", k)

@@ -28,21 +28,22 @@ def pull_underdog(sport):
 
 
 def pull_kalshi(sport):
+    """Player-prop asks for the Flex scanner. Pages every market; a truncated pull is reported."""
     out, err = [], ""
     try:
-        s = requests.get(f"{dfs.KALSHI}/series", params={"category": "Sports"}, headers=HEADERS, timeout=30).json()
-        for se in dfs.kalshi_series(s, sport)[:40]:
-            cursor, pages = "", 0
-            while True:
-                params = {"series_ticker": se["ticker"], "status": "open", "limit": 1000}
-                if cursor:
-                    params["cursor"] = cursor
-                j = requests.get(f"{dfs.KALSHI}/markets", params=params, headers=HEADERS, timeout=30).json()
-                out += dfs.parse_kalshi(j.get("markets"), se["title"], sport)
-                cursor, pages = j.get("cursor") or "", pages + 1
-                if not cursor or pages >= 5:
-                    break
-        if not out:
+        import kalshi_client
+        quotes, warnings = kalshi_client.load(sport)
+        inv = {name: k for name, k in dfs.MARKET_KEY.get(sport, {}).items()}
+        for q in quotes:
+            if q.get("kind") != "player" or q.get("line") is None or not q.get("yes_ask"):
+                continue
+            k = inv.get(q.get("market"))
+            if not k:
+                continue
+            # `p` is the YES ask, not the bid/ask mid. `o` is the line from the title (20+ → 19.5).
+            out.append({"t": norm(q.get("player")), "k": k, "o": q["line"], "p": q["yes_ask"], "id": q.get("ticker")})
+        err = "; ".join(warnings)
+        if not out and not err:
             err = f"no open {sport} player-prop markets"
     except Exception as e:
         code = getattr(getattr(e, "response", None), "status_code", None)

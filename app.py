@@ -43,34 +43,10 @@ from core import (pk, conflict, parlay_math, american, list_events, tonight_game
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
                   grade_bets, closing_line_value)
 
-# Passcode lock. The Android app opens with ?pin=… so it unlocks itself; anyone else gets this
-# screen. Only a SHA-256 fingerprint of the passcode lives here.
-import hashlib  # noqa: E402
-import hmac  # noqa: E402
+import ui_auth  # noqa: E402
+import ui_panels  # noqa: E402
 
-PIN_HASH = "ea1d65051eacb4b9250829f17c474fa5e75c432efc20147f99176ab7fef05dce"
-
-
-def pin_ok(code):
-    code = (code or "").strip().lower()
-    return bool(code) and hmac.compare_digest(hashlib.sha256(code.encode()).hexdigest(), PIN_HASH)
-
-
-if not st.session_state.get("unlocked"):
-    if pin_ok(st.query_params.get("pin")):
-        st.session_state.unlocked = True
-    else:
-        st.markdown("## Better Bets AI is locked")
-        st.caption("Open it from the Better Bets AI app on your phone, or enter the passcode.")
-        code = st.text_input("Passcode", type="password")
-        if st.button("Unlock", type="primary"):
-            if pin_ok(code):
-                st.session_state.unlocked = True
-                st.query_params["pin"] = code.strip().lower()
-                st.rerun()
-            else:
-                st.error("That passcode doesn't match.")
-        st.stop()
+ui_auth.gate()
 
 if not core.odds_key() and not core.SB_ON:
     st.error("Add ODDS_API_KEY to the app's secrets.")
@@ -957,7 +933,7 @@ def verdict_pill(r):
 def gates_html(r, detail=True):
     """The 5 gates as chips, plus the reason behind each one and the devil's-advocate list."""
     if "gates" not in r:
-        return ""
+        return ui_panels.checks_html(r)
     chips = "".join(f'<span class="gt g-{r["gates"][g][0]}">{GATE_ICON[r["gates"][g][0]]} {g}</span>'
                     for g in GATES)
     if not detail:
@@ -967,7 +943,7 @@ def gates_html(r, detail=True):
     risks = "".join(f"<li>{x}</li>" for x in r.get("risks", []))
     risks = f'<div class="gw"><b>😈 Devil\'s advocate</b><ul>{risks}</ul></div>' if risks else ""
     return (f'<div class="gates">{chips}</div><details class="bks"><summary>Why — every check</summary>'
-            f'{why}{risks}</details>')
+            f'{why}{risks}</details>' + ui_panels.checks_html(r))
 
 
 def dots_html(marks):
@@ -1115,6 +1091,7 @@ def card(r, highlight, compact=False):
         <div class="tk-who">{img(r.get('head'), 'hs') if player else ''}<div style="min-width:0">
           <div class="tk-name">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
         <div class="tk-odds"><b>{r['best odds']}</b> at {r['book']}</div>
+        {ui_panels.kalshi_line(r)}
         {f'<div class="pc-sub">{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
       </div>
     </div>
@@ -1250,6 +1227,8 @@ def parlay_tab(rows, n_games):
     c2.button("⚡ Best value", on_click=auto_parlay, args=(rows, n, "ev"), width="stretch")
     c3.button("🛡️ Safest", on_click=auto_parlay, args=(rows, n, "prob"), width="stretch")
     legs = list(st.session_state.get("parlay", {}).values())
+    if len(legs) > 1:
+        ui_panels.slip_warning(legs)
     if not legs:
         st.info("No legs yet.")
         return
@@ -1487,9 +1466,12 @@ def tickets_section():
 
 
 def track_record():
+    ui_panels.import_picks(core.save_imported_picks if core.SB_ON else None)
+    if st.session_state.get("imported_picks") and not core.SB_ON:
+        pass  # the importer already drew the ROI panel
     if not SB_ON:
         st.info("Add `SUPABASE_URL` and `SUPABASE_KEY` to your Streamlit secrets to turn on "
-                "line movement and the track record.")
+                "line movement and the track record. A CSV import above still shows ROI.")
         return
     if st.button("Grade finished picks and bets"):
         with st.spinner("Checking final scores and box scores…"):
@@ -1563,6 +1545,11 @@ def track_record():
                            "the best long-run sign a system is real.")
             c2.metric("Beat the close", f"{clv['beat']:.0%}")
             c3.metric("Picks with a closing price", clv["n"])
+        kclv = core.kalshi_clv(done.to_dict("records")) if "event_id" in done.columns else None
+        if kclv:
+            st.caption(f"Kalshi CLV: {kclv['avg']:+.1f}¢ on average "
+                       f"({kclv['beat']:.0%} of prices beat the closing ask, {kclv['n']} picks). "
+                       "That's the closing ask minus the ask that was on the board.")
 
         st.subheader("Calibration")
         st.caption("If the probabilities are accurate, each bar pair should be about equal.")
@@ -1582,9 +1569,12 @@ def track_record():
 
         st.subheader("🧠 What the app has learned")
         n = core.learn()
+        wf = core.learn_mod.LAST_WF
         if n < 150:
-            st.caption(f"{n} graded picks so far. At 150 the app starts re-weighting books by how "
-                       "accurate they've been; at 300 it starts correcting its own probabilities.")
+            st.caption(f"{n} graded picks so far. Book weights wait for 150. "
+                       f"Probabilities are calibrated per sport and market as soon as a bucket has results, "
+                       f"shrunk toward the market while the sample is small. "
+                       f"Check weights: {wf.get('reason') or 'not run'}.")
         else:
             if core.LEARNED_WEIGHT:
                 st.caption("Book weights from their accuracy on your graded picks (1.0 = unchanged):")
@@ -2115,7 +2105,9 @@ def toggle_leg(k, r):
 
 def auto_parlay(rows, n, by):
     chosen, games = [], set()
-    pool = [r for r in rows if not r["alerts"] and (by == "prob" or r["ev"] > 0)]
+    # Kalshi combos cannot include an NHL team total, so a suggested slip never does.
+    pool = [r for r in rows if not r["alerts"] and (by == "prob" or r["ev"] > 0)
+            and not (r.get("sport") == "NHL" and r.get("market") == "Team Total")]
     for r in sorted(pool, key=lambda r: r[by], reverse=True):
         if r["event_id"] in games:  # one leg per game keeps legs independent
             continue
@@ -3620,17 +3612,22 @@ def sim_tab(sport):
         return
     thru = f"stats through week {D['through_week']:g}" if sport == "NFL" else f"stats through {D['through']}"
     st.caption(f"{sport} simulator · {thru} · {D.get('inj_msg', '')}")
-    r_, w_, a, b, c = st.tabs(["📰 Injuries & matchups", "👥 Teammate splits", "🎯 Flex picks", "🏟️ Game sim",
-                               "📊 Totals & moneyline"])
-    with r_:
+    labels = ["📰 Injuries & matchups", "👥 Teammate splits", "🏟️ Game sim", "📊 Totals & moneyline"]
+    if st.session_state.get("show_flex"):
+        labels.insert(2, "🎯 Flex picks")
+    tabs = st.tabs(labels)
+    with tabs[0]:
         sim_report(sport, D)
-    with w_:
+    with tabs[1]:
         sim_splits(sport, D)
-    with a:
-        sim_flex(sport, D)
-    with b:
+    n = 2
+    if st.session_state.get("show_flex"):
+        with tabs[2]:
+            sim_flex(sport, D)
+        n = 3
+    with tabs[n]:
         sim_game(sport, D)
-    with c:
+    with tabs[n + 1]:
         sim_totals(sport, D)
 
 
@@ -3652,6 +3649,7 @@ def games_tonight(sp):
 st.markdown(H(f"""<div class="mast"><div class="wm">Better Bets <i>AI</i></div>
 <div class="dt"><b>{datetime.now(LOCAL_TZ):%A night}</b>{datetime.now(LOCAL_TZ):%b %-d}</div></div>"""),
             unsafe_allow_html=True)
+ui_panels.health_banner()
 
 counts = {sp: games_tonight(sp) for sp in SPORTS}
 today = datetime.now(LOCAL_TZ).date()
@@ -3676,12 +3674,35 @@ sport = st.session_state.sport
 
 with st.sidebar:
     st.header("Settings")
+    profile_name = st.radio("Check profile", ["justin", "standard"],
+                            format_func=lambda k: "Justin (default)" if k == "justin" else "Standard 5 gates",
+                            horizontal=True, key="profile_name")
+    core.ACTIVE_PROFILE = profile_name
+    if profile_name == "justin":
+        core.H2H_MIN = st.slider("Head-to-head minimum", 0.40, 0.70, 0.55, 0.05,
+                                 help="Hit rate vs this opponent, once there are 2+ games. "
+                                      "55% means he has beaten them more often than not. "
+                                      "The old bar was 34%, which a 1-for-3 clears.")
+        st.caption("Justin: model must beat the Kalshi ask after fees, 70% floor on player props, "
+                   "strong L5 and L10 vs the live line, no NBA threes, no 0.5 lines, "
+                   "NHL player props off, NHL moneylines need starting goalies.")
+    else:
+        core.H2H_MIN = None
     min_prob = st.slider("Highlight bets that hit at least (%)", 50, 85, 60,
-                         help="🔥 HIGH % — the market's fair chance has to be at least this")
-    markets = st.multiselect("Props to pull per game", PROP_MARKETS[sport],
-                             default=PROP_MARKETS[sport][:DEFAULT_PROPS[sport]],
-                             format_func=lambda k: MARKET_NAMES.get(k, k), key=f"mk_{sport}",
-                             help="Each prop type costs API credits per game opened")
+                         help="🔥 HIGH % on the Standard profile. Justin's profile uses hard checks instead, "
+                              "including a 70% model floor on player props.")
+    _prop_opts = PROP_MARKETS[sport]
+    if profile_name == "justin" and sport == "NHL":
+        _prop_default = []
+    elif profile_name == "justin" and sport == "NBA":
+        _prop_default = [m for m in _prop_opts[:DEFAULT_PROPS[sport]] if m != "player_threes"]
+    else:
+        _prop_default = _prop_opts[:DEFAULT_PROPS[sport]]
+    markets = st.multiselect("Props to pull per game", _prop_opts,
+                             default=_prop_default,
+                             format_func=lambda k: MARKET_NAMES.get(k, k), key=f"mk_{sport}_{profile_name}",
+                             help="Each prop type costs API credits per game opened. "
+                                  "NHL player props start off in Justin's profile.")
     alts = st.toggle("Include alt lines", value=False,
                      help="Every line books hang (e.g. 19.5 → 34.5 points). Sharpens the % and finds "
                           "mispriced lines. Roughly doubles credits per game.")
@@ -3700,6 +3721,8 @@ with st.sidebar:
             pass
     stale_min = st.slider("Drop prices older than (min)", 5, 120, 30,
                           help="A book that hasn't updated since news broke can show fake value")
+    st.toggle("Show Underdog Flex", value=False, key="show_flex",
+              help="Off by default. Justin doesn't use Underdog Flex.")
     st.caption(f"≈ {credits_per_game(markets, sharp, exchanges, alts)} credits per game pulled")
     st.divider()
     st.caption("Multi-game scan")

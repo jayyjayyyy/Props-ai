@@ -109,13 +109,6 @@ def test_user_weights_change_the_blend():
     assert b["prob"] > a["prob"]   # hot last 5 counts more
 
 
-if __name__ == "__main__":
-    for k, f in list(globals().items()):
-        if k.startswith("test_"):
-            f()
-            print("ok", k)
-
-
 def test_grade_boards_saves_every_bet():
     """Every bet on a finished game's board is graded once and saved with its model / sim numbers."""
     from datetime import datetime, timedelta, timezone
@@ -182,3 +175,10 @@ def test_matchup_factors():
     assert m["h2h_n"] == 2 and m["parts"]["h2h_a"] > 1 and m["parts"]["h_off"] > 1
     assert 0.92 <= m["h"] <= 1.08 and 0.92 <= m["a"] <= 1.08
     assert matchup.factors({}, "NBA", "B", "A")["h"] == 1.0
+
+
+if __name__ == "__main__":
+    for k, f in list(globals().items()):
+        if k.startswith("test_"):
+            f()
+            print("ok", k)

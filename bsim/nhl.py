@@ -268,22 +268,16 @@ def simulate(D, g, n=10000, seed=7, out=None, goalie=None, **kw):
         s["hsog"], s["hg"], s["hblk"], s["hhit"], s["toi"] = sog, goals, blk, hit, mj
         s["shotsI"] = sog.sum(axis=0)
         s["score"] = goals.sum(axis=0)
-    # overtime / shootout: winner gets one extra goal (counts toward totals at most books)
-    tie = sides[0]["score"] == sides[1]["score"]
+    # Shootouts pick a winner for the moneyline only. Sportsbook totals, team totals,
+    # and player goals do not include that goal (ESPN's displayed score does).
+    for s in sides:
+        s["score_reg"] = s["score"].copy()
+    tie = sides[0]["score_reg"] == sides[1]["score_reg"]
     pH = sides[0]["eGoals"] / (sides[0]["eGoals"] + sides[1]["eGoals"])
     hw = rng.random(N) < pH
-    real = rng.random(N) < 0.62
     for k, s in enumerate(sides):
         won = tie & (hw if k == 0 else ~hw)
-        scorer = won & real
-        if scorer.any() and len(s["act"]):
-            wts = np.array([s["rate"][j]["sog"] * s["mExp"][j] for j in range(len(s["act"]))])
-            W = np.broadcast_to(wts, (N, len(wts)))
-            idx, j = _cat(rng, W, scorer)
-            np.add.at(s["hg"], (j, idx), 1)
-            np.add.at(s["hsog"], (j, idx), 1)
-            s["shotsI"] = s["shotsI"] + scorer
-        s["score"] = s["score"] + won
+        s["score"] = s["score_reg"] + won.astype(s["score_reg"].dtype)
     # assists on each goal (by assist rate x ice time, never the scorer)
     for s in sides:
         P = len(s["act"])
@@ -319,6 +313,7 @@ def simulate(D, g, n=10000, seed=7, out=None, goalie=None, **kw):
         s["stats"] = [{"hsog": s["hsog"][j], "hg": s["hg"][j], "ha": s["ha"][j], "hpts": s["hpts"][j],
                        "hblk": s["hblk"][j], "hhit": s["hhit"][j], "toi": s["toi"][j]} for j in range(len(s["act"]))]
         s["gStats"] = {"hsv": s["hsv"]}
+    # Moneyline margin includes the shootout winner. The total does not.
     margin = (sides[0]["score"] - sides[1]["score"]).astype(np.int16)
-    total = (sides[0]["score"] + sides[1]["score"]).astype(np.int16)
+    total = (sides[0]["score_reg"] + sides[1]["score_reg"]).astype(np.int16)
     return {"N": N, "sides": sides, "margin": margin, "total": total, "eh": sides[0]["eGoals"], "ea": sides[1]["eGoals"]}
