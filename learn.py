@@ -16,6 +16,8 @@ import math
 from collections import defaultdict
 
 MIN_PLATT = 15
+# Market blend: only replace the 0.8 prior when a held-out slice says so.
+MIN_BLEND = 80
 MIN_ISO = 40
 SHRINK_K = 30
 MIN_TRAIN = 80
@@ -86,6 +88,35 @@ def _shrink(p_model, p_market, n, k=SHRINK_K):
         return p_model
     w = n / (n + k)
     return w * p_model + (1 - w) * p_market
+
+
+def pick_blend(pairs, prior=0.8, min_n=MIN_BLEND):
+    """Weight on the market in `w * p_market + (1-w) * p_model`.
+
+    pairs are (p_market, p_model, hit) in time order. The weight is chosen on the
+    first 70% and kept only when the last 30% beats the prior. Otherwise None.
+    """
+    usable = [(float(a), float(b), float(h)) for a, b, h in pairs
+              if a is not None and b is not None and h is not None]
+    split = int(len(usable) * 0.7)
+    if split < min_n or len(usable) - split < 25:
+        return None, {"adopted": False, "n": len(usable), "reason": f"need {min_n} in the training slice"}
+
+    def brier(w, sample):
+        err = 0.0
+        for m, s, y in sample:
+            p = min(0.99, max(0.01, w * m + (1 - w) * s))
+            err += (p - y) ** 2
+        return err / len(sample)
+
+    train, hold = usable[:split], usable[split:]
+    grid = [i / 10 for i in range(11)]
+    best = min(grid, key=lambda w: brier(w, train))
+    base, new = brier(prior, hold), brier(best, hold)
+    if new < base - 0.001:
+        return best, {"adopted": True, "w": best, "holdout": new, "prior": base, "n": len(usable)}
+    return None, {"adopted": False, "w": best, "holdout": new, "prior": base, "n": len(usable),
+                  "reason": "held-out Brier did not beat the prior"}
 
 
 def fit(rows):

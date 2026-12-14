@@ -33,6 +33,29 @@ A full season-by-season backtest was not run here. The full-roster sim reads lar
 
 9. **NHL goal calibration after the shootout fix (checked, not changed).** On a February 2026 holdout, a logit refit did not beat the raw probabilities (Brier 0.1158 vs 0.1156). `CAL["hg"]` stays the identity. The other `CAL` rows were not refit; they were already holdout fits on much larger samples, and this season's file is one year.
 
+## Level bias, three seasons (2023-24, 2024-25, 2025-26)
+
+The team-rating formula, with no Monte Carlo, is not systematically low. Walk-forward NBA game totals (possessions × both teams' points per possession, shrunk) sit within a few points of the next three weeks and the sign flips: high by 5 one month, low by 3 the next. NHL team goals from shots × team shooting percentage match the next month within about 0.2 goals across all three seasons (often within 0.05). The ~0.7 goal hole was in the simulator, not the ratings.
+
+Skater box scores already contain almost every goal (about 0.09 per game short of the team total, the empty-net goals that are not on a skater line). The sim was lower than that because each player's shot conversion is shrunk toward a prior, and those rates were never put back together into the team total. `goal_scale` multiplies them so the expected goals equal the team total, minus the empty-net mean so the late pull is not counted twice.
+
+Sixteen to twenty games per window, 400 runs, line at the team model's own total. Predicted mean, then Brier and log loss of going over that line:
+
+| Window | Shrunk rates | Scaled to team total | Actual | Brier | Log loss |
+|---|---|---|---|---|---|
+| 2024-01-15 | 5.98 | 6.01 | 5.55 | 0.211 → 0.214 | 0.612 → 0.620 |
+| 2025-01-15 | 5.73 | 5.80 | 6.15 | 0.275 → 0.266 | 0.744 → 0.726 |
+| 2026-01-15 | 5.84 | 6.00 | 7.00 | 0.257 → 0.248 | 0.706 → 0.690 |
+| 2024-03-01 | 5.96 | 5.98 | 6.40 | 0.254 → 0.246 | 0.702 → 0.685 |
+| 2025-03-01 | 5.72 | 5.76 | 5.90 | 0.240 → 0.233 | 0.674 → 0.659 |
+| 2026-03-01 | 5.75 | 5.94 | 5.55 | 0.237 → 0.225 | 0.666 → 0.642 |
+
+Five of the six windows improved on both Brier and log loss. The January 2024 window got slightly worse (0.003 Brier) on a low-scoring fortnight. The scaling stays, because it removes a structural shortfall and the other windows all moved the right way. `scripts/sim_backtest.py` reruns this.
+
+A flat "add 0.7 goals" or "add 8 NBA points" does not survive the other seasons, so it was not added. NBA player points already use a decay blend that beat a single decay on the 2025-26 holdout (RMSE 6.386 vs 6.395 for the best single decay) and tied it on the two seasons before. That blend was left as it is.
+
+The 0.8 weight toward a posted total was not changed. Against a trailing 30-game league average, which is a much weaker number than a Kalshi line, the model should get more of the blend (about 0.6 to 0.8 of the weight, i.e. a market weight near 0.2–0.4). Carrying the 2024 choice onto 2025, and the 2025 choice onto 2026, beat a market weight of 0.8 on that weak anchor. A real Kalshi line is not that anchor. The prior stays 0.8 until graded bets that have both a market probability and a sim probability pick a different weight on a held-out slice (`learn.pick_blend`, 80 training rows minimum). That path does nothing until those rows exist.
+
 ## Holdout backtest (2025-26 box scores)
 
 Files are the public sportsdataverse dumps for the season that ended in 2026 (`player_box_2026`, `team_box_2026`, NHL skater/goalie/team boxes). The fit window is games before 2026-02-21 for the NBA and before 2026-02-01 for the NHL. The numbers below are on games after that cut. Brier is the mean squared error of a predicted probability. Lower is better.

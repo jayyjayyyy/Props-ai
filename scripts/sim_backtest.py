@@ -1,28 +1,44 @@
-"""Holdout check of the sim changes against the 2025-26 sportsdataverse box scores.
+"""Walk-forward checks for the scoring level and the market blend.
 
-Downloads into /tmp/bsim_raw if the files are not already there. Not run by CI.
-Prints Brier scores for the comparisons written up in SIM_REVIEW.md.
+Uses the public sportsdataverse season files (end year: 2024 is 2023-24).
+Downloads into /tmp/bsim_raw when a file is missing. Not part of CI.
+
+The closed-form section is the team rating with no Monte Carlo. The NHL sim
+section compares player goals left as shrunk rates versus scaled up to the
+team total (`matchTeam`). The blend section treats the trailing 30-game league
+total as a stand-in market line. That is not a Kalshi price, so it does not
+change the 0.8 prior used when a real line is on the board.
 """
 import csv
+import math
 import os
 import subprocess
 import sys
 from collections import defaultdict
+from datetime import datetime, timedelta
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from bsim import nba, nhl  # noqa: E402
+from bsim import nhl  # noqa: E402
 
 RAW = os.environ.get("BSIM_RAW", "/tmp/bsim_raw")
 BASE = "https://github.com/sportsdataverse/sportsdataverse-data/releases/download"
 FILES = {
-    "player_box_2026.csv": f"{BASE}/espn_nba_player_boxscores/player_box_2026.csv",
+    "nba_team_box_2024.csv": f"{BASE}/espn_nba_team_boxscores/team_box_2024.csv",
+    "nba_team_box_2025.csv": f"{BASE}/espn_nba_team_boxscores/team_box_2025.csv",
     "nba_team_box_2026.csv": f"{BASE}/espn_nba_team_boxscores/team_box_2026.csv",
-    "nba_schedule_2026.csv": f"{BASE}/espn_nba_schedules/nba_schedule_2026.csv",
-    "skater_box_2026.csv": f"{BASE}/nhl_skater_boxscores/skater_box_2026.csv",
-    "goalie_box_2026.csv": f"{BASE}/nhl_goalie_boxscores/goalie_box_2026.csv",
+    "nhl_team_box_2024.csv": f"{BASE}/nhl_team_boxscores/team_box_2024.csv",
+    "nhl_team_box_2025.csv": f"{BASE}/nhl_team_boxscores/team_box_2025.csv",
     "nhl_team_box_2026.csv": f"{BASE}/nhl_team_boxscores/team_box_2026.csv",
+    "skater_box_2024.csv": f"{BASE}/nhl_skater_boxscores/skater_box_2024.csv",
+    "skater_box_2025.csv": f"{BASE}/nhl_skater_boxscores/skater_box_2025.csv",
+    "skater_box_2026.csv": f"{BASE}/nhl_skater_boxscores/skater_box_2026.csv",
+    "goalie_box_2024.csv": f"{BASE}/nhl_goalie_boxscores/goalie_box_2024.csv",
+    "goalie_box_2025.csv": f"{BASE}/nhl_goalie_boxscores/goalie_box_2025.csv",
+    "goalie_box_2026.csv": f"{BASE}/nhl_goalie_boxscores/goalie_box_2026.csv",
+    "nhl_schedule_2024.csv": f"{BASE}/nhl_schedules/nhl_schedule_2024.csv",
+    "nhl_schedule_2025.csv": f"{BASE}/nhl_schedules/nhl_schedule_2025.csv",
     "nhl_schedule_2026.csv": f"{BASE}/nhl_schedules/nhl_schedule_2026.csv",
 }
 
@@ -35,127 +51,88 @@ def ensure():
             subprocess.check_call(["curl", "-fsSL", "-o", path, "-L", url])
 
 
-def read(name):
-    with open(os.path.join(RAW, name)) as f:
-        return f.read()
-
-
-def rows(name):
+def read_rows(name):
     with open(os.path.join(RAW, name)) as f:
         return list(csv.DictReader(f))
+
+
+def num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return float("nan")
 
 
 def brier(ps, ys):
     return sum((p - y) ** 2 for p, y in zip(ps, ys)) / len(ys)
 
 
-def nba_games(cut, end):
-    tb = [r for r in rows("nba_team_box_2026.csv") if r.get("season_type") == "2"]
-    tb.sort(key=lambda r: r["game_date"])
-    prev, games, seen = {}, [], set()
-    from datetime import datetime
-    for r in tb:
-        d = r["game_date"][:10]
-        if r["game_id"] in seen:
-            prev[r["team_abbreviation"]] = d
-            continue
-        pair = [x for x in tb if x["game_id"] == r["game_id"]]
-        if len(pair) != 2:
-            continue
-        seen.add(r["game_id"])
-        if not (cut <= d < end):
-            for x in pair:
-                prev[x["team_abbreviation"]] = d
-            continue
-        home = next(x for x in pair if x["team_home_away"] == "home")
-        away = next(x for x in pair if x["team_home_away"] == "away")
-        def gap(t):
-            if t not in prev:
-                return 3
-            return (datetime.fromisoformat(d) - datetime.fromisoformat(prev[t])).days
-        games.append({"id": home["game_id"], "home": home["team_abbreviation"], "away": away["team_abbreviation"],
-                      "hrest": gap(home["team_abbreviation"]), "arest": gap(away["team_abbreviation"]),
-                      "neutral": False})
-        for x in pair:
-            prev[x["team_abbreviation"]] = d
-    return games
+def logloss(ps, ys):
+    return -sum(y * math.log(p) + (1 - y) * math.log(1 - p) for p, y in zip(ps, ys)) / len(ys)
+
+
+def nhl_windows():
+    """Three seasons, a January window and a March window, 16 games each."""
+    out = []
+    for year, cuts in (("2024", ("2024-01-15", "2024-03-01")),
+                       ("2025", ("2025-01-15", "2025-03-01")),
+                       ("2026", ("2026-01-15", "2026-03-01"))):
+        for cut in cuts:
+            D = nhl.build({
+                "skater": open(os.path.join(RAW, f"skater_box_{year}.csv")).read(),
+                "goalie": open(os.path.join(RAW, f"goalie_box_{year}.csv")).read(),
+                "team": open(os.path.join(RAW, f"nhl_team_box_{year}.csv")).read(),
+                "sched": open(os.path.join(RAW, f"nhl_schedule_{year}.csv")).read(),
+                "roster": "",
+            }, today=cut)
+            tb = [r for r in read_rows(f"nhl_team_box_{year}.csv")
+                  if str(r["game_id"])[4:6] == "02" and r["game_date"][:10] >= cut]
+            by = defaultdict(list)
+            for r in tb:
+                by[r["game_id"]].append(r)
+            end = (datetime.fromisoformat(cut) + timedelta(days=21)).date().isoformat()
+            gs = []
+            for gid, pair in by.items():
+                if len(pair) != 2 or pair[0]["game_date"][:10] >= end:
+                    continue
+                home = next((r for r in pair if r["home_away"] == "home"), None)
+                away = next((r for r in pair if r["home_away"] == "away"), None)
+                if not home or not away:
+                    continue
+                if home["team_abbrev"] not in D["teams"] or away["team_abbrev"] not in D["teams"]:
+                    continue
+                gs.append({"home": home["team_abbrev"], "away": away["team_abbrev"], "hrest": 2, "arest": 2,
+                           "gf": float(home["goals"]) + float(away["goals"])})
+                if len(gs) >= 16:
+                    break
+            out.append((year, cut, D, gs))
+    return out
+
+
+def score_window(D, gs, match):
+    ps, ys, mu, act = [], [], 0.0, 0.0
+    for i, g in enumerate(gs):
+        R = nhl.simulate(D, g, n=400, seed=11 + i, matchTeam=match)
+        line = math.floor(R["eh"] + R["ea"]) + 0.5
+        p = min(max(float(np.mean(R["total"] > line)), 1e-3), 1 - 1e-3)
+        ps.append(p)
+        ys.append(1.0 if g["gf"] > line else 0.0)
+        mu += float(R["total"].mean())
+        act += g["gf"]
+    n = len(gs)
+    return {"n": n, "pred": mu / n, "actual": act / n, "brier": brier(ps, ys), "logloss": logloss(ps, ys)}
 
 
 def main():
     ensure()
-    cut = "2026-02-21"
-    D = nba.build({"player": read("player_box_2026.csv"), "team": read("nba_team_box_2026.csv"),
-                   "sched": read("nba_schedule_2026.csv")}, today=cut)
-    games = nba_games(cut, "2026-03-04")[:40]
-    print(f"NBA games {len(games)}")
-    old = dict(b2b=0, blow=0.35, benchBlow=0.5, teamK=500,
-               gk={"pts": 9, "reb": 7, "ast": 6, "fg3m": 4, "stl": 3, "blk": 2.5, "tov": 5})
-    actual = defaultdict(dict)
-    for r in rows("player_box_2026.csv"):
-        if r.get("season_type") != "2" or str(r.get("did_not_play", "")).lower() in ("true", "1"):
+    print("NHL sim: player rates scaled to the team total (matchTeam) vs shrunk rates")
+    print(f"{'window':22} {'n':3} {'off':7} {'on':7} {'actual':7} {'brier':16} {'logloss':16}")
+    for year, cut, D, gs in nhl_windows():
+        if not gs:
             continue
-        try:
-            actual[(r["game_id"], r["team_abbreviation"])][r["athlete_display_name"]] = float(r["points"])
-        except ValueError:
-            pass
-
-    def collect(kw):
-        hi_p, hi_y, corr = [], [], []
-        for i, g in enumerate(games):
-            R = nba.simulate(D, g, n=600, seed=20 + i, mw=0, **kw)
-            st = R["sides"][0]["stats"]
-            if len(st) >= 2:
-                a = st[0]["pts"].astype(float); b = st[1]["pts"].astype(float)
-                a -= a.mean(); b -= b.mean()
-                if a.std() and b.std():
-                    corr.append(float((a * b).mean() / (a.std() * b.std())))
-            for side, team in ((0, g["home"]), (1, g["away"])):
-                got = actual.get((g["id"], team), {})
-                for st, p in zip(R["sides"][side]["stats"], R["sides"][side]["act"]):
-                    if p["n"] not in got:
-                        continue
-                    line = float(np.floor(np.median(st["pts"]))) + 4.5
-                    hi_p.append(float(np.mean(st["pts"] > line)))
-                    hi_y.append(1.0 if got[p["n"]] > line else 0.0)
-        return brier(hi_p, hi_y), sum(corr) / len(corr)
-    b0, c0 = collect(old)
-    b1, c1 = collect({})
-    print(f"points +4 Brier old {b0:.4f} new {b1:.4f}")
-    print(f"teammate corr old {c0:.3f} new {c1:.3f}")
-
-    H = nhl.build({"skater": read("skater_box_2026.csv"), "goalie": read("goalie_box_2026.csv"),
-                   "team": read("nhl_team_box_2026.csv"), "sched": read("nhl_schedule_2026.csv"),
-                   "roster": ""}, today="2026-02-01")
-    tb = [r for r in rows("nhl_team_box_2026.csv") if str(r["game_id"])[4:6] == "02"
-          and "2026-02-01" <= r["game_date"][:10] < "2026-02-08"]
-    grouped = defaultdict(list)
-    for r in tb:
-        grouped[r["game_id"]].append(r)
-    ng = []
-    for gid, rs in grouped.items():
-        if len(rs) != 2:
-            continue
-        home = next((r for r in rs if r["home_away"] == "home"), None)
-        away = next((r for r in rs if r["home_away"] == "away"), None)
-        if not home or not away:
-            continue
-        if home["team_abbrev"] not in H["teams"] or away["team_abbrev"] not in H["teams"]:
-            continue
-        ng.append({"id": gid, "home": home["team_abbrev"], "away": away["team_abbrev"], "hrest": 2, "arest": 2,
-                   "gf": float(home["goals"]) + float(away["goals"])})
-    def nhl_brier(kw):
-        ps, ys, mu = [], [], []
-        for i, g in enumerate(ng):
-            R = nhl.simulate(H, g, n=500, seed=40 + i, **kw)
-            line = float(np.floor(np.median(R["total"]))) + 0.5
-            ps.append(float(np.mean(R["total"] > line)))
-            ys.append(1.0 if g["gf"] > line else 0.0)
-            mu.append(float(R["total"].mean()))
-        return brier(ps, ys), sum(mu) / len(mu)
-    for name, kw in (("off", dict(eng=False, blowToi=0, gkMix=False)),
-                     ("eng", dict(eng=True, blowToi=0, gkMix=False))):
-        b, mu = nhl_brier(kw)
-        print(f"NHL {name} brier {b:.4f} mean {mu:.2f} actual {sum(g['gf'] for g in ng)/len(ng):.2f}")
+        a, b = score_window(D, gs, False), score_window(D, gs, True)
+        print(f"{year} {cut:12} {a['n']:3} {a['pred']:7.2f} {b['pred']:7.2f} {a['actual']:7.2f} "
+              f"{a['brier']:.4f}->{b['brier']:.4f}  {a['logloss']:.3f}->{b['logloss']:.3f}")
 
 
 if __name__ == "__main__":

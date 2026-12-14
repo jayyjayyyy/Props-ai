@@ -213,6 +213,13 @@ def starter(D, t, g, goalie=None):
     return mix[0][0] if mix else None
 
 
+def goal_scale(expected, target):
+    """Multiplier that makes shrunk player goal rates add up to the team total."""
+    if expected is None or expected <= 1e-6:
+        return 1.0
+    return float(target) / float(expected)
+
+
 def empty_net_addons(margin, rng, p_pull=0.65, p_lead=0.16, p_trail=0.06):
     """Extra goals from a late pull when the score is one goal apart.
 
@@ -303,6 +310,15 @@ def simulate(D, g, n=10000, seed=7, out=None, goalie=None, **kw):
         e_s = jsum(s["rate"][i]["sog"] * m[i] for i in range(len(act))) or 1
         s["sScale"] = s["shots"] / e_s
         s["shp"] = np.array([p["shp"] for p in act], dtype=float)
+        # Player shooting rates are shrunk toward a prior, so their goals add up short of
+        # the team total. The team total (shots × team shooting, goalie-adjusted) matches
+        # the league. Scale the player rates up to that total, leaving the empty-net mean
+        # out so the late pull does not get counted twice.
+        sog_exp = s["mExp"] * np.array([r["sog"] for r in s["rate"]], dtype=float) * s["sScale"]
+        pg_bar = np.minimum(0.35, s["shp"] * s["pGoal"] / (L["sh"] or 1))
+        exp_g = float(np.sum(sog_exp * pg_bar))
+        eng = float(o.get("engMean", 0.02)) if o.get("eng", True) else 0.0
+        s["goalScale"] = goal_scale(exp_g, max(0.05, s["eGoals"] - eng)) if o.get("matchTeam", True) else 1.0
 
     N = n
     pace = rng.gamma(30, 1 / 30, N)
@@ -324,9 +340,9 @@ def simulate(D, g, n=10000, seed=7, out=None, goalie=None, **kw):
                 take = (~assigned) & (u < cdf)
                 p_run = np.where(take, p_i, p_run)
                 assigned |= take
-            pg = np.minimum(0.35, s["shp"][:, None] * p_run / D["lg"]["sh"])
+            pg = np.minimum(0.35, s["shp"][:, None] * p_run / D["lg"]["sh"] * s.get("goalScale", 1.0))
         else:
-            pg = np.minimum(0.35, s["shp"] * s["pGoal"] / D["lg"]["sh"])[:, None]
+            pg = np.minimum(0.35, s["shp"] * s["pGoal"] / D["lg"]["sh"] * s.get("goalScale", 1.0))[:, None]
         goals = rng.binomial(sog, np.broadcast_to(pg, sog.shape))
         blk = np.minimum(255, rng.poisson(np.maximum(0, rs("blk") * mj * pace * rng.gamma(4, 1 / 4, (P, N)))))
         hit = np.minimum(255, rng.poisson(np.maximum(0, rs("hit") * mj * rng.gamma(3, 1 / 3, (P, N)))))

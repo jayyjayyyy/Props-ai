@@ -1949,6 +1949,36 @@ def _graded_picks():
     return graded_rows("prob,result,book_probs,model_prob,model_checks")
 
 
+def _fit_market_blend(rows):
+    """Replace the 0.8 line-weight only when a held-out slice of graded bets says so.
+
+    Uses a separate read so a database without the sim columns cannot wipe the
+    rest of learning.
+    """
+    from bsim import engine as bsim_engine
+    try:
+        rows = graded_rows("sport,market,market_prob,sim_prob,result")
+    except Exception as exc:
+        log_fail("market blend", exc)
+        return
+    by = defaultdict(list)
+    for p in rows or []:
+        mkt, sim_p = p.get("market_prob"), p.get("sim_prob")
+        if mkt is None or sim_p is None or p.get("result") not in ("win", "loss", "hit"):
+            continue
+        mkt, sim_p = float(mkt), float(sim_p)
+        if mkt > 1:
+            mkt /= 100.0
+        if sim_p > 1:
+            sim_p /= 100.0
+        hit = 1.0 if p["result"] in ("win", "hit") else 0.0
+        by[(p.get("sport") or "", p.get("market") or "*")].append((mkt, sim_p, hit))
+    for key, pairs in by.items():
+        w, _info = learn_mod.pick_blend(pairs)
+        if w is not None:
+            bsim_engine.BLEND[key] = w
+
+
 def learn():
     """Re-weight books by how accurate their own prices have been, and fit per-market calibration.
 
@@ -1966,6 +1996,7 @@ def learn():
     model.CHECK_W.clear()
     BLEND_W = 0.0
     learn_mod.fit(oldest)
+    _fit_market_blend(oldest)
     weights, _report = learn_mod.walk_forward(oldest, model.BASE_W)
     if weights:
         model.CHECK_W.update(weights)

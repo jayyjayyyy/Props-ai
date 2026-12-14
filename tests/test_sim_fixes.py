@@ -37,6 +37,23 @@ def test_goalie_mixture_collapses_when_the_starter_is_clear():
     assert b2b[0][0]["id"] == "b"
 
 
+def test_goal_scale_lifts_shrunk_player_rates_to_the_team_total():
+    assert nhl.goal_scale(2.4, 3.0) == 1.25
+    assert nhl.goal_scale(0, 3.0) == 1.0
+
+
+def test_blend_weight_changes_only_when_the_holdout_agrees():
+    import learn
+    # Market is the outcome; the model is a coin flip. The holdout should prefer the market.
+    pairs = [(1.0 if i % 2 == 0 else 0.0, 0.5, 1.0 if i % 2 == 0 else 0.0) for i in range(200)]
+    w, info = learn.pick_blend(pairs, prior=0.2, min_n=80)
+    assert w is not None and w >= 0.8 and info["adopted"]
+    # Prior already matches. No change when the holdout does not improve.
+    same = [(0.7, 0.7, 1.0 if i % 3 else 0.0) for i in range(200)]
+    w2, info2 = learn.pick_blend(same, prior=0.8, min_n=80)
+    assert w2 is None and info2["adopted"] is False
+
+
 def test_dispersion_shapes_match_the_holdout_fit():
     gk = nba.DEFAULTS["gk"]
     k_pts = 1 / (1 / gk["pts"] + 1 / nba.DEFAULTS["teamK"])
