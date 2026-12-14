@@ -1681,6 +1681,34 @@ def ai_breakdown(sport, value, likely, inj, ctx_text, headlines):
     return gemini(prompt)
 
 
+_GEMINI_MODELS = None
+
+
+def gemini_models(client):
+    """Model names to try, best first. Google renames and retires Gemini models often, so instead of
+    trusting fixed names we ask the API which models this key can use right now (cached per run)."""
+    global _GEMINI_MODELS
+    if _GEMINI_MODELS is None:
+        found = []
+        try:
+            for mo in client.models.list():
+                name = (mo.name or "").replace("models/", "")
+                acts = mo.supported_actions or []
+                if "generateContent" not in acts or "flash" not in name:
+                    continue
+                if any(x in name for x in ("preview", "exp", "tts", "image", "live", "audio", "thinking", "8b")):
+                    continue
+                ver = re.search(r"gemini-(\d+(?:\.\d+)?)", name)
+                found.append((-float(ver.group(1)) if ver else 0.0, "lite" in name, name.endswith("latest"), name))
+        except Exception:
+            pass
+        found.sort()
+        _GEMINI_MODELS = [f[-1] for f in found]
+    models = [os.environ.get("GEMINI_MODEL")] + _GEMINI_MODELS[:4] + [
+        "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    return [m for m in dict.fromkeys(models) if m]
+
+
 def gemini(contents, system=None):
     """Ask Gemini with Google Search grounding (falls back to no search). contents: a prompt string, or
     a chat as [(role 'user'|'model', text), ...]."""
@@ -1694,10 +1722,8 @@ def gemini(contents, system=None):
     plain = types.GenerateContentConfig(system_instruction=system) if system else None
     # Google retires model names now and then. Try the one you set (GEMINI_MODEL secret), then
     # the current ones, and move on whenever a model is gone. Search grounding first, then plain.
-    models = [m for m in (os.environ.get("GEMINI_MODEL"), "gemini-3.5-flash-lite", "gemini-flash-lite-latest",
-                          "gemini-flash-latest") if m]
     err = None
-    for m in dict.fromkeys(models):
+    for m in gemini_models(client):
         for c in (search, plain):
             try:
                 resp = client.models.generate_content(model=m, contents=contents, **({"config": c} if c else {}))

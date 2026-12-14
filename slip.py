@@ -70,10 +70,8 @@ def ai_parse(text=None, image=None, mime="image/png"):
         parts.append(types.Part.from_bytes(data=image, mime_type=mime))
     parts.append(prompt + (f"\n\nBET:\n{text}" if text else ""))
     cfg = types.GenerateContentConfig(response_mime_type="application/json")
-    models = [m for m in (os.environ.get("GEMINI_MODEL"), "gemini-3.5-flash-lite", "gemini-flash-lite-latest",
-                          "gemini-flash-latest") if m]
     err = None
-    for m in dict.fromkeys(models):
+    for m in core.gemini_models(client):
         try:
             resp = client.models.generate_content(model=m, contents=parts, config=cfg)
             return clean(json.loads(resp.text))
