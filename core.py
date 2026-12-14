@@ -259,6 +259,18 @@ def tkey(name):
     return " ".join(w[-2:]) if w[-1] == "sox" else w[-1]
 
 
+def team_full(name):
+    """Full-name match key, so 'Georgia Bulldogs' and 'Mississippi State Bulldogs' stay apart."""
+    n = " ".join(name.lower().replace(".", "").replace("&", "and").replace("'", "").split())
+    return ("la " + n[12:]) if n.startswith("los angeles ") else n
+
+
+def same_team(espn_name, odds_name):
+    """True when an ESPN team name and an odds-feed team name are the same team: full name first,
+    then the nickname (which handles 'LA Clippers' vs 'Los Angeles Clippers')."""
+    return team_full(espn_name) == team_full(odds_name) or tkey(espn_name) == tkey(odds_name)
+
+
 def pkey(name):
     """Player match key: lowercase, no punctuation, no Jr./III suffixes."""
     w = re.sub(r"[^a-z ]", "", name.lower()).split()
@@ -478,11 +490,19 @@ def analyze(event, sport, stale_min):
 # ---------- everything else that moves a bet ----------
 @cache(900)
 def injuries(espn_path, team_keys):
+    """team_keys: full team names for the game (or nicknames, or empty for every team)."""
     try:
         data, _ = get(f"{ESPN}/{espn_path}/injuries")
         out = []
+        names = [t.get("displayName", "") for t in data.get("injuries", [])]
+        keep = set()
+        for want in team_keys or ():
+            # Exact full-name hits win; only fall back to the nickname when nothing matches in full.
+            # Otherwise a Georgia Bulldogs game would pull in every other "Bulldogs" team's injuries.
+            exact = {n for n in names if team_full(n) == team_full(want)}
+            keep |= exact or {n for n in names if tkey(n) == tkey(want)}
         for team in data.get("injuries", []):
-            if team_keys and tkey(team.get("displayName", "")) not in team_keys:
+            if team_keys and team.get("displayName", "") not in keep:
                 continue
             for i in team.get("injuries", []):
                 out.append({"team": team["displayName"],
@@ -503,12 +523,22 @@ def espn_day(espn_path, day):
 
 
 def espn_match(espn_path, start, home, away):
+    """The ESPN game for an odds-feed game. Matches on nicknames, then settles ties (two games with
+    the same nicknames, or both teams sharing one, like Georgia vs Mississippi State Bulldogs) by full name."""
     keys = {tkey(home), tkey(away)}
+    hits = []
     for e in espn_day(espn_path, start.astimezone(LOCAL_TZ).strftime("%Y%m%d")):
         comp = (e.get("competitions") or [{}])[0]
         if {tkey(c["team"]["displayName"]) for c in comp.get("competitors", [])} == keys:
+            hits.append((e, comp))
+    if len(hits) == 1 and len(keys) == 2:
+        return hits[0]
+    want = {team_full(home), team_full(away)}
+    for e, comp in hits:
+        if {team_full(c["team"]["displayName"]) for c in comp.get("competitors", [])} == want:
             return e, comp
-    return None, None
+    # Names spelled differently: take the nickname match only when it's the only such game that day.
+    return hits[0] if len(hits) == 1 else (None, None)
 
 
 @cache(1800)
@@ -888,21 +918,32 @@ def grade_pending(limit=80):
         return 0
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=4)).isoformat()
     try:
+        # Newest first, so picks that can never be graded (a player who sat out, a postponed game) can't
+        # crowd out today's picks once there are more of them than the batch size.
         pend = sb("GET", "props_picks", params={
             "select": "id,sport,home_team,away_team,commence_time,market,selection,side,point",
-            "result": "is.null", "commence_time": f"lt.{cutoff}", "limit": str(limit)})
+            "result": "is.null", "commence_time": f"lt.{cutoff}", "order": "commence_time.desc",
+            "limit": str(limit)})
     except Exception:
         return 0
     graded, boxes = 0, {}
+    give_up = datetime.now(timezone.utc) - timedelta(days=3)
     for p in pend:
-        espn = SPORTS[p["sport"]][1]
-        e, comp = espn_match(espn, ts(p["commence_time"]), p["home_team"], p["away_team"])
-        status = ((comp or {}).get("status") or (e or {}).get("status") or {}).get("type", {})
-        if not comp or not status.get("completed"):
-            continue
-        res, _ = grade_one(p, espn, e, comp, boxes)
+        res = None
+        try:
+            espn = SPORTS[p["sport"]][1]
+            e, comp = espn_match(espn, ts(p["commence_time"]), p["home_team"], p["away_team"])
+            status = ((comp or {}).get("status") or (e or {}).get("status") or {}).get("type", {})
+            if comp and status.get("completed"):
+                res, _ = grade_one(p, espn, e, comp, boxes)
+        except Exception as ex:
+            print("grade_pending failed:", p.get("id"), ex)
         if res is None:
-            continue
+            # Still can't be graded 3 days after the game: mark it void (like a scratched bet) so it stops
+            # being retried. Void picks don't count in the record or the learning; you can still edit it.
+            if ts(p["commence_time"]) >= give_up:
+                continue
+            res = "void"
         try:
             sb("PATCH", "props_picks", params={"id": f"eq.{p['id']}"},
                json={"result": res, "graded_at": datetime.now(timezone.utc).isoformat()})
@@ -912,6 +953,20 @@ def grade_pending(limit=80):
     return graded
 
 
+def _team_index(sc, name, p):
+    """Which of the game's teams a bet's team name means. Full name first; then home/away from the
+    odds feed; then the nickname, only if just one team has it."""
+    full = [j for j, (n, _, _) in enumerate(sc) if team_full(n) == team_full(name)]
+    if len(full) == 1:
+        return full[0]
+    side = "home" if name == p.get("home_team") else "away" if name == p.get("away_team") else None
+    by_side = [j for j, (n, ha, _) in enumerate(sc) if side and ha == side and tkey(n) == tkey(name)]
+    if len(by_side) == 1:
+        return by_side[0]
+    nick = [j for j, (n, _, _) in enumerate(sc) if tkey(n) == tkey(name)]
+    return nick[0] if len(nick) == 1 else None
+
+
 def grade_one(p, espn, e, comp, boxes):
     """(result, actual number) for one bet on a finished game, or (None, None) if it can't be graded.
     The actual number is the stat, the game/team total, or the side's margin. boxes caches box scores by
@@ -919,24 +974,26 @@ def grade_one(p, espn, e, comp, boxes):
     pt = None if p["point"] is None else float(p["point"])
     if p["market"] in TEAM_MARKETS:
         period, bm = split_market(p["market"])
-        sc = {}
+        sc = []  # (ESPN team name, home/away, points) - a list, so two teams with one nickname both count
         for c in comp.get("competitors", []):
             v = float((c.get("score") or {}).get("value", 0) if isinstance(c.get("score"), dict)
                       else c.get("score") or 0)
             if period:
                 v = period_points(_lines(c), period, p["sport"])
-            sc[tkey(c["team"]["displayName"])] = v
-        if any(v is None for v in sc.values()):
+            sc.append((c["team"]["displayName"], c.get("homeAway", ""), v))
+        if any(v is None for _, _, v in sc):
             return None, None  # period scores not posted yet
         if bm == "Game Total":
-            val = actual = sum(sc.values())
+            val = actual = sum(v for _, _, v in sc)
             line = pt
         elif bm == "Team Total":
-            val = actual = sc.get(tkey(p["selection"]))
+            i = _team_index(sc, p["selection"], p)
+            val = actual = None if i is None else sc[i][2]
             line = pt
         else:
-            me = sc.get(tkey(p["side"]))
-            opp = next((v for k, v in sc.items() if k != tkey(p["side"])), None)
+            i = _team_index(sc, p["side"], p)
+            me = None if i is None else sc[i][2]
+            opp = next((v for j, (_, _, v) in enumerate(sc) if j != i), None) if i is not None else None
             if me is None or opp is None:
                 return None, None
             val, line = me + (pt or 0), opp
@@ -1004,7 +1061,8 @@ def grade_boards(max_games=20):
         game = f"{b['away_team']} @ {b['home_team']}"
         for r in b.get("rows") or []:
             try:
-                p = {"market": r["market"], "selection": r["selection"], "side": r["side"], "point": r.get("point")}
+                p = {"market": r["market"], "selection": r["selection"], "side": r["side"], "point": r.get("point"),
+                     "home_team": b["home_team"], "away_team": b["away_team"]}
                 k = f"{b['event_id']}|{p['market']}|{p['selection']}|{p['side']}|{p['point']}"
                 if k in seen:
                     continue
@@ -2089,7 +2147,7 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
             "away": g["away_team"], "commence": g["commence_time"]}
     rows = [{**base, **r} for r in got]
     ctx = game_context(sport, espn, [g])
-    inj = injuries(espn, tuple(sorted({tkey(g["home_team"]), tkey(g["away_team"])})))
+    inj = injuries(espn, tuple(sorted({g["home_team"], g["away_team"]})))
     for r in rows:
         r["time"] = ctx.get(g["id"], {}).get("listed") or r["time"]
     line_moves([r for r in rows if not r.get("alt")])
