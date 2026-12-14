@@ -45,6 +45,13 @@ OPP_DRIVEN = {"Saves": 0.6, "Strikeouts": -0.4}   # driven by the OTHER team's s
 BLOWOUT_AT = {"NBA": 15, "NCAAB": 17, "NFL": 17, "NCAAF": 21}
 PASSING = {"Pass Yds", "Pass TDs", "Completions", "Rec Yds", "Receptions"}
 RUSHING = {"Rush Yds"}
+# Stats that move together when a team has a good or bad night. The shock is shared
+# by teammates (and by sim.joint, which replays the same Game), mean 1 so each leg's
+# own probability stays put.
+TEAM_SHOCK = {"Points", "Assists", "3PM", "Pts+Reb+Ast", "Pts+Reb", "Pts+Ast", "Reb+Ast",
+              "Goals", "Shots on Goal", "PP Points", "Pass Yds", "Pass TDs", "Rec Yds",
+              "Receptions", "Rush Yds", "Anytime TD", "Rush+Rec Yds"}
+TEAM_SD = 0.08
 PERIOD_F = {"1H": 0.5, "1Q": 0.25, "1P": 1 / 3}
 PERIOD_SD = {"1H": 0.66, "1Q": 0.45, "1P": 0.55}
 PERIOD_RHO = {"1H": 0.75, "1Q": 0.5, "1P": 0.55}   # how much the period tracks the full game
@@ -55,7 +62,8 @@ def game_params(sport, rows):
     for r in rows:
         g = (r.get("model") or {}).get("game")
         if g:
-            return {"sport": sport, **g, "src": "team model"}
+            return {"sport": sport, **g, "src": "team model",
+                    "goalie_uncertain": any(r.get("goalie_uncertain") for r in rows)}
     sd, tsd = SPORT.get(sport, (12.0, 15.0))
     tot = next((r["point"] for r in rows if r["market"] == "Game Total" and not r.get("alt")
                 and r.get("point") is not None), None)
@@ -64,7 +72,8 @@ def game_params(sport, rows):
     if tot is None:
         return None
     return {"sport": sport, "margin": -(sp["point"]) if sp else 0.0, "total": float(tot), "sd": sd,
-            "tsd": tsd, "src": "market lines"}
+            "tsd": tsd, "src": "market lines",
+            "goalie_uncertain": any(r.get("goalie_uncertain") for r in rows)}
 
 
 def _solve_mu(dist, line, side, p, sd):
@@ -118,7 +127,18 @@ class Game:
         # A huge margin used to push one side below zero. Clip, then the other side keeps the points.
         self.H = np.maximum((self.T + self.M) / 2, 0)
         self.A = np.maximum((self.T - self.M) / 2, 0)
-        self._period, self._form, self._passing = {}, {}, {}
+        if gp.get("sport") == "NHL":
+            from bsim.nhl import empty_net_addons
+            extra_h, extra_a = empty_net_addons(np.rint(self.H) - np.rint(self.A), self.rng)
+            self.H = self.H + extra_h
+            self.A = self.A + extra_a
+            if gp.get("goalie_uncertain"):
+                # Two plausible starters, neither named: same mean, wider total.
+                self.H = np.maximum(self.H + self.rng.normal(0, 0.25, runs), 0)
+                self.A = np.maximum(self.A + self.rng.normal(0, 0.25, runs), 0)
+            self.T = self.H + self.A
+            self.M = self.H - self.A
+        self._period, self._form, self._passing, self._team = {}, {}, {}, {}
 
     def period(self, p):
         if p not in self._period:
@@ -176,6 +196,8 @@ class Game:
                 mult *= np.clip(1 + 0.006 * mine, 0.85, 1.15)          # leading teams run the clock
             if mk in PASSING:
                 mult *= self._shared(self._passing, lp["home"], 0.12)
+        if mk in TEAM_SHOCK:
+            mult *= self._shared(self._team, lp["home"], TEAM_SD)
         mult *= self._shared(self._form, lp["player"], 0.10)
         # Center the game-script effects so the sim starts from the stats model's own number.
         base = np.ones(self.runs)

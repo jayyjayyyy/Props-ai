@@ -1285,6 +1285,12 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
 
     # Game simulation: 10,000 runs of each game; every bet read off the same game scripts. Bets that are
     # close calls at their price get the game re-run 100,000 times (bsim.common.close_call).
+    if sport == "NHL":
+        for eid in {r["event_id"] for r in rows}:
+            uncertain = len((ctx.get(eid, {}) or {}).get("probables") or {}) < 2
+            for r in rows:
+                if r["event_id"] == eid:
+                    r["goalie_uncertain"] = uncertain
     import sim
     def team_of(r):
         h = idx[r["event_id"]].get(pkey(r["selection"])) if r["market"] not in TEAM_MARKETS else None
