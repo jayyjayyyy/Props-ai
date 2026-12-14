@@ -22,6 +22,9 @@ Betting AI built with Streamlit.
 - `jobs/pull.py` + `.github/workflows/pull-odds.yml` – scheduled odds pulls every 30 min
   (8 AM–1 AM ET): opening and pre-game boards for every game, line-movement snapshots,
   push alerts for new PLAY / HIGH % bets, auto-grading.
+- `jobs/grade.py` + `.github/workflows/grade-bets.yml` – grading only, every morning at 9 AM and noon ET:
+  finished picks, placed bets and saved tickets, plus each finished game's board for learning. No odds
+  credits; uses the same `SUPABASE_URL` and `SUPABASE_KEY` secrets.
 
 ## Two opinions on every prop
 - **Market** (core.py): sharp-weighted, no-vig fair price across books.
@@ -99,6 +102,11 @@ Every pick now also shows a plain verdict (Strong play / Solid play / Lean / Wai
 a 1–10 conviction score, the edge (true % minus the % the odds imply) and EV per 1 unit staked.
 The **🧾 Analyze a bet** tab takes a typed bet, a parlay or a slip screenshot and gives that read
 for each leg plus the whole ticket, with key factors and risks. Slip photos need the Gemini key.
+
+**📝 Place bet** (under the legs in the 🎰 Parlay tab) saves the parlay you're about to bet, with the odds,
+stake and book. It only records it in the app; nothing goes to a sportsbook. The morning grading checks each
+leg against the box scores, the ticket's result shows in 📈 Record → My tickets, and every graded leg feeds
+the learning. Underdog pick'em legs can't be matched to a game yet, so they're saved but not graded.
 
 ## Team rating model (teams.py)
 Spreads, moneylines and game totals get their own model, like Vantic's rating model:

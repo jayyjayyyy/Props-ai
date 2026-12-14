@@ -1,0 +1,28 @@
+"""Daily grading (run by .github/workflows/grade-bets.yml each morning).
+
+Grades yesterday's finished picks, the bets you placed and your saved tickets (including parlays saved
+with 📝 Place bet) from ESPN box scores, and saves every finished game's board for learning. It uses no
+odds-API credits. The 30-minute odds pull grades too; this run makes sure it happens every morning even
+when GitHub skips scheduled pulls.
+
+Needs the same repo secrets as the odds pull: SUPABASE_URL, SUPABASE_KEY.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import core  # noqa: E402
+
+
+def main():
+    if not core.SB_ON:
+        print("Supabase isn't set up (SUPABASE_URL / SUPABASE_KEY), so there is nothing to grade.")
+        return
+    print("graded picks:", core.grade_pending(500), "graded bets:", core.grade_bets(),
+          "graded tickets:", core.grade_tickets())
+    g, n = core.grade_boards(40)
+    print("graded boards:", g, "games,", n, "bets saved for learning")
+
+
+if __name__ == "__main__":
+    main()

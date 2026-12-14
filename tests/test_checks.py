@@ -361,11 +361,6 @@ def test_demo_board_stays_off_until_asked():
     assert len(labels) == len(predicted) == len(actual)
 
 
-if __name__ == "__main__":
-    for k, f in list(globals().items()):
-        if k.startswith("test_"):
-            f()
-            print("ok", k)
 
 
 def test_count_stats_are_wider_than_poisson_and_pushes_dont_count():
@@ -386,3 +381,41 @@ def test_count_stats_are_wider_than_poisson_and_pushes_dont_count():
     assert o85 < o < o75 and abs(o - o85) < abs(o - o75)
     assert model.hit_rate([8, 9, 7], 8, "Over") == 0.5
     assert abs(model.nb_cdf(50, 8.0, 0.1) - 1) < 1e-6 and model.nb_cdf(3, 8.0, 0) == model.poisson_cdf(3, 8.0)
+
+
+def test_place_bet_saves_the_parlay_as_a_graded_ticket():
+    rows = [{"sport": "NBA", "event_id": "e1", "home": "BOS", "away": "NYK", "commence": "2026-12-15T00:30:00Z",
+             "game": "NYK @ BOS", "market": "Points", "selection": "Jalen Brunson", "side": "Over", "point": 25.5,
+             "prob": 58.0, "price": -115, "book": "FanDuel", "ev": 2.0, "pick": "Over 25.5"},
+            {"sport": "NBA", "event_id": "ud-9", "game": "LAL @ DEN", "market": "Rebounds",
+             "selection": "Nikola Jokic", "side": "Over", "point": 12.5, "prob": 61.0, "pick": "Higher 12.5"}]
+    calls = []
+
+    def fake_sb(method, table, **kw):
+        calls.append((method, table, kw.get("json")))
+        if table == "props_tickets" and kw["json"][0]["source"] == "parlay":
+            raise RuntimeError('400 new row violates check constraint "props_tickets_source_check" (23514)')
+        return None
+    old = core.sb, core.SB_ON
+    core.sb, core.SB_ON = fake_sb, True
+    try:
+        err = core.save_ticket(rows, price=264, stake=10, book="FanDuel", source="parlay")
+    finally:
+        core.sb, core.SB_ON = old
+    picks = [c for c in calls if c[1] == "props_picks"]
+    tix = [c for c in calls if c[1] == "props_tickets"]
+    # The board leg is saved as a pick, so it's graded and feeds the learning; the Underdog leg can't be.
+    assert len(picks) == 1 and len(picks[0][2]) == 1 and picks[0][2][0]["selection"] == "Jalen Brunson"
+    assert err and err.startswith("1 leg")
+    # An older table that only allows slip sources still gets the bet, saved as typed.
+    assert [t[2][0]["source"] for t in tix] == ["parlay", "text"]
+    t = tix[-1][2][0]
+    assert t["price"] == 264 and t["stake"] == 10.0 and len(t["legs"]) == 2
+    assert t["legs"][0]["pick_key"] and t["legs"][1]["pick_key"] is None
+
+
+if __name__ == "__main__":
+    for k, f in list(globals().items()):
+        if k.startswith("test_"):
+            f()
+            print("ok", k)

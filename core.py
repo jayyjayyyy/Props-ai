@@ -2699,7 +2699,7 @@ def grade_bets():
 
 # ---------- saved tickets (parlays from a slip photo or typed) ----------
 def save_ticket(rows, sport=None, price=None, stake=None, book=None, source="photo", img_hash=None):
-    """rows: legs as read by Analyze a bet. Each gradeable leg is saved as a pick (so it's graded
+    """rows: legs as read by Analyze a bet, or a parlay you placed (source="parlay"). Each gradeable leg is saved as a pick (so it's graded
     from box scores and feeds the learning); the ticket keeps the legs together."""
     if not SB_ON:
         return "Turn on Supabase to save tickets."
@@ -2721,12 +2721,18 @@ def save_ticket(rows, sport=None, price=None, stake=None, book=None, source="pho
         for r in rows:
             dec *= decimal(r.get("price") or -110)
         price = int(round((dec - 1) * 100)) if dec >= 2 else int(round(-100 / (dec - 1)))
+    row = {"sport": sport or (picks[0]["sport"] if picks else None), "source": source, "legs": legs,
+           "price": int(price), "stake": float(stake) if stake else None, "book": book,
+           "first_start": min(starts) if starts else None, "last_start": max(starts) if starts else None,
+           "img_hash": img_hash}
     try:
-        sb("POST", "props_tickets", prefer="return=minimal", json=[{
-            "sport": sport or (picks[0]["sport"] if picks else None), "source": source, "legs": legs,
-            "price": int(price), "stake": float(stake) if stake else None, "book": book,
-            "first_start": min(starts) if starts else None, "last_start": max(starts) if starts else None,
-            "img_hash": img_hash}])
+        try:
+            sb("POST", "props_tickets", prefer="return=minimal", json=[row])
+        except Exception as e:
+            # An older table may only allow the slip sources; save it as typed rather than lose it.
+            if source in ("photo", "text") or not ("23514" in str(e) or "check constraint" in str(e).lower()):
+                raise
+            sb("POST", "props_tickets", prefer="return=minimal", json=[{**row, "source": "text"}])
     except Exception as e:
         if "duplicate" in str(e).lower() or "409" in str(e):
             return "This slip was already saved."
