@@ -62,7 +62,10 @@ def gate():
         pass
     if st.session_state.get("unlocked"):
         return
-    st.markdown("## Better Bets AI is locked")
+    st.markdown(
+        '<div class="lock-hero"><div class="mark">Better Bets <i>AI</i></div>'
+        '<p>Locked. The passcode stays on this screen.</p></div>',
+        unsafe_allow_html=True)
     if not _configured_hash():
         st.error("Set APP_PIN in the Streamlit secrets (or the server environment) to open this page. "
                  "The passcode is not stored in the app.")

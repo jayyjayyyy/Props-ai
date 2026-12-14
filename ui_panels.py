@@ -2,27 +2,109 @@
 import streamlit as st
 
 ICON = {"pass": "✅", "fail": "❌", "pending": "⏳", "na": "➖", "caution": "⚠️"}
+MARK = {"pass": "✓", "fail": "✕", "pending": "…", "na": "–", "caution": "!"}
+
+
+def _esc(s):
+    return (str(s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;"))
 
 
 def checks_html(r):
-    """Every profile check, visible on the card (not tucked behind a disclosure)."""
+    """Compact pass/fail chips, then one line of detail per check."""
     checks = r.get("profile_checks") or []
     if not checks:
         return ""
-    rows = "".join(
-        f'<div class="gw"><b>{ICON.get(c.get("status"), "•")} {c.get("label")}</b> {c.get("detail")}</div>'
+    chips = "".join(
+        f'<span class="ck {c.get("status")}">{MARK.get(c.get("status"), "•")} {_esc(c.get("label"))}</span>'
         for c in checks)
-    return f'<div class="profile-checks">{rows}</div>'
+    rows = "".join(
+        f'<div class="gw"><b>{ICON.get(c.get("status"), "•")} {_esc(c.get("label"))}</b> {_esc(c.get("detail"))}</div>'
+        for c in checks)
+    return (f'<div class="ckrow">{chips}</div>'
+            f'<details class="ckmore"><summary>Check details</summary>'
+            f'<div class="profile-checks">{rows}</div></details>')
+
+
+def tags_html(r):
+    bits = []
+    kq = r.get("kalshi") or {}
+    if kq.get("thin"):
+        bits.append('<span class="tag thin">Thin book</span>')
+    goalie = next((c for c in (r.get("profile_checks") or []) if c.get("key") == "goalies"
+                   and c.get("status") == "pending"), None)
+    if goalie:
+        bits.append('<span class="tag goalie">Goalies pending</span>')
+    if r.get("_corr"):
+        bits.append('<span class="tag corr">Correlated</span>')
+    return "".join(bits)
+
+
+def spark_html(marks):
+    """Hit/miss bars for the last games, oldest on the left."""
+    if not marks:
+        return ""
+    bars = "".join(f'<i class="{"h" if m else "m"}" style="height:{14 if m else 7}px"></i>' for m in marks)
+    return f'<span class="spark" title="Recent hits">{bars}</span>'
+
+
+def edge_html(r):
+    ev = r.get("ev")
+    if ev is None:
+        edge = r.get("edge_pp")
+        if edge is None:
+            return ""
+        ev = edge
+    width = max(4, min(100, 50 + float(ev) * 4))
+    return f'<div class="edge" title="Edge"><i style="width:{width:.0f}%"></i></div>'
 
 
 def kalshi_line(r):
     kq = r.get("kalshi") or None
     if not kq:
         return ""
-    depth = "depth unknown" if kq.get("depth") is None else f"depth {kq['depth']}"
-    thin = " · thin book" if kq.get("thin") else ""
-    return (f'<div class="pc-sub">Kalshi <b>{kq["ticker"]}</b> · buy {kq["action"]} · '
-            f'{kq["ask_cents"]}¢ ask · {depth}{thin}</div>')
+    action = (kq.get("action") or "YES").upper()
+    cls = "yes" if action == "YES" else "no"
+    depth = "depth ?" if kq.get("depth") is None else f"depth {kq['depth']}"
+    return (f'<div class="kx"><div class="kx-top"><span class="kx-badge {cls}">{_esc(action)}</span>'
+            f'<div class="kx-ask">{kq.get("ask_cents")}¢<small>ask · {depth}</small></div></div>'
+            f'<div class="kx-tick">{_esc(kq.get("ticker"))}</div></div>')
+
+
+def copy_text(r):
+    """Ticker, side, and ask, for the one-tap copy control."""
+    kq = r.get("kalshi") or None
+    if not kq:
+        return ""
+    return f"{kq.get('ticker')} {kq.get('action')} @ {kq.get('ask_cents')}c"
+
+
+def slate_html(counts):
+    """Games on the board, before a matchup is opened."""
+    cells = "".join(
+        f'<div><b>{n}</b><span>{_esc(sp)}</span></div>'
+        for sp, (n, _day) in (counts or {}).items() if n)
+    total = sum(n for n, _d in (counts or {}).values())
+    if not cells:
+        cells = '<div><b>0</b><span>Games up</span></div>'
+    return (f'<section class="hero"><div class="hero-k">Today\'s plays</div>'
+            f'<div class="hero-t">{total} games on the board</div>'
+            f'<div class="hero-stats">{cells}</div></section>')
+
+
+def hero_html(rows, title="Tonight's plays"):
+    """Counts and the best edge from the rows already on screen."""
+    plays = [r for r in rows or [] if r.get("verdict") == "PLAY"]
+    pending = sum(1 for r in rows or [] if r.get("verdict") == "PENDING")
+    best = max((r.get("ev") or r.get("edge_pp") or 0) for r in plays) if plays else None
+    thin = sum(1 for r in plays if (r.get("kalshi") or {}).get("thin"))
+    best_s = "—" if best is None else f"{best:+.1f}%"
+    return (f'<section class="hero"><div class="hero-k">Board</div>'
+            f'<div class="hero-t">{_esc(title)}</div><div class="hero-stats">'
+            f'<div><b>{len(plays)}</b><span>Plays</span></div>'
+            f'<div><b>{best_s}</b><span>Best edge</span></div>'
+            f'<div><b>{pending}</b><span>Pending</span></div>'
+            f'<div><b>{thin}</b><span>Thin books</span></div></div></section>')
 
 
 def health_banner():
@@ -52,6 +134,44 @@ def health_banner():
         st.warning("Data stale or failed — " + " · ".join(bits))
 
 
+def roi_bars(table):
+    """Horizontal bars for ROI. The zero line sits in the middle of the track."""
+    shown = [r for r in table if r.get("roi") is not None and r.get("sport") != "All"][:12]
+    if not shown:
+        return ""
+    span = max(0.05, max(abs(r["roi"]) for r in shown))
+    bits = []
+    for r in shown:
+        roi = r["roi"]
+        half = 50 * abs(roi) / span
+        if roi >= 0:
+            style = f"left:50%;width:{half:.1f}%;background:#3DDC97"
+        else:
+            style = f"right:50%;width:{half:.1f}%;background:#FF5C6C"
+        bits.append(f'<div class="roi-row"><div class="nm">{_esc(r["sport"])} {_esc(r["market"])}</div>'
+                    f'<div class="roi-track"><i style="{style}"></i></div>'
+                    f'<div>{"+" if roi >= 0 else ""}{roi:.0%}</div></div>')
+    return f'<div class="roi-bars">{"".join(bits)}</div>'
+
+
+def calibration_svg(labels, predicted, actual):
+    """A simple calibration curve: predicted on the diagonal, actual as dots."""
+    if not labels:
+        return ""
+    w, h, pad = 320, 180, 28
+    def xy(px, py):
+        return pad + px * (w - 2 * pad), h - pad - py * (h - 2 * pad)
+    d = " ".join(f"{xy(p, a)[0]:.1f},{xy(p, a)[1]:.1f}" for p, a in zip(predicted, actual))
+    x0, y0 = xy(0, 0)
+    x1, y1 = xy(1, 1)
+    dots = "".join(
+        f'<circle cx="{xy(p, a)[0]:.1f}" cy="{xy(p, a)[1]:.1f}" r="4" fill="#F5C14A"/>'
+        for p, a in zip(predicted, actual))
+    return (f'<svg class="cal-svg" viewBox="0 0 {w} {h}" role="img" aria-label="Calibration">'
+            f'<line x1="{x0:.1f}" y1="{y0:.1f}" x2="{x1:.1f}" y2="{y1:.1f}" stroke="#3DDC97" stroke-dasharray="4 3"/>'
+            f'<polyline fill="none" stroke="#F4F1E8" stroke-width="2" points="{d}"/>{dots}</svg>')
+
+
 def roi_block(rows, title="Sport and market ROI"):
     import pandas as pd
     import learn
@@ -62,6 +182,7 @@ def roi_block(rows, title="Sport and market ROI"):
     st.subheader(title)
     st.caption("One unit staked at the logged American odds. Voids are left out. "
                "Hit and win both count as a win.")
+    st.markdown(roi_bars(table), unsafe_allow_html=True)
     df = pd.DataFrame(table)
     df["hit"] = df["hit"].map(lambda x: None if x is None else round(100 * x, 1))
     df["roi"] = df["roi"].map(lambda x: None if x is None else round(100 * x, 1))

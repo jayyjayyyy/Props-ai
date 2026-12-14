@@ -46,12 +46,6 @@ from core import (pk, conflict, parlay_math, american, list_events, tonight_game
 import ui_auth  # noqa: E402
 import ui_panels  # noqa: E402
 
-ui_auth.gate()
-
-if not core.odds_key() and not core.SB_ON:
-    st.error("Add ODDS_API_KEY to the app's secrets.")
-    st.stop()
-
 FONTS = "".join(
     f"@font-face {{font-family: '{fam}'; font-weight: {w}; font-style: normal; font-display: swap; "
     f"src: url('/app/static/fonts/{file}-latin-{w}-normal.woff2') format('woff2');}}\n"
@@ -60,9 +54,9 @@ FONTS = "".join(
 
 st.markdown("<style>" + FONTS + """
   :root {
-    --night: #0D1B2A; --rink: #15263A; --rink2: #1B2F48; --line: rgba(138,155,176,.18);
-    --chalk: #F2EFE6; --fog: #8A9BB0; --hit: #2BD47D; --miss: #FF5A5F; --heat: #FFB020;
-    --wait: #B9A6FF; --display: 'Big Shoulders Display', 'Arial Narrow', sans-serif;
+    --night: #070D14; --rink: #101C2C; --rink2: #17283A; --line: rgba(245,193,74,.16);
+    --chalk: #F4F1E8; --fog: #9AABBC; --hit: #3DDC97; --miss: #FF5C6C; --heat: #F5C14A;
+    --gold: #F5C14A; --wait: #C4B5FD; --display: 'Big Shoulders Display', 'Arial Narrow', sans-serif;
     --body: 'Barlow', system-ui, sans-serif;
   }
   [data-testid="stAppViewContainer"] {
@@ -75,8 +69,16 @@ st.markdown("<style>" + FONTS + """
   }
   h1, h2, h3, [data-testid="stHeading"] * {font-family: var(--display) !important; letter-spacing: .01em;}
   h2, h3 {font-weight: 800 !important;}
-  .block-container {padding-top: 2.6rem; padding-bottom: 6.5rem; max-width: 760px;}
-  @media (max-width: 640px) {.block-container {padding-left: .75rem; padding-right: .75rem;}}
+  .block-container {padding-top: 2.2rem; padding-bottom: 6.5rem; max-width: 760px;}
+  html, body, [data-testid="stAppViewContainer"] {overflow-x: hidden;}
+  @media (max-width: 640px) {
+    .block-container {padding-left: .7rem; padding-right: .7rem;}
+    .stButton button, [data-testid="stPopover"] button, [data-baseweb="tab"] {min-height: 44px;}
+    .tk-body {grid-template-columns: 1fr !important;}
+    .bars {grid-template-columns: 92px 1fr 52px;}
+    .tiles, .hero-stats {grid-template-columns: repeat(2, 1fr) !important;}
+    .mast .wm {font-size: 2.15rem;}
+  }
 
   /* masthead */
   .mast {display: flex; align-items: flex-end; justify-content: space-between; gap: 12px;
@@ -533,75 +535,76 @@ st.markdown("<style>" + FONTS + """
   [data-testid="stHeading"] h3::after {content: ""; position: absolute; left: 0; bottom: 0; width: 56px; height: 3px;
       border-radius: 3px; background: linear-gradient(90deg, #2BD47D, #40AAFF); box-shadow: 0 0 12px rgba(43,212,125,.6);}
 
-  /* ================= v5: purple research-app look ================= */
+  /* ================= sportsbook board ================= */
   :root {
-    --night: #12061F; --rink: #1C0D2E; --rink2: #28133F; --line: rgba(200,150,255,.16);
-    --chalk: #F5F0FF; --fog: #A898C2; --hit: #2EE59D; --miss: #FF4D6D; --heat: #FFB020;
-    --wait: #C4A6FF; --fuchsia: #D946EF; --violet: #8B5CF6; --edge: rgba(200,150,255,.22);
-    --gloss: linear-gradient(180deg, rgba(255,255,255,.06) 0%, rgba(255,255,255,0) 40%);
+    --night: #070D14; --rink: #101C2C; --rink2: #17283A; --line: rgba(245,193,74,.18);
+    --chalk: #F4F1E8; --fog: #9AABBC; --hit: #3DDC97; --miss: #FF5C6C; --heat: #F5C14A;
+    --gold: #F5C14A; --wait: #C4B5FD; --fuchsia: #F5C14A; --violet: #3DDC97;
+    --edge: rgba(245,193,74,.22);
+    --gloss: linear-gradient(180deg, rgba(255,255,255,.05) 0%, rgba(255,255,255,0) 40%);
   }
   [data-testid="stAppViewContainer"] {
     background:
-      radial-gradient(70% 45% at 100% 0%, rgba(217,70,239,.38), transparent 70%),
-      radial-gradient(60% 40% at 0% 30%, rgba(139,92,246,.30), transparent 70%),
-      radial-gradient(80% 50% at 50% 115%, rgba(217,70,239,.28), transparent 70%),
-      linear-gradient(180deg, #0E0418 0%, #1E0838 55%, #2B0A4E 100%) !important;
+      radial-gradient(70% 40% at 100% 0%, rgba(245,193,74,.16), transparent 68%),
+      radial-gradient(55% 40% at 0% 20%, rgba(61,220,151,.10), transparent 70%),
+      linear-gradient(180deg, #070D14 0%, #0C1622 60%, #101C2C 100%) !important;
     background-attachment: fixed !important;
   }
-  [data-testid="stHeader"] {background: rgba(18,6,31,.86) !important;}
-  [data-testid="stSidebar"] {background: #160827 !important;}
+  [data-testid="stHeader"] {background: rgba(7,13,20,.9) !important;}
+  [data-testid="stSidebar"] {background: #0B1520 !important;}
 
   /* dark plum rows */
   .mu, details.pl, .tiles, .gh, .rstrip, .hist, .gzc, .lk {
-      background: var(--gloss), rgba(22,10,38,.86) !important;
+      background: var(--gloss), rgba(16,28,44,.92) !important;
       border: 1px solid var(--edge) !important;
       box-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 10px 26px rgba(8,0,20,.45) !important;}
   .mu {background: radial-gradient(50% 150% at 0% 50%, var(--ga, transparent), transparent 72%),
                    radial-gradient(50% 150% at 100% 50%, var(--gb, transparent), transparent 72%),
-                   rgba(22,10,38,.86) !important;
+                   rgba(16,28,44,.92) !important;
        box-shadow: inset 4px 0 0 var(--ca, transparent), inset -4px 0 0 var(--cb, transparent),
                    0 10px 26px rgba(8,0,20,.45) !important;}
-  .sb, .sd {background: rgba(10,3,20,.72) !important; border-color: var(--edge) !important;}
-  details.pl[open] {border-color: rgba(217,70,239,.55) !important;}
+  .sb, .sd {background: rgba(7,13,20,.72) !important; border-color: var(--edge) !important;}
+  details.pl[open] {border-color: rgba(245,193,74,.55) !important;}
   div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) {
-      background: var(--gloss), linear-gradient(160deg, rgba(40,16,66,.95), rgba(24,9,42,.97) 60%, rgba(17,6,31,.98)) !important;
+      background: var(--gloss), linear-gradient(160deg, rgba(23,40,58,.96), rgba(12,22,34,.98) 60%, rgba(7,13,20,.99)) !important;
       box-shadow: inset 0 0 0 1px var(--edge), 0 12px 30px rgba(8,0,20,.5) !important;}
   div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-play) {
       background: var(--gloss) padding-box, linear-gradient(160deg, rgba(40,16,66,.97), rgba(24,9,42,.98)) padding-box,
-                  conic-gradient(from var(--spin), #2EE59D, #D946EF, #8B5CF6, #2EE59D) border-box !important;}
+                  conic-gradient(from var(--spin), #3DDC97, #F5C14A, #3DDC97) border-box !important;}
   div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-high) {
-      background: var(--gloss) padding-box, linear-gradient(160deg, rgba(40,16,66,.97), rgba(24,9,42,.98)) padding-box,
-                  linear-gradient(120deg, #FFB020, #D946EF) border-box !important;}
+      background: var(--gloss) padding-box, linear-gradient(160deg, rgba(23,40,58,.97), rgba(12,22,34,.98)) padding-box,
+                  linear-gradient(120deg, #F5C14A, #3DDC97) border-box !important;}
   .perf {border-top-color: rgba(200,150,255,.25);}
 
   /* pill buttons, outlined dropdowns */
   .stButton button, [data-testid="stPopover"] button, .stDownloadButton button {
-      background: rgba(30,12,52,.75) !important; border: 1.5px solid rgba(139,92,246,.75) !important;
-      border-radius: 999px !important; color: var(--chalk) !important; box-shadow: none !important;}
-  .stButton button:hover, [data-testid="stPopover"] button:hover {border-color: var(--fuchsia) !important;}
-  .stButton button[kind="primary"] {background: linear-gradient(90deg, #D946EF, #8B5CF6) !important;
-      border-color: transparent !important; color: #fff !important;
-      box-shadow: 0 0 20px rgba(217,70,239,.45) !important;}
+      background: rgba(16,28,44,.9) !important; border: 1.5px solid rgba(245,193,74,.7) !important;
+      border-radius: 999px !important; color: var(--chalk) !important; box-shadow: none !important;
+      min-height: 44px;}
+  .stButton button:hover, [data-testid="stPopover"] button:hover {border-color: var(--gold) !important;}
+  .stButton button[kind="primary"] {background: linear-gradient(90deg, #F5C14A, #E09A1B) !important;
+      border-color: transparent !important; color: #070D14 !important;
+      box-shadow: 0 0 18px rgba(245,193,74,.35) !important;}
   [data-baseweb="select"] > div, [data-baseweb="input"], .stTextInput input, .stNumberInput input {
-      background: rgba(20,8,36,.8) !important; border: 1.5px solid rgba(139,92,246,.6) !important;
-      border-radius: 999px !important;}
-  [data-testid="stButtonGroup"] button {background: rgba(30,12,52,.7) !important;
-      border: 1.5px solid rgba(139,92,246,.55) !important; border-radius: 999px !important;}
+      background: rgba(7,13,20,.85) !important; border: 1.5px solid rgba(245,193,74,.45) !important;
+      border-radius: 12px !important; min-height: 44px;}
+  [data-testid="stButtonGroup"] button {background: rgba(16,28,44,.85) !important;
+      border: 1.5px solid rgba(245,193,74,.4) !important; border-radius: 999px !important; min-height: 44px;}
   [data-testid="stButtonGroup"] button[kind*="Active"], [data-testid="stButtonGroup"] button[aria-checked="true"],
   [data-testid="stButtonGroup"] button[aria-pressed="true"] {
-      background: linear-gradient(90deg, #D946EF, #8B5CF6) !important; border-color: transparent !important;
-      color: #fff !important; box-shadow: 0 0 16px rgba(217,70,239,.45) !important;}
-  [data-baseweb="tab-highlight"] {background: var(--fuchsia) !important; box-shadow: 0 0 12px rgba(217,70,239,.8);}
-  [data-baseweb="tab"][aria-selected="true"] p {text-shadow: 0 0 12px rgba(217,70,239,.6);}
-  .mast::after {background: linear-gradient(90deg, transparent, var(--fuchsia) 20%, var(--violet) 60%, transparent);
-      box-shadow: 0 0 14px rgba(217,70,239,.55);}
-  .mast .wm i {background: linear-gradient(90deg, #D946EF, #F0ABFC, #8B5CF6, #2EE59D, #D946EF); background-size: 300% 100%;
-      -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 0 12px rgba(217,70,239,.55));}
-  [data-testid="stHeading"] h3::after {background: linear-gradient(90deg, #D946EF, #8B5CF6);
-      box-shadow: 0 0 12px rgba(217,70,239,.6);}
-  .hs {box-shadow: 0 0 0 2px rgba(217,70,239,.45), 0 0 14px rgba(217,70,239,.3);}
-  .slip {box-shadow: 0 0 0 1px rgba(217,70,239,.7), 0 0 26px rgba(217,70,239,.35), 0 12px 30px rgba(0,0,0,.5);}
-  .gt {background: rgba(139,92,246,.14);}
+      background: linear-gradient(90deg, #F5C14A, #E09A1B) !important; border-color: transparent !important;
+      color: #070D14 !important; box-shadow: 0 0 14px rgba(245,193,74,.4) !important;}
+  [data-baseweb="tab-highlight"] {background: var(--gold) !important; box-shadow: 0 0 12px rgba(245,193,74,.7);}
+  [data-baseweb="tab"][aria-selected="true"] p {text-shadow: 0 0 12px rgba(245,193,74,.45);}
+  .mast::after {background: linear-gradient(90deg, transparent, var(--gold) 20%, var(--hit) 70%, transparent);
+      box-shadow: 0 0 14px rgba(245,193,74,.4);}
+  .mast .wm i {background: linear-gradient(90deg, #F5C14A, #FFF1C2, #3DDC97, #F5C14A); background-size: 300% 100%;
+      -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 0 10px rgba(245,193,74,.45));}
+  [data-testid="stHeading"] h3::after {background: linear-gradient(90deg, #F5C14A, #3DDC97);
+      box-shadow: 0 0 12px rgba(245,193,74,.45);}
+  .hs {box-shadow: 0 0 0 2px rgba(245,193,74,.4), 0 0 12px rgba(245,193,74,.2);}
+  .slip {box-shadow: 0 0 0 1px rgba(245,193,74,.65), 0 0 22px rgba(245,193,74,.22), 0 12px 30px rgba(0,0,0,.5);}
+  .gt {background: rgba(245,193,74,.12);}
 
   /* stat tiles + hit-rate chips */
   .ps {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 12px 0 6px;}
@@ -625,8 +628,83 @@ st.markdown("<style>" + FONTS + """
   .bx b {font-size: .9rem; color: var(--chalk); font-family: var(--display); font-weight: 800;}
   @media (max-width: 380px) {.pt b {font-size: 1rem;} .hc {font-size: .68rem;}}
   @media (prefers-reduced-motion: reduce) {* {transition: none !important; animation: none !important;}}
+  /* board: hero, kalshi ticket, checks, tags */
+  .hero {margin: 4px 0 14px; padding: 16px 16px 14px; border-radius: 16px;
+      background: linear-gradient(145deg, #1A2C22 0%, #101C2C 55%, #1A2433 100%);
+      border: 1px solid rgba(245,193,74,.35);
+      box-shadow: 0 0 0 1px rgba(61,220,151,.08), 0 16px 40px rgba(0,0,0,.35);}
+  .hero-k {font-family: var(--display); font-weight: 800; letter-spacing: .14em;
+      font-size: .78rem; color: var(--gold); text-transform: uppercase;}
+  .hero h2, .hero .hero-t {font-family: var(--display); font-weight: 900; font-size: 2rem;
+      line-height: .95; margin: 4px 0 10px; color: var(--chalk);}
+  .hero-stats {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;}
+  .hero-stats div {background: rgba(0,0,0,.28); border-radius: 10px; padding: 8px 8px 7px; min-width: 0;}
+  .hero-stats b {display: block; font-family: var(--display); font-size: 1.55rem; font-weight: 900;
+      color: var(--hit); line-height: 1;}
+  .hero-stats span {font-size: .68rem; color: var(--fog); letter-spacing: .02em;}
+  .kx {display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding: 10px 12px;
+      border-radius: 12px; background: #070D14; border: 1px solid rgba(245,193,74,.4);}
+  .kx-top {display: flex; align-items: center; gap: 10px; width: 100%;}
+  .kx-badge {flex: 0 0 auto; font-family: var(--display); font-weight: 900; font-size: 1.05rem;
+      letter-spacing: .06em; padding: 6px 10px; border-radius: 8px; color: #070D14;}
+  .kx-badge.yes {background: var(--hit);}
+  .kx-badge.no {background: var(--miss); color: #fff;}
+  .kx-tick {flex: 1 0 100%; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-weight: 700; font-size: .84rem; line-height: 1.3; color: var(--gold); overflow-wrap: anywhere;}
+  .kx-ask {font-family: var(--display); font-weight: 900; font-size: 1.55rem; color: var(--chalk); line-height: 1;}
+  .kx-ask small {font-family: var(--body); font-weight: 600; font-size: .72rem; color: var(--fog); margin-left: 6px;}
+  .ckmore {margin-top: 6px;}
+  .ckmore summary {cursor: pointer; color: var(--fog); font-size: .78rem; min-height: 44px;
+      display: flex; align-items: center;}
+  .ckrow {display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0 2px;}
+  .ck {font-size: .68rem; font-weight: 700; padding: 3px 7px; border-radius: 999px;
+      background: rgba(154,171,188,.12); color: var(--fog); max-width: 100%;}
+  .ck.pass {background: rgba(61,220,151,.16); color: var(--hit);}
+  .ck.fail {background: rgba(255,92,108,.16); color: var(--miss);}
+  .ck.pending {background: rgba(196,181,253,.18); color: var(--wait);}
+  .tag {display: inline-block; margin: 6px 6px 0 0; padding: 3px 8px; border-radius: 999px;
+      font-size: .7rem; font-weight: 800; letter-spacing: .03em;}
+  .tag.thin {background: rgba(255,92,108,.18); color: #FFB3BA;}
+  .tag.corr {background: rgba(245,193,74,.16); color: var(--gold);}
+  .tag.goalie {background: rgba(196,181,253,.2); color: var(--wait);}
+  .spark {display: inline-flex; align-items: flex-end; gap: 2px; height: 18px; margin-right: 6px; vertical-align: middle;}
+  .spark i {width: 4px; border-radius: 1px; display: block;}
+  .spark i.h {background: var(--hit);} .spark i.m {background: var(--miss);}
+  .edge {height: 8px; border-radius: 99px; background: rgba(154,171,188,.16); overflow: hidden; margin-top: 8px;}
+  .edge i {display: block; height: 100%; background: linear-gradient(90deg, var(--hit), var(--gold));}
+  .lock-hero {text-align: center; padding: 28px 12px 8px;}
+  .lock-hero .mark {font-family: var(--display); font-weight: 900; font-size: 2.8rem; letter-spacing: -.02em;
+      line-height: .9; color: var(--chalk);}
+  .lock-hero .mark i {font-style: normal; color: var(--gold);}
+  .lock-hero p {color: var(--fog); margin-top: 8px;}
+  .roi-bars {display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px;}
+  .roi-row {display: grid; grid-template-columns: minmax(0,1.4fr) minmax(0,2fr) 64px; gap: 8px; align-items: center;
+      font-size: .78rem;}
+  .roi-row .nm {color: var(--chalk); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+  .roi-track {height: 8px; border-radius: 99px; background: rgba(154,171,188,.15); position: relative;}
+  .roi-track i {position: absolute; top: 0; height: 100%; border-radius: 99px;}
+  .cal-svg {width: 100%; height: auto; margin: 6px 0 10px;}
+  .tk-name {font-family: var(--display) !important; font-size: 1.45rem !important; font-weight: 800 !important;
+      color: var(--chalk) !important; line-height: 1.05 !important;}
+  .tk-pick {color: var(--gold) !important;}
+  .hero-stats span, .hero-stats b {overflow: visible; white-space: normal;}
+  @media (max-width: 640px) {
+    .tk-body {grid-template-columns: 1fr !important;}
+    .hero-stats, .tiles {grid-template-columns: repeat(2, minmax(0, 1fr)) !important;}
+    .hero-stats b {font-size: 1.35rem;}
+    .block-container {padding-left: .7rem !important; padding-right: .7rem !important;}
+  }
 </style>
 """, unsafe_allow_html=True)
+ui_auth.gate()
+
+if not core.odds_key() and not core.SB_ON:
+    st.markdown(
+        '<div class="mast"><div class="wm">Better Bets <i>AI</i></div></div>',
+        unsafe_allow_html=True)
+    st.error("Add ODDS_API_KEY to the app's secrets.")
+    st.stop()
+
 
 
 # ---------- display ----------
@@ -1092,7 +1170,9 @@ def card(r, highlight, compact=False):
           <div class="tk-name">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
         <div class="tk-odds"><b>{r['best odds']}</b> at {r['book']}</div>
         {ui_panels.kalshi_line(r)}
-        {f'<div class="pc-sub">{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
+        {ui_panels.edge_html(r)}
+        {ui_panels.tags_html(r)}
+        {f'<div class="pc-sub">{ui_panels.spark_html(r.get("l10_marks"))}{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
       </div>
     </div>
     {stat_strip(r)}
@@ -1178,6 +1258,9 @@ def show(picks, highlight, tab, limit=8, compact=False):
         k = pk(r)
         with st.container(border=True):
             st.markdown(card(r, highlight, compact), unsafe_allow_html=True)
+            clip = ui_panels.copy_text(r)
+            if clip:
+                st.code(clip, language=None)
             a, b, c = st.columns(3)
             a.button("✓ In parlay" if k in legs else "➕ Parlay", key=f"{tab}_{k}",
                      on_click=toggle_leg, args=(k, r), type="primary" if k in legs else "secondary",
@@ -1267,12 +1350,20 @@ def parlay_tab(rows, n_games):
     links_html(legs, prob, indep)
     if any(l.get("alerts") for l in legs):
         st.warning("At least one leg has an alert (injury, weather, rest or books disagreeing).")
+    team_mkts = ("Moneyline", "Spread", "Game Total", "Team Total")
+    dup_sel = {}
+    for l in legs:
+        if l.get("market") not in team_mkts:
+            k = (l.get("event_id"), (l.get("selection") or "").lower())
+            dup_sel[k] = dup_sel.get(k, 0) + 1
     st.markdown("**Legs**")
     for l in legs:
         a, b = st.columns([5, 1])
+        corr = same_game or dup_sel.get((l.get("event_id"), (l.get("selection") or "").lower()), 0) > 1
+        tag = '<span class="tag corr">Correlated</span>' if corr else ""
         a.markdown(H(f'<div class="leg"><div>{img(l.get("head"), "hs sm")}<b>{l["player/team"]}</b> '
                      f'{l["pick"] if not l["pick"].startswith(l["player/team"]) else l["pick"][len(l["player/team"]):]} '
-                     f'<span>· {l["market"]} · {l["game"]}</span></div><div><b>{l["prob"]:.0f}%</b></div></div>'),
+                     f'<span>· {l["market"]} · {l["game"]}</span>{tag}</div><div><b>{l["prob"]:.0f}%</b></div></div>'),
                    unsafe_allow_html=True)
         b.button("✕", key=f"rm_{pk(l)}", on_click=toggle_leg, args=(pk(l), l))
     st.button("Clear parlay", on_click=lambda: st.session_state.update(parlay={}))
@@ -1557,6 +1648,10 @@ def track_record():
         cal = done.groupby("bucket", observed=True).agg(
             picks=("hit", "size"), predicted=("prob", "mean"), actual=("hit", "mean"))
         cal.index = cal.index.astype(str)
+        st.markdown(ui_panels.calibration_svg(
+            list(cal.index.astype(str)),
+            [float(x) for x in cal["predicted"]],
+            [float(x) for x in cal["actual"]]), unsafe_allow_html=True)
         st.bar_chart(cal[["predicted", "actual"]], stack=False)
 
         st.subheader("By market")
@@ -1822,6 +1917,9 @@ def openers_button(gv, min_prob):
 
 def game_view(gv, min_prob):
     rows = gv["rows"]
+    st.markdown(ui_panels.hero_html(rows, gv.get("game", {}).get("home_team") and
+                                 f"{gv['game'].get('away_team', '')} @ {gv['game'].get('home_team', '')}"
+                                 or "Tonight's plays"), unsafe_allow_html=True)
     st.markdown(game_header(gv), unsafe_allow_html=True)
     openers_button(gv, min_prob)
     count = lambda v: sum(r.get("verdict") == v for r in rows)
@@ -3652,6 +3750,7 @@ st.markdown(H(f"""<div class="mast"><div class="wm">Better Bets <i>AI</i></div>
 ui_panels.health_banner()
 
 counts = {sp: games_tonight(sp) for sp in SPORTS}
+st.markdown(ui_panels.slate_html(counts), unsafe_allow_html=True)
 today = datetime.now(LOCAL_TZ).date()
 if "sport" not in st.session_state:  # open on the sport with the most games tonight
     st.session_state.sport = max(SPORTS, key=lambda sp: (counts[sp][1] == today, counts[sp][0]))
