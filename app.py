@@ -721,6 +721,11 @@ st.markdown("<style>" + FONTS + """
       background: #070D14 !important;
       color: #F4F1E8;
   }
+  .tk.v-play {box-shadow: inset 3px 0 0 #3DDC97, 0 0 0 1px rgba(61,220,151,.35);}
+  .kx {box-shadow: 0 0 18px rgba(245,193,74,.18);}
+  .kx-badge {box-shadow: 0 0 12px rgba(61,220,151,.35);}
+  .hero {animation: heroIn .45s ease both;}
+  @keyframes heroIn {from {opacity: 0; transform: translateY(6px);} to {opacity: 1; transform: none;}}
   @media (max-width: 640px) {
     .tk-body {grid-template-columns: 108px minmax(0, 1fr) !important; align-items: start !important; gap: 10px !important;}
     .hero-stats, .tiles {grid-template-columns: repeat(2, minmax(0, 1fr)) !important;}
