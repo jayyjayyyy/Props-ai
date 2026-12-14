@@ -155,21 +155,29 @@ def roi_bars(table):
 
 
 def calibration_svg(labels, predicted, actual):
-    """A simple calibration curve: predicted on the diagonal, actual as dots."""
+    """Calibration curve in a fixed panel. Predicted is the x-axis, actual hits the y-axis."""
     if not labels:
         return ""
-    w, h, pad = 320, 180, 28
+    w, h, pad_l, pad_r, pad_t, pad_b = 480, 220, 36, 16, 16, 32
     def xy(px, py):
-        return pad + px * (w - 2 * pad), h - pad - py * (h - 2 * pad)
+        return pad_l + px * (w - pad_l - pad_r), h - pad_b - py * (h - pad_t - pad_b)
+    grid = []
+    for t in (0, 0.25, 0.5, 0.75, 1):
+        x, y = xy(t, t)
+        grid.append(f'<line x1="{pad_l}" y1="{y:.1f}" x2="{w - pad_r}" y2="{y:.1f}" stroke="rgba(154,171,188,.25)"/>')
+        grid.append(f'<text x="{pad_l - 6}" y="{y + 3:.1f}" text-anchor="end" font-size="11" fill="#C5D0DC">{t:.0%}</text>')
+        grid.append(f'<text x="{x:.1f}" y="{h - 8}" text-anchor="middle" font-size="11" fill="#C5D0DC">{t:.0%}</text>')
     d = " ".join(f"{xy(p, a)[0]:.1f},{xy(p, a)[1]:.1f}" for p, a in zip(predicted, actual))
     x0, y0 = xy(0, 0)
     x1, y1 = xy(1, 1)
     dots = "".join(
-        f'<circle cx="{xy(p, a)[0]:.1f}" cy="{xy(p, a)[1]:.1f}" r="4" fill="#F5C14A"/>'
+        f'<circle cx="{xy(p, a)[0]:.1f}" cy="{xy(p, a)[1]:.1f}" r="5" fill="#F5C14A" stroke="#070D14" stroke-width="1"/>'
         for p, a in zip(predicted, actual))
-    return (f'<svg class="cal-svg" viewBox="0 0 {w} {h}" role="img" aria-label="Calibration">'
-            f'<line x1="{x0:.1f}" y1="{y0:.1f}" x2="{x1:.1f}" y2="{y1:.1f}" stroke="#3DDC97" stroke-dasharray="4 3"/>'
-            f'<polyline fill="none" stroke="#F4F1E8" stroke-width="2" points="{d}"/>{dots}</svg>')
+    return (f'<div class="cal-panel"><svg class="cal-svg" viewBox="0 0 {w} {h}" role="img" aria-label="Calibration">'
+            f'<rect x="0" y="0" width="{w}" height="{h}" fill="#101C2C"/>'
+            f'{"".join(grid)}'
+            f'<line x1="{x0:.1f}" y1="{y0:.1f}" x2="{x1:.1f}" y2="{y1:.1f}" stroke="#3DDC97" stroke-width="2" stroke-dasharray="5 4"/>'
+            f'<polyline fill="none" stroke="#F4F1E8" stroke-width="2.5" points="{d}"/>{dots}</svg></div>')
 
 
 def roi_block(rows, title="Sport and market ROI"):

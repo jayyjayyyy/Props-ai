@@ -24,6 +24,7 @@ MIN_TRAIN = 80
 
 STATE = {"models": {}}
 LAST_WF = {"adopted": False, "reason": "not run"}
+LAST_BLEND = {"ran": False, "adopted": [], "waiting": [], "kept": []}
 
 
 def _logit(p):
@@ -117,6 +118,28 @@ def pick_blend(pairs, prior=0.8, min_n=MIN_BLEND):
         return best, {"adopted": True, "w": best, "holdout": new, "prior": base, "n": len(usable)}
     return None, {"adopted": False, "w": best, "holdout": new, "prior": base, "n": len(usable),
                   "reason": "held-out Brier did not beat the prior"}
+
+
+def blend_line():
+    """One line for the sidebar. The 0.8 prior stays until a held-out slice beats it."""
+    b = LAST_BLEND
+    if not b.get("ran"):
+        return ("Line blend is 0.80 on the market. It switches on by itself once a sport and market "
+                "has 80 graded bets and a held-out slice beats that 0.80.")
+    bits = []
+    for sport, market, w, n in b.get("adopted") or []:
+        bits.append(f"{sport} {market} is {w:.2f} on the market ({n} graded)")
+    waiting = b.get("waiting") or []
+    kept = b.get("kept") or []
+    if bits:
+        head = "Line blend is on: " + "; ".join(bits) + "."
+    else:
+        head = "Line blend is still 0.80 on the market."
+    if waiting:
+        head += f" {len(waiting)} bucket{'s' if len(waiting) != 1 else ''} still under 80 graded bets."
+    if kept:
+        head += f" {len(kept)} bucket{'s' if len(kept) != 1 else ''} had 80+ and the held-out slice did not beat 0.80, so they stayed."
+    return head
 
 
 def fit(rows):

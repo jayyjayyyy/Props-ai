@@ -1960,6 +1960,7 @@ def _fit_market_blend(rows):
         rows = graded_rows("sport,market,market_prob,sim_prob,result")
     except Exception as exc:
         log_fail("market blend", exc)
+        learn_mod.LAST_BLEND = {"ran": False, "adopted": [], "waiting": [], "kept": []}
         return
     by = defaultdict(list)
     for p in rows or []:
@@ -1973,10 +1974,18 @@ def _fit_market_blend(rows):
             sim_p /= 100.0
         hit = 1.0 if p["result"] in ("win", "hit") else 0.0
         by[(p.get("sport") or "", p.get("market") or "*")].append((mkt, sim_p, hit))
+    report = {"ran": True, "adopted": [], "waiting": [], "kept": []}
     for key, pairs in by.items():
-        w, _info = learn_mod.pick_blend(pairs)
+        w, info = learn_mod.pick_blend(pairs)
+        n = info.get("n") or len(pairs)
         if w is not None:
             bsim_engine.BLEND[key] = w
+            report["adopted"].append((key[0], key[1], w, n))
+        elif "need" in (info.get("reason") or ""):
+            report["waiting"].append(key)
+        else:
+            report["kept"].append(key)
+    learn_mod.LAST_BLEND = report
 
 
 def learn():

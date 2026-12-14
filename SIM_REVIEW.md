@@ -117,6 +117,58 @@ Same 37 games. Mixing the two goalies when neither has 75% of the recent starts 
 
 On 576 skater-games in that February window the raw chance of a goal was 0.139 and the actual rate was 0.160 (Brier 0.126 with the new rules, 0.125 without — the empty-net goal is rare). A logit recalibration fit on the first half of those rows (a=0.28, b=1.01) scored **0.1158** on the second half against **0.1156** with no calibration. It was not adopted. `CAL["hg"]` stays `[0, 1, 1]`, which is the identity. The old curve had been left as the identity because it was fit while the sim still invented shootout goals; refitting on this holdout did not earn a change.
 
+## Round: position, power play, minutes, Kalshi closes
+
+Same six windows as the level-bias check (16 Jan and 1 Mar in 2024, 2025, and 2026). Eight NHL games and the skaters who played. 200 runs. `scripts/sim_round2.py`.
+
+### Forwards and defensemen (kept)
+
+A shared 9.5% shooting prior sits between forwards (about 12%) and defensemen (about 6%). The prior now is each position's own rate from games before the cutoff. Anytime-goal Brier, all skaters:
+
+| Window | n | Shared prior | Position prior | Log loss |
+|---|---|---|---|---|
+| 2024-01-15 | 252 | 0.1094 | 0.1085 | 0.363 → 0.355 |
+| 2024-03-01 | 260 | 0.1214 | 0.1200 | 0.389 → 0.387 |
+| 2025-01-15 | 261 | 0.1182 | 0.1161 | 0.381 → 0.372 |
+| 2025-03-01 | 252 | 0.1332 | 0.1317 | 0.431 → 0.424 |
+| 2026-01-15 | 251 | 0.1246 | 0.1236 | 0.401 → 0.396 |
+| 2026-03-01 | 251 | 0.1069 | 0.1075 | 0.364 → 0.373 |
+
+Five of six windows improved, forwards and defensemen each. Defensemen moved more (for example 0.0280 → 0.0246 on 15 Jan 2025). March 2026 went the other way by 0.0006. Game-total Brier on the same 8 games did not move in one direction (n=8, Monte Carlo noise). The position prior is on.
+
+### Power-play tilt (dropped)
+
+A player's share of his goals that came on the power play was scaled by how many penalties the opponent takes and how many power-play goals they allow. On top of the position prior, anytime-goal Brier changed by about 0.0002, a tie in two windows and a gain smaller than the noise in the rest. It was not added.
+
+### NBA minutes by role (dropped)
+
+When a starter who averages 28 minutes sat, minutes were pushed toward the sixth man instead of split by who already plays, and that player got a 6% usage bump. Points over each remaining player's season average, six games per window:
+
+| Window | n | Old split | Role model |
+|---|---|---|---|
+| 2024-01-15 | 60 | 0.2718 | 0.2749 |
+| 2024-03-01 | 63 | 0.2940 | 0.2953 |
+| 2025-01-15 | 61 | 0.2445 | 0.2470 |
+| 2025-03-01 | 62 | 0.2944 | 0.2978 |
+| 2026-01-15 | 71 | 0.2650 | 0.2666 |
+| 2026-03-01 | 65 | 0.2805 | 0.2789 |
+
+Worse in five of six windows. The old split stays: 60% of the missing player's minutes, shared by teammates at the same position in proportion to the minutes they already play.
+
+### Kalshi closing line (measured, blend unchanged)
+
+The public history feed's first pages are the 2026-27 season, which these box scores do not cover. Looking up the event for a known game (away abbreviation, then home) reaches 2025-26. The close is the last traded price whose high-low range stays inside 20 cents, so the candle where the game ends and the price runs to 0 or 1 is left out. Strike nearest 6.5. The sim uses only games before that day.
+
+| Slice | n | Kalshi close Brier | Sim Brier | Close log loss | Sim log loss |
+|---|---|---|---|---|---|
+| 2026-01-15 | 10 | 0.2586 | 0.2458 | 0.710 | 0.686 |
+| 2026-01-16 | 5 | 0.2357 | 0.2344 | 0.664 | 0.661 |
+| 2026-03-01 | 6 | 0.2288 | 0.1950 | 0.649 | 0.581 |
+| 2026-03-02 | 3 | 0.2542 | 0.2215 | 0.702 | 0.634 |
+| All four | 24 | 0.2459 | 0.2277 | 0.684 | 0.648 |
+
+The sim beat the close on every slice. Twenty-four totals, one strike, one season, is not the 80 graded bets `pick_blend` waits for, so the 0.80 weight on a live Kalshi line stays. The sidebar says when a sport and market has switched.
+
 ## What a backtest would need
 
 The checks above are that backtest. They use one season and a few hundred to a thousand player-lines, not the 167,000-line fit behind the older `CAL` table. Re-run `scripts/sim_backtest.py` when a new season file is out. The script is not part of CI; CI covers the mechanisms with no network.

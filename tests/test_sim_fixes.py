@@ -37,6 +37,12 @@ def test_goalie_mixture_collapses_when_the_starter_is_clear():
     assert b2b[0][0]["id"] == "b"
 
 
+def test_defensemen_shrink_toward_a_lower_shooting_rate():
+    # Same 2 goals on 20 shots. A forward prior stays higher than a defense prior.
+    assert nhl.shrunk_sh(2, 20, 0.12) > nhl.shrunk_sh(2, 20, 0.055)
+    assert abs(nhl.shrunk_sh(0, 0, 0.06) - 0.06) < 1e-9
+
+
 def test_goal_scale_lifts_shrunk_player_rates_to_the_team_total():
     assert nhl.goal_scale(2.4, 3.0) == 1.25
     assert nhl.goal_scale(0, 3.0) == 1.0

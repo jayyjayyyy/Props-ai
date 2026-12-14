@@ -45,6 +45,9 @@ from core import (pk, conflict, parlay_math, american, list_events, tonight_game
 
 import ui_auth  # noqa: E402
 import ui_panels  # noqa: E402
+import demo_board  # noqa: E402
+
+DEMO = demo_board.enabled(os.environ, getattr(st, "query_params", {}))
 
 FONTS = "".join(
     f"@font-face {{font-family: '{fam}'; font-weight: {w}; font-style: normal; font-display: swap; "
@@ -74,7 +77,7 @@ st.markdown("<style>" + FONTS + """
   @media (max-width: 640px) {
     .block-container {padding-left: .7rem; padding-right: .7rem;}
     .stButton button, [data-testid="stPopover"] button, [data-baseweb="tab"] {min-height: 44px;}
-    .tk-body {grid-template-columns: 1fr !important;}
+    .tk-body {grid-template-columns: 108px minmax(0, 1fr) !important; align-items: start;}
     .bars {grid-template-columns: 92px 1fr 52px;}
     .tiles, .hero-stats {grid-template-columns: repeat(2, 1fr) !important;}
     .mast .wm {font-size: 2.15rem;}
@@ -683,22 +686,39 @@ st.markdown("<style>" + FONTS + """
   .roi-row .nm {color: var(--chalk); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
   .roi-track {height: 8px; border-radius: 99px; background: rgba(154,171,188,.15); position: relative;}
   .roi-track i {position: absolute; top: 0; height: 100%; border-radius: 99px;}
-  .cal-svg {width: 100%; height: auto; margin: 6px 0 10px;}
+  .cal-panel {background: #101C2C; border: 1px solid rgba(245,193,74,.35); border-radius: 14px;
+      padding: 8px 10px 4px; max-width: 520px;}
+  .cal-svg {width: 100%; height: auto; max-height: 240px; display: block;}
   .tk-name {font-family: var(--display) !important; font-size: 1.45rem !important; font-weight: 800 !important;
       color: var(--chalk) !important; line-height: 1.05 !important;}
   .tk-pick {color: var(--gold) !important;}
+  .hero-stats div {overflow: visible;}
   .hero-stats span, .hero-stats b {overflow: visible; white-space: normal;}
+  .sb.rg {width: 112px; max-width: 100%; height: 112px; margin: 0 auto; overflow: hidden;
+      display: flex; align-items: center; justify-content: center;}
+  .sb.rg .ring {width: 104px !important; height: 104px !important; max-width: 100%;}
+  .pt {background: #0A1522 !important; color: #F4F1E8 !important; border: 1px solid rgba(245,193,74,.28);
+      box-shadow: none !important;}
+  .pt span {color: #C5D0DC !important;}
+  .pt b {color: #F4F1E8 !important;}
+  .pt b.up {color: #3DDC97 !important;}
+  .pt b.dn {color: #FF8A93 !important;}
+  html, body, .stApp {
+      background: #070D14 !important;
+      color: #F4F1E8;
+  }
   @media (max-width: 640px) {
-    .tk-body {grid-template-columns: 1fr !important;}
+    .tk-body {grid-template-columns: 108px minmax(0, 1fr) !important; align-items: start !important; gap: 10px !important;}
     .hero-stats, .tiles {grid-template-columns: repeat(2, minmax(0, 1fr)) !important;}
     .hero-stats b {font-size: 1.35rem;}
     .block-container {padding-left: .7rem !important; padding-right: .7rem !important;}
+    .sb.rg, .sb.rg .ring {width: 96px !important; height: 96px !important;}
   }
 </style>
 """, unsafe_allow_html=True)
 ui_auth.gate()
 
-if not core.odds_key() and not core.SB_ON:
+if not DEMO and not core.odds_key() and not core.SB_ON:
     st.markdown(
         '<div class="mast"><div class="wm">Better Bets <i>AI</i></div></div>',
         unsafe_allow_html=True)
@@ -1664,6 +1684,7 @@ def track_record():
 
         st.subheader("🧠 What the app has learned")
         n = core.learn()
+        st.caption(core.learn_mod.blend_line())
         wf = core.learn_mod.LAST_WF
         if n < 150:
             st.caption(f"{n} graded picks so far. Book weights wait for 150. "
@@ -3749,6 +3770,26 @@ st.markdown(H(f"""<div class="mast"><div class="wm">Better Bets <i>AI</i></div>
             unsafe_allow_html=True)
 ui_panels.health_banner()
 
+
+def render_demo():
+    """Real cards and charts, filled with sample picks. Off unless DEMO or ?demo=1."""
+    st.caption("Demo board. These picks are samples, not live odds. "
+               "Leave DEMO unset and drop ?demo=1 to use the real board.")
+    st.markdown(ui_panels.slate_html(demo_board.slate()), unsafe_allow_html=True)
+    game_view(demo_board.game(), 60)
+    st.subheader("Sport and market ROI")
+    st.markdown(ui_panels.roi_bars(demo_board.roi_rows()), unsafe_allow_html=True)
+    st.subheader("Calibration")
+    st.caption("Bottom axis is the model's chance. Side axis is how often those picks hit. "
+               "The green line is perfect calibration.")
+    labels, predicted, actual = demo_board.calibration()
+    st.markdown(ui_panels.calibration_svg(labels, predicted, actual), unsafe_allow_html=True)
+
+
+if DEMO:
+    render_demo()
+    st.stop()
+
 counts = {sp: games_tonight(sp) for sp in SPORTS}
 st.markdown(ui_panels.slate_html(counts), unsafe_allow_html=True)
 today = datetime.now(LOCAL_TZ).date()
@@ -3818,6 +3859,11 @@ with st.sidebar:
             core.save_setting("team_props", "1" if team_props else "0")
         except Exception:
             pass
+    try:
+        core._fit_market_blend([])
+    except Exception:
+        pass
+    st.caption(core.learn_mod.blend_line())
     stale_min = st.slider("Drop prices older than (min)", 5, 120, 30,
                           help="A book that hasn't updated since news broke can show fake value")
     st.toggle("Show Underdog Flex", value=False, key="show_flex",

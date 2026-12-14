@@ -80,6 +80,14 @@ def build(csv, today=None, decay=0.97):
         f = fin.get(t)
         sh = (f[0] + 400 * lg["sh"]) / (f[1] + 400) if f and f[1] else lg["sh"]
         teams[t] = {"gp": gp[t], "sf": r2(1 + k * (so[t] - 1), 3), "sa": r2(1 + k * (sd[t] - 1), 3), "sh": r2(sh, 4)}
+    pos_g, pos_s = {"F": 0.0, "D": 0.0}, {"F": 0.0, "D": 0.0}
+    for r in sk:
+        if not before(r):
+            continue
+        pos = "D" if r.get("position") == "D" else "F"
+        pos_g[pos] += z(num(r.get("goals")))
+        pos_s[pos] += z(num(r.get("shots_on_goal")))
+    pos_sh = {pos: (pos_g[pos] / pos_s[pos] if pos_s[pos] > 200 else 0.095) for pos in ("F", "D")}
     gls = {}
     for r in gl:
         if not before(r):
@@ -143,7 +151,8 @@ def build(csv, today=None, decay=0.97):
         p["l5"] = {"sog": jsum(z(num(r["shots_on_goal"])) for r in l5) / len(l5),
                    "pts": jsum(z(num(r.get("points"))) for r in l5) / len(l5),
                    "toi": jsum(toi_min(r["toi"]) for r in l5) / len(l5)}
-        p["shp"] = (t["g"] + 0.095 * 60) / (t["sog"] + 60)
+        p["raw_g"], p["raw_sog"] = t["g"], t["sog"]
+        p["shp"] = shrunk_sh(t["g"], t["sog"], 0.095)
         players.setdefault(team, []).append(p)
         pa = pos_avg[pos]
         for k in _SK:
@@ -174,7 +183,13 @@ def build(csv, today=None, decay=0.97):
             games.append(g)
     log = sorted((r["d"], r["t"], r["o"], r["gf"], r["ga"]) for r in tg if r["home"])
     return {"sport": "nhl", "asOf": today, "through": last_d, "lg": lg, "teams": teams, "players": players,
-            "goalies": goalies, "log": log, "posAvg": pos_avg, "games": games, "built": date.today().isoformat()}
+            "goalies": goalies, "log": log, "posAvg": pos_avg, "games": games, "posSh": pos_sh,
+            "built": date.today().isoformat()}
+
+
+def shrunk_sh(goals, shots, prior, pseudo=60.0):
+    """Shooting rate pulled toward `prior` by `pseudo` shots. Forwards and defensemen do not share a prior."""
+    return (float(goals) + float(prior) * pseudo) / (float(shots) + pseudo)
 
 
 def starter_mixture(lst, confirmed_id=None, rest=None):
@@ -310,6 +325,13 @@ def simulate(D, g, n=10000, seed=7, out=None, goalie=None, **kw):
         e_s = jsum(s["rate"][i]["sog"] * m[i] for i in range(len(act))) or 1
         s["sScale"] = s["shots"] / e_s
         s["shp"] = np.array([p["shp"] for p in act], dtype=float)
+        # Defensemen shoot about 6% and forwards about 12%. A shared 9.5% prior
+        # pulled defensemen up and forwards down. The rates are the shots and goals
+        # already in this build, which stops at `today`.
+        if o.get("posSh", True) and D.get("posSh"):
+            s["shp"] = np.array([
+                shrunk_sh(p.get("raw_g") or 0, p.get("raw_sog") or 0, D["posSh"].get(p["pos"], 0.095))
+                for p in act], dtype=float)
         # Player shooting rates are shrunk toward a prior, so their goals add up short of
         # the team total. The team total (shots × team shooting, goalie-adjusted) matches
         # the league. Scale the player rates up to that total, leaving the empty-net mean

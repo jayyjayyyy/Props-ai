@@ -306,6 +306,31 @@ def test_csv_import_and_roi():
     assert table[("NHL", "Points")]["hit"] == 1
 
 
+def test_blend_line_names_the_prior_until_a_bucket_qualifies():
+    learn.LAST_BLEND = {"ran": False, "adopted": [], "waiting": [], "kept": []}
+    assert "0.80" in learn.blend_line()
+    learn.LAST_BLEND = {"ran": True, "adopted": [("NBA", "Points", 0.6, 120)], "waiting": [("NHL", "Goals")],
+                        "kept": []}
+    line = learn.blend_line()
+    assert "0.60" in line and "NBA Points" in line and "under 80" in line
+    learn.LAST_BLEND = {"ran": False, "adopted": [], "waiting": [], "kept": []}
+
+
+def test_demo_board_stays_off_until_asked():
+    import demo_board
+    assert demo_board.enabled({}, {}) is False
+    assert demo_board.enabled({"DEMO": ""}, {}) is False
+    assert demo_board.enabled({"DEMO": "1"}, {}) is True
+    assert demo_board.enabled({}, {"demo": "1"}) is True
+    assert demo_board.enabled({"DEMO": "no"}, {"demo": "0"}) is False
+    rows = demo_board.sample_rows()
+    assert rows[0]["kalshi"]["action"] == "YES" and rows[0]["kalshi"]["thin"]
+    assert rows[1]["kalshi"]["action"] == "NO"
+    assert any(c.get("key") == "goalies" for c in rows[1]["profile_checks"])
+    labels, predicted, actual = demo_board.calibration()
+    assert len(labels) == len(predicted) == len(actual)
+
+
 if __name__ == "__main__":
     for k, f in list(globals().items()):
         if k.startswith("test_"):
