@@ -1,0 +1,174 @@
+# Simulation review
+
+Two simulators price bets.
+
+- `sim.py` plays each game 10,000 times (100,000 on a close call) from the team model's margin and total. Player stats are a normal or Poisson draw around a mean that is solved to match the stats model, then nudged by the game script.
+- `bsim/` is the full-roster simulator (NBA, NHL, NFL). It draws every player's line from recent box scores, shares a pace shock, and is already logit-calibrated on 2022–26 stat lines (`bsim/dfs.py` `CAL`). `sim.joint` prices same-game parlays off the light sim so each leg keeps its own probability.
+
+A full season-by-season backtest was not run here. The full-roster sim reads large public stat files on first use, and those files are not in the repo. The numbers below are from the code and from the offline tests, not from a new fit.
+
+## What changed
+
+**NHL shootout goal (implemented).** `bsim/nhl.py` used to add one goal, and one shot, to a random skater on the shootout winner, and that goal was in the game total. About one NHL game in six reaches a shootout. Sportsbook totals, team totals, and player goals do not count the shootout goal. ESPN's displayed score does, which is why grading was wrong in the same direction (`grading.py` now drops it for totals and spreads, and keeps it for the moneyline). The sim now keeps a regulation-plus-overtime total and uses the extra goal only to break the moneyline tie. Player goal and shot props no longer receive a fictional shootout tally.
+
+**Negative team scores (implemented).** `sim.py` could draw a margin wider than the total and give one team a negative score. Both sides are clipped at zero.
+
+## Ranked by expected accuracy gain
+
+1. **NHL shootout vs totals (done).** Systematic. A shootout was adding about one goal to the total in every tied game and sometimes a goal to a skater who did not score it. That pushes totals and anytime-goal props toward the over. Removing it should be worth on the order of a few percentage points of calibration on NHL totals, and it removes a false goal from player props in those games. Grading now matches the same rule, so the track record and the sim agree.
+
+2. **Overdispersion on NBA counting stats (done).** Points, threes, rebounds, assists, steals, blocks, and turnovers are gamma-Poisson. Shapes were fit on 2025-26 games before 21 Feb 2026. The points tail Brier improved. Threes were too fat before and were pulled back. See the holdout table below.
+
+3. **Empty net (done).** In a one-goal game the trailer pulls with probability 0.65. The leader then scores with probability 0.16, otherwise the pulling team scores with probability 0.06. It counts for the total, the team total, and the puck line, and one skater is credited. It adds about 0.04 goals. The sim's total is still low before any market blend; that gap was not patched with a constant.
+
+4. **Minutes and TOI tied to the score (done).** NBA starters lose about four minutes when the margin is 15 or more (`blow` 0.60). The garbage-time bonus was cut because bench minutes do not rise in those games. NHL stars lose up to 18% of their ice time when their team leads by three or more. Taking goals away with that ice time made the total worse, so NHL goals are left alone.
+
+5. **Goalie uncertainty (done).** If neither goalie has 75% of the recent starts, each simulation draws one of them. A confirmed starter, or a clear starter, is a single save percentage. The moneyline gate still waits until both starters are announced. The light sim widens the NHL total (same mean) when the board does not have both goalies.
+
+6. **NBA rest (done).** A back-to-back costs the tired team 0.75 points. NHL shot volume already had a back-to-back term.
+
+7. **Teammate correlation (done).** One team-night shock is shared by teammates' points, threes, and assists, and by `sim.joint` through the same `Game`. Holdout teammate correlation was 0.101; the sim moved from 0.043 to 0.105.
+
+8. **Iterations and seeds (already adequate).** The light sim uses 10,000 draws and 100,000 on a close call. The full-roster path uses 100,000. That is enough for a probability to about a percentage point. Seeds are fixed (`seed=11` in `sim.py`, `seed=7` in `bsim`), so a given board is reproducible. More draws will not move the picks. Logging the seed next to a quoted probability would make a later backtest comparable. Low gain.
+
+9. **NHL goal calibration after the shootout fix (checked, not changed).** On a February 2026 holdout, a logit refit did not beat the raw probabilities (Brier 0.1158 vs 0.1156). `CAL["hg"]` stays the identity. The other `CAL` rows were not refit; they were already holdout fits on much larger samples, and this season's file is one year.
+
+## Level bias, three seasons (2023-24, 2024-25, 2025-26)
+
+The team-rating formula, with no Monte Carlo, is not systematically low. Walk-forward NBA game totals (possessions × both teams' points per possession, shrunk) sit within a few points of the next three weeks and the sign flips: high by 5 one month, low by 3 the next. NHL team goals from shots × team shooting percentage match the next month within about 0.2 goals across all three seasons (often within 0.05). The ~0.7 goal hole was in the simulator, not the ratings.
+
+Skater box scores already contain almost every goal (about 0.09 per game short of the team total, the empty-net goals that are not on a skater line). The sim was lower than that because each player's shot conversion is shrunk toward a prior, and those rates were never put back together into the team total. `goal_scale` multiplies them so the expected goals equal the team total, minus the empty-net mean so the late pull is not counted twice.
+
+Sixteen to twenty games per window, 400 runs, line at the team model's own total. Predicted mean, then Brier and log loss of going over that line:
+
+| Window | Shrunk rates | Scaled to team total | Actual | Brier | Log loss |
+|---|---|---|---|---|---|
+| 2024-01-15 | 5.98 | 6.01 | 5.55 | 0.211 → 0.214 | 0.612 → 0.620 |
+| 2025-01-15 | 5.73 | 5.80 | 6.15 | 0.275 → 0.266 | 0.744 → 0.726 |
+| 2026-01-15 | 5.84 | 6.00 | 7.00 | 0.257 → 0.248 | 0.706 → 0.690 |
+| 2024-03-01 | 5.96 | 5.98 | 6.40 | 0.254 → 0.246 | 0.702 → 0.685 |
+| 2025-03-01 | 5.72 | 5.76 | 5.90 | 0.240 → 0.233 | 0.674 → 0.659 |
+| 2026-03-01 | 5.75 | 5.94 | 5.55 | 0.237 → 0.225 | 0.666 → 0.642 |
+
+Five of the six windows improved on both Brier and log loss. The January 2024 window got slightly worse (0.003 Brier) on a low-scoring fortnight. The scaling stays, because it removes a structural shortfall and the other windows all moved the right way. `scripts/sim_backtest.py` reruns this.
+
+A flat "add 0.7 goals" or "add 8 NBA points" does not survive the other seasons, so it was not added. NBA player points already use a decay blend that beat a single decay on the 2025-26 holdout (RMSE 6.386 vs 6.395 for the best single decay) and tied it on the two seasons before. That blend was left as it is.
+
+The 0.8 weight toward a posted total was not changed. Against a trailing 30-game league average, which is a much weaker number than a Kalshi line, the model should get more of the blend (about 0.6 to 0.8 of the weight, i.e. a market weight near 0.2–0.4). Carrying the 2024 choice onto 2025, and the 2025 choice onto 2026, beat a market weight of 0.8 on that weak anchor. A real Kalshi line is not that anchor. The prior stays 0.8 until graded bets that have both a market probability and a sim probability pick a different weight on a held-out slice (`learn.pick_blend`, 80 training rows minimum). That path does nothing until those rows exist.
+
+## Holdout backtest (2025-26 box scores)
+
+Files are the public sportsdataverse dumps for the season that ended in 2026 (`player_box_2026`, `team_box_2026`, NHL skater/goalie/team boxes). The fit window is games before 2026-02-21 for the NBA and before 2026-02-01 for the NHL. The numbers below are on games after that cut. Brier is the mean squared error of a predicted probability. Lower is better.
+
+### NBA counting stats
+
+Gamma-Poisson shapes were fit from each player's game-to-game variance before the cut (median shape across players with 18+ games). Checked two ways.
+
+Trailing-mean model, holdout player-games, line four points above the trailing mean (the tail a Poisson gets wrong):
+
+| | Poisson | Previous sim shape (k=9) | Fitted (k≈5.3) |
+|---|---|---|---|
+| Brier | 0.2116 | 0.1979 | **0.1954** |
+| Predicted hit rate | 0.117 | 0.191 | 0.212 |
+| Actual hit rate | 0.257 | 0.257 | 0.257 |
+
+Threes were the other way: the old shape (k=4) was fatter than the games. On a line 1.5 above the trailing mean the actual hit rate was 0.143, Poisson said 0.143, the old shape said 0.174, and the fitted shape (k=7.1) said 0.164. The fitted curve is the one in `nba.DEFAULTS`.
+
+Full simulator, 82 holdout games, 1,049 player-lines, 800 runs:
+
+| Bet | Previous Brier | New Brier |
+|---|---|---|
+| Points, line at the sim median | 0.2673 | 0.2666 |
+| Points, four points above that line | 0.2853 | **0.2807** |
+| Threes, line at the sim median | 0.2427 | **0.2414** |
+
+The level of the sim is still low (those overs hit about 65% at the sim's own median). Dispersion fixed the tail, not that bias. A constant add-on would be fit to this one window, so it was not added.
+
+### Shared team night
+
+Same 82-game run. Correlation of the top two teammates' point residuals was **0.101** in the holdout box scores. The simulator's correlation for the top two players went from **0.043** to **0.105**. Game-total Brier did not move, which is what should happen: the total was already one draw, and the new shock only ties the players to it. `sim.joint` uses the same `Game`, so a same-game parlay sees that shock.
+
+### Back-to-backs
+
+Team points on a back-to-back were **−0.88** in the fit window (293 games) and **−0.67** after it (148 games). `b2b` is 0.75 points off that team's expected score. On 24 holdout back-to-back team-games the absolute error was 11.64 without it and 11.70 with it. That is noise next to an 11-point error, and the direction showed up in both windows, so the term stays.
+
+### Blowout minutes
+
+Starters played **31.6** minutes in close games and **27.6** when the margin was 15 or more (holdout, same gap as the fit window's −3.6). `blow` went from 0.35 to 0.60 so a 32-minute starter loses about four minutes in that kind of game. Bench minutes did not rise in those games (they fell 0.6), so the old garbage-time bonus was cut from 0.5 to 0.15.
+
+NHL stars lose ice time when their team is up by three or more, up to 18%. Taking goals away with that ice time pulled an already-low total further down (5.73 → 5.63 on 37 February games) and the Brier got worse, so only the ice time changes. Goals stay.
+
+### Empty net
+
+On 37 regular-season games from 1–9 Feb 2026, with 600 runs:
+
+| Version | Total Brier | Predicted mean | Actual mean |
+|---|---|---|---|
+| No empty net | 0.2519 | 5.73 | 6.49 |
+| Empty net on | 0.2585 | 5.77 | 6.49 |
+
+A shorter 16-game window went the other way (0.289 → 0.282). The mean moves the right way, by about 0.04 goals, which is the size of a pull in roughly two-thirds of one-goal games (16% empty-net goal for the leader, 6% for the team that pulled). The total model is still about 0.7 goals low with no market line blended in; that gap was not patched with a constant. The market blend on the Sim tab (80% toward the book total) is what Justin's prices use when a line is up.
+
+### Goalie mixture
+
+Same 37 games. Mixing the two goalies when neither has 75% of the recent starts left the mean at 5.74 (5.73 with one goalie) and moved the Brier from 0.252 to 0.260. A named starter, or one goalie with three quarters of the recent starts, stays a single goalie. The moneyline gate still waits until both starters are confirmed. The mixture is only so an unconfirmed game is not priced as if the guess were certain.
+
+### NHL goal calibration
+
+On 576 skater-games in that February window the raw chance of a goal was 0.139 and the actual rate was 0.160 (Brier 0.126 with the new rules, 0.125 without — the empty-net goal is rare). A logit recalibration fit on the first half of those rows (a=0.28, b=1.01) scored **0.1158** on the second half against **0.1156** with no calibration. It was not adopted. `CAL["hg"]` stays `[0, 1, 1]`, which is the identity. The old curve had been left as the identity because it was fit while the sim still invented shootout goals; refitting on this holdout did not earn a change.
+
+## Round: position, power play, minutes, Kalshi closes
+
+Same six windows as the level-bias check (16 Jan and 1 Mar in 2024, 2025, and 2026). Eight NHL games and the skaters who played. 200 runs. `scripts/sim_round2.py`.
+
+### Forwards and defensemen (kept)
+
+A shared 9.5% shooting prior sits between forwards (about 12%) and defensemen (about 6%). The prior now is each position's own rate from games before the cutoff. Anytime-goal Brier, all skaters:
+
+| Window | n | Shared prior | Position prior | Log loss |
+|---|---|---|---|---|
+| 2024-01-15 | 252 | 0.1094 | 0.1085 | 0.363 → 0.355 |
+| 2024-03-01 | 260 | 0.1214 | 0.1200 | 0.389 → 0.387 |
+| 2025-01-15 | 261 | 0.1182 | 0.1161 | 0.381 → 0.372 |
+| 2025-03-01 | 252 | 0.1332 | 0.1317 | 0.431 → 0.424 |
+| 2026-01-15 | 251 | 0.1246 | 0.1236 | 0.401 → 0.396 |
+| 2026-03-01 | 251 | 0.1069 | 0.1075 | 0.364 → 0.373 |
+
+Five of six windows improved, forwards and defensemen each. Defensemen moved more (for example 0.0280 → 0.0246 on 15 Jan 2025). March 2026 went the other way by 0.0006. Game-total Brier on the same 8 games did not move in one direction (n=8, Monte Carlo noise). The position prior is on.
+
+### Power-play tilt (dropped)
+
+A player's share of his goals that came on the power play was scaled by how many penalties the opponent takes and how many power-play goals they allow. On top of the position prior, anytime-goal Brier changed by about 0.0002, a tie in two windows and a gain smaller than the noise in the rest. It was not added.
+
+### NBA minutes by role (dropped)
+
+When a starter who averages 28 minutes sat, minutes were pushed toward the sixth man instead of split by who already plays, and that player got a 6% usage bump. Points over each remaining player's season average, six games per window:
+
+| Window | n | Old split | Role model |
+|---|---|---|---|
+| 2024-01-15 | 60 | 0.2718 | 0.2749 |
+| 2024-03-01 | 63 | 0.2940 | 0.2953 |
+| 2025-01-15 | 61 | 0.2445 | 0.2470 |
+| 2025-03-01 | 62 | 0.2944 | 0.2978 |
+| 2026-01-15 | 71 | 0.2650 | 0.2666 |
+| 2026-03-01 | 65 | 0.2805 | 0.2789 |
+
+Worse in five of six windows. The old split stays: 60% of the missing player's minutes, shared by teammates at the same position in proportion to the minutes they already play.
+
+### Kalshi closing line (measured, blend unchanged)
+
+The public history feed's first pages are the 2026-27 season, which these box scores do not cover. Looking up the event for a known game (away abbreviation, then home) reaches 2025-26. The close is the last traded price whose high-low range stays inside 20 cents, so the candle where the game ends and the price runs to 0 or 1 is left out. Strike nearest 6.5. The sim uses only games before that day.
+
+| Slice | n | Kalshi close Brier | Sim Brier | Close log loss | Sim log loss |
+|---|---|---|---|---|---|
+| 2026-01-15 | 10 | 0.2586 | 0.2458 | 0.710 | 0.686 |
+| 2026-01-16 | 5 | 0.2357 | 0.2344 | 0.664 | 0.661 |
+| 2026-03-01 | 6 | 0.2288 | 0.1950 | 0.649 | 0.581 |
+| 2026-03-02 | 3 | 0.2542 | 0.2215 | 0.702 | 0.634 |
+| All four | 24 | 0.2459 | 0.2277 | 0.684 | 0.648 |
+
+The sim beat the close on every slice. Twenty-four totals, one strike, one season, is not the 80 graded bets `pick_blend` waits for, so the 0.80 weight on a live Kalshi line stays. The sidebar says when a sport and market has switched.
+
+## What a backtest would need
+
+The checks above are that backtest. They use one season and a few hundred to a thousand player-lines, not the 167,000-line fit behind the older `CAL` table. Re-run `scripts/sim_backtest.py` when a new season file is out. The script is not part of CI; CI covers the mechanisms with no network.

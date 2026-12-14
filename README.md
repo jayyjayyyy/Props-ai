@@ -34,10 +34,15 @@ Betting AI built with Streamlit.
   and key opposing defenders out, back-from-injury minutes limits, teammates returning, shooting
   luck (true shooting vs normal), NHL power-play unit and line (from box-score ice time) and NFL
   target share / air yards (nflverse weekly stats). The Matchup gate needs the model to clear break-even too.
-- **Learning**: every pick stores each check's number. Once 150+ are graded, checks that predict
-  well get more weight and noisy ones less; at 200+ with model numbers, the market % and the
-  model % are blended in whatever mix has the best record. **Check a prop** runs it on any
-  player and line.
+- **Learning**: every pick stores each check's number. Check weights are chosen on older picks
+  and kept only when they improve a held-out slice (80+ training picks). Probabilities are
+  calibrated per sport and per market as results come in, and shrunk toward the market while
+  the sample is small. **Check a prop** runs it on any player and line.
+- **Justin's profile** (the default) is a set of hard checks on every card: the model has to
+  beat the Kalshi ask after fees, player props need a 70% model, last-5 / last-10 / season
+  have to clear the live line, head-to-head defaults to 55%, a top-10 defense fails an over,
+  and a player just back from injury is a no. NHL player props are off. Switch to
+  **Standard** in the sidebar for the original five gates.
 
 ## Scheduled pulls + alerts setup
 GitHub → Settings → Secrets and variables → Actions → **Secrets**:
@@ -72,12 +77,22 @@ Every pick shown is logged, auto-graded from ESPN final scores/box scores, and s
 calibration (hit rate vs predicted, Brier score, ROI, per-market and per-book accuracy).
 
 ## Secrets
+Streamlit secrets (or environment variables). Nothing secret belongs in the repo or in a URL.
+
 ```toml
-ODDS_API_KEY = "..."
+ODDS_API_KEY = "..."          # The Odds API. Also settable from the app, which stores it in Supabase.
 GEMINI_API_KEY = "..."
-SUPABASE_URL = "https://kklcefbfxhyuctpotipw.supabase.co"
-SUPABASE_KEY = "sb_secret_..."   # the SECRET key - never the publishable one
+SUPABASE_URL = "https://<project>.supabase.co"
+SUPABASE_KEY = "..."          # the secret key, server-side only
+APP_PIN = "..."               # passcode for the lock screen. Set a new one; the old one was in the app.
+# APP_PIN_HASH = "..."        # optional SHA-256 hex of the passcode, instead of APP_PIN
+NTFY_TOPIC = "..."            # optional phone alerts
 ```
+
+The Odds API key and the Supabase key are read from the environment first, then from Streamlit secrets.
+They are not hardcoded. The Supabase key is sent only as the REST `apikey` header (and `Authorization`
+when it is a JWT). Rotate `APP_PIN` and consider rotating the Supabase key, because both the old
+passcode and a built APK used to be in this repository. Git history still has them.
 
 ## Vantic-style read
 Every pick now also shows a plain verdict (Strong play / Solid play / Lean / Wait on news / Pass),

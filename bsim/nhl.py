@@ -80,6 +80,14 @@ def build(csv, today=None, decay=0.97):
         f = fin.get(t)
         sh = (f[0] + 400 * lg["sh"]) / (f[1] + 400) if f and f[1] else lg["sh"]
         teams[t] = {"gp": gp[t], "sf": r2(1 + k * (so[t] - 1), 3), "sa": r2(1 + k * (sd[t] - 1), 3), "sh": r2(sh, 4)}
+    pos_g, pos_s = {"F": 0.0, "D": 0.0}, {"F": 0.0, "D": 0.0}
+    for r in sk:
+        if not before(r):
+            continue
+        pos = "D" if r.get("position") == "D" else "F"
+        pos_g[pos] += z(num(r.get("goals")))
+        pos_s[pos] += z(num(r.get("shots_on_goal")))
+    pos_sh = {pos: (pos_g[pos] / pos_s[pos] if pos_s[pos] > 200 else 0.095) for pos in ("F", "D")}
     gls = {}
     for r in gl:
         if not before(r):
@@ -143,7 +151,8 @@ def build(csv, today=None, decay=0.97):
         p["l5"] = {"sog": jsum(z(num(r["shots_on_goal"])) for r in l5) / len(l5),
                    "pts": jsum(z(num(r.get("points"))) for r in l5) / len(l5),
                    "toi": jsum(toi_min(r["toi"]) for r in l5) / len(l5)}
-        p["shp"] = (t["g"] + 0.095 * 60) / (t["sog"] + 60)
+        p["raw_g"], p["raw_sog"] = t["g"], t["sog"]
+        p["shp"] = shrunk_sh(t["g"], t["sog"], 0.095)
         players.setdefault(team, []).append(p)
         pa = pos_avg[pos]
         for k in _SK:
@@ -154,7 +163,7 @@ def build(csv, today=None, decay=0.97):
             pa[s] = pa[s] / pa["toi"] if pa["toi"] else 0
     for t in players:
         players[t].sort(key=lambda p: -p["toi"])
-    done = {r["game_id"] for r in tb}
+    done = {r["game_id"] for r in tb if str(r.get("game_date", "")) < today}
     last_play = {}
     for r in tg:
         if r["t"] not in last_play or r["d"] > last_play[r["t"]]:
@@ -174,24 +183,84 @@ def build(csv, today=None, decay=0.97):
             games.append(g)
     log = sorted((r["d"], r["t"], r["o"], r["gf"], r["ga"]) for r in tg if r["home"])
     return {"sport": "nhl", "asOf": today, "through": last_d, "lg": lg, "teams": teams, "players": players,
-            "goalies": goalies, "log": log, "posAvg": pos_avg, "games": games, "built": date.today().isoformat()}
+            "goalies": goalies, "log": log, "posAvg": pos_avg, "games": games, "posSh": pos_sh,
+            "built": date.today().isoformat()}
+
+
+def shrunk_sh(goals, shots, prior, pseudo=60.0):
+    """Shooting rate pulled toward `prior` by `pseudo` shots. Forwards and defensemen do not share a prior."""
+    return (float(goals) + float(prior) * pseudo) / (float(shots) + pseudo)
+
+
+def starter_mixture(lst, confirmed_id=None, rest=None):
+    """(goalie, weight) pairs. One pair when the starter is named or has taken most of the recent starts.
+
+    Two goalies split the weight when neither has 75% of the recent starts. A confirmed
+    id (the user, or a announced starter) is a single weight. The betting gate still
+    waits until both NHL starters are confirmed; this only stops the sim from pretending
+    a guess is certain.
+    """
+    if not lst:
+        return []
+    if confirmed_id:
+        g = next((x for x in lst if x["id"] == confirmed_id), lst[0])
+        return [(g, 1.0)]
+    ordered = list(lst)
+    if rest == 1 and len(ordered) > 1 and ordered[1].get("recent", 0) >= 2:
+        ordered = [ordered[1], ordered[0]]
+    a = ordered[0]
+    if len(ordered) == 1:
+        return [(a, 1.0)]
+    b = ordered[1]
+    ra, rb = float(a.get("recent") or 0), float(b.get("recent") or 0)
+    if ra + rb < 2 or ra / (ra + rb) >= 0.75:
+        return [(a, 1.0)]
+    wa, wb = ra + 0.5, rb + 0.5
+    z = wa + wb
+    return [(a, wa / z), (b, wb / z)]
 
 
 def starter(D, t, g, goalie=None):
-    """Goalie expected to start: the user's pick, else the one with the most recent starts
-    (the backup is more likely on the second night of a back-to-back)."""
+    """The most likely goalie: a named starter, else the mixture's top weight."""
     lst = D["goalies"].get(t) or []
-    if not lst:
-        return None
-    pick_id = (goalie or {}).get(t)
-    if pick_id:
-        return next((x for x in lst if x["id"] == pick_id), lst[0])
-    rest = g.get("hrest") if t == g["home"] else g.get("arest")
-    return lst[1] if rest == 1 and len(lst) > 1 and lst[1]["recent"] >= 2 else lst[0]
+    rest = g.get("hrest") if t == g.get("home") else g.get("arest")
+    mix = starter_mixture(lst, (goalie or {}).get(t), rest)
+    return mix[0][0] if mix else None
+
+
+def goal_scale(expected, target):
+    """Multiplier that makes shrunk player goal rates add up to the team total."""
+    if expected is None or expected <= 1e-6:
+        return 1.0
+    return float(target) / float(expected)
+
+
+def empty_net_addons(margin, rng, p_pull=0.65, p_lead=0.16, p_trail=0.06):
+    """Extra goals from a late pull when the score is one goal apart.
+
+    margin is home minus away. Returns (home_extra, away_extra), each 0 or 1.
+    The leader scores on the empty net with probability p_lead; otherwise the
+    trailing team scores 6-on-5 with probability p_trail. Not both.
+    """
+    m = np.asarray(margin, dtype=float)
+    n = int(m.shape[0])
+    home = np.zeros(n)
+    away = np.zeros(n)
+    pull = (np.abs(m) == 1) & (rng.random(n) < p_pull)
+    u = rng.random(n)
+    home_leads = pull & (m > 0)
+    away_leads = pull & (m < 0)
+    home += (home_leads & (u < p_lead)).astype(float)
+    away += (home_leads & (u >= p_lead) & (u < p_lead + p_trail)).astype(float)
+    away += (away_leads & (u < p_lead)).astype(float)
+    home += (away_leads & (u >= p_lead) & (u < p_lead + p_trail)).astype(float)
+    return home, away
 
 
 DEFAULTS = {"a0": 0.05, "a1": 0.2, "hfa": 0.06, "kShrink": 150, "toiSd": 0.1, "gkShot": 15, "astPerGoal": 1.7,
-            "shK": 150, "mw": 0, "oppW": 1, "b2b": 0.04}
+            "shK": 150, "mw": 0, "oppW": 1, "b2b": 0.04,
+            "eng": True, "engPull": 0.65, "engLead": 0.16, "engTrail": 0.06,
+            "gkMix": True, "blowToi": 0.04}
 
 
 def _cat(rng, W, mask):
@@ -212,15 +281,23 @@ def simulate(D, g, n=10000, seed=7, out=None, goalie=None, **kw):
     sides = [{"t": g["home"], "o": g["away"]}, {"t": g["away"], "o": g["home"]}]
     for s in sides:
         T, O = D["teams"][s["t"]], D["teams"][s["o"]]
-        ga = starter(D, s["o"], g, goalie)
-        s["goalieOpp"], s["goalie"] = ga, starter(D, s["t"], g, goalie)
+        rest_for = lambda club: g.get("hrest") if club == g["home"] else g.get("arest")
+        opp_mix = starter_mixture(D["goalies"].get(s["o"]) or [], (goalie or {}).get(s["o"]), rest_for(s["o"]))
+        own_mix = starter_mixture(D["goalies"].get(s["t"]) or [], (goalie or {}).get(s["t"]), rest_for(s["t"]))
+        s["goalieOpp"] = opp_mix[0][0] if opp_mix else None
+        s["goalie"] = own_mix[0][0] if own_mix else None
+        s["gkMix"] = opp_mix if o.get("gkMix", True) and len(opp_mix) > 1 else None
         home = s["t"] == g["home"]
-        rest = g.get("hrest") if home else g.get("arest")
+        rest = rest_for(s["t"])
         s["shots"] = (L["sog"] * T["sf"] * O["sa"] ** o["oppW"] * (1 + o["hfa"] / 2 if home else 1 - o["hfa"] / 2)
                       * (1 - o["b2b"] if rest == 1 else 1)
                       * (g.get("adj") or {}).get("h" if home else "a", 1))     # home/away splits, head to head
-        svp = ga["svp"] if ga else 1 - L["sh"]
+        if opp_mix:
+            svp = sum(w * x["svp"] for x, w in opp_mix)
+        else:
+            svp = 1 - L["sh"]
         s["pGoal"] = min(0.2, T["sh"] * (1 - svp) / L["sh"])
+        s["pGoalParts"] = [(min(0.2, T["sh"] * (1 - x["svp"]) / L["sh"]), w) for x, w in opp_mix] if s["gkMix"] else None
         s["eGoals"] = s["shots"] * s["pGoal"]
         roster = [p for p in D["players"].get(s["t"], []) if p["missed"] <= 5]
         s["act"] = [p for p in roster if not is_out(p)][:18]
@@ -248,6 +325,22 @@ def simulate(D, g, n=10000, seed=7, out=None, goalie=None, **kw):
         e_s = jsum(s["rate"][i]["sog"] * m[i] for i in range(len(act))) or 1
         s["sScale"] = s["shots"] / e_s
         s["shp"] = np.array([p["shp"] for p in act], dtype=float)
+        # Defensemen shoot about 6% and forwards about 12%. A shared 9.5% prior
+        # pulled defensemen up and forwards down. The rates are the shots and goals
+        # already in this build, which stops at `today`.
+        if o.get("posSh", True) and D.get("posSh"):
+            s["shp"] = np.array([
+                shrunk_sh(p.get("raw_g") or 0, p.get("raw_sog") or 0, D["posSh"].get(p["pos"], 0.095))
+                for p in act], dtype=float)
+        # Player shooting rates are shrunk toward a prior, so their goals add up short of
+        # the team total. The team total (shots × team shooting, goalie-adjusted) matches
+        # the league. Scale the player rates up to that total, leaving the empty-net mean
+        # out so the late pull does not get counted twice.
+        sog_exp = s["mExp"] * np.array([r["sog"] for r in s["rate"]], dtype=float) * s["sScale"]
+        pg_bar = np.minimum(0.35, s["shp"] * s["pGoal"] / (L["sh"] or 1))
+        exp_g = float(np.sum(sog_exp * pg_bar))
+        eng = float(o.get("engMean", 0.02)) if o.get("eng", True) else 0.0
+        s["goalScale"] = goal_scale(exp_g, max(0.05, s["eGoals"] - eng)) if o.get("matchTeam", True) else 1.0
 
     N = n
     pace = rng.gamma(30, 1 / 30, N)
@@ -260,7 +353,18 @@ def simulate(D, g, n=10000, seed=7, out=None, goalie=None, **kw):
         rs = lambda k: np.array([r[k] for r in R], dtype=float)[:, None]
         sog = rng.poisson(np.maximum(0, rs("sog") * mj * s["sScale"] * pace * tf * rng.gamma(6, 1 / 6, (P, N))))
         sog = np.minimum(255, sog)
-        pg = np.minimum(0.35, s["shp"] * s["pGoal"] / D["lg"]["sh"])[:, None]
+        if s.get("pGoalParts"):
+            u = rng.random(N)
+            p_run = np.full(N, s["pGoalParts"][-1][0])
+            cdf, assigned = 0.0, np.zeros(N, dtype=bool)
+            for p_i, w_i in s["pGoalParts"]:
+                cdf += w_i
+                take = (~assigned) & (u < cdf)
+                p_run = np.where(take, p_i, p_run)
+                assigned |= take
+            pg = np.minimum(0.35, s["shp"][:, None] * p_run / D["lg"]["sh"] * s.get("goalScale", 1.0))
+        else:
+            pg = np.minimum(0.35, s["shp"] * s["pGoal"] / D["lg"]["sh"] * s.get("goalScale", 1.0))[:, None]
         goals = rng.binomial(sog, np.broadcast_to(pg, sog.shape))
         blk = np.minimum(255, rng.poisson(np.maximum(0, rs("blk") * mj * pace * rng.gamma(4, 1 / 4, (P, N)))))
         hit = np.minimum(255, rng.poisson(np.maximum(0, rs("hit") * mj * rng.gamma(3, 1 / 3, (P, N)))))
@@ -268,22 +372,39 @@ def simulate(D, g, n=10000, seed=7, out=None, goalie=None, **kw):
         s["hsog"], s["hg"], s["hblk"], s["hhit"], s["toi"] = sog, goals, blk, hit, mj
         s["shotsI"] = sog.sum(axis=0)
         s["score"] = goals.sum(axis=0)
-    # overtime / shootout: winner gets one extra goal (counts toward totals at most books)
-    tie = sides[0]["score"] == sides[1]["score"]
+    # Leading stars lose ice in a blowout. Goals stay: deleting them pulled the total
+    # further below the 2025-26 games. Ice time is what actually shrinks.
+    if o.get("blowToi"):
+        for i, s in enumerate(sides):
+            lead = s["score"] - sides[1 - i]["score"]
+            cut = np.clip(o["blowToi"] * np.maximum(0, lead - 2), 0, 0.18)
+            for j in range(len(s["act"])):
+                if s["mExp"][j] < 17 or not np.any(cut):
+                    continue
+                s["toi"][j] = s["toi"][j] * (1 - cut)
+    # Empty-net goals count for the total, the team total, and the puck line. They are
+    # real goals, so one skater on that side is credited. Shootouts are still separate.
+    if o.get("eng", True):
+        home_x, away_x = empty_net_addons(sides[0]["score"] - sides[1]["score"], rng,
+                                          o.get("engPull", 0.65), o.get("engLead", 0.16), o.get("engTrail", 0.06))
+        for extra, s in ((home_x, sides[0]), (away_x, sides[1])):
+            mask = extra > 0
+            if mask.any() and len(s["act"]):
+                wts = np.array([s["rate"][j]["sog"] * float(s["mExp"][j]) for j in range(len(s["act"]))])
+                W = np.broadcast_to(np.maximum(wts, 1e-6), (N, len(wts)))
+                idx, j = _cat(rng, W, mask)
+                np.add.at(s["hg"], (j, idx), 1)
+            s["score"] = s["hg"].sum(axis=0) if len(s["act"]) else s["score"] + extra
+    # Shootouts pick a winner for the moneyline only. Sportsbook totals, team totals,
+    # and player goals do not include that goal (ESPN's displayed score does).
+    for s in sides:
+        s["score_reg"] = s["score"].copy()
+    tie = sides[0]["score_reg"] == sides[1]["score_reg"]
     pH = sides[0]["eGoals"] / (sides[0]["eGoals"] + sides[1]["eGoals"])
     hw = rng.random(N) < pH
-    real = rng.random(N) < 0.62
     for k, s in enumerate(sides):
         won = tie & (hw if k == 0 else ~hw)
-        scorer = won & real
-        if scorer.any() and len(s["act"]):
-            wts = np.array([s["rate"][j]["sog"] * s["mExp"][j] for j in range(len(s["act"]))])
-            W = np.broadcast_to(wts, (N, len(wts)))
-            idx, j = _cat(rng, W, scorer)
-            np.add.at(s["hg"], (j, idx), 1)
-            np.add.at(s["hsog"], (j, idx), 1)
-            s["shotsI"] = s["shotsI"] + scorer
-        s["score"] = s["score"] + won
+        s["score"] = s["score_reg"] + won.astype(s["score_reg"].dtype)
     # assists on each goal (by assist rate x ice time, never the scorer)
     for s in sides:
         P = len(s["act"])
@@ -319,6 +440,7 @@ def simulate(D, g, n=10000, seed=7, out=None, goalie=None, **kw):
         s["stats"] = [{"hsog": s["hsog"][j], "hg": s["hg"][j], "ha": s["ha"][j], "hpts": s["hpts"][j],
                        "hblk": s["hblk"][j], "hhit": s["hhit"][j], "toi": s["toi"][j]} for j in range(len(s["act"]))]
         s["gStats"] = {"hsv": s["hsv"]}
+    # Moneyline margin includes the shootout winner. The total does not.
     margin = (sides[0]["score"] - sides[1]["score"]).astype(np.int16)
-    total = (sides[0]["score"] + sides[1]["score"]).astype(np.int16)
+    total = (sides[0]["score_reg"] + sides[1]["score_reg"]).astype(np.int16)
     return {"N": N, "sides": sides, "margin": margin, "total": total, "eh": sides[0]["eGoals"], "ea": sides[1]["eGoals"]}

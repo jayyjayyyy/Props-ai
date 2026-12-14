@@ -35,8 +35,7 @@ public class MainActivity extends Activity {
     private static final String PREFS = "props_ai";
     private static final String KEY_URL = "url";
     private static final String DEFAULT_URL = "https://props-ai-justin.streamlit.app";
-    /** Unlocks the app's passcode screen automatically. The repo is private; keep it that way. */
-    private static final String PIN = "glass-dime-puck-6056";
+    // The passcode is entered on the page. It is not compiled into the app and it is not put in the URL.
 
     private static final int PICK_FILE = 41;
     private ValueCallback<Uri[]> fileCallback;  // the page's upload button waiting for a file
@@ -137,7 +136,7 @@ public class MainActivity extends Activity {
 
         appUrl = prefs().getString(KEY_URL, DEFAULT_URL);
         if (appUrl.isEmpty()) appUrl = DEFAULT_URL;
-        if (saved != null) web.restoreState(saved); else web.loadUrl(withPin(appUrl));
+        if (saved != null) web.restoreState(saved); else web.loadUrl(appUrl);
     }
 
     /** Called from the page: window.BBA.underdog(text) copies the picks and opens the Underdog app. */
@@ -159,14 +158,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Add the passcode to Streamlit links so the app opens straight in. */
-    private static String withPin(String url) {
-        Uri u = Uri.parse(url);
-        String host = u.getHost() == null ? "" : u.getHost();
-        if (!host.endsWith("streamlit.app") || u.getQueryParameter("pin") != null) return url;
-        return u.buildUpon().appendQueryParameter("pin", PIN).build().toString();
-    }
-
     private SharedPreferences prefs() { return getSharedPreferences(PREFS, MODE_PRIVATE); }
 
     private void askForUrl() {
@@ -185,7 +176,7 @@ public class MainActivity extends Activity {
                     if (!u.startsWith("http")) u = "https://" + u;
                     appUrl = u;
                     prefs().edit().putString(KEY_URL, u).apply();
-                    web.loadUrl(withPin(u));
+                    web.loadUrl(u);
                 })
                 .show();
     }
@@ -195,12 +186,12 @@ public class MainActivity extends Activity {
                 .setTitle("Better Bets AI")
                 .setMessage(message)
                 .setItems(new CharSequence[]{"Reload", "Change app link", "Reset to default link", "Exit"}, (d, which) -> {
-                    if (which == 0) web.loadUrl(withPin(appUrl));
+                    if (which == 0) web.loadUrl(appUrl);
                     else if (which == 1) askForUrl();
                     else if (which == 2) {
                         appUrl = DEFAULT_URL;
                         prefs().edit().putString(KEY_URL, DEFAULT_URL).apply();
-                        web.loadUrl(withPin(appUrl));
+                        web.loadUrl(appUrl);
                     }
                     else finish();
                 })
