@@ -188,7 +188,7 @@ Checked on two NBA seasons of public box scores: all of 2024-25 from 1 Dec 2024,
 | 3PM | 0.1291 → 0.1274 | 0.2405 → 0.2402 | 0.0875 → 0.0875 |
 | Blocks | 0.1920 → 0.1808 | 0.2361 → 0.2337 | 0.0440 → 0.0444 |
 
-2025-26 went the same way. Steals and blocks on high lines were flat or a hair worse; everywhere else it improved. NHL, NFL and MLB counts stay Poisson: there is no fitted shape for them yet.
+2025-26 went the same way. Steals and blocks on high lines were flat or a hair worse; everywhere else it improved. MLB counts stay Poisson: there is no fitted shape for them yet. NHL and NFL have their own shapes now, below.
 
 ### Small slices of games (stats model, adopted)
 
@@ -230,3 +230,25 @@ At the sim's own median, holdout overs hit about 71% and players scored 3.3–3.
 | 1.0 | 12.60 | 10.51 |
 
 Totals didn't move. `injM` is 0.5. The 2025-26 gain is small.
+
+### NHL and NFL count props (stats model, adopted)
+
+`scripts/nb_shape_fit.py` fits one negative binomial shape per market on older seasons of public box scores (NHL: sportsdataverse player box scores, 2023-24 and 2024-25; NFL: nflverse weekly player stats, 2024) and scores it on the newest season (NHL 2025-26 to date, NFL 2025 to date). Lines below, at and above each player's recency-weighted average over his last 20 games. Brier, Poisson → negative binomial:
+
+| Market | Shape | All lines | Line below | At average | Line above |
+|---|---|---|---|---|---|
+| NHL Shots on Goal | 10 | 0.1986 → 0.1982 | 0.2024 → 0.2010 | 0.2377 → 0.2374 | 0.1566 → 0.1568 |
+| NHL Points | 3 | 0.1653 → 0.1647 (normal curve: 0.1745) | 0.2390 → 0.2331 | 0.2290 → 0.2281 | 0.0918 → 0.0923 |
+| NHL Goals | 0.75 | 0.1022 → 0.1008 | 0.3462 → 0.2475 | 0.1738 → 0.1703 | 0.0304 → 0.0313 |
+| NHL Assists | 1.5 | 0.1312 → 0.1302 | 0.2643 → 0.2470 | 0.2049 → 0.2026 | 0.0545 → 0.0551 |
+| NHL Blocked Shots | 4 | 0.1938 → 0.1925 | 0.2157 → 0.2120 | 0.2394 → 0.2376 | 0.1367 → 0.1371 |
+| NFL Receptions | 15 | 0.1944 → 0.1934 | 0.1896 → 0.1874 | 0.2427 → 0.2416 | 0.1509 → 0.1511 |
+| NFL Anytime TD | 2 | 0.1430 → 0.1410 | 0.3021 → 0.2688 | 0.2139 → 0.2108 | 0.0663 → 0.0666 |
+
+NHL points went through the normal curve for smooth stats (with a 1-point floor on the spread), which scored worst of the three; they are a count now (`model.COUNT_IN`). NFL pass TDs came out at shape 50, the same as a Poisson, so they stay Poisson. NHL PP points have no power-play assists in the public box scores, so they stay Poisson too.
+
+### Learning from results (core.learn, adopted)
+
+- **Book weights** compare each book with the other books on the same bets (3+ books priced it), shrink toward 1 under about 300 shared bets, need 150 shared bets per book, and are kept only when the weighted consensus beats equal weights on the newest 30% of bets. Before, each book's Brier was compared on whatever bets it happened to price, in-sample.
+- **Stats model vs market mix** is picked per sport on older bets and kept only when the newest 30% agree (`learn.pick_blend`, starting from market only). Before, one mix for every sport was picked on all bets at once. It uses the saved market chance when there is one, not the already-mixed chance.
+- **Saved with each pick**: the market chance, the game simulation's chance and its run count, so the sim's own record can be scored on your picks too, not only on whole boards. An older database without those columns still saves the rest.

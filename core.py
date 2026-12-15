@@ -896,12 +896,30 @@ def log_picks(picks):
             "model_prob": round(r["model"]["prob"] / 100, 4) if r.get("model") else None,
             "model_checks": {c["key"]: round(c["prob"], 4) for c in r["model"]["checks"]
                              if c.get("key") and c.get("prob") is not None} if r.get("model") else None,
-            "units": r.get("units"), "team": r.get("team")})
+            "units": r.get("units"), "team": r.get("team"),
+            "market_prob": _num(r.get("market_prob", r.get("prob_market")), 100),
+            "sim_prob": _num((r.get("sim") or {}).get("prob"), 100),
+            "sim_runs": (r.get("sim") or {}).get("runs")})
     try:
-        sb("POST", "props_picks", params={"on_conflict": "pick_key"}, json=payload,
-           prefer="resolution=ignore-duplicates,return=minimal")
+        _save_picks(payload)
     except Exception as e:
         return f"Couldn't save picks: {e}"
+
+
+PICK_SIM_COLS = ("market_prob", "sim_prob", "sim_runs")
+
+
+def _save_picks(payload):
+    """Insert picks. A database that doesn't have the sim columns yet still saves the rest."""
+    kw = dict(params={"on_conflict": "pick_key"}, prefer="resolution=ignore-duplicates,return=minimal")
+    try:
+        sb("POST", "props_picks", json=payload, **kw)
+    except Exception as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status != 400:  # an unknown column is a 400; anything else is a real failure
+            raise
+        sb("POST", "props_picks", json=[{k: v for k, v in row.items() if k not in PICK_SIM_COLS}
+                                        for row in payload], **kw)
 
 
 def box_stats(espn_path, espn_event_id):
@@ -1296,9 +1314,10 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         except Exception as _exc:
             log_fail("core", _exc)
             r["model"] = None
-        if r.get("model") and BLEND_W:  # learned from results: blend the two opinions
+        bw = BLEND_W.get(r.get("sport"), 0.0)
+        if r.get("model") and bw:  # learned from results: blend the two opinions
             r.setdefault("prob_market", r["prob"])
-            new = (1 - BLEND_W) * r["prob_market"] + BLEND_W * r["model"]["prob"]
+            new = (1 - bw) * r["prob_market"] + bw * r["model"]["prob"]
             r["ev"] = round(r["ev"] + (new - r["prob"]) / 100 * decimal(r["price"]) * 100, 1)
             r["prob"] = round(new, 1)
 
@@ -1972,7 +1991,8 @@ def parlay_chat(legs, summary, history, question, sport=""):
 
 # ---------- learning from the track record ----------
 CALIBRATION = []  # [(lo, hi, shift)] — how far off our probabilities ran in each band
-BLEND_W = 0.0      # how much of the stats model to mix into the market %, learned from results
+BLEND_W = {}       # per sport: how much of the stats model to mix into the market %, learned from results
+MIN_BLEND_N = 120  # graded bets a sport needs in the training slice before its mix can move
 
 
 def _paged(table, params, cap=20000):
@@ -1989,22 +2009,28 @@ def _paged(table, params, cap=20000):
     return out
 
 
-def graded_rows(select, extra=None):
+def graded_rows(select, extra=None, optional=()):
     """Every graded bet: the whole-board outcomes (props_outcomes, graded after each game) plus any of your
-    picks that aren't on a saved board. One row per bet, newest first."""
+    picks that aren't on a saved board. One row per bet, newest first.
+
+    optional: columns props_picks may not have yet (older databases). If that read comes back
+    empty with them, it is tried again without them, so your saved picks still count."""
     if not SB_ON:
         return []
-    params = {"select": "pick_key," + select, "result": "in.(win,loss)", "order": "commence_time.desc",
-              **(extra or {})}
+    full = ",".join(["pick_key", select, *optional])
+    params = {"select": full, "result": "in.(win,loss)", "order": "commence_time.desc", **(extra or {})}
     rows = _paged("props_outcomes", params)
     have = {r["pick_key"] for r in rows}
-    rows += [r for r in _paged("props_picks", params) if r["pick_key"] not in have]
+    mine = _paged("props_picks", params)
+    if not mine and optional:
+        mine = _paged("props_picks", {**params, "select": "pick_key," + select})
+    rows += [r for r in mine if r["pick_key"] not in have]
     return rows
 
 
 @cache(21600)
 def _graded_picks():
-    return graded_rows("prob,result,book_probs,model_prob,model_checks")
+    return graded_rows("sport,prob,result,book_probs,model_prob,model_checks", optional=("market_prob",))
 
 
 def _fit_market_blend(rows):
@@ -2015,7 +2041,7 @@ def _fit_market_blend(rows):
     """
     from bsim import engine as bsim_engine
     try:
-        rows = graded_rows("sport,market,market_prob,sim_prob,result")
+        rows = graded_rows("sport,market,result", optional=("market_prob", "sim_prob"))
     except Exception as exc:
         log_fail("market blend", exc)
         learn_mod.LAST_BLEND = {"ran": False, "adopted": [], "waiting": [], "kept": []}
@@ -2053,7 +2079,6 @@ def learn():
     picks (see learn.walk_forward). Under that minimum they stay at 1. Calibration does
     not wait for 300 graded picks.
     """
-    global BLEND_W
     import model
     load_user_weights()
     done = _graded_picks()
@@ -2061,38 +2086,30 @@ def learn():
     LEARNED_WEIGHT.clear()
     CALIBRATION.clear()
     model.CHECK_W.clear()
-    BLEND_W = 0.0
+    BLEND_W.clear()
     learn_mod.fit(oldest)
     _fit_market_blend(oldest)
     weights, _report = learn_mod.walk_forward(oldest, model.BASE_W)
     if weights:
         model.CHECK_W.update(weights)
-    if len(done) < 150:
-        return len(done)
-    # How much should the stats model move the market number? Pick the mix with the best record.
-    both = [(float(p["prob"]), float(p["model_prob"]), 1.0 if p["result"] == "win" else 0.0)
-            for p in done if p.get("model_prob") is not None]
-    if len(both) >= 200:
-        brier = lambda w: sum(((1 - w) * a + w * b - h) ** 2 for a, b, h in both) / len(both)
-        best = min((w / 10 for w in range(0, 6)), key=brier)
-        if brier(0.0) - brier(best) > 0.001:
-            BLEND_W = best
-    briers = defaultdict(list)
-    for p in done:
-        hit = 1.0 if p["result"] == "win" else 0.0
-        for b, q in (p.get("book_probs") or {}).items():
-            if str(b).startswith("kalshi"):
-                continue
-            try:
-                q = float(q)
-            except (TypeError, ValueError):
-                continue
-            briers[b].append((q - hit) ** 2)
-    scores = {b: sum(v) / len(v) for b, v in briers.items() if len(v) >= 40}
-    if len(scores) >= 3:
-        med = sorted(scores.values())[len(scores) // 2]
-        for b, sc in scores.items():
-            LEARNED_WEIGHT[b] = min(2.0, max(0.5, 1 + 20 * (med - sc) / med))
+    # How much should the stats model move the market number? Picked per sport on older
+    # bets and kept only when the newest bets agree (learn.pick_blend, prior = market only).
+    by_sport = defaultdict(list)
+    for p in oldest:
+        if p.get("model_prob") is None or p.get("result") not in ("win", "loss"):
+            continue
+        mkt = p.get("market_prob")
+        mkt = float(mkt if mkt is not None else p["prob"])
+        mod = float(p["model_prob"])
+        mkt, mod = (mkt / 100 if mkt > 1 else mkt), (mod / 100 if mod > 1 else mod)
+        by_sport[p.get("sport") or "?"].append((mkt, mod, 1.0 if p["result"] == "win" else 0.0))
+    for sport, pairs in by_sport.items():
+        w_market, _info = learn_mod.pick_blend(pairs, prior=1.0, min_n=MIN_BLEND_N)
+        if w_market is not None and w_market < 1.0:
+            BLEND_W[sport] = round(min(0.5, 1.0 - w_market), 2)
+    # Book weights: each book against the others on the same bets, checked on the newest ones.
+    weights, _binfo = learn_mod.book_weights(oldest)
+    LEARNED_WEIGHT.update(weights)
     return len(done)
 
 

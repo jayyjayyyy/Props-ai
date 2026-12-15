@@ -125,6 +125,85 @@ def pick_blend(pairs, prior=0.8, min_n=MIN_BLEND):
                   "reason": "held-out Brier did not beat the prior"}
 
 
+MIN_BOOK_N = 150   # shared bets a book needs before its weight can move off 1
+BOOK_SHRINK = 300  # pulls a book's score toward 0 (no better or worse than the others)
+
+
+def _book_probs(row):
+    out = {}
+    for b, q in (row.get("book_probs") or {}).items():
+        if str(b).startswith("kalshi"):
+            continue
+        try:
+            q = float(q)
+        except (TypeError, ValueError):
+            continue
+        if 0 < q < 1:
+            out[b] = q
+    return out
+
+
+def _book_scores(rows):
+    """Paired score per book: its Brier minus the Brier of the other books on the same bet.
+
+    Below 0 means the book was closer than the rest. Only bets priced by 3+ books count,
+    so every book is judged against the same games as the others, not against easier ones.
+    """
+    diffs = defaultdict(list)
+    for r in rows:
+        y = 1.0 if r.get("result") in ("win", "hit") else 0.0
+        bp = _book_probs(r)
+        if len(bp) < 3:
+            continue
+        total = sum(bp.values())
+        for b, q in bp.items():
+            rest = (total - q) / (len(bp) - 1)
+            diffs[b].append((q - y) ** 2 - (rest - y) ** 2)
+    return {b: (sum(v) / len(v), len(v)) for b, v in diffs.items()}
+
+
+def _weights_from(scores, base=0.24):
+    w = {}
+    for b, (d, n) in scores.items():
+        if n < MIN_BOOK_N:
+            continue
+        d *= n / (n + BOOK_SHRINK)
+        w[b] = round(min(2.0, max(0.5, 1 - 20 * d / base)), 3)
+    return w
+
+
+def _consensus_brier(rows, weights):
+    err, n = 0.0, 0
+    for r in rows:
+        bp = _book_probs(r)
+        if len(bp) < 2:
+            continue
+        y = 1.0 if r.get("result") in ("win", "hit") else 0.0
+        tw = sum(weights.get(b, 1.0) for b in bp)
+        p = sum(weights.get(b, 1.0) * q for b, q in bp.items()) / tw
+        err += (p - y) ** 2
+        n += 1
+    return err / n if n else None
+
+
+def book_weights(rows):
+    """Learned weight per book from graded bets in time order (oldest first).
+
+    Weights come from paired scores on the first 70% and are kept only when the
+    weighted consensus beats equal weights on the last 30%.
+    """
+    rows = [r for r in rows if r.get("result") in ("win", "loss", "hit")]
+    split = int(len(rows) * 0.7)
+    train, hold = rows[:split], rows[split:]
+    w = _weights_from(_book_scores(train))
+    if len(w) < 3 or len(hold) < 100:
+        return {}, {"adopted": False, "reason": f"need {MIN_BOOK_N} shared bets for 3 books", "n": len(rows)}
+    base, new = _consensus_brier(hold, {}), _consensus_brier(hold, w)
+    if base is None or new is None or new >= base:
+        return {}, {"adopted": False, "reason": "held-out bets did not improve", "holdout": new, "equal": base}
+    return w, {"adopted": True, "holdout": new, "equal": base, "n": len(rows)}
+
+
 def blend_line():
     """One line for the sidebar. The 0.8 prior stays until a held-out slice beats it."""
     b = LAST_BLEND
