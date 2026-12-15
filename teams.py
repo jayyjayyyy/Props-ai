@@ -19,14 +19,18 @@ from concurrent.futures import ThreadPoolExecutor
 import core
 from core import ESPN, cache, get
 
-# per sport: home edge (pts), margin SD, total SD, recency half-life (games), back-to-back cost
+# per sport: home edge (pts), margin SD, total SD, recency half-life (games), back-to-back cost,
+# and regress: how many games' worth of "an average team" a rating starts from. That is the
+# game-to-game noise over the real spread between teams, squared (noise SD / talent SD) ** 2:
+# a basketball or football margin says a lot about a team, a hockey or baseball one very little.
+# rating() refines it from the league's own spread of results once enough teams have played.
 SPORT = {
-    "NBA":   {"hca": 2.3, "sd": 12.5, "tsd": 19.0, "half": 20, "b2b": 1.5},
-    "NCAAB": {"hca": 3.0, "sd": 11.0, "tsd": 17.0, "half": 15, "b2b": 1.0},
-    "NFL":   {"hca": 1.5, "sd": 13.5, "tsd": 13.5, "half": 6,  "b2b": 0.0},
-    "NCAAF": {"hca": 2.5, "sd": 16.0, "tsd": 16.0, "half": 5,  "b2b": 0.0},
-    "NHL":   {"hca": 0.2, "sd": 2.4,  "tsd": 2.3,  "half": 25, "b2b": 0.25},
-    "MLB":   {"hca": 0.15, "sd": 4.2, "tsd": 4.4,  "half": 20, "b2b": 0.0},
+    "NBA":   {"hca": 2.3, "sd": 12.5, "tsd": 19.0, "half": 20, "b2b": 1.5, "regress": 5},
+    "NCAAB": {"hca": 3.0, "sd": 11.0, "tsd": 17.0, "half": 15, "b2b": 1.0, "regress": 3},
+    "NFL":   {"hca": 1.5, "sd": 13.5, "tsd": 13.5, "half": 6,  "b2b": 0.0, "regress": 5},
+    "NCAAF": {"hca": 2.5, "sd": 16.0, "tsd": 16.0, "half": 5,  "b2b": 0.0, "regress": 2},
+    "NHL":   {"hca": 0.2, "sd": 2.4,  "tsd": 2.3,  "half": 25, "b2b": 0.25, "regress": 20},
+    "MLB":   {"hca": 0.15, "sd": 4.2, "tsd": 4.4,  "half": 20, "b2b": 0.0, "regress": 35},
 }
 MIN_GAMES = 5
 
@@ -121,7 +125,8 @@ def raw(games, cfg):
     w = weights(len(games), cfg["half"])
     hca = lambda g: 0 if g["neutral"] else (cfg["hca"] if g["home"] else -cfg["hca"])
     sw = sum(w)
-    return {"margin": sum(wi * (g["for"] - g["against"] - hca(g)) for wi, g in zip(w, games)) / sw,
+    n_eff = sw * sw / sum(x * x for x in w)
+    return {"n_eff": n_eff, "margin": sum(wi * (g["for"] - g["against"] - hca(g)) for wi, g in zip(w, games)) / sw,
             "pf": sum(wi * g["for"] for wi, g in zip(w, games)) / sw,
             "pa": sum(wi * g["against"] for wi, g in zip(w, games)) / sw, "n": len(games),
             "env": sum(wi * (g["for"] + g["against"]) for wi, g in zip(w, games)) / sw}
@@ -143,12 +148,34 @@ def rating(sport, team_id):
     sos = sum(a * b for a, b in sos_vals) / sum(a for a, _ in sos_vals) if sos_vals else 0.0
     # Regress to average: a few games are noisy. Effective games from the recency weights.
     n_eff = sum(w) ** 2 / sum(x * x for x in w)
-    k = cfg.get("regress", 8)
+    k = league_regress(cfg, [o for o in opp_raw.values() if o])
     shrink = n_eff / (n_eff + k)
     envs = [o["env"] for o in opp_raw.values() if o]
     league_total = sum(envs) / len(envs) if envs else me["env"]
+    # How sure the rating is: the noise of one game over (games played + the games of average
+    # it started from). It widens the range of margins for teams with little to go on.
+    se = cfg["sd"] / math.sqrt(n_eff + k)
     return {**me, "sos": sos, "rating": (me["margin"] + sos) * shrink, "shrink": shrink, "league_total": league_total,
-            "last": games[0]["date"] if games else ""}
+            "last": games[0]["date"] if games else "", "se": se, "regress": k}
+
+
+def league_regress(cfg, opps):
+    """Games' worth of an average team, from the league's spread of results when 12+ opponents
+    have 10+ games: noise SD squared over the real spread between teams (their margins' spread
+    minus what the noise of their games alone would give). Else the sport's starting value.
+    Kept between half and twice that value, so one odd season can't swing it far."""
+    k0 = cfg.get("regress", 8)
+    rows = [o for o in opps if o.get("n", 0) >= 10]
+    if len(rows) < 12:
+        return k0
+    ms = [o["margin"] for o in rows]
+    mean = sum(ms) / len(ms)
+    var = sum((m - mean) ** 2 for m in ms) / (len(ms) - 1)
+    noise = sum(cfg["sd"] ** 2 / o.get("n_eff", o["n"]) for o in rows) / len(rows)
+    talent = var - noise
+    if talent <= 0:
+        return 2 * k0
+    return max(0.5 * k0, min(2 * k0, cfg["sd"] ** 2 / talent))
 
 
 def lineup_cost(sport, out_players):
@@ -177,6 +204,39 @@ def lineup_cost(sport, out_players):
 # whole game (a half is not exactly half as random: SD shrinks a bit less than the mean).
 PERIOD_F = {"1H": 0.5, "1Q": 0.25, "1P": 1 / 3}
 PERIOD_SD = {"1H": 0.66, "1Q": 0.45, "1P": 0.55}
+
+
+# Football margins pile up on 3 and 7 (field goals and touchdowns), and on 10, 6, 4 and 14.
+# Each is how much more often a game ends by exactly that many than a smooth curve says, from
+# NFL results; college games bunch less, so they get those weights to the 0.6 power. Ties are rare
+# (overtime), so a margin of 0 keeps a twentieth of its smooth weight.
+KEY_NUMBERS = {
+    "NFL": {0: 0.05, 3: 2.6, 7: 1.7, 10: 1.25, 6: 1.25, 4: 1.2, 14: 1.5, 1: 0.9, 2: 0.9},
+    "NCAAF": {0: 0.05, **{k: v ** 0.6 for k, v in {3: 2.6, 7: 1.7, 10: 1.25, 6: 1.25, 4: 1.2, 14: 1.5}.items()}},
+}
+
+
+def football_margins(sport, m, sd):
+    """Chance of each whole-number margin for this side: a bell curve around m, re-weighted on the
+    key numbers, then re-centred so its average is still m."""
+    keys = KEY_NUMBERS[sport]
+    lo, hi = int(math.floor(m - 6 * sd)), int(math.ceil(m + 6 * sd))
+    c = m
+    for _ in range(3):
+        pmf = {x: (phi((x + 0.5 - c) / sd) - phi((x - 0.5 - c) / sd)) * keys.get(abs(x), 1.0)
+               for x in range(lo, hi + 1)}
+        tot = sum(pmf.values())
+        pmf = {x: v / tot for x, v in pmf.items()}
+        c += m - sum(x * v for x, v in pmf.items())
+    return pmf
+
+
+def football_cover(sport, m, sd, point):
+    """Chance this side covers point (0 for the moneyline), given the bet doesn't push."""
+    pmf = football_margins(sport, m, sd)
+    win = sum(v for x, v in pmf.items() if x + point > 0)
+    push = sum(v for x, v in pmf.items() if x + point == 0)
+    return win / (1 - push) if push < 1 else 0.5
 
 
 def project(sport, *, home_id, away_id, b2b_home=False, b2b_away=False, out_home=(), out_away=(),
@@ -243,8 +303,14 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
         tot = 0.5 * (hp + ap) + 0.5 * env_total
         how = f"points for/against {hp + ap:.1f}, scoring environment {env_total:.1f}"
     tot -= 0.5 * (lh + la) + 0.5 * cfg["b2b"] * (b2b_home + b2b_away)   # missing players, tired legs
-    widen = math.sqrt(game_poss_ / POSS_BASE[sport]) if game_poss_ else 1
-    tsd, msd = cfg["tsd"] * widen, cfg["sd"] * widen      # more possessions = wider range of results
+    if game_poss_:
+        widen = math.sqrt(game_poss_ / POSS_BASE[sport])  # more possessions = wider range of results
+    else:
+        # Every other sport: a low-scoring game has fewer scores to swing it, so a narrower range.
+        widen = max(0.8, min(1.25, math.sqrt(tot / L))) if L and tot > 0 else 1
+    tsd, msd = cfg["tsd"] * widen, cfg["sd"] * widen
+    # The ratings are estimates too; their uncertainty adds to the range of margins.
+    msd = math.sqrt(msd ** 2 + h.get("se", 0) ** 2 + a.get("se", 0) ** 2)
     game = {"margin": round(margin, 2), "total": round(tot, 2), "sd": round(msd, 2), "tsd": round(tsd, 2)}
     f, k = PERIOD_F.get(period, 1.0), PERIOD_SD.get(period, 1.0)
     pm, pt_, psd, ptsd = margin * f, tot * f, msd * k, tsd * k
@@ -271,12 +337,15 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
                                  f"{'plus' if m >= 0 else 'minus'} half the {abs(m):.1f} margin"})
     else:
         m = pm if side_is_home else -pm
+        football = sport in KEY_NUMBERS and not period
         if market == "Spread":
-            p = phi((m + point) / psd)
+            p = football_cover(sport, m, psd, point) if football else phi((m + point) / psd)
             detail = f"Projects {'+' if m >= 0 else ''}{m:.1f} for this side vs {point:+g}"
         else:
-            p = phi(m / psd)
+            p = football_cover(sport, m, psd, 0.0) if football else phi(m / psd)
             detail = f"Projects {'+' if m >= 0 else ''}{m:.1f} for this side"
+        if football and float(point or 0).is_integer() and abs(float(point or 0)) in (3, 7, 10):
+            detail += f" · {abs(point):g} is a key number: games often land exactly there and push"
         proj = m
         checks.append({"key": "margin", "label": "Projected margin" + tag, "prob": p, "n": min(h["n"], a["n"]),
                        "detail": detail})
