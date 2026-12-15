@@ -2825,6 +2825,80 @@ def credits_per_game(markets, sharp, exchanges, alts):
     return n * regions
 
 
+def refresh_tonight_board(sport, due, markets, sharp, exchanges, stale_min, min_prob, alts):
+    """🔄 Refresh tonight's board: re-pull only the stale games (moved
+    markets only, via core.refresh_game) under the same credit floor and
+    budget as auto-pull, then drop the board caches so PLAY checks
+    re-evaluate on fresh prices. Returns a plain result line; failures
+    degrade to that line, never crash Tonight. AUTO_FLOOR is defined with
+    auto_pull below and resolved at call time."""
+    if not due:
+        boards_cached.clear()
+        odds_key_status.clear()
+        core.list_events.clear()
+        return "Board already fresh — reloaded the saved boards, no credits used."
+    ok, left, _, _ = odds_key_status(core.odds_key())
+    left = core.parse_credits(left)
+    if not ok or left is None:
+        return ("⚠️ Didn't refresh: couldn't verify API credits left, so it "
+                "won't spend blind. Try again in a minute.")
+    if left < AUTO_FLOOR:
+        return (f"⚠️ Didn't refresh: only {left:,} API credits left "
+                f"(refresh stops under {AUTO_FLOOR:,}).")
+    est_each = credits_per_game(markets, sharp, exchanges, alts)
+    total_due = len(due)
+    limited = ""
+    if left - est_each * len(due) < AUTO_FLOOR:
+        fit = max(0, (left - AUTO_FLOOR) // max(est_each, 1))
+        if fit < len(due):
+            limited = (f"limited to {fit} of {len(due)} games to stay above "
+                       f"{AUTO_FLOOR:,} credits")
+            due = due[:fit]
+    if not due:
+        return f"⚠️ Didn't refresh: {limited} ({left:,} left)."
+    done, failed, last_left, err = 0, 0, left, ""
+    bar = st.progress(0.0, "Refreshing tonight's board…")
+    for i, g in enumerate(due):
+        bar.progress(i / len(due), f"Refreshing {g['away_team']} @ {g['home_team']}")
+        try:
+            core.get.clear()  # never stamp cached quotes as fresh
+            gv = core.refresh_game(sport, g, markets, sharp, exchanges, stale_min,
+                                   min_prob, alts=alts,
+                                   team_props=st.session_state.get("team_props", True))
+            done += 1
+            c = core.parse_credits(gv.get("credits"))
+            if c is not None:
+                last_left = c
+            if last_left < AUTO_FLOOR:
+                limited = limited or f"stopped early at {last_left:,} credits"
+                break
+        except requests.HTTPError as e:
+            failed += 1
+            err = f"Odds API error: {e}"
+            break
+        except Exception as e:
+            failed += 1
+            core.log_fail(f"{sport} board refresh", e)
+            err = f"{type(e).__name__}: {e}"
+    bar.progress(1.0)
+    boards_cached.clear()
+    odds_key_status.clear()
+    core.list_events.clear()
+    st.session_state.pop("gv", None)
+    # Manual refresh just did auto-pull's job; don't let it re-check (and
+    # re-spend) on the rerun this triggers.
+    st.session_state.setdefault("auto_at", {})[sport] = datetime.now(timezone.utc)
+    parts = [f"Refreshed {done} of {total_due} stale game{'s' if total_due != 1 else ''}"]
+    if failed:
+        parts.append(f"{failed} failed" + (f" ({err})" if err else ""))
+    if limited:
+        parts.append(limited)
+    parts.append(f"{last_left:,} credits left")
+    if done:
+        parts.append("PLAY checks re-ran on fresh prices")
+    return " · ".join(parts) + "."
+
+
 def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min):
     st.subheader("Tonight's best bets")
     scope = st.segmented_control("Scope", [f"{SPORT_LABEL.get(sport, sport)} only", "⭐ Every sport"],
@@ -2861,7 +2935,21 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                    + (" Saved board only — it refreshes closer to game time." if far else ""))
         if age is not None and age > 60 and not far:
             st.warning("⏳ Board is over an hour old — prices are too old for PLAY checks. "
-                       "Refresh below or tap 🔄 in a game.")
+                       "Tap 🔄 Refresh tonight's board below.")
+        due = core.refresh_due_games(games, have)
+        est = credits_per_game(markets, sharp, exchanges, alts) * len(due)
+        label = (f"🔄 Refresh tonight's board ({len(due)} stale "
+                 f"game{'s' if len(due) != 1 else ''} · up to ~{est} credits)"
+                 if due else
+                 "🔄 Refresh tonight's board (already fresh — reload saved boards)")
+        if st.button(label, width="stretch", key=f"refresh_tonight_{sport}",
+                     type="primary" if age is not None and age > 60 and not far else "secondary"):
+            st.session_state["refresh_msg"] = (sport, refresh_tonight_board(
+                sport, due, markets, sharp, exchanges, stale_min, min_prob, alts))
+            st.rerun()
+        rm = st.session_state.pop("refresh_msg", None)
+        if rm and rm[0] == sport:
+            st.caption("🔄 " + rm[1])
     if best:
         n_legs = int(ui_prefs().get("parlay_legs") or 4)
         c1, c2, c3 = st.columns([2, 2, 1])
@@ -4262,11 +4350,17 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     now_ = datetime.now(timezone.utc)
     if sport in last and (now_ - last[sport]).total_seconds() < AUTO_EVERY_MIN * 60:
         return
-    last[sport] = now_
     try:
         _, games = tonight_games(list_events(sport))
-    except Exception:
+    except Exception as e:
+        # Say so and leave the throttle unarmed so the next open retries;
+        # silently returning here left 11h-old boards with no explanation.
+        core.log_fail(f"{sport} auto-pull", e)
+        st.session_state["auto_msg"] = (sport, "⚠️ Automatic pull couldn't check "
+                                               "tonight's games — tap 🔄 Refresh "
+                                               "tonight's board for fresh prices.")
         return
+    last[sport] = now_
     boards = load_boards(sport, [g["id"] for g in games]) if games else {}
     due = []
     for g in games:
