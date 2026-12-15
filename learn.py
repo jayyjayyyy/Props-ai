@@ -99,36 +99,87 @@ def _shrink(p_model, p_market, n, k=SHRINK_K, market_w=None):
     return w * p_model + (1 - w) * p_market
 
 
-def pick_blend(pairs, prior=0.8, min_n=MIN_BLEND):
+# ---------- one game counts once, and the Over is the side that is learned ----------
+UNDER_SIDES = ("Under", "No")
+OU_SIDES = ("Over", "Under", "Yes", "No")
+
+
+def group_weights(rows):
+    """A weight per row so that one player's (or team's) bet in one game counts once in learning.
+
+    A saved board grades every side at every alternate line, so one points line for one player
+    can show up as twenty rows that all won or lost together. Counted one by one, those rows make
+    every sample look bigger than it is. Rows of one (game, market, player) share a weight of 1.
+    Rows without a game id count on their own."""
+    keys = []
+    for i, r in enumerate(rows):
+        if not r.get("event_id"):
+            keys.append(("row", i))
+            continue
+        who = r.get("selection") if r.get("side") in OU_SIDES else ""
+        keys.append((r["event_id"], r.get("market") or "", who or ""))
+    size = defaultdict(int)
+    for k in keys:
+        size[k] += 1
+    return [1.0 / size[k] for k in keys]
+
+
+def over_space(p, y, m, side):
+    """(chance, hit, market chance) for the Over / Yes side. An Under at 60% is an Over at 40% that
+    lost when the Under won, so a model that rates Overs too high shows up as one lean that a
+    calibrator can fix, instead of two mirror-image errors that cancel out."""
+    if side in UNDER_SIDES:
+        return 1 - p, 1 - y, (None if m is None else 1 - m)
+    return p, y, m
+
+
+def _wbrier(sample, fn, ws=None):
+    """Weighted Brier score of fn(x) against x's hit, where sample rows end with (hit)."""
+    ws = ws or [1.0] * len(sample)
+    tot = sum(ws)
+    return sum(w * (fn(x) - x[-1]) ** 2 for x, w in zip(sample, ws)) / tot if tot else 0.0
+
+
+def n_eff(ws):
+    """How many independent bets the weighted rows are worth: the total weight (so twenty rows of
+    one game at 1/20 each count as one), and never more than the spread of the weights allows."""
+    tot = sum(ws)
+    if not tot:
+        return 0.0
+    return min(tot, tot * tot / sum(w * w for w in ws))
+
+
+def pick_blend(pairs, prior=0.8, min_n=MIN_BLEND, weights=None):
     """Weight on the market in `w * p_market + (1-w) * p_model`.
 
     pairs are (p_market, p_model, hit) in time order. The weight is chosen on the
     first 70% and kept only when the last 30% beats the prior. Otherwise None.
     """
-    usable = [(float(a), float(b), float(h)) for a, b, h in pairs
-              if a is not None and b is not None and h is not None]
+    ws_all = weights or [1.0] * len(pairs)
+    keep = [(float(a), float(b), float(h), w) for (a, b, h), w in zip(pairs, ws_all)
+            if a is not None and b is not None and h is not None]
+    usable = [x[:3] for x in keep]
+    ws = [x[3] for x in keep]
     split = int(len(usable) * 0.7)
-    if split < min_n or len(usable) - split < 25:
-        return None, {"adopted": False, "n": len(usable), "reason": f"need {min_n} in the training slice"}
+    n_tr, n_ho = n_eff(ws[:split]), n_eff(ws[split:])
+    if n_tr < min_n or n_ho < 25:
+        return None, {"adopted": False, "n": round(n_eff(ws)), "reason": f"need {min_n} in the training slice"}
 
-    def brier(w, sample):
-        err = 0.0
-        for m, s, y in sample:
-            p = min(0.99, max(0.01, w * m + (1 - w) * s))
-            err += (p - y) ** 2
-        return err / len(sample)
+    def brier(w, sample, sw):
+        return _wbrier(sample, lambda x: min(0.99, max(0.01, w * x[0] + (1 - w) * x[1])), sw)
 
     train, hold = usable[:split], usable[split:]
     grid = [i / 10 for i in range(11)]
-    best = min(grid, key=lambda w: brier(w, train))
-    base, new = brier(prior, hold), brier(best, hold)
+    best = min(grid, key=lambda w: brier(w, train, ws[:split]))
+    base, new = brier(prior, hold, ws[split:]), brier(best, hold, ws[split:])
+    n = round(n_eff(ws))
     if new < base - 0.001:
-        return best, {"adopted": True, "w": best, "holdout": new, "prior": base, "n": len(usable)}
-    return None, {"adopted": False, "w": best, "holdout": new, "prior": base, "n": len(usable),
+        return best, {"adopted": True, "w": best, "holdout": new, "prior": base, "n": n}
+    return None, {"adopted": False, "w": best, "holdout": new, "prior": base, "n": n,
                   "reason": "held-out Brier did not beat the prior"}
 
 
-def pick_blend_close(rows, prior=0.8, min_n=60):
+def pick_blend_close(rows, prior=0.8, min_n=60, weights=None):
     """Like pick_blend, but scored against the closing line instead of win/loss.
 
     rows are (p_market, p_model, hit, p_close) in time order; p_close is the last fair price
@@ -137,23 +188,27 @@ def pick_blend_close(rows, prior=0.8, min_n=60):
     on the held-out slice AND be no worse than the prior on the actual results there.
     Returns (weight on the market or None, report).
     """
-    usable = [(float(m), float(s), float(h), float(c)) for m, s, h, c in rows
-              if None not in (m, s, h, c)]
+    ws_all = weights or [1.0] * len(rows)
+    keep = [((float(m), float(s), float(h), float(c)), w) for (m, s, h, c), w in zip(rows, ws_all)
+            if None not in (m, s, h, c)]
+    usable, ws = [x for x, _ in keep], [w for _, w in keep]
     split = int(len(usable) * 0.7)
-    if split < min_n or len(usable) - split < 25:
-        return None, {"adopted": False, "n": len(usable), "target": "close",
+    if n_eff(ws[:split]) < min_n or n_eff(ws[split:]) < 25:
+        return None, {"adopted": False, "n": round(n_eff(ws)), "target": "close",
                       "reason": f"need {min_n} with a closing line in the training slice"}
 
-    def brier(w, sample, k):
-        return sum((min(0.99, max(0.01, w * x[0] + (1 - w) * x[1])) - x[k]) ** 2
-                   for x in sample) / len(sample)
+    def brier(w, sample, k, sw):
+        tot = sum(sw)
+        return sum(c * (min(0.99, max(0.01, w * x[0] + (1 - w) * x[1])) - x[k]) ** 2
+                   for x, c in zip(sample, sw)) / tot
 
     train, hold = usable[:split], usable[split:]
+    wt, wh = ws[:split], ws[split:]
     grid = [i / 10 for i in range(11)]
-    best = min(grid, key=lambda w: brier(w, train, 3))
-    base_c, new_c = brier(prior, hold, 3), brier(best, hold, 3)
-    base_y, new_y = brier(prior, hold, 2), brier(best, hold, 2)
-    info = {"w": best, "n": len(usable), "target": "close", "holdout": new_c, "prior": base_c,
+    best = min(grid, key=lambda w: brier(w, train, 3, wt))
+    base_c, new_c = brier(prior, hold, 3, wh), brier(best, hold, 3, wh)
+    base_y, new_y = brier(prior, hold, 2, wh), brier(best, hold, 2, wh)
+    info = {"w": best, "n": round(n_eff(ws)), "target": "close", "holdout": new_c, "prior": base_c,
             "holdout_results": new_y, "prior_results": base_y}
     if new_c < base_c - 0.0002 and new_y <= base_y + 0.002:
         return best, {**info, "adopted": True}
@@ -385,11 +440,10 @@ def age_weights(times, half_life, now=None):
 
 def _fit_cal(ps, ys, ws):
     """A calibrator for one bucket. Weighted bets count by their effective sample size."""
-    tot = sum(ws) if ws else 0
-    n_eff = tot ** 2 / sum(w * w for w in ws) if tot else 0
-    if n_eff >= MIN_ISO:
+    ne = n_eff(ws) if ws else 0
+    if ne >= MIN_ISO:
         return {"kind": "isotonic", "fn": fit_isotonic(ps, ys, ws)}
-    if n_eff >= MIN_PLATT:
+    if ne >= MIN_PLATT:
         a, b = fit_platt(ps, ys, weights=ws)
         return {"kind": "platt", "a": a, "b": b}
     return {"kind": "shrink"}
@@ -403,21 +457,24 @@ def _apply_cal(spec, p):
     return p
 
 
-def pick_half_life(xs, min_n=MIN_RECENCY):
+def pick_half_life(xs, min_n=MIN_RECENCY, weights=None):
     """xs: (p, hit, time) oldest first. The half-life whose calibrator scores best on the newest
-    30% after fitting on the oldest 70%, or None when equal weights do as well."""
-    if len(xs) < min_n or sum(1 for x in xs if x[2] is not None) < 0.8 * len(xs):
-        return None, {"adopted": False, "n": len(xs), "reason": f"need {min_n} dated bets"}
+    30% after fitting on the oldest 70%, or None when equal weights do as well.
+    weights: how much each bet counts (see group_weights)."""
+    gw = weights or [1.0] * len(xs)
+    if n_eff(gw) < min_n or sum(1 for x in xs if x[2] is not None) < 0.8 * len(xs):
+        return None, {"adopted": False, "n": round(n_eff(gw)), "reason": f"need {min_n} dated bets"}
     split = int(len(xs) * 0.7)
     train, hold = xs[:split], xs[split:]
     now = max((t for _, _, t in train if t is not None), default=None)
     scores = {}
     for h in HALF_LIVES:
+        aw = age_weights([t for _, _, t in train], h, now)
         spec = _fit_cal([p for p, _, _ in train], [y for _, y, _ in train],
-                        age_weights([t for _, _, t in train], h, now))
-        scores[h] = sum((_apply_cal(spec, p) - y) ** 2 for p, y, _ in hold) / len(hold)
+                        [a * g for a, g in zip(aw, gw[:split])])
+        scores[h] = _wbrier([(p, y) for p, y, _ in hold], lambda x: _apply_cal(spec, x[0]), gw[split:])
     best = min(HALF_LIVES, key=lambda h: (scores[h], h is not None))
-    info = {"n": len(xs), "scores": {str(h): round(v, 5) for h, v in scores.items()}}
+    info = {"n": round(n_eff(gw)), "scores": {str(h): round(v, 5) for h, v in scores.items()}}
     if best is not None and scores[best] < scores[None] - 0.0005:
         return best, {**info, "adopted": True, "half_life": best}
     return None, {**info, "adopted": False, "reason": "recent-weighted fit did not beat equal weights"}
@@ -426,40 +483,38 @@ def pick_half_life(xs, min_n=MIN_RECENCY):
 def fit(rows):
     """Learn one calibrator per (sport, market) from graded rows. `prob` is the model's probability."""
     buckets = defaultdict(list)
-    for r in rows or []:
-        if r.get("result") not in ("win", "loss", "hit"):
-            continue
-        p = r.get("model_prob", r.get("prob"))
-        if p is None:
-            continue
-        p = float(p)
+    rows = [r for r in rows or [] if r.get("result") in ("win", "loss", "hit")
+            and r.get("model_prob", r.get("prob")) is not None]
+    for r, gw in zip(rows, group_weights(rows)):
+        p = float(r.get("model_prob", r.get("prob")))
         if p > 1:
             p = p / 100.0
+        # Learned on the Over's chance, so a lean toward one side can be corrected.
+        p, y, m = over_space(p, 1.0 if r["result"] in ("win", "hit") else 0.0, _market_p(r), r.get("side"))
         buckets[(r.get("sport") or "", r.get("market") or "")].append(
-            (p, 1.0 if r["result"] in ("win", "hit") else 0.0, _market_p(r), _ts(r.get("commence_time"))))
+            (p, y, m, _ts(r.get("commence_time")), gw, r.get("side") in OU_SIDES))
     models = {}
     RECENCY.clear()
     for key, xs in buckets.items():
-        ps = [a for a, _, _, _ in xs]
-        ys = [b for _, b, _, _ in xs]
-        spec = {"n": len(xs), "kind": "shrink"}
-        if len(xs) >= MIN_ISO:
-            spec["kind"] = "isotonic"
-            spec["fn"] = fit_isotonic(ps, ys)
-        elif len(xs) >= MIN_PLATT:
-            spec["kind"] = "platt"
-            spec["a"], spec["b"] = fit_platt(ps, ys)
-        if len(xs) >= MIN_PLATT:
+        ps = [x[0] for x in xs]
+        ys = [x[1] for x in xs]
+        gws = [x[4] for x in xs]
+        n = n_eff(gws)
+        spec = {"n": round(n), "rows": len(xs), "kind": "shrink", "over_space": any(x[5] for x in xs)}
+        spec.update(_fit_cal(ps, ys, gws))
+        if n >= MIN_PLATT:
             # Rows come oldest first. Refit with recent bets counting more only when that
             # beat equal weights on the newest 30%.
-            hl, rinfo = pick_half_life([(p, y, t) for p, y, _, t in xs])
+            hl, rinfo = pick_half_life([(x[0], x[1], x[3]) for x in xs], weights=gws)
             RECENCY[key] = rinfo
             if hl:
                 spec.pop("fn", None)
-                spec.update(_fit_cal(ps, ys, age_weights([t for *_, t in xs], hl)))
+                spec.update(_fit_cal(ps, ys, [a * g for a, g in zip(age_weights([x[3] for x in xs], hl), gws)]))
                 spec["half_life"] = hl
         # Let a held-out slice say how far to trust the model over the market.
-        mw, info = pick_blend([(m, p, y) for p, y, m, _ in xs if m is not None], prior=1 - MAX_MODEL_W)
+        with_m = [x for x in xs if x[2] is not None]
+        mw, info = pick_blend([(x[2], x[0], x[1]) for x in with_m], prior=1 - MAX_MODEL_W,
+                              weights=[x[4] for x in with_m])
         if mw is not None:
             spec["market_w"] = mw
         models[key] = spec
@@ -485,7 +540,8 @@ def fit_skew(rows, skew_markets):
     (bell in use) or "bell" (lopsided in use). The lopsided curve is kept for a market only when
     it scores better on all of its picks and on the newest 30%. Rows oldest first."""
     per = defaultdict(list)
-    for r in rows or []:
+    rows = list(rows or [])
+    for r, gw in zip(rows, group_weights(rows)):
         if r.get("result") not in ("win", "loss", "hit") or r.get("market") not in skew_markets:
             continue
         c = r.get("model_checks") or {}
@@ -497,19 +553,22 @@ def fit_skew(rows, skew_markets):
             bell, skew = float(c["bell"]), float(c["proj"])
         else:
             continue
-        per[r["market"]].append((bell, skew, _y(r)))
+        per[r["market"]].append((bell, skew, _y(r), gw))
     on, report = set(), {}
     for mk, xs in per.items():
-        if len(xs) < MIN_SHAPE:
-            report[mk] = {"adopted": False, "n": len(xs), "reason": f"need {MIN_SHAPE} graded picks"}
+        ws = [x[3] for x in xs]
+        n = round(n_eff(ws))
+        if n < MIN_SHAPE:
+            report[mk] = {"adopted": False, "n": n, "reason": f"need {MIN_SHAPE} graded picks"}
             continue
-        hold = xs[int(len(xs) * 0.7):]
-        b_all = sum((b - y) ** 2 for b, _, y in xs) / len(xs)
-        s_all = sum((s - y) ** 2 for _, s, y in xs) / len(xs)
-        b_h = sum((b - y) ** 2 for b, _, y in hold) / len(hold)
-        s_h = sum((s - y) ** 2 for _, s, y in hold) / len(hold)
+        cut = int(len(xs) * 0.7)
+        hold, wh = xs[cut:], ws[cut:]
+        b_all = _wbrier([(x[0], x[2]) for x in xs], lambda x: x[0], ws)
+        s_all = _wbrier([(x[1], x[2]) for x in xs], lambda x: x[0], ws)
+        b_h = _wbrier([(x[0], x[2]) for x in hold], lambda x: x[0], wh)
+        s_h = _wbrier([(x[1], x[2]) for x in hold], lambda x: x[0], wh)
         ok = s_all < b_all - SHAPE_MARGIN and s_h < b_h
-        report[mk] = {"adopted": ok, "n": len(xs), "bell": round(b_all, 5), "skew": round(s_all, 5)}
+        report[mk] = {"adopted": ok, "n": n, "bell": round(b_all, 5), "skew": round(s_all, 5)}
         if ok:
             on.add(mk)
     return on, report
@@ -522,7 +581,8 @@ def fit_trials(rows, keys, share):
     each check is scored as on vs off from the same base. Kept only when it helps on all picks
     and on the newest 30%. Rows oldest first."""
     per = defaultdict(list)
-    for r in rows or []:
+    rows = list(rows or [])
+    for r, gw in zip(rows, group_weights(rows)):
         if r.get("result") not in ("win", "loss", "hit") or r.get("model_prob") is None:
             continue
         c = r.get("model_checks") or {}
@@ -541,19 +601,22 @@ def fit_trials(rows, keys, share):
             # Mixing in anything pulls an overconfident number toward 50%, which can score
             # better by itself. So the check also has to beat the same pull toward 50%.
             plain = (1 - share) * base + share * 0.5
-            per[k].append((base, with_, _y(r), plain))
+            per[k].append((base, with_, _y(r), plain, gw))
     on, report = set(), {}
     for k in keys:
         xs = per.get(k, [])
-        if len(xs) < MIN_TRIAL:
-            report[k] = {"adopted": False, "n": len(xs), "reason": f"need {MIN_TRIAL} graded picks"}
+        ws = [x[4] for x in xs]
+        n = round(n_eff(ws)) if xs else 0
+        if n < MIN_TRIAL:
+            report[k] = {"adopted": False, "n": n, "reason": f"need {MIN_TRIAL} graded picks"}
             continue
-        hold = xs[int(len(xs) * 0.7):]
-        br = lambda sample, i: sum((x[i] - x[2]) ** 2 for x in sample) / len(sample)
-        off_a, on_a, flat_a = br(xs, 0), br(xs, 1), br(xs, 3)
-        off_h, on_h, flat_h = br(hold, 0), br(hold, 1), br(hold, 3)
+        cut = int(len(xs) * 0.7)
+        hold, wh = xs[cut:], ws[cut:]
+        br = lambda sample, sw, i: _wbrier([(x[i], x[2]) for x in sample], lambda q: q[0], sw)
+        off_a, on_a, flat_a = br(xs, ws, 0), br(xs, ws, 1), br(xs, ws, 3)
+        off_h, on_h, flat_h = br(hold, wh, 0), br(hold, wh, 1), br(hold, wh, 3)
         ok = on_a < min(off_a, flat_a) - TRIAL_MARGIN and on_h < min(off_h, flat_h)
-        report[k] = {"adopted": ok, "n": len(xs), "off": round(off_a, 5), "on": round(on_a, 5),
+        report[k] = {"adopted": ok, "n": n, "off": round(off_a, 5), "on": round(on_a, 5),
                      "pull_to_50": round(flat_a, 5)}
         if ok:
             on.add(k)
@@ -596,8 +659,9 @@ def _market_p(r):
     return None
 
 
-def calibrated(model_p, market_p, sport, market):
-    """The probability the gates and the stake both use."""
+def calibrated(model_p, market_p, sport, market, side=None):
+    """The probability the gates and the stake both use. side: the bet's side; an Under is
+    calibrated as its Over and turned back, since that is how the bucket was learned."""
     if model_p is None:
         return None
     model_p = float(model_p)
@@ -610,8 +674,12 @@ def calibrated(model_p, market_p, sport, market):
     spec = STATE["models"].get((sport or "", market or ""))
     if not spec:
         return model_p
+    flip = side in UNDER_SIDES and spec.get("over_space")
+    if flip:
+        model_p, market_p = 1 - model_p, (None if market_p is None else 1 - market_p)
     raw = _apply_cal(spec, model_p)
-    return min(0.99, max(0.01, _shrink(raw, market_p, spec["n"], market_w=spec.get("market_w"))))
+    out = _shrink(raw, market_p, spec["n"], market_w=spec.get("market_w"))
+    return min(0.99, max(0.01, 1 - out if flip else out))
 
 
 def walk_forward(rows, base_weights, min_train=MIN_TRAIN):
@@ -622,39 +690,43 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN):
     """
     global LAST_WF
     usable = []
-    for r in rows or []:
-        checks = r.get("model_checks") or {}
-        if not checks or r.get("result") not in ("win", "loss", "hit"):
-            continue
+    rows = [r for r in rows or [] if r.get("model_checks") and r.get("result") in ("win", "loss", "hit")]
+    for r, gw in zip(rows, group_weights(rows)):
         usable.append((
-            {k: float(v) for k, v in checks.items() if v is not None and k in base_weights},
+            {k: float(v) for k, v in r["model_checks"].items() if v is not None and k in base_weights},
             1.0 if r["result"] in ("win", "hit") else 0.0,
+            gw,
         ))
-    report = {"n": len(usable), "adopted": False, "reason": "", "holdout_brier": None, "base_brier": None}
+    n_all = round(n_eff([u[2] for u in usable])) if usable else 0
+    report = {"n": n_all, "adopted": False, "reason": "", "holdout_brier": None, "base_brier": None}
     split = int(len(usable) * 0.7)
-    if split < min_train or len(usable) - split < 20:
-        report["reason"] = f"{len(usable)} graded picks with check numbers; need {min_train} in the training slice and 20 held out"
+    n_tr = n_eff([u[2] for u in usable[:split]]) if split else 0
+    n_ho = n_eff([u[2] for u in usable[split:]]) if usable[split:] else 0
+    if n_tr < min_train or n_ho < 20:
+        report["reason"] = f"{n_all} graded picks with check numbers; need {min_train} in the training slice and 20 held out"
         LAST_WF = report
         return None, report
     train, hold = usable[:split], usable[split:]
 
     def brier(weights, sample):
-        err = 0.0
-        for checks, y in sample:
+        err = den = 0.0
+        for checks, y, c in sample:
             ws = {k: base_weights[k] * weights.get(k, 1.0) for k in checks if k in base_weights}
             tot = sum(ws.values())
             if not tot:
                 continue
             p = sum(checks[k] * ws[k] for k in ws) / tot
-            err += (p - y) ** 2
-        return err / len(sample)
+            err += c * (p - y) ** 2
+            den += c
+        return err / den if den else 0.0
 
     # Same idea as the old in-sample reweight, but scored only on the training slice.
     per = defaultdict(list)
-    for checks, y in train:
+    for checks, y, c in train:
         for k, q in checks.items():
-            per[k].append((q - y) ** 2)
-    scores = {k: sum(v) / len(v) for k, v in per.items() if len(v) >= 25}
+            per[k].append(((q - y) ** 2, c))
+    scores = {k: sum(e * c for e, c in v) / sum(c for _, c in v) for k, v in per.items()
+              if n_eff([c for _, c in v]) >= 25}
     weights = {k: 1.0 for k in base_weights}
     if len(scores) >= 3:
         med = sorted(scores.values())[len(scores) // 2]

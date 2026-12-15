@@ -1828,6 +1828,7 @@ CHECK_NAMES = {
     "lineup": "Starting lineup", "mates": "Teammates out",
     "permin": "Per-minute rate", "permin_trial": "Per-minute rate (trial)",
     "oppadj": "Opponent-adjusted form", "oppadj_trial": "Opponent-adjusted form (trial)",
+    "fresh": "This season's form", "fresh_trial": "This season's form (trial)",
     "skew_trial": "Lopsided curve (trial)", "bell": "Bell curve (comparison)",
 }
 

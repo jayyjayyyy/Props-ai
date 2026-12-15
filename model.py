@@ -52,7 +52,14 @@ CHECK_W = {}  # learned multipliers per check (core.learn fills this from graded
 # the number until graded results show they help (core.learn fills TRIAL_ON). Once on, each
 # one gets this share of the final number.
 TRIAL_SHARE = 0.12
-TRIAL_KEYS = ("permin", "oppadj")
+TRIAL_KEYS = ("permin", "oppadj", "fresh")
+# Fresh-form trial: older-season games and games for another team count this much as much as
+# this season's games with his current team.
+OLD_GAME_W = 0.5
+SEASON_GAP_DAYS = 75  # a gap this long between two of his games is an off-season
+# Injury tag: a player who plays through one tends to play a bit less. A player who sits gets
+# his prop voided, so the tag only moves the projection, it never cuts both sides.
+TAG_SCALE = {"doubtful": 0.85, "pending": 0.95}
 TRIAL_ON = set()
 # Each check's default weight in the blend, and its name in Settings → Model weights.
 BASE_W = {"proj": 0.30, "l5": 0.12, "l10": 0.18, "season": 0.12, "venue": 0.16, "h2h": 0.12,
@@ -159,6 +166,7 @@ def season_log(espn_path, pid):
                                   "opp_id": str((meta.get("opponent") or {}).get("id", "")),
                                   "opp_abbr": abbr, "opp": ("vs " if home else "@ ") + abbr,
                                   "home": home, "away": not home, "result": meta.get("gameResult", ""),
+                                  "team_id": team_id,
                                   "team_pts": tp, "opp_pts": op,
                                   "stats": raw, "nums": nums}
     return sorted(games.values(), key=lambda g: g["date"], reverse=True)
@@ -731,6 +739,37 @@ def absence(games, team_games_):
 
 
 # ---------- one prop ----------
+def fresh_mean(rows):
+    """(recency-weighted mean with older games at OLD_GAME_W, how many were older, why), or None
+    when there are fewer than 3 older games or fewer than 3 current ones. rows: (game, value),
+    newest first. Older means before an off-season gap, or for a team other than his newest."""
+    if len(rows) < 6:
+        return None
+    now_team = rows[0][0].get("team_id") or ""
+    old, season_cut, traded = [], False, False
+    prev = None
+    for g, _ in rows:
+        try:
+            d = datetime.fromisoformat(str(g.get("date", "")).replace("Z", "+00:00"))
+        except ValueError:
+            d = None
+        if prev and d and (prev - d).days >= SEASON_GAP_DAYS:
+            season_cut = True
+        if d:
+            prev = d
+        moved = bool(now_team and g.get("team_id") and g["team_id"] != now_team)
+        traded |= moved
+        old.append(season_cut or moved)
+    n_old = sum(old)
+    if n_old < 3 or len(rows) - n_old < 3:
+        return None
+    w = [0.9 ** i * (OLD_GAME_W if o else 1.0) for i, o in enumerate(old)]
+    mu_f = sum(a * v for a, (_, v) in zip(w, rows)) / sum(w)
+    why = "from last season or another team" if season_cut and traded else \
+        "from another team" if traded else "from last season"
+    return mu_f, n_old, why
+
+
 def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None, opp_id=None,
              opp_abbr="", status=None, mates_out=(), opp_out=(), weather=None, starters=None,
              team_key="", opp_key="", espn_event=None, book_line_mu=None, team_total=None, spread=None,
@@ -1069,6 +1108,14 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                 sc_ = max(0.85, min(1.15, mu_adj / mu))
                 trial("oppadj", "Opponent-adjusted form", sc_,
                       f"Adjusted for {known} past opponents' defense: {mu_adj:.1f} vs {mu:.1f} raw average", known)
+    # Fresh form: last season's games, and games for a team he has since left, count for less.
+    fr = fresh_mean(rows[:20])
+    if fr and mu:
+        mu_f, n_old, why = fr
+        sc_ = max(0.8, min(1.25, mu_f / mu))
+        trial("fresh", "This season's form", sc_,
+              f"{n_old} of his last {min(len(rows), 20)} games are {why}; counting them at half weight "
+              f"→ {mu_f:.1f} vs {mu:.1f}", min(len(rows), 20))
     # Your what-if: expected minutes / role tonight (late scratches, minutes limits, promotions)
     if minutes or usage_pct:
         if minutes and kind in USAGE_STAT and kind != "mlb":
@@ -1121,11 +1168,17 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     if trial_mix:
         prob = (1 - TRIAL_SHARE * len(trial_mix)) * prob + TRIAL_SHARE * sum(trial_mix)
     s = (status or "").lower()
-    if "doubtful" in s:
-        prob *= 0.55
-        notes.append("Listed Doubtful")
-    elif s and s not in ("active", "probable"):
-        prob *= 0.92 if "out" not in s else 1
+    tag = "doubtful" if "doubtful" in s else "pending" if s and s not in ("active", "probable") \
+        and "out" not in s else None
+    if tag:
+        # If he sits, the prop is voided, so this is his chance if he plays: a bit less time on
+        # the floor. That lowers the Over and raises the Under, where a flat cut lowered both.
+        p_tag, _ = model_prob(vals[:20], line, side, market, TAG_SCALE[tag], sport=sport)
+        prob += p_tag - p_model
+        cut = (1 - TAG_SCALE[tag]) * 100
+        checks.append({"key": "tag", "label": "Injury tag", "prob": None, "n": 0,
+                       "detail": f"Listed {status}: if he plays, expect about {cut:.0f}% less "
+                                 f"→ {(p_tag - p_model) * 100:+.1f} pts on this side"})
         notes.append(f"Listed {status}")
     # Who's out is in the checks above (game environment, teammates out, opponent defenders out).
     # A flat nudge after the blend used to push every pick toward the Over, for every stat,

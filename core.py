@@ -1753,7 +1753,7 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         r["_goalies"] = None
     raw = (r.get("model") or {}).get("prob")
     r["p_cal"] = learn_mod.calibrated(raw / 100.0 if raw is not None else None, r["prob"] / 100.0,
-                                      sport, r["market"]) if raw is not None else None
+                                      sport, r["market"], r.get("side")) if raw is not None else None
     if r["p_cal"] is not None:  # few games behind the model: pull its edge back toward the market
         mkt = r["prob"] / 100.0
         r["p_cal"] = round(mkt + (r["p_cal"] - mkt) * thin_factor((r.get("model") or {}).get("n")), 4)
@@ -2257,7 +2257,7 @@ def _fit_market_blend(rows, close=None):
     """
     from bsim import engine as bsim_engine
     try:
-        rows = graded_rows("sport,market,result", optional=("market_prob", "sim_prob"))
+        rows = graded_rows("sport,market,result,event_id,selection,side", optional=("market_prob", "sim_prob"))
         close = close or {}
     except Exception as exc:
         log_fail("market blend", exc)
@@ -2274,13 +2274,16 @@ def _fit_market_blend(rows, close=None):
         if sim_p > 1:
             sim_p /= 100.0
         hit = 1.0 if p["result"] in ("win", "hit") else 0.0
-        by[(p.get("sport") or "", p.get("market") or "*")].append((mkt, sim_p, hit, close.get(p.get("pick_key"))))
+        by[(p.get("sport") or "", p.get("market") or "*")].append(
+            ((mkt, sim_p, hit, close.get(p.get("pick_key"))), p))
     report = {"ran": True, "adopted": [], "waiting": [], "kept": []}
-    for key, quads in by.items():
-        quads = quads[::-1]  # graded_rows is newest first; the held-out slice must be the newest
-        w, info = learn_mod.pick_blend_close(quads)
+    for key, pairs in by.items():
+        pairs = pairs[::-1]  # graded_rows is newest first; the held-out slice must be the newest
+        quads = [q for q, _ in pairs]
+        gw = learn_mod.group_weights([r for _, r in pairs])  # one game's lines count once
+        w, info = learn_mod.pick_blend_close(quads, weights=gw)
         if w is None and "need" in (info.get("reason") or ""):
-            w, info = learn_mod.pick_blend([q[:3] for q in quads])
+            w, info = learn_mod.pick_blend([q[:3] for q in quads], weights=gw)
         n = info.get("n") or len(quads)
         if w is not None:
             bsim_engine.BLEND[key] = w
@@ -2386,7 +2389,7 @@ def learn_summary():
     """Plain lines on what learn() switched on, for the Record screen. Call after learn()."""
     import model
     out = []
-    names = {"permin": "Per-minute rate", "oppadj": "Opponent-adjusted form"}
+    names = {"permin": "Per-minute rate", "oppadj": "Opponent-adjusted form", "fresh": "This season's form"}
     tr = LEARN_REPORT.get("trials") or {}
     on = [names.get(k, k) for k, v in tr.items() if v.get("adopted")]
     wait = [f"{names.get(k, k)} ({v.get('n', 0)} graded)" for k, v in tr.items()
