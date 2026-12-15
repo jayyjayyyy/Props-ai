@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 import core
+import sim_dist
 from core import ESPN, ESPN_WEB, LOCAL_TZ, cache, get, pkey, stat_value
 
 import time as _time
@@ -351,7 +352,16 @@ def outcome_spread(vals, market, sport=None, weights=None, minutes_cv=0.0):
     tot = sum(w)
     mu = sum(a * b for a, b in zip(w, vals)) / tot
     n = tot * tot / sum(a * a for a in w)
-    phi = nb_phi(market, sport)
+    # Player-specific dispersion: his own game values, shrunk toward the
+    # market prior (a cached league aggregate when one is parked in sim_dist,
+    # else the static NB_SHAPE table). A steady player prices tighter than a
+    # volatile one in the same market. Mean uncertainty and minutes CV are
+    # added below, separately, exactly as before -- they are not in phi_hat,
+    # so nothing is double-counted.
+    phi0 = sim_dist.league_phi(sport, market)
+    fit = sim_dist.fitted_phi(vals, nb_phi(market, sport) if phi0 is None else phi0,
+                              weights=w)
+    phi = fit["phi"]
     if is_continuous(market, sport):
         var = sum(a * (v - mu) ** 2 for a, v in zip(w, vals)) / tot
         if n > 1.5:
@@ -363,6 +373,22 @@ def outcome_spread(vals, market, sport=None, weights=None, minutes_cv=0.0):
         phi = phi + (1 / mu + phi) / n
     phi += float(minutes_cv or 0.0) ** 2
     return mu, None, phi
+
+
+def dispersion_info(vals, market, sport=None, weights=None):
+    """Provenance of the fitted phi for this player/market (see sim_dist).
+
+    phi here is the intrinsic player dispersion before outcome_spread adds
+    mean uncertainty and minutes_cv^2; source/n say how much of it is his
+    own log vs the market prior."""
+    phi0 = sim_dist.league_phi(sport, market)
+    fit = sim_dist.fitted_phi(vals, nb_phi(market, sport) if phi0 is None else phi0,
+                              weights=weights)
+    if phi0 is not None and fit["source"] != "prior":
+        fit["source"] = "player+league"
+    elif phi0 is not None:
+        fit["source"] = "league"
+    return fit
 
 
 def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None,
@@ -1694,12 +1720,16 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         sd20 = sd_pred
     skew_sh = SKEW_SHIFT[market] if is_continuous(market, sport) and market in SKEW_ON \
         and skew_market(market, sport) else None
+    disp = dispersion_info(vals[:20], market, sport, weights=rec_w[:20])
     return {"prob": round(prob * 100, 1), "proj": round(mu_adj, 1), "mu": round(mu, 2),
             "mu_adj": round(mu_adj, 2), "context_scale": round(tot_sc, 4),
             "minutes_cv": round(minutes_cv, 3), "checks": checks, "notes": notes,
             "line": line, "side": side, "sd": round(max(sd20, 1.0), 2),
             "dist": "normal" if is_continuous(market, sport) else "poisson",
             "phi": round(phi_pred, 4), "skew_shift": skew_sh,
+            "phi_player": round(disp["phi"], 4), "phi_hat": round(disp["phi_hat"], 4),
+            "phi_prior": round(disp["phi_prior"], 4), "phi_source": disp["source"],
+            "phi_n": disp["n"], "status": status,
             "starter": bool(kind != "nba" or (lambda m: m and sum(m) / len(m) >= 26)(
                 [g["nums"].get("minutes") for g in games[:10] if g["nums"].get("minutes") is not None])),
             "confidence": conf, "role_guard": bool(guard), "n": len(rows),

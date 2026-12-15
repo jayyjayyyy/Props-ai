@@ -8,8 +8,13 @@ in a run where a team scores a lot, its scorers tend to have big nights; in a bl
 sit late; in an NFL game a team that is way ahead runs the ball more and passes less.
 
 Player stat lines:
-  stat = base × (his team's points / projected)^elasticity × blowout cut × game-script tilt
-         × his own form that night × his team's passing game that night (passers and receivers)
+  stat = base × (his team's points / projected)^elasticity × shared pace (both teams)
+         × blowout minutes scenario (teammates together, bench opposite) × game-script tilt
+         (NFL pass/run branching, NHL score state) × his own form, minutes draw and
+         foul/questionable mixture that night × his team's passing game (passers/receivers).
+  Every new multiplier is mean-1 (sample-centred or centred on the old deterministic
+  cut), so the correlations move joint prices without moving each leg's own mean;
+  their variance is spent out of the model's phi/sd budget in stat(), not added to it.
 then a normal draw (yards, points) or Poisson draw (counts) around that. The base is solved so the
 simulator agrees with the stats model's chance at the line before the game-script effects, so the
 sim only moves a prop where the game script itself says it should.
@@ -25,6 +30,7 @@ import math
 import numpy as np
 
 import core
+import sim_dist
 from core import N, pkey, split_market, tkey
 from bsim.common import DEEP_RUNS, close_call
 
@@ -53,6 +59,34 @@ TEAM_SHOCK = {"Points", "Assists", "3PM", "Pts+Reb+Ast", "Pts+Reb", "Pts+Ast", "
               "Goals", "Shots on Goal", "PP Points", "Pass Yds", "Pass TDs", "Rec Yds",
               "Receptions", "Rush Yds", "Anytime TD", "Rush+Rec Yds"}
 TEAM_SD = 0.08
+# Shared pace: one tempo draw for BOTH teams (a fast game lifts both sides'
+# counting stats together, which team scoring alone only partly captures).
+# Mean-1 lognormal, applied with a per-market loading, sample-centred so each
+# leg's marginal mean is preserved.
+PACE_SD = {"NBA": 0.05, "NCAAB": 0.05, "NHL": 0.04, "NFL": 0.04, "NCAAF": 0.04, "MLB": 0.03}
+PACE_LOADING = {
+    "Points": 0.8, "Assists": 0.9, "Rebounds": 0.7, "3PM": 0.8, "Pts+Reb+Ast": 0.8,
+    "Pts+Reb": 0.8, "Pts+Ast": 0.8, "Reb+Ast": 0.8, "Steals": 0.6, "Blocks": 0.6,
+    "Turnovers": 0.8, "Shots on Goal": 0.9, "Goals": 0.7, "Saves": 0.8,
+    "Blocked Shots": 0.6, "Hits": 0.5, "PP Points": 0.6,
+    "Pass Yds": 0.5, "Pass TDs": 0.5, "Completions": 0.7, "Rush Yds": 0.6,
+    "Rec Yds": 0.6, "Receptions": 0.7, "Rush+Rec Yds": 0.6, "Anytime TD": 0.5,
+    "Total Bases": 0.6, "Strikeouts": 0.5,
+}
+# Foul trouble / early benching: a per-player mixture for NBA starters, shared
+# across that player's legs. Mean-renormalised (his log already contains his
+# usual rate of short nights; this only adds the joint downside scenario).
+FOUL_P, FOUL_CUT = 0.08, 0.72
+# Questionable tag: same idea, bigger mixture. The model already cut his mean
+# for the tag (TAG_SCALE), so this is variance/correlation only, mean 1.
+QUESTIONABLE_P, QUESTIONABLE_CUT = 0.30, 0.70
+# NFL script shock: one draw per team, pass and rush load with opposite signs,
+# so a pass-heavy script is a run-light script in the same runs.
+SCRIPT_SD = 0.10
+# NHL score state: trailing teams shoot more, leading teams block/sit on it.
+# Per goal of (own) margin; sample-centred, so only the conditional tilt bites.
+NHL_STATE = {"Shots on Goal": -0.06, "Goals": -0.03, "Assists": -0.03, "Points": -0.03,
+             "PP Points": -0.03, "Blocked Shots": 0.04, "Hits": 0.02, "Saves": 0.04}
 PERIOD_F = {"1H": 0.5, "1Q": 0.25, "1P": 1 / 3}
 PERIOD_SD = {"1H": 0.66, "1Q": 0.45, "1P": 0.55}
 PERIOD_RHO = {"1H": 0.75, "1Q": 0.5, "1P": 0.55}   # how much the period tracks the full game
@@ -133,6 +167,9 @@ def leg_params(r, gp, team_key=None):
     return {"kind": "prop", "market": r["market"], "dist": m["dist"], "mu": round(max(mu, 0.01), 3),
             "sd": m.get("sd", 1.0), "phi": phi, "skew_shift": shift,
             "home": team_home, "starter": m.get("starter", True),
+            "minutes_cv": min(float(m.get("minutes_cv") or 0.0), 0.35),
+            "status": m.get("status") or r.get("status"),
+            "phi_source": m.get("phi_source"), "phi_n": m.get("phi_n"),
             "player": pkey(r["selection"]), "side": side, "point": float(r["point"]),
             "had_blowout": any(c.get("key") == "blowout" for c in m.get("checks", []))}
 
@@ -157,6 +194,8 @@ class Game:
         if gp.get("sport") in ("NHL", "MLB"):
             self._counts(gp, z_m, z_t)
         self._period, self._form, self._passing, self._team = {}, {}, {}, {}
+        self._pace, self._blow_z, self._script_z = None, {}, {}
+        self._player_z, self._player_u, self._player_uq = {}, {}, {}
 
     def _counts(self, gp, z_m, z_t):
         """Hockey and baseball: each team scores a whole number of goals or runs, from the same
@@ -225,6 +264,30 @@ class Game:
             store[key] = np.exp(self.rng.normal(-sd ** 2 / 2, sd, self.runs))
         return store[key]
 
+    def _pace_factor(self, market):
+        """Shared both-teams tempo multiplier for this market (mean 1)."""
+        if self._pace is None:
+            sd = PACE_SD.get(self.gp.get("sport"), 0.04)
+            self._pace = np.exp(self.rng.normal(-sd ** 2 / 2, sd, self.runs))
+        load = PACE_LOADING.get(market, 0.4)
+        f = self._pace ** load
+        return f / max(float(np.mean(f)), 1e-9)
+
+    def _player_draws(self, player):
+        """Per-player latent draws, shared across all of his legs: a minutes
+        z, a foul/bench uniform and a questionable uniform."""
+        if player not in self._player_z:
+            self._player_z[player] = self.rng.standard_normal(self.runs)
+            self._player_u[player] = self.rng.random(self.runs)
+            self._player_uq[player] = self.rng.random(self.runs)
+        return self._player_z[player], self._player_u[player], self._player_uq[player]
+
+    @staticmethod
+    def _mixture(u, p, cut):
+        """Mean-1 two-point multiplier: cut with prob p, else the offset."""
+        f = np.where(u < p, cut, 1.0)
+        return f / max(float(np.mean(f)), 1e-9)
+
     def score(self, lp):
         """A number per run; the bet wins where it's above 0 (at the posted line)."""
         if lp["kind"] == "team":
@@ -252,29 +315,90 @@ class Game:
         opp0 = max(g["total"] - own0, 0.5)
         mult = np.ones(self.runs)
         if mk in OPP_DRIVEN:
-            mult *= np.clip(opp / opp0, 0.4, 1.8) ** OPP_DRIVEN[mk]
+            elast_f = np.clip(opp / opp0, 0.4, 1.8) ** OPP_DRIVEN[mk]
+        elif sport in ("NFL", "NCAAF") and mk in PASSING:
+            # Passing volume follows the game total and the script tilt below,
+            # not own points: a trailing team throws more while scoring less,
+            # so own-points elasticity would fight the script effect.
+            elast_f = np.clip(self.T / max(g["total"], 1.0), 0.4, 1.8) ** ELAST.get(mk, 0.5)
         else:
-            mult *= np.clip(own / own0, 0.4, 1.8) ** ELAST.get(mk, 0.5)
+            elast_f = np.clip(own / own0, 0.4, 1.8) ** ELAST.get(mk, 0.5)
+        mult *= elast_f
         mine = self.M if lp["home"] else -self.M
+        # Shared pace: both teams' counting stats rise/fall with tempo.
+        mult *= self._pace_factor(mk)
         thr = BLOWOUT_AT.get(sport)
-        if thr and lp.get("starter") and not lp.get("had_blowout"):
-            # Starters sit late in blowouts. His game log already has his usual share of blowouts,
-            # so only the EXTRA risk vs an even matchup counts (a big favourite gets cut, a pick'em doesn't).
+        if thr and not lp.get("had_blowout"):
+            # Blowout minutes as a shared team scenario, not just a deterministic
+            # cut: one draw per team decides how hard the coach empties the bench
+            # tonight, so starters' minutes fall together and bench minutes rise
+            # in the same runs (opposite sign, smaller). The scenario is centred
+            # on the old deterministic cut, so conditional means are unchanged:
+            # starters sit late in blowouts, and only the EXTRA risk vs an even
+            # matchup counts (his log already has his usual share of blowouts).
             cut = lambda mm: np.clip(1 - 0.015 * (np.abs(mm) - thr), 0.7, 1.0)
-            mult *= cut(mine) / max(float(np.mean(cut(g["sd"] * self.z_m))), 1e-6)
+            even = g["sd"] * self.z_m
+            if lp["home"] not in self._blow_z:
+                self._blow_z[lp["home"]] = self.rng.standard_normal(self.runs)
+            bz = self._blow_z[lp["home"]]
+            sig = np.clip(0.02 + 0.006 * np.maximum(np.abs(mine) - thr, 0.0), 0.02, 0.12)
+            if lp.get("starter", True):
+                mean_cut = cut(mine) / max(float(np.mean(cut(even))), 1e-6)
+                mult *= mean_cut * np.exp(sig * bz - sig ** 2 / 2)
+            else:
+                bench = lambda mm: 1 + 0.6 * (1 - cut(mm))
+                mean_bench = bench(mine) / max(float(np.mean(bench(even))), 1e-6)
+                mult *= mean_bench * np.exp(-0.6 * sig * bz - (0.6 * sig) ** 2 / 2)
         if sport in ("NFL", "NCAAF"):
+            # Script branching: the pass/run tilt is nonlinear in the margin
+            # (garbage time is not just a bigger lead), sample-centred so the
+            # marginal mean stays the model's, plus a shared script shock that
+            # loads pass and rush with opposite signs.
+            quad = mine * np.abs(mine)
             if mk in PASSING:
-                mult *= np.clip(1 - 0.006 * mine, 0.85, 1.15)          # trailing teams throw more
-            elif mk in RUSHING:
-                mult *= np.clip(1 + 0.006 * mine, 0.85, 1.15)          # leading teams run the clock
-            if mk in PASSING:
+                tilt = np.clip(1 - 0.006 * mine - 0.00035 * quad, 0.72, 1.35)
+                mult *= tilt / max(float(np.mean(tilt)), 1e-9)
                 mult *= self._shared(self._passing, lp["home"], 0.12)
+                load = SCRIPT_SD
+            elif mk in RUSHING:
+                tilt = np.clip(1 + 0.006 * mine + 0.00030 * quad, 0.75, 1.32)
+                mult *= tilt / max(float(np.mean(tilt)), 1e-9)
+                load = -SCRIPT_SD
+            elif mk == "Rush+Rec Yds":
+                load = -0.3 * SCRIPT_SD
+            else:
+                load = 0.0
+            if load:
+                if lp["home"] not in self._script_z:
+                    self._script_z[lp["home"]] = self.rng.standard_normal(self.runs)
+                f = np.exp(load * self._script_z[lp["home"]] - load ** 2 / 2)
+                mult *= f / max(float(np.mean(f)), 1e-9)
+        if sport == "NHL" and mk in NHL_STATE:
+            # Score state on top of the scoring elasticity (Saves already load
+            # on opponent scoring above; a leading goalie also faces the push).
+            f = np.clip(1 + NHL_STATE[mk] * mine, 0.8, 1.3)
+            mult *= f / max(float(np.mean(f)), 1e-9)
         if mk in TEAM_SHOCK:
             mult *= self._shared(self._team, lp["home"], TEAM_SD)
         mult *= self._shared(self._form, lp["player"], 0.10)
+        # Per-player minutes distribution, shared across his legs: lognormal
+        # with his usage CV (capped in leg_params), mean 1. The model already
+        # put minutes_cv^2 into phi / (minutes_cv*mu)^2 into sd, and the
+        # residual-variance budget below subtracts var(mult) -- which now
+        # includes this factor -- so the minutes variance is spent once, as
+        # correlation, not added on top of the marginal spread.
+        pz, pu, puq = self._player_draws(lp["player"])
+        cv = min(float(lp.get("minutes_cv") or 0.0), 0.35)
+        if cv > 0:
+            f = np.exp(cv * pz - cv ** 2 / 2)
+            mult *= f / max(float(np.mean(f)), 1e-9)
+        if sport in ("NBA", "NCAAB") and lp.get("starter", True):
+            mult *= self._mixture(pu, FOUL_P, FOUL_CUT)   # foul trouble / benching
+        status = str(lp.get("status") or "").lower()
+        if any(t in status for t in ("questionable", "doubtful", "pending")):
+            mult *= self._mixture(puq, QUESTIONABLE_P, QUESTIONABLE_CUT)
         # Center the game-script effects so the sim starts from the stats model's own number.
-        base = np.ones(self.runs)
-        base *= np.clip(own / own0, 0.4, 1.8) ** ELAST.get(mk, 0.5) if mk not in OPP_DRIVEN else 1
+        base = elast_f if mk not in OPP_DRIVEN else np.ones(self.runs)
         mult /= max(float(np.mean(base)), 1e-6)
         lam = lp["mu"] * mult
         if lp["dist"] == "poisson":
@@ -326,6 +450,27 @@ def run(sport, rows, team_of=lambda r: None):
             g = Game(gp, runs=DEEP_RUNS)
             for r in close:
                 _price(r, g, gp, r["sim_leg"])
+        _enforce_alt_monotone(rs)
+
+
+def _enforce_alt_monotone(rows):
+    """Alt ladders must be monotone in the line: a higher Over line cannot be
+    likelier than a lower one. Legs are priced off shared runs but solved to
+    their own model chance, so MC noise can invert neighbouring alts; fix the
+    ladder (same player/market/side) with a cumulative min/max in line order."""
+    groups = {}
+    for r in rows:
+        lp = r.get("sim_leg") or {}
+        if lp.get("kind") == "prop" and r.get("sim"):
+            groups.setdefault((lp["player"], lp["market"], lp["side"]), []).append(r)
+    for rs in groups.values():
+        if len(rs) < 2:
+            continue
+        rs.sort(key=lambda r: r["sim_leg"]["point"])
+        probs = [r["sim"]["prob"] / 100 for r in rs]
+        fixed = sim_dist.enforce_monotone(probs, decreasing=rs[0]["sim_leg"]["side"] in ("Over", "Yes"))
+        for r, p in zip(rs, fixed):
+            r["sim"]["prob"] = round(p * 100, 1)
 
 
 def _price(r, g, gp, lp):
@@ -368,7 +513,7 @@ def joint(legs, runs=RUNS):
         # Component event is primary. If canonical calibration moved the leg
         # materially from the component hit rate, threshold the same component
         # scores at the canonical quantile so calibration is not discarded.
-        if abs(raw_p - p) > 0.02:
+        if abs(raw_p - p) > 0.01:   # >2 MC sd at 10k runs: calibration wins
             ok &= sc > np.quantile(sc, 1 - p)
         else:
             ok &= raw_hit
