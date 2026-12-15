@@ -355,3 +355,20 @@ def tendencies(bets, tickets=None, min_n=3):
         groups[kind] = sorted(out, key=lambda x: -x["n"])
     return {"by_sport": groups["sport"], "by_market": groups["market"],
             "n": len(rows)}
+
+
+def countdown_label(mins):
+    """Pure starts-in label. Negative (already started) never renders as
+    'starts in -5m': it says 'started'. Far-out games get no label."""
+    m = _num(mins)
+    if m is None:
+        return ""
+    if m < 0:
+        return "started"
+    if m < 1:
+        return "starts <1m"
+    if m < 60:
+        return f"starts in {int(m)}m"
+    if m < 180:
+        return f"starts in {int(m // 60)}h {int(m % 60)}m"
+    return ""

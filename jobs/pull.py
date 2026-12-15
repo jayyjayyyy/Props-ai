@@ -69,6 +69,65 @@ def _heartbeat_gap():
     except (TypeError, ValueError):
         return None
 
+CLOSING_MIN = 90  # boards inside this window are the closing capture: pull first
+
+
+def tier_of(mins_to_start):
+    """0 = closing tier (<=90m), 1 = everything else due."""
+    return 0 if 0 < mins_to_start <= CLOSING_MIN else 1
+
+
+def _mins(job, now):
+    return (core.ts(job["game"]["commence_time"]) - now).total_seconds() / 60
+
+
+def order_due(jobs, now):
+    """Closing tier first (soonest first inside a tier), recomputed at `now`
+    so a game that slipped inside 90m while earlier sports were collected
+    still jumps the queue."""
+    return sorted(jobs, key=lambda j: (tier_of(_mins(j, now)), _mins(j, now)))
+
+
+def run_due(jobs, handler, now_fn=None):
+    """Run due board pulls in closing-first order. handler(job, mins) ->
+    "pulled" | "credit" | "failed". Pure orchestration (testable):
+
+    - now is recomputed before every job; a game that started while
+      earlier boards pulled is skipped, never pulled late;
+    - a failure or credit shortage in the lower tier never blocks a
+      closing board (closes already ran first, and we continue);
+    - if a CLOSING board can't afford its pull, lower-tier boards are
+      skipped too (don't spend the reserve a cheaper close might need),
+      but other closing boards still get their chance.
+    Returns coverage counters."""
+    now_fn = now_fn or (lambda: datetime.now(timezone.utc))
+    counters = {"due": len(jobs), "closing_due": 0, "pulled": 0,
+                "closing_pulled": 0, "skipped_started": 0,
+                "skipped_credit": 0, "failed": 0}
+    jobs = order_due(jobs, now_fn())
+    counters["closing_due"] = sum(tier_of(_mins(j, now_fn())) == 0 for j in jobs)
+    closing_credit_blocked = False
+    for job in jobs:
+        mins = _mins(job, now_fn())  # recompute: time passed during pulls
+        if mins <= 0:
+            counters["skipped_started"] += 1
+            continue
+        tier = tier_of(mins)
+        if closing_credit_blocked and tier > 0:
+            counters["skipped_credit"] += 1
+            continue
+        status = handler(job, mins)
+        if status == "pulled":
+            counters["pulled"] += 1
+            counters["closing_pulled"] += tier == 0
+        elif status == "credit":
+            counters["skipped_credit"] += 1
+            if tier == 0:
+                closing_credit_blocked = True
+        else:
+            counters["failed"] += 1
+    return counters
+
 
 def main():
     if not (core.odds_key() and core.SB_ON):
@@ -96,6 +155,20 @@ def main():
     if left is None:
         print("credits unknown/unverified; skipping odds pulls this run")
         failures.append("credits unknown; odds pulls skipped")
+    def refresh_credits():
+        """Free key check: restore a known balance after an error/header
+        miss so one failure doesn't block every later closing board.
+        Returns int or None (unknown = fail closed, as before)."""
+        try:
+            ok, left_, _u, _m = core.check_odds_key(core.odds_key())
+            return core.parse_credits(left_) if ok else None
+        except Exception:
+            return None
+
+    # Collect due boards across ALL sports first, then pull closing-tier
+    # (<=90m) first: a slow/failed/expensive lower-tier board in an early
+    # sport must never eat the window or credits of a game about to start.
+    due_jobs, not_due = [], 0
     for sport in SPORTS:
         if sport not in core.SPORTS:
             failures.append(f"unknown PULL_SPORTS entry: {sport}"); continue
@@ -126,69 +199,87 @@ def main():
                 core.line_moves(rows)
                 left = core.parse_credits(left)
                 if left is None:
-                    print(sport, "main lines: credit header missing; stopping odds work")
+                    left = refresh_credits()
+                    print(sport, "main lines: credit header missing; balance",
+                          "recovered" if left is not None else "unknown, stopping odds work")
                 print(sport, "main lines:", len(rows), "credits left:", left)
             except Exception as e:
-                left = None  # balance unknown after error: stop spending
+                left = refresh_credits()  # known balance or fail closed
                 print(sport, "main lines failed:", e)
                 failures.append(f"{sport} main lines: {e}")
 
-        # 2. Props boards when due.
+        # 2. Collect props boards when due (pulled below, closing first).
         try:
             boards = core.load_boards(sport, [e["id"] for e in soon], strict=True)
         except Exception as e:
             print(sport, "load boards failed:", e)
             failures.append(f"{sport} load boards: {e}")
             continue
-        # Follow the app's "Reuse a saved pull for" setting: no re-pulls before then,
-        # except the one pre-game pull (lineups and late news).
         every = max(PROPS_EVERY_MIN, min(core.reuse_min(), 24 * 60))
         markets = core.PROP_MARKETS[sport][:core.DEFAULT_PROPS[sport]]
         for g in soon:
             mins_to_start = (core.ts(g["commence_time"]) - now).total_seconds() / 60
             b = boards.get(g["id"])
             age = core.board_age_min(b) if b else None
-            # Watchlisted games keep the 30m price-check cadence; a game
-            # Justin merely clicked only forces a refresh inside the
-            # <=90m closing window (clicked games were burning credits
-            # all day at watchlist cadence).
             due = watchlist.pull_due(g["id"], mins_to_start, age,
                                      clicked, watched,
                                      pregame_min=PREGAME_MIN, every_min=every)
             if not due:
+                not_due += 1
                 continue
             est = (len(markets) + (len(core.TEAM_PROPS.get(sport, [])) if TEAM_PROPS else 0)) \
                 * len(core.regions_for(SHARP, EXCH)) + 3
-            if not credits_ok(left, est):
-                print("Stopping props pulls: credits unknown/below floor", MIN_CREDITS)
-                break
-            before = known_keys(g["id"])
-            try:
-                fn = core.refresh_game if b is not None else core.load_game  # re-pull only markets that moved
-                gv = fn(sport, g, markets, SHARP, EXCH, 30, MIN_PROB, alts=ALTS, team_props=TEAM_PROPS)
-            except Exception as e:
-                left = None  # unknown after error; do not keep spending
-                print(sport, g["id"], "board failed:", e)
-                failures.append(f"{sport} {g.get('id')}: {e}")
-                break
-            left = core.parse_credits(gv.get("credits"))
+            due_jobs.append({"sport": sport, "game": g, "board": b,
+                             "markets": markets, "est": est})
+
+    def pull_one(job, mins_to_start):
+        nonlocal left
+        sport, g, b, markets = job["sport"], job["game"], job["board"], job["markets"]
+        if not credits_ok(left, job["est"]):
+            print(sport, g["id"], "skipped: credits unknown/below floor", MIN_CREDITS,
+                  f"({mins_to_start:.0f}m to start)")
+            return "credit"
+        before = known_keys(g["id"])
+        try:
+            fn = core.refresh_game if b is not None else core.load_game
+            gv = fn(sport, g, markets, SHARP, EXCH, 30, MIN_PROB, alts=ALTS, team_props=TEAM_PROPS)
+        except Exception as e:
+            left = refresh_credits()
+            print(sport, g["id"], "board failed:", e, "credits left:", left)
+            failures.append(f"{sport} {g.get('id')}: {e}")
+            return "failed"
+        left = core.parse_credits(gv.get("credits"))
+        if left is None:
+            left = refresh_credits()
             if left is None:
-                print(sport, "credit header missing after board; stopping odds work")
-            _watch_rows += gv.get("rows", [])
-            if g["id"] in tracked and mins_to_start <= PREGAME_MIN:
-                _closing_ids.add(g["id"])
-            new = [r for r in gv["rows"] if r["verdict"] == "PLAY" or (ALERT_HIGH and r["verdict"] == "HIGH")]
-            new = [r for r in new if before is not None and core.pk(r) not in before]
-            print(sport, gv["game"]["away_team"], "@", gv["game"]["home_team"], "rows:", len(gv["rows"]),
-                  "new alerts:", len(new), "credits left:", left)
-            for r in sorted(new, key=lambda r: (r["verdict"] != "PLAY", -r["prob"]))[:6]:
-                who = "" if r["pick"].startswith(r["player/team"]) else f"{r['player/team']} "
-                lab = "✅ PLAY" if r["verdict"] == "PLAY" else "🔥 HIGH %"
-                units = f" · {r['units']:g}u" if r["verdict"] == "PLAY" and r.get("units") else ""
-                core.notify(f"{lab}: {who}{r['pick']} {r['market']}",
-                            f"{r['prob']:.0f}% to hit · {r['best odds']} at {r['book']} · "
-                            f"{r['ev']:+.1f}% EV{units}\n{r['game']} · {r['time']}",
-                            tags="white_check_mark" if r["verdict"] == "PLAY" else "fire", click=APP_URL)
+                print(sport, "credit header missing after board; balance unknown")
+        _watch_rows.extend(gv.get("rows", []))
+        if g["id"] in tracked and mins_to_start <= PREGAME_MIN:
+            _closing_ids.add(g["id"])
+        new = [r for r in gv["rows"] if r["verdict"] == "PLAY" or (ALERT_HIGH and r["verdict"] == "HIGH")]
+        new = [r for r in new if before is not None and core.pk(r) not in before]
+        print(sport, gv["game"]["away_team"], "@", gv["game"]["home_team"], "rows:", len(gv["rows"]),
+              "new alerts:", len(new), "credits left:", left,
+              f"({mins_to_start:.0f}m to start)")
+        for r in sorted(new, key=lambda r: (r["verdict"] != "PLAY", -r["prob"]))[:6]:
+            who = "" if r["pick"].startswith(r["player/team"]) else f"{r['player/team']} "
+            lab = "✅ PLAY" if r["verdict"] == "PLAY" else "🔥 HIGH %"
+            units = f" · {r['units']:g}u" if r["verdict"] == "PLAY" and r.get("units") else ""
+            core.notify(f"{lab}: {who}{r['pick']} {r['market']}",
+                        f"{r['prob']:.0f}% to hit · {r['best odds']} at {r['book']} · "
+                        f"{r['ev']:+.1f}% EV{units}\n{r['game']} · {r['time']}",
+                        tags="white_check_mark" if r["verdict"] == "PLAY" else "fire", click=APP_URL)
+        return "pulled"
+
+    coverage = run_due(due_jobs, pull_one)
+    coverage["not_due"] = not_due
+    coverage["credits_left"] = left
+    print("pull coverage:", coverage)
+    try:
+        core.save_setting("pull_coverage",
+                          {"at": datetime.now(timezone.utc).isoformat(), **coverage})
+    except Exception as e:
+        print("pull coverage save failed (non-fatal):", e)
 
     # 3b. Watchlist price-target alerts against every board we hold, and stamp
     # closing capture for tracked games inside the pre-game window.

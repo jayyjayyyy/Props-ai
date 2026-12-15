@@ -151,9 +151,12 @@ games at least every 30 minutes and sends an ntfy push on a hit, with a
 12-hour cooldown per entry unless the price improves materially, so it
 doesn't spam. Uses the existing `NTFY_TOPIC` secret; no new secrets.
 
-One-time setup: run `supabase/watchlist.sql` in Supabase's SQL editor (creates
-`props_watchlist` and `props_tracked_games`). Until then the panel says the
-table isn't set up and the pull skips watchlist checks.
+One-time setup: run `supabase/schema.sql` in Supabase's SQL editor — the
+full idempotent schema for all 13 tables (safe to re-run; it adds any
+missing columns/indexes and locks RLS down to the service key). The older
+`supabase/watchlist.sql` / `supabase/backfill_5wk.sql` are subsets kept for
+reference. Until the schema is run the panel says the table isn't set up
+and the pull skips watchlist checks.
 
 Opening/closing lines: opening a game records it in `props_tracked_games`;
 the first board pull's snapshots are its opening line (use 📜 Add opening
