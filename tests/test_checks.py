@@ -1024,6 +1024,36 @@ def test_closing_line_scorecard_raises_the_bar_only_for_markets_that_keep_losing
     assert bump == {("NBA", "Points"): 5.0}
 
 
+def test_opening_lines_save_rows_that_never_went_through_line_moves():
+    # Rows from analyze() have no saved market number yet (line_moves adds it). Saving the
+    # opener used to stop with a KeyError on every game.
+    posted = []
+    saved = (core.sb, core.SB_ON, core.hist_get, core.regions_for)
+
+    def fake_sb(method, table, params=None, json=None, prefer=None):
+        posted.extend(json or [])
+    core.sb, core.SB_ON = fake_sb, True
+    core.hist_get = lambda path, **kw: ({"data": _td_event(), "timestamp": "2026-12-14T12:00:00Z"}, "500", "10")
+    core.regions_for = lambda sharp, exchanges: "us"
+    try:
+        res = core.opening_lines("NFL", {"id": "ev1", "commence_time": "2026-12-14T18:00:00Z"},
+                                 ["player_anytime_td"], False, False)
+    finally:
+        core.sb, core.SB_ON, core.hist_get, core.regions_for = saved
+    assert res["rows"] > 0 and posted
+    assert all(0 < p["fair_prob"] < 1 and p["event_id"] == "ev1" for p in posted)
+    # A row that did go through line_moves still saves the pure market, not the adjusted one.
+    core.sb, core.SB_ON = fake_sb, True
+    try:
+        posted.clear()
+        core.save_snapshots([{"sport": "NBA", "event_id": "e", "market": "Points", "selection": "Al",
+                              "side": "Over", "point": 20.5, "prob": 58.0, "_mkt0": 55.0, "price": -110,
+                              "book": "X", "books": 5}], "2026-12-14T12:00:00Z")
+    finally:
+        core.sb, core.SB_ON = saved[0], saved[1]
+    assert posted[0]["fair_prob"] == 0.55
+
+
 if __name__ == "__main__":
     for k, f in list(globals().items()):
         if k.startswith("test_"):

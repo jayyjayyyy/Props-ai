@@ -3207,9 +3207,11 @@ def n_regions(sharp, exchanges):
 def save_snapshots(rows, taken_at):
     if not SB_ON or not rows:
         return
+    # Rows straight from analyze() (opening lines) haven't been through line_moves, so they have
+    # no saved market number yet: their prob is still the pure market.
     payload = [{"sport": r["sport"], "event_id": r["event_id"], "market": r["market"],
                 "selection": r["selection"], "side": r["side"], "point": r["point"],
-                "fair_prob": round(r["_mkt0"] / 100, 4), "best_price": r["price"],
+                "fair_prob": round(r.get("_mkt0", r["prob"]) / 100, 4), "best_price": r["price"],
                 "best_book": r["book"], "n_books": r["books"], "taken_at": taken_at} for r in rows]
     for i in range(0, len(payload), 500):
         try:
