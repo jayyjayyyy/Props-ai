@@ -512,7 +512,10 @@ def test_nhl_and_nfl_counts_use_their_own_wider_curves():
     assert model.is_continuous("Points", "NBA") and not model.is_continuous("Points", "NHL")
     vals = [0, 1, 0, 2, 1, 0, 1, 0, 0, 1, 1, 0]
     p_nhl, mu = model.model_prob(vals, 0.5, "Over", "Points", sport="NHL")
-    expect = 1 - model.nb_cdf(0, mu, 1 / 3)
+    # Its own curve, widened a little because his average comes from twelve games.
+    _, _, phi = model.outcome_spread(vals, "Points", "NHL")
+    assert phi > 1 / 3
+    expect = 1 - model.nb_cdf(0, mu, phi)
     assert abs(p_nhl - expect) < 1e-9 and 0.4 < p_nhl < 0.55
 
 

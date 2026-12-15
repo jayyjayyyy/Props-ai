@@ -1767,6 +1767,40 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
     r["_profile_stamped"] = True
 
 
+def edge_of(r):
+    """How far his chance clears the price, in points: the calibrated model chance where there is
+    one (else the app's chance) minus what the price needs to break even (the Kalshi ask after
+    fees when there is one). None without a price."""
+    p = r.get("p_cal")
+    if p is None:
+        p = (r.get("prob") or 0) / 100.0
+    kq = r.get("kalshi") or {}
+    be = kq.get("implied") if kq.get("ask") is not None else None
+    if be is None:
+        try:
+            be = implied(r["price"]) if r.get("price") is not None else None
+        except (TypeError, ValueError):
+            be = None
+    return None if be is None else round((p - be) * 100, 2)
+
+
+def rank_best(rows):
+    """Tonight's best bets, best first: PLAY before HIGH, then by edge over the price, not by raw
+    chance, so a -800 favourite with no edge doesn't top the list. One line per player (or team)
+    and stat per game: alt lines of the same prop would otherwise fill the list, and they all win
+    or lose together."""
+    picked = {}
+    for r in rows:
+        if r.get("verdict") not in ("PLAY", "HIGH"):
+            continue
+        e = edge_of(r)
+        key = (r.get("event_id"), pkey(r.get("selection") or r.get("side") or ""), base_market(r.get("market") or ""))
+        score = (r["verdict"] == "PLAY", -1e9 if e is None else e, r.get("prob") or 0)
+        if key not in picked or score > picked[key][0]:
+            picked[key] = (score, r)
+    return [r for _, r in sorted(picked.values(), key=lambda x: x[0], reverse=True)]
+
+
 def set_verdict(r, min_prob):
     st_ = {k: v[0] for k, v in r["gates"].items()}
     if st_["Lineup"] == "pending":
@@ -2389,7 +2423,8 @@ def learn_summary():
     """Plain lines on what learn() switched on, for the Record screen. Call after learn()."""
     import model
     out = []
-    names = {"permin": "Per-minute rate", "oppadj": "Opponent-adjusted form", "fresh": "This season's form"}
+    names = {"permin": "Per-minute rate", "oppadj": "Opponent-adjusted form", "fresh": "This season's form",
+             "stack": "Adjustments together"}
     tr = LEARN_REPORT.get("trials") or {}
     on = [names.get(k, k) for k, v in tr.items() if v.get("adopted")]
     wait = [f"{names.get(k, k)} ({v.get('n', 0)} graded)" for k, v in tr.items()

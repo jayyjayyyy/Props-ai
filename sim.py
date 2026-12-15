@@ -76,17 +76,27 @@ def game_params(sport, rows):
             "goalie_uncertain": any(r.get("goalie_uncertain") for r in rows)}
 
 
-def _solve_mu(dist, line, side, p, sd):
-    """The mean that gives chance p at this line (so the sim starts where the stats model is)."""
+def _solve_mu(dist, line, side, p, sd, phi=0.0, shift=None):
+    """The mean that gives chance p at this line (so the sim starts where the stats model is).
+
+    It uses the same curve as the stats model: the wider negative binomial for counts whose
+    games swing a lot (phi > 0), and the lopsided curve for yards and points where that is on."""
+    import model
     p = min(max(p, 0.01), 0.99)
     p_over = p if side in ("Over", "Yes") else 1 - p
-    if dist == "normal":
+    if dist == "normal" and not shift:
         return line + sd * N.inv_cdf(p_over)
+    if dist == "normal":
+        lo, hi = line - 6 * sd, line + 6 * sd
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if 1 - model.skew_cdf(line, mid, sd, shift) < p_over else (lo, mid)
+        return (lo + hi) / 2
     k = int(math.floor(line)) + 1  # need k or more
     lo, hi = 0.01, max(4.0, line * 4 + 4)
     for _ in range(40):
         mid = (lo + hi) / 2
-        cdf = sum(math.exp(-mid) * mid ** i / math.factorial(i) for i in range(k))
+        cdf = model.nb_cdf(k - 1, mid, phi or 0.0)
         lo, hi = (mid, hi) if 1 - cdf < p_over else (lo, mid)
     return (lo + hi) / 2
 
@@ -107,9 +117,11 @@ def leg_params(r, gp, team_key=None):
         return None
     team_home = team_key == tkey(r.get("home", ""))
     side = r["side"]
-    mu = _solve_mu(m["dist"], float(r["point"]), side, m["prob"] / 100, m.get("sd", 1.0))
+    phi, shift = (m.get("phi") or 0.0), m.get("skew_shift")
+    mu = _solve_mu(m["dist"], float(r["point"]), side, m["prob"] / 100, m.get("sd", 1.0), phi, shift)
     return {"kind": "prop", "market": r["market"], "dist": m["dist"], "mu": round(max(mu, 0.01), 3),
-            "sd": m.get("sd", 1.0), "home": team_home, "starter": m.get("starter", True),
+            "sd": m.get("sd", 1.0), "phi": phi, "skew_shift": shift,
+            "home": team_home, "starter": m.get("starter", True),
             "player": pkey(r["selection"]), "side": side, "point": float(r["point"]),
             "had_blowout": any(c.get("key") == "blowout" for c in m.get("checks", []))}
 
@@ -205,9 +217,22 @@ class Game:
         mult /= max(float(np.mean(base)), 1e-6)
         lam = lp["mu"] * mult
         if lp["dist"] == "poisson":
+            # The stats model's curve is a negative binomial: a Poisson whose rate swings from game
+            # to game. The game script above already swings it some; the rest is drawn here.
+            m_ = float(np.mean(mult)) or 1.0
+            phi_r = max((lp.get("phi") or 0.0) - float(np.var(mult)) / m_ ** 2, 0.0)
+            if phi_r > 1e-6:
+                lam = lam * self.rng.gamma(1 / phi_r, phi_r, self.runs)
             return self.rng.poisson(np.maximum(lam, 0)).astype(float)
         extra = float(np.var(mult)) * lp["mu"] ** 2
         resid = math.sqrt(max(lp["sd"] ** 2 - extra, (0.5 * lp["sd"]) ** 2))
+        sh = lp.get("skew_shift")
+        if sh:
+            # Lopsided curve: a shifted gamma with the same average and spread, long right tail.
+            k = ((lp["mu"] + sh) / resid) ** 2
+            if 0 < k < 5000:
+                z = (self.rng.gamma(k, 1.0, self.runs) - k) / math.sqrt(k)
+                return lam + resid * z
         return lam + resid * self.rng.standard_normal(self.runs)
 
 
