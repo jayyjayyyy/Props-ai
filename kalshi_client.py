@@ -482,9 +482,16 @@ def attach(rows, quotes, abbr=None):
         if not q:
             continue
         n += 1
-        model_p = r.get("p_canonical", r.get("prob_canonical", r.get("p_cal")))
-        if model_p is not None and float(model_p) > 1:
-            model_p = float(model_p) / 100.0
+        model_p = next((r[k] for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob")
+                        if r.get(k) is not None), None)
+        try:
+            model_p = float(model_p) if model_p is not None else None
+        except (TypeError, ValueError):
+            model_p = None
+        if model_p is not None and not (0 < model_p < 100):
+            model_p = None
+        elif model_p is not None and model_p > 1:
+            model_p = model_p / 100.0
         if model_p is None and (r.get("model") or {}).get("prob") is not None:
             model_p = r["model"]["prob"] / 100.0
         r["_kalshi_fetched_at"] = q.get("fetched_at")

@@ -1166,7 +1166,8 @@ def size_rows(rows, profile):
     for r in rows:
         ask = (r.get("kalshi") or {}).get("ask")
         p_can = next((q for q in (_prob(r.get(k)) for k in
-                      ("p_canonical", "prob_canonical", "p_cal")) if q is not None), None)
+                      ("p_cal", "p_canonical", "prob_canonical", "true_prob", "prob"))
+                      if q is not None), None)
         from pricing import contracts_for_stake
         contracts = contracts_for_stake(unit * max_u, ask) if ask else 1.0
         raw = quarter_kelly_units(p_can, ask, frac, max_u, contracts=contracts, margin=margin) \

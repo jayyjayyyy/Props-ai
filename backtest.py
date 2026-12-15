@@ -45,7 +45,7 @@ def _y(row):
 
 def _canonical(row):
     bp = row.get("book_probs") if isinstance(row.get("book_probs"), dict) else {}
-    for k in ("p_canonical", "prob_canonical", "p_cal", "true_prob", "prob"):
+    for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob", "prob"):
         for src in (row, bp):
             v = _prob(src.get(k) if k in src else src.get("_meta_" + k))
             if v is not None:

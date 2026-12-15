@@ -37,7 +37,7 @@ def _finite_prob(v):
 
 def _p(row):
     bp = row.get("book_probs") if isinstance(row.get("book_probs"), dict) else {}
-    for k in ("p_canonical", "prob_canonical", "p_cal", "true_prob", "prob"):
+    for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob", "prob"):
         for src in (row, bp):
             v = _finite_prob(src.get(k) if k in src else src.get("_meta_" + k))
             if v is not None:

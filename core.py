@@ -255,7 +255,9 @@ def _finite_prob(v):
 def canonical_prob(r):
     """One probability for PLAY, Kelly, edge and parlays (0-1), or None."""
     bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
-    for k in ("p_canonical", "prob_canonical", "p_cal", "true_prob"):
+    # p_cal is the source; p_canonical/prob_canonical/true_prob are mirrors
+    # stamped from it, so a refreshed p_cal must win over a stale mirror.
+    for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob"):
         for src in (r, bp):
             v = _finite_prob(src.get(k) if k in src else src.get("_meta_" + k))
             if v is not None:
@@ -306,11 +308,30 @@ def prob_meta(r):
 
 
 def stamp_canonical(r):
+    """Stamp the ONE shipped probability onto every field that carries it.
+
+    p_cal (calibrated model vs market anchor) is the source. prob,
+    true_prob, prob_canonical and p_canonical all mirror it, and ev is
+    recomputed from it, so cards, sorting, Kelly, parlays, saved picks
+    and grading can never show a second, divergent number. The old
+    market/model blend survives only as the labeled diagnostic
+    prob_blend (first pre-unify value wins, so refreshes keep it honest).
+    """
     p = canonical_prob(r)
     if p is not None:
+        pct = round(p * 100, 1)
+        old = _finite_prob(r.get("prob"))
+        if old is not None and abs(old - p) > 0.0005 and "prob_blend" not in r:
+            r["prob_blend"] = round(old * 100, 1)
         r["p_canonical"] = round(p, 4)
-        r["prob_canonical"] = round(p * 100, 1)
-        r["true_prob"] = round(p * 100, 1)
+        r["prob_canonical"] = pct
+        r["true_prob"] = pct
+        r["prob"] = pct
+        if r.get("price") is not None:
+            try:
+                r["ev"] = round((p * decimal(r["price"]) - 1) * 100, 1)
+            except (TypeError, ValueError):
+                pass
     return p
 
 
@@ -1247,7 +1268,7 @@ def log_picks(picks):
             "pick_key": k, "sport": r["sport"], "event_id": r["event_id"], "game": r["game"],
             "home_team": r["home"], "away_team": r["away"], "commence_time": r["commence"],
             "market": r["market"], "selection": r["selection"], "side": r["side"],
-            "point": r["point"], "prob": round(r["prob"] / 100, 4), "price": r["price"],
+            "point": r["point"], "prob": round((canonical_prob(r) or r["prob"] / 100), 4), "price": r["price"],
             "book": r["book"], "ev": r["ev"], "alerts": r.get("alerts", ""),
             "book_probs": {**(r.get("book_probs") or {}), **prob_meta(r),
                            **({"kalshi_ask_cents": r["kalshi"]["ask_cents"],
@@ -1486,7 +1507,7 @@ def grade_boards(max_games=20):
                 "pick_key": k, "sport": sport, "event_id": b["event_id"], "game": game,
                 "commence_time": b["commence_time"], "market": p["market"], "selection": p["selection"],
                 "side": p["side"], "point": _num(p["point"]),
-                "prob": _num(r.get("prob"), 100), "ev": _num(r.get("ev")),
+                "prob": round(canonical_prob(r), 4) if canonical_prob(r) is not None else _num(r.get("prob"), 100), "ev": _num(r.get("ev")),
                 "market_prob": _num(r.get("market_prob", r.get("prob_market")), 100),
                 "true_prob": _num(r.get("true_prob"), 100), "edge_pp": _num(r.get("edge_pp")),
                 "price": int(r["price"]) if r.get("price") is not None else None, "book": r.get("book"),
@@ -2037,8 +2058,15 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         if prof["id"] == "justin" and r.get("_profile_stamped"):
             gate_rules.evaluate(r, prof)
             gate_rules.justin_verdict(r)
-    # Final monotone pass including canonical probabilities, then re-judge.
+    # Final monotone pass including canonical probabilities, then re-judge
+    # every profile on the unified number (ladder moves can flip Price/Risk).
     order_ladders(rows)
+    for r in rows:
+        _refresh_price_risk(r)
+        stamp_canonical(r)  # old saved boards: prob/ev follow canonical
+        _refresh_price_risk(r)
+        if r.get("gates"):
+            set_verdict(r, min_prob)
     if active_profile()["id"] == "justin":
         for r in rows:
             if r.get("_profile_stamped"):
@@ -2126,6 +2154,7 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         mkt = anchor_p
         r["p_cal"] = round(mkt + (r["p_cal"] - mkt) * thin_factor((r.get("model") or {}).get("n")), 4)
     stamp_canonical(r)
+    _refresh_price_risk(r)
     kq = r.get("kalshi")
     if kq and kq.get("ask") is not None:
         prof = active_profile()
@@ -2140,6 +2169,44 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         kq["ev"] = None if ev is None else round(ev, 1)
         kq["implied"] = pricing.cost_per_contract(kq["ask"], contracts)
     r["_profile_stamped"] = True
+
+
+def _refresh_price_risk(r):
+    """Re-judge the Price and Risk gates on the canonical probability.
+
+    apply_checks first prices gates on the market/model blend; once
+    _stamp_profile calibrates p_cal and stamp_canonical unifies prob/ev,
+    the gate text, price_needed, Kalshi cap and Kelly units must follow
+    the shipped number or PLAY/HIGH would be decided by a probability
+    the card no longer shows."""
+    gates = r.get("gates")
+    p = canonical_prob(r)
+    if not gates or p is None or r.get("price") is None:
+        return
+    bump = EV_BUMP.get((r.get("sport") or "", r.get("market")), 0.0)
+    ev_min = EV_MIN + bump
+    bar = ""
+    if bump:
+        sc = MARKET_CLV.get((r.get("sport") or "", r.get("market"))) or {}
+        bar = (f" · bar raised +{bump:g}%: your {r['market']} plays averaged {sc.get('clv', 0):+.1f} pts "
+               f"vs the closing line over {sc.get('n', 0)}")
+    r["price_needed"] = american((1 + ev_min / 100) / p) if p else ""
+    r["kalshi_max"] = kalshi_max_cents(p, ev_min)
+    if r.get("move_pp", 0) <= -3:
+        gates["Price"] = ("fail", "Market moving against this side")
+    elif (r.get("ev") or 0) >= ev_min:
+        gates["Price"] = ("pass", f"{r['ev']:+.1f}% EV at {r['best odds']} ({r['book']})" + bar)
+    else:
+        gates["Price"] = ("fail", f"{r['ev']:+.1f}% EV — needs {r['price_needed']} or better"
+                          + (f" (Kalshi ≤ {r['kalshi_max']}¢)" if r["kalshi_max"] else "") + bar)
+    dd = decimal(r["price"])
+    kelly = (p * dd - 1) / (dd - 1) if dd > 1 else 0
+    r["units"] = round(min(MAX_UNITS, max(0.0, KELLY_FRAC * kelly * 100)) * 4) / 4
+    if r["units"] <= 0:
+        gates["Risk"] = ("fail", "Kelly says 0 units at this price")
+    else:
+        gates["Risk"] = ("pass" if len(r.get("risks") or []) <= 1 else "caution",
+                         f"{r['units']:g}u (¼ Kelly, max {MAX_UNITS:g}u)")
 
 
 def edge_of(r):
@@ -2226,6 +2293,10 @@ def order_ladders(rows):
                         if r.get("ev") is not None and r.get("price") is not None else r.get("ev")
                     r["prob"] = new
                     r["ladder"] = True
+                    if r.get("p_cal") is None:
+                        # No calibrated source: prob IS canonical, keep mirrors in step.
+                        r["p_canonical"] = round(new / 100, 4)
+                        r["prob_canonical"] = r["true_prob"] = new
                 elif put == "model":
                     r["model"]["prob"] = new
                 elif put == "p_cal":
@@ -3722,7 +3793,8 @@ def save_ticket(rows, sport=None, price=None, stake=None, book=None, source="pho
             picks.append(r)
         legs.append({"pick_key": pk(r) if ok else None, "label": r.get("pick") or r.get("selection"),
                      "market": r["market"], "selection": r["selection"], "side": r["side"],
-                     "point": r.get("point"), "price": r.get("price"), "prob": r.get("prob"),
+                     "point": r.get("point"), "price": r.get("price"),
+                     "prob": round(canonical_prob(r) * 100, 1) if canonical_prob(r) is not None else r.get("prob"),
                      "game": r.get("game", ""), "commence": r.get("commence"), "sport": r.get("sport")})
     err = log_picks(picks)
     if err:

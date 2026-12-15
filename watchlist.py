@@ -242,6 +242,18 @@ def mark_closing(sb, event_id, when=None):
              (when or datetime.now(timezone.utc)).isoformat()})
 
 
+def _canon_pct(row):
+    """Shipped hit chance % for alert text: canonical first, prob fallback."""
+    for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob", "prob"):
+        try:
+            v = float(row.get(k))
+        except (TypeError, ValueError):
+            continue
+        if 0 < v < 100:
+            return f"{v * 100:.0f}" if v <= 1 else f"{v:.0f}"
+    return "?"
+
+
 def check_and_alert(sb, rows, notify, app_url="", now=None):
     """Scheduled-pull hook: alert (ntfy via core.notify) on watchlist hits.
     Returns the number of alerts sent. Never raises — a missing table (SQL
@@ -257,7 +269,7 @@ def check_and_alert(sb, rows, notify, app_url="", now=None):
             (row.get("best odds") or f"{price:+.0f}")
         ok = notify(f"⭐ Watchlist hit: {label(entry)}",
                     f"Now {price_s} at {row.get('book', '')} · "
-                    f"{row.get('prob', '?')}% to hit\n"
+                    f"{_canon_pct(row)}% to hit\n"
                     f"{row.get('game', entry.get('game', ''))} · {row.get('time', '')}",
                     tags="star", click=app_url)
         if ok:
