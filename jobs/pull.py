@@ -191,6 +191,11 @@ def main():
     except Exception as e:
         print("feeds snapshot failed (non-fatal):", e)
     try:
+        import sim_cal
+        sim_cal.refit_from_core(core)
+    except Exception as e:
+        print("sim CAL refit failed (will retry next pull):", e)
+    try:
         import auto_backfill
         auto_backfill.run_from_pull(core)
     except Exception as e:

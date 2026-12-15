@@ -226,10 +226,12 @@ def prop_checks(sport, rows, home_name, away_name, n=GAME_RUNS, deep=GAME_RUNS):
                 if r["side"] not in ("Yes", "No"):
                     continue
                 line = 0.5
-            p_over = dfs.calibrate(over_prob(arr, float(line)), k)
+            raw_over = over_prob(arr, float(line))
+            p_over = dfs.calibrate(raw_over, k)
             p = p_over if r["side"] in ("Over", "Yes") else 1 - p_over
+            raw_p = raw_over if r["side"] in ("Over", "Yes") else 1 - raw_over
             r["rsim"] = {"prob": round(p * 100, 1), "median": round(median(arr), 1), "runs": int(len(arr)),
-                         "src": "full rosters"}
+                         "src": "full rosters", "raw_prob": round(raw_p, 4), "cal_bucket": k}
             priced.append(r)
         return priced
 
