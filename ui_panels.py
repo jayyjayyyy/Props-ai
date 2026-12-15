@@ -57,31 +57,7 @@ def price_vs(r):
     return f"{(k.get('action') or 'YES').upper()} {int(k['ask_cents'])}¢"
 
 
-def effective_verdict(r):
-    """A failed or pending blocking check overrides a PLAY stamp.
-
-    Justin's checks and the five gates both count. A row cannot read as a play
-    that cleared every check when one of them failed.
-    """
-    v = r.get("verdict") or "NO"
-    if v == "OUT":
-        return "OUT"
-    checks = r.get("profile_checks") or []
-    if checks:
-        def blocks(c):
-            return c.get("blocks", True)
-        if any(c.get("status") == "fail" and blocks(c) for c in checks):
-            return "NO"
-        if any(c.get("status") == "pending" and blocks(c) for c in checks):
-            return "PENDING"
-        return v
-    for pair in (r.get("gates") or {}).values():
-        status = pair[0] if isinstance(pair, (list, tuple)) and pair else None
-        if status == "fail" and v == "PLAY":
-            return "NO"
-        if status == "pending" and v == "PLAY":
-            return "PENDING"
-    return v
+from signals import effective_verdict  # noqa: F401  (leaf home; cards/digest/rank agree)
 
 
 def tags_html(r):
@@ -152,8 +128,8 @@ def slate_html(counts):
 
 def hero_html(rows, title="Tonight's plays"):
     """Counts and the best edge from the rows already on screen."""
-    plays = [r for r in rows or [] if r.get("verdict") == "PLAY"]
-    pending = sum(1 for r in rows or [] if r.get("verdict") == "PENDING")
+    plays = [r for r in rows or [] if effective_verdict(r) == "PLAY"]
+    pending = sum(1 for r in rows or [] if effective_verdict(r) == "PENDING")
     best = max((r.get("ev") or r.get("edge_pp") or 0) for r in plays) if plays else None
     thin = sum(1 for r in plays if (r.get("kalshi") or {}).get("thin"))
     best_s = "—" if best is None else f"{best:+.1f}%"
@@ -173,10 +149,11 @@ def health_banner():
     fails = recent(3600)
     if fails:
         n = len(fails)
-        last = fails[-1]
+        last = max(fails, key=lambda f: f["at"])
         detail = f" — {last['detail']}" if last.get("detail") else ""
+        cnt = f" ×{last['count']}" if last.get("count", 1) > 1 else ""
         bits.append(f"{n} data issue{'s' if n != 1 else ''} in the last hour "
-                    f"(last: {last['where']}{detail})")
+                    f"(last: {last['where']}{detail}{cnt})")
     warns = list(getattr(core, "KALSHI_WARNINGS", []) or [])
     if warns:
         bits.append(str(warns[-1]))
@@ -187,8 +164,12 @@ def health_banner():
     if hb:
         from datetime import datetime, timezone
         try:
-            age = (datetime.now(timezone.utc) - core.ts(hb)).total_seconds() / 60
-            if age > 75:
+            now_utc = datetime.now(timezone.utc)
+            age = (now_utc - core.ts(hb)).total_seconds() / 60
+            # Cron runs */30 13-23,0-5 UTC: overnight silence is by
+            # design, not a failure -- don't false-alarm every morning.
+            in_window = now_utc.hour >= 13 or now_utc.hour <= 5
+            if age > 75 and in_window:
                 bits.append(f"scheduled pull last succeeded {age:.0f} min ago")
         except Exception:
             pass

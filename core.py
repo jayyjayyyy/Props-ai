@@ -27,7 +27,7 @@ import kalshi_client
 import learn as learn_mod
 import pricing
 import profiles
-from logutil import log_fail, db_error_info, classify_db_error
+from logutil import log_fail, db_error_info, classify_db_error, note_success
 from pricing import decimal, devig, fmt_odds, implied
 
 from bsim import engine as bsim_engine
@@ -77,9 +77,43 @@ def cache(ttl):
 
 ODDS_KEY = secret("ODDS_API_KEY")      # the-odds-api.com
 GEMINI_KEY = secret("GEMINI_API_KEY")  # aistudio.google.com
-SB_URL = secret("SUPABASE_URL")
-SB_KEY = secret("SUPABASE_KEY")        # the SECRET key (server-side only)
+SB_URL = str(secret("SUPABASE_URL") or "").strip().rstrip("/")
+SB_KEY = str(secret("SUPABASE_KEY") or "").strip()  # the SECRET key (server-side only)
 SB_ON = bool(SB_URL and SB_KEY)
+
+
+def key_kind(key=None):
+    """Classify a Supabase key WITHOUT logging it: secret / publishable /
+    service_role / anon / unknown. Lets error messages say 'swap the key'
+    only when swapping is actually the fix."""
+    k = str(SB_KEY if key is None else key or "").strip()
+    if k.startswith("sb_secret_"):
+        return "secret"
+    if k.startswith("sb_publishable_"):
+        return "publishable"
+    if k.startswith("eyJ"):
+        try:
+            import base64
+            payload = k.split(".")[1]
+            payload += "=" * (-len(payload) % 4)
+            role = json.loads(base64.urlsafe_b64decode(payload)).get("role")
+            if role in ("service_role", "anon"):
+                return role
+        except Exception:
+            pass
+    return "unknown" if k else "missing"
+
+
+def parse_credits(v):
+    """Odds API credits-left as int, or None when unknown/garbage.
+    Automatic pulls must fail CLOSED on None (see jobs/pull.py)."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(f) or f < 0:
+        return None
+    return int(f)
 
 BASE = "https://api.the-odds-api.com/v4/sports"
 ESPN = "https://site.api.espn.com/apis/site/v2/sports"
@@ -380,6 +414,7 @@ def sb(method, table, params=None, json=None, prefer=None):
         except Exception:
             err.db_code = err.db_message = None
         raise err
+    note_success(table)
     return r.json() if r.text else None
 
 
@@ -2050,13 +2085,14 @@ def rank_best(rows):
     chance, so a -800 favourite with no edge doesn't top the list. One line per player (or team)
     and stat per game: alt lines of the same prop would otherwise fill the list, and they all win
     or lose together."""
+    from signals import effective_verdict
     picked = {}
     for r in rows:
-        if r.get("verdict") not in ("PLAY", "HIGH"):
+        if effective_verdict(r) not in ("PLAY", "HIGH"):
             continue
         e = edge_of(r)
         key = (r.get("event_id"), pkey(r.get("selection") or r.get("side") or ""), base_market(r.get("market") or ""))
-        score = (r["verdict"] == "PLAY", -1e9 if e is None else e, r.get("prob") or 0)
+        score = (effective_verdict(r) == "PLAY", -1e9 if e is None else e, r.get("prob") or 0)
         if key not in picked or score > picked[key][0]:
             picked[key] = (score, r)
     return [r for _, r in sorted(picked.values(), key=lambda x: x[0], reverse=True)]
@@ -3576,7 +3612,7 @@ def my_tickets():
                 return rows
             except Exception as _exc2:
                 _exc = _exc2
-        TICKETS_ERROR = classify_db_error(_exc, what="saved tickets", table="props_tickets")
+        TICKETS_ERROR = classify_db_error(_exc, what="saved tickets", table="props_tickets", key_kind=key_kind())
         log_fail("core.my_tickets", _exc, optional=True)
         return []
 

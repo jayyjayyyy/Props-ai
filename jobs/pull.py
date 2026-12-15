@@ -34,7 +34,7 @@ def _env_int(k, d):
         return d
 PROPS_EVERY_MIN = _env_int("PROPS_EVERY_MIN", 240)
 PREGAME_MIN = _env_int("PREGAME_MIN", 75)
-MIN_CREDITS = _env_int("MIN_CREDITS", 1500)
+MIN_CREDITS = max(0, _env_int("MIN_CREDITS", 1500))
 MIN_PROB = _env_int("MIN_PROB", 60)
 ALERT_HIGH = env("ALERT_HIGH", "1") == "1"
 SHARP = env("PULL_SHARP", "1") == "1"
@@ -44,11 +44,11 @@ TEAM_PROPS = env("PULL_TEAM_PROPS", "1") == "1"
 APP_URL = env("APP_URL", "https://props-ai-justin.streamlit.app")
 
 
-def credits_ok(left):
-    try:
-        return left is None or int(float(left)) >= MIN_CREDITS
-    except ValueError:
-        return True
+def credits_ok(left, est=0):
+    """Fail CLOSED: unknown/garbage balance never authorizes a spend,
+    and the estimated cost must fit above the reserve floor."""
+    n = core.parse_credits(left)
+    return n is not None and n - max(0, est) >= MIN_CREDITS
 
 
 def known_keys(event_id):
@@ -89,7 +89,13 @@ def main():
     tracked = clicked | watched  # closing capture; cadence differs below
     _watch_rows, _closing_ids = [], set()
     failures = []
-    left = None
+    # Seed balance with the FREE key check before any spend; unknown
+    # balance skips odds work but grading/backfill still run below.
+    _ok, _left, _used, _msg = core.check_odds_key(core.odds_key())
+    left = core.parse_credits(_left) if _ok else None
+    if left is None:
+        print("credits unknown/unverified; skipping odds pulls this run")
+        failures.append("credits unknown; odds pulls skipped")
     for sport in SPORTS:
         if sport not in core.SPORTS:
             failures.append(f"unknown PULL_SPORTS entry: {sport}"); continue
@@ -106,7 +112,8 @@ def main():
             continue
 
         # 1. Main lines for all of them at once (cheap) -> snapshots for line movement / CLV.
-        if credits_ok(left):
+        main_est = 3 * len(core.regions_for(SHARP, EXCH))
+        if credits_ok(left, main_est):
             try:
                 games, left = core.get(f"{core.BASE}/{key}/odds", apiKey=core.odds_key(),
                                        regions=core.regions_for(SHARP, EXCH),
@@ -117,8 +124,12 @@ def main():
                         base = {"sport": sport, "event_id": g["id"]}
                         rows += [{**base, **r} for r in core.analyze(g, sport, 30)[0]]
                 core.line_moves(rows)
+                left = core.parse_credits(left)
+                if left is None:
+                    print(sport, "main lines: credit header missing; stopping odds work")
                 print(sport, "main lines:", len(rows), "credits left:", left)
             except Exception as e:
+                left = None  # balance unknown after error: stop spending
                 print(sport, "main lines failed:", e)
                 failures.append(f"{sport} main lines: {e}")
 
@@ -146,18 +157,23 @@ def main():
                                      pregame_min=PREGAME_MIN, every_min=every)
             if not due:
                 continue
-            if not credits_ok(left):
-                print("Stopping props pulls: credits below", MIN_CREDITS)
+            est = (len(markets) + (len(core.TEAM_PROPS.get(sport, [])) if TEAM_PROPS else 0)) \
+                * len(core.regions_for(SHARP, EXCH)) + 3
+            if not credits_ok(left, est):
+                print("Stopping props pulls: credits unknown/below floor", MIN_CREDITS)
                 break
             before = known_keys(g["id"])
             try:
                 fn = core.refresh_game if b is not None else core.load_game  # re-pull only markets that moved
                 gv = fn(sport, g, markets, SHARP, EXCH, 30, MIN_PROB, alts=ALTS, team_props=TEAM_PROPS)
             except Exception as e:
+                left = None  # unknown after error; do not keep spending
                 print(sport, g["id"], "board failed:", e)
                 failures.append(f"{sport} {g.get('id')}: {e}")
-                continue
-            left = gv["credits"] or left
+                break
+            left = core.parse_credits(gv.get("credits"))
+            if left is None:
+                print(sport, "credit header missing after board; stopping odds work")
             _watch_rows += gv.get("rows", [])
             if g["id"] in tracked and mins_to_start <= PREGAME_MIN:
                 _closing_ids.add(g["id"])

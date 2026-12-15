@@ -1572,14 +1572,17 @@ def cached_watchlist():
     return watchlist.list_entries(core.sb)
 
 
-def plain_db_error(e, what="watchlist"):
+def plain_db_error(e, what=None):
     """Phone-readable, accurate Supabase diagnosis (see logutil.classify_db_error):
-    403/RLS on one table is NOT a wrong key when other tables read fine."""
+    403/RLS on one table is NOT a wrong key when other tables read fine.
+    No default table: a network error must not be labeled watchlist."""
     from logutil import classify_db_error
-    table = getattr(e, "db_table", None) or "props_watchlist"
+    table = getattr(e, "db_table", None)
     if table == "props_tracked_games":
         what = "tracked games"
-    return classify_db_error(e, what=what, table=table)
+    elif table == "props_watchlist" and what is None:
+        what = "watchlist"
+    return classify_db_error(e, what=what, table=table, key_kind=core.key_kind())
 
 
 def watch_button(r, key):
@@ -2608,7 +2611,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
     scope = st.segmented_control("Scope", [f"{SPORT_LABEL.get(sport, sport)} only", "⭐ Every sport"],
                                  default=f"{SPORT_LABEL.get(sport, sport)} only", key="best_scope",
                                  label_visibility="collapsed")
-    have = {g["id"]: rejudge(boards[g["id"]], min_prob) for g in games if g["id"] in boards}
+    have = {g["id"]: boards[g["id"]] for g in games if g["id"] in boards}  # rejudged by tonight_tab
     missing = [g for g in games if g["id"] not in have]
     rows = [r for gv in have.values() for r in gv["rows"]]
     pool = rows
@@ -2618,15 +2621,17 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                 if ts(gv["game"]["commence_time"]) < cutoff for r in rejudge(gv, min_prob)["rows"]]
     best = core.rank_best(pool)
     if have:
-        newest = max(have.values(), key=lambda gv: gv["pulled"])["pulled"]
-        age = board_age_min(max(have.values(), key=lambda gv: gv["pulled"]))
+        # Oldest board behind the picks, not newest: one fresh game must
+        # not make a slate of stale boards read "board 4 min old".
+        age = max((board_age_min(gv) or 0) for gv in have.values())
         ok_, left_, _, _ = odds_key_status(core.odds_key())
-        credits = f" · {int(float(left_)):,} credits" if left_ not in (None, "") else ""
+        left_n = core.parse_credits(left_)
+        credits = f" · {left_n:,} credits" if left_n is not None else ""
         mins_to_start = min((ts(g["commence_time"]) - datetime.now(timezone.utc)).total_seconds() / 60
                             for g in games) if games else None
         far = mins_to_start is not None and mins_to_start > 180
-        st.caption(f"{len(have)} of {len(games)} games pulled · board {age_words(age)} old"
-                   f"{credits} · updates every 30 min on the scheduled pull."
+        st.caption(f"{len(have)} of {len(games)} games pulled · oldest board {age_words(age)} old"
+                   f"{credits}."
                    + (" Saved board only — it refreshes closer to game time." if far else ""))
         if age is not None and age > 60 and not far:
             st.warning("⏳ Board is over an hour old — prices are too old for PLAY checks. "
@@ -2654,7 +2659,11 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         show(best, "gate", "b", limit=6, compact=True)
         st.caption("Open the game for the full breakdown: charts, every book's price, every line.")
     elif have:
-        st.info("Nothing passes the checks in tonight's pulled games yet — no forced picks.")
+        far_only = games and min((ts(g["commence_time"]) - datetime.now(timezone.utc)).total_seconds() / 60
+                                 for g in games) > 180
+        st.info("Preview board — PLAY checks run closer to game time when prices refresh."
+                if far_only else
+                "Nothing passes the checks in tonight's pulled games yet — no forced picks.")
     if missing:
         cost = credits_per_game(markets, sharp, exchanges, alts) * len(missing)
         if st.button(f"⚡ Pull {len(missing)} game{'s' if len(missing) > 1 else ''} without a board (~{cost} credits)",
@@ -2951,6 +2960,12 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             unsafe_allow_html=True)
         return []
     boards = boards_cached(sport)
+    # Rejudge ONCE before digest/best/games so every count on screen
+    # agrees (digest used to count raw stored PLAYs that freshness
+    # rejudge then downgraded below it).
+    for g in games:
+        if g["id"] in boards:
+            boards[g["id"]] = rejudge(boards[g["id"]], min_prob)
     tonight_digest(boards, total_games=len(games), game_ids=[g["id"] for g in games])
     rows = best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min)
     today = datetime.now(LOCAL_TZ).date()
@@ -2962,9 +2977,8 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     for g in games:
         b = boards.get(g["id"])
         if b:
-            rejudge(b, min_prob)
-            p = sum(r.get("verdict") == "PLAY" for r in b["rows"])
-            h = sum(r.get("verdict") == "HIGH" for r in b["rows"])
+            p = sum(signals.effective_verdict(r) == "PLAY" for r in b["rows"])
+            h = sum(signals.effective_verdict(r) == "HIGH" for r in b["rows"])
             status = " ".join(x for x in (f"<b>✅ {p}</b>" if p else "", f"<em>🔥 {h}</em>" if h else "") if x) \
                 or "no plays yet"
         else:
@@ -2992,10 +3006,10 @@ def auto_parlay(rows, n, by):
     silently. Returns (chosen, tier_label)."""
     chosen, games = [], set()
     pool = [r for r in rows if not r["alerts"] and (by == "prob" or r["ev"] > 0)
-            and r.get("verdict") in ("PLAY", "HIGH")
+            and signals.effective_verdict(r) in ("PLAY", "HIGH")
             and not (r.get("sport") == "NHL" and r.get("market") == "Team Total")]
     for tier in ("PLAY", "HIGH"):
-        for r in sorted([r for r in pool if r.get("verdict") == tier],
+        for r in sorted([r for r in pool if signals.effective_verdict(r) == tier],
                         key=lambda r: r[by], reverse=True):
             if r["event_id"] in games or pk(r) in {pk(c) for c in chosen}:
                 continue
@@ -3006,7 +3020,7 @@ def auto_parlay(rows, n, by):
         if len(chosen) == n:
             break
     st.session_state.parlay = {pk(r): r for r in chosen}
-    plays = sum(r.get("verdict") == "PLAY" for r in chosen)
+    plays = sum(signals.effective_verdict(r) == "PLAY" for r in chosen)
     label = (f"{plays} PLAY" if plays == len(chosen)
              else f"{plays} PLAY + {len(chosen) - plays} HIGH — not all clean")
     st.session_state.parlay_tier_label = label
@@ -4024,16 +4038,19 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             else f"All {len(games)} {sport} games already pulled and up to date.")
         return
     ok, left, _, _ = odds_key_status(core.odds_key())
-    try:
-        left = int(float(left)) if left not in (None, "") else None
-    except ValueError:
-        left = None
-    if left is not None and left < AUTO_FLOOR:
+    left = core.parse_credits(left)
+    if not ok or left is None:
+        # Automatic pulls fail CLOSED on unknown balance: unknown used
+        # to skip every floor/budget check and spend blind.
+        st.session_state["auto_msg"] = (sport, "⚠️ Skipped the automatic pull: "
+                                               "couldn't verify API credits left.")
+        return
+    if left < AUTO_FLOOR:
         st.session_state["auto_msg"] = (sport, f"⚠️ Skipped the automatic pull: only {left:,} API credits left "
                                                f"(it stops under {AUTO_FLOOR:,}).")
         return
     est_each = credits_per_game(markets, sharp, exchanges, alts)
-    if left is not None and due and left - est_each * len(due) < AUTO_FLOOR:
+    if due and left - est_each * len(due) < AUTO_FLOOR:
         # Budget: only pull what fits above the credit floor, nearest first.
         due.sort(key=lambda gd: gd[0]["commence_time"])
         fit = max(0, (left - AUTO_FLOOR) // max(est_each, 1))
@@ -4055,9 +4072,12 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                 gv = fn(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=alts,
                         team_props=st.session_state.get("team_props", True))
                 done += 1
-                c = gv.get("credits")
-                if c not in (None, "") and int(float(c)) < AUTO_FLOOR:
-                    box.write(f"Stopped early: credits down to {int(float(c)):,}.")
+                c = core.parse_credits(gv.get("credits"))
+                if c is None:
+                    box.write("Stopped early: credit balance unknown after pull.")
+                    break
+                if c < AUTO_FLOOR:
+                    box.write(f"Stopped early: credits down to {c:,}.")
                     break
             except Exception as e:
                 failed += 1
