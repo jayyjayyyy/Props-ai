@@ -1573,17 +1573,10 @@ def cached_watchlist():
 
 
 def plain_db_error(e, what="watchlist"):
-    """Phone-readable Supabase errors: missing table / bad keys, no raw dump."""
-    msg = str(e).lower()
-    status = getattr(getattr(e, "response", None), "status_code", None)
-    if status in (401, 403) or "api key" in msg or "jwt" in msg or "permission" in msg:
-        return ("Supabase keys look wrong or expired — check SUPABASE_URL / "
-                "SUPABASE_KEY in Settings / Streamlit secrets.")
-    if status == 404 or "props_watchlist" in msg or "props_tracked_games" in msg \
-            or "relation" in msg or "does not exist" in msg or "schema cache" in msg:
-        return ("Watchlist isn't set up yet — run supabase/watchlist.sql once "
-                "in Supabase's SQL editor, then reopen the app.")
-    return f"Couldn't reach the {what} just now — try again in a minute."
+    """Phone-readable, accurate Supabase diagnosis (see logutil.classify_db_error):
+    403/RLS on one table is NOT a wrong key when other tables read fine."""
+    from logutil import classify_db_error
+    return classify_db_error(e, what=what, table=getattr(e, "db_table", None) or "props_watchlist")
 
 
 def watch_button(r, key):
@@ -2624,9 +2617,13 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         age = board_age_min(max(have.values(), key=lambda gv: gv["pulled"]))
         ok_, left_, _, _ = odds_key_status(core.odds_key())
         credits = f" · {int(float(left_)):,} credits" if left_ not in (None, "") else ""
+        mins_to_start = min((ts(g["commence_time"]) - datetime.now(timezone.utc)).total_seconds() / 60
+                            for g in games) if games else None
+        far = mins_to_start is not None and mins_to_start > 180
         st.caption(f"{len(have)} of {len(games)} games pulled · board {age_words(age)} old"
-                   f"{credits} · updates every 30 min on the scheduled pull.")
-        if age is not None and age > 60:
+                   f"{credits} · updates every 30 min on the scheduled pull."
+                   + (" Saved board only — it refreshes closer to game time." if far else ""))
+        if age is not None and age > 60 and not far:
             st.warning("⏳ Board is over an hour old — prices are too old for PLAY checks. "
                        "Refresh below or tap 🔄 in a game.")
     if best:
@@ -2861,8 +2858,12 @@ def watchlist_panel(gv=None):
                     st.rerun()
                 except Exception as exc:
                     st.error(plain_db_error(exc))
-def tonight_digest(boards, total_games=None):
+def tonight_digest(boards, total_games=None, game_ids=None):
     """Slim one-glance summary: PLAY / HIGH / Pending + pulled scope."""
+    # boards holds every upcoming board for the sport; the digest is about
+    # tonight's slate only, or it reads "2 of 1 games pulled".
+    if game_ids is not None:
+        boards = {k: v for k, v in boards.items() if k in set(game_ids)}
     rows = [r for b in boards.values() for r in b.get("rows", [])]
     if not rows:
         if total_games:
@@ -2945,7 +2946,7 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             unsafe_allow_html=True)
         return []
     boards = boards_cached(sport)
-    tonight_digest(boards, total_games=len(games))
+    tonight_digest(boards, total_games=len(games), game_ids=[g["id"] for g in games])
     rows = best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min)
     today = datetime.now(LOCAL_TZ).date()
     st.subheader(("Tonight's games" if day == today else f"{day:%A, %b %-d}"))
@@ -4010,7 +4011,12 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             # boards for far games stay saved/free (they'd stale again).
             due.append((g, "refresh"))
     if not due:
-        st.session_state["auto_msg"] = (sport, f"All {len(games)} {sport} games already pulled and up to date.")
+        far_stale = any((ts(g["commence_time"]) - now_).total_seconds() / 60 > AUTO_FAR_H * 60
+                        and boards.get(g["id"]) and (board_age_min(boards[g["id"]]) or 0) > 60
+                        for g in games)
+        st.session_state["auto_msg"] = (sport,
+            f"Saved {sport} board ready — fresh pull closer to game time." if far_stale
+            else f"All {len(games)} {sport} games already pulled and up to date.")
         return
     ok, left, _, _ = odds_key_status(core.odds_key())
     try:
