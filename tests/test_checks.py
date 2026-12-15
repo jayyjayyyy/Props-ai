@@ -218,9 +218,10 @@ def test_grade_one_shootout_and_dnp():
     assert grading.player_played({}, {"minutes": "28:00", "points": "12"}) is True
 
 
-def test_calibration_shrinks_small_samples_and_leaves_zero_alone():
-    learn.STATE["models"] = {}
-    assert learn.calibrated(0.70, 0.52, "NBA", "Points") == 0.70
+def test_calibration_shrinks_small_samples_and_zero_sample():
+    learn.STATE["models"] = {}; learn.STATE["sport_models"] = {}; learn.STATE["global_model"] = None
+    # Zero graded bets: 20% model / 80% pure market anchor.
+    assert abs(learn.calibrated(0.70, 0.52, "NBA", "Points") - (0.2 * 0.70 + 0.8 * 0.52)) < 1e-9
     rows = [{"sport": "NBA", "market": "Points", "model_prob": 0.8, "market_prob": 0.55,
              "result": "win" if i < 3 else "loss"} for i in range(12)]
     learn.fit(rows)
@@ -246,15 +247,15 @@ def test_calibration_shrinks_small_samples_and_leaves_zero_alone():
     # 40 bets is Platt now, not isotonic.
     learn.fit(iso_rows[:20] + iso_rows[100:120])
     assert learn.STATE["models"][("NFL", "Pass Yds")]["kind"] == "platt"
-    # The model never gets more than half the market blend from sample size alone...
-    assert abs(learn._shrink(0.9, 0.5, 300) - 0.7) < 1e-9
+    # Model weight grows from 20% toward the 50% cap, never past it.
+    assert 0.65 < learn._shrink(0.9, 0.5, 300) < 0.70
     # ...and when the record shows the market was right, the held-out slice hands it the blend.
     big = [{"sport": "NBA", "market": "Rebounds", "model_prob": 0.9, "market_prob": 0.5,
             "result": "win" if i % 2 else "loss"} for i in range(300)]
     learn.fit(big)
     assert learn.STATE["models"][("NBA", "Rebounds")].get("market_w") == 1.0
     assert abs(learn.calibrated(0.9, 0.5, "NBA", "Rebounds") - 0.5) < 1e-9
-    learn.STATE["models"] = {}
+    learn.STATE["models"] = {}; learn.STATE["sport_models"] = {}; learn.STATE["global_model"] = None
 
 
 def test_walk_forward_refuses_a_small_or_in_sample_only_win():
@@ -869,8 +870,12 @@ def test_lopsided_curve_is_a_trial_until_results_back_it():
     keys_off = {c["key"]: c for c in off["checks"]}
     keys_on = {c["key"]: c for c in on["checks"]}
     assert "skew_trial" in keys_off and keys_off["skew_trial"]["trial"]
-    assert abs(keys_off["skew_trial"]["prob"] - skew) < 1e-9 and abs(keys_off["proj"]["prob"] - bell) < 1e-9
-    assert "bell" in keys_on and abs(keys_on["proj"]["prob"] - skew) < 1e-9
+    # Evaluate uses calendar recency weights, so compare to weighted model_prob.
+    w = model.date_weights([g["date"] for g in games], model.RECENCY_HALF_LIFE["nfl"])
+    bell_w, _ = model.model_prob(vals, 39.5, "Under", "Rec Yds", sport="NFL", weights=w)
+    skew_w, _ = model.model_prob(vals, 39.5, "Under", "Rec Yds", sport="NFL", shape="skew", weights=w)
+    assert abs(keys_off["skew_trial"]["prob"] - skew_w) < 1e-9 and abs(keys_off["proj"]["prob"] - bell_w) < 1e-9
+    assert "bell" in keys_on and abs(keys_on["proj"]["prob"] - skew_w) < 1e-9
     assert on["prob"] > off["prob"]
 
 
@@ -1103,7 +1108,7 @@ def test_closing_line_uses_the_last_snapshot_even_past_1000_rows():
     core.sb = fake
     try:
         res = core.closing_line_value([{"event_id": "e1", "market": "Points", "selection": "Al", "side": "Over",
-                                        "point": 20.5, "price": -110, "commence_time": "2026-12-14T18:00:00Z"}])
+                                        "point": 20.5, "price": -110, "commence_time": "2026-12-14T13:30:00Z"}])  # last look within 90m = a close
     finally:
         core.sb = saved
     # -110 implies 52.4%; a 60% close is about +7.6 points.

@@ -208,9 +208,12 @@ def _gamma(rng, k, n):
     return rng.gamma(k, 1.0 / k, n)
 
 
-def simulate(D, g, n=10000, seed=7, out=None, **kw):
+def simulate(D, g, n=10000, seed=None, out=None, **kw):
     """One game played n times. g may carry total/spread (home favored by) for the market blend (mw)."""
     o = {**DEFAULTS, **kw}
+    if seed is None:
+        from .common import game_seed
+        seed = game_seed("NBA", g.get("id"), g.get("home"), g.get("away"), g.get("day"))
     rng = np.random.default_rng(seed)
     L, out = D["lg"], out or {}
     is_out = lambda p: out[p["id"]] if p["id"] in out else p.get("out")
@@ -304,6 +307,16 @@ def simulate(D, g, n=10000, seed=7, out=None, **kw):
         tm = 240 + 25 * ot
         mexp = s["mExp"][:, None]                                    # P x 1
         x = mexp * np.exp(o["minSd"] * rng.standard_normal((P, N)) - o["minSd"] ** 2 / 2)
+        played = [None] * P
+        if o.get("qMix", True):
+            for j, p_ in enumerate(act):
+                pp = float(p_.get("pp") or 1.0) if p_.get("q") else 1.0
+                if pp < 1.0:
+                    on = rng.random(N) < pp
+                    played[j] = on
+                    # If he plays, minutes are usually reduced.
+                    x[j] = np.where(on, x[j] * 0.85, 0.0)
+        s["played"] = played
         x = x - (blow > 0) * (mexp > 26) * (o["blow"] * blow * (mexp - 20) / 15)
         # Rotation players do not gain minutes in blowouts; only a thin garbage-time bump.
         x = x + (blow > 0) * (mexp < 16) * (o["benchBlow"] * blow * 0.5)
@@ -331,6 +344,9 @@ def simulate(D, g, n=10000, seed=7, out=None, **kw):
             st["tov"] = rng.poisson(lam(R["tov"] * mj * pace_f * g_("tov")))
             for k in STATS:
                 st[k] = st[k].astype(np.int16)
+            if s.get("played") and s["played"][j] is not None and s["played"][j].any():
+                mask = s["played"][j]
+                st = {k: v[mask] for k, v in st.items()}
             stats.append(st)
         s["stats"] = stats
     return {"N": N, "sides": sides, "margin": margin, "total": total, "eh": eh, "ea": ea,

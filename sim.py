@@ -19,6 +19,7 @@ margin plus the spread...), and a leg "hits" in the runs where that number clear
 matches the leg's own chance. So the legs keep their own probabilities and the simulated game
 decides how often they land together.
 """
+import hashlib
 import math
 
 import numpy as np
@@ -57,12 +58,20 @@ PERIOD_SD = {"1H": 0.66, "1Q": 0.45, "1P": 0.55}
 PERIOD_RHO = {"1H": 0.75, "1Q": 0.5, "1P": 0.55}   # how much the period tracks the full game
 
 
+def game_seed(*parts):
+    """Stable per-game seed: same game reproduces, different games differ."""
+    src = "|".join(str(x) for x in parts if x is not None)
+    return int(hashlib.sha256(src.encode()).hexdigest()[:8], 16)
+
+
 def game_params(sport, rows):
     """Projected home margin / total and their SDs: the team model if it has one, else the market."""
     for r in rows:
         g = (r.get("model") or {}).get("game")
         if g:
             return {"sport": sport, **g, "src": "team model",
+                    "event_id": r.get("event_id"), "home": r.get("home"), "away": r.get("away"),
+                    "commence": r.get("commence"),
                     "goalie_uncertain": any(r.get("goalie_uncertain") for r in rows)}
     sd, tsd = SPORT.get(sport, (12.0, 15.0))
     tot = next((r["point"] for r in rows if r["market"] == "Game Total" and not r.get("alt")
@@ -71,8 +80,10 @@ def game_params(sport, rows):
                and tkey(r["side"]) == tkey(r.get("home", ""))), None)
     if tot is None:
         return None
+    r0 = rows[0] if rows else {}
     return {"sport": sport, "margin": -(sp["point"]) if sp else 0.0, "total": float(tot), "sd": sd,
-            "tsd": tsd, "src": "market lines",
+            "tsd": tsd, "src": "market lines", "event_id": r0.get("event_id"),
+            "home": r0.get("home"), "away": r0.get("away"), "commence": r0.get("commence"),
             "goalie_uncertain": any(r.get("goalie_uncertain") for r in rows)}
 
 
@@ -129,8 +140,12 @@ def leg_params(r, gp, team_key=None):
 class Game:
     """One game played RUNS times. Draws are shared, so every bet reads the same game scripts."""
 
-    def __init__(self, gp, runs=RUNS, seed=11):
+    def __init__(self, gp, runs=RUNS, seed=None):
         self.gp, self.runs = gp, runs
+        if seed is None:
+            seed = game_seed(gp.get("sport"), gp.get("event_id"), gp.get("home"),
+                             gp.get("away"), gp.get("commence"), gp.get("margin"), gp.get("total"))
+        self.seed = seed
         self.rng = np.random.default_rng(seed)
         z_m, z_t = self.rng.standard_normal(runs), self.rng.standard_normal(runs)
         self.z_m, self.z_t = z_m, z_t
@@ -181,9 +196,20 @@ class Game:
         H, A = draw(mh, u_h), draw(ma, u_a)
         tie = H == A
         hw = self.rng.random(runs) < (np.asarray(mh) / (np.asarray(mh) + np.asarray(ma)))
-        H, A = H + (tie & hw), A + (tie & ~hw)
+        if sport == "NHL":
+            # Counting score excludes shootout goal; final score includes it.
+            shootout = tie & (self.rng.random(runs) < teams.NHL_SHOOTOUT_SHARE)
+            ot = tie & ~shootout
+            self.H_count = H + (ot & hw)
+            self.A_count = A + (ot & ~hw)
+            H, A = H + (tie & hw), A + (tie & ~hw)
+        else:
+            H, A = H + (tie & hw), A + (tie & ~hw)
+            self.H_count, self.A_count = H, A
         self.H, self.A = H, A
         self.T, self.M = H + A, H - A
+        self.T_count = self.H_count + self.A_count
+        self.M_count = self.H_count - self.A_count
 
     def period(self, p):
         if p not in self._period:
@@ -204,6 +230,8 @@ class Game:
         if lp["kind"] == "team":
             if lp["period"]:
                 m, t = self.period(lp["period"])
+            elif self.gp.get("sport") == "NHL" and lp["base"] != "Moneyline":
+                m, t = self.M_count, self.T_count
             else:
                 m, t = self.M, self.T
             mine = m if lp["home"] else -m
@@ -291,7 +319,8 @@ def run(sport, rows, team_of=lambda r: None):
                 continue
             r["sim_game"], r["sim_leg"] = gp, lp
             _price(r, g, gp, lp)
-            if close_call(r["sim"]["prob"] / 100, r.get("price")):
+            p_sim = r["sim"]["prob"] / 100
+            if close_call(p_sim, r.get("price")) or p_sim < 0.05 or p_sim > 0.95:
                 close.append(r)
         if close:   # close calls at the price: play this game DEEP_RUNS times and re-price them
             g = Game(gp, runs=DEEP_RUNS)
@@ -313,15 +342,34 @@ def _price(r, g, gp, lp):
 
 
 def joint(legs, runs=RUNS):
-    """Chance every leg hits, from the same simulated games. Each leg keeps its own chance
-    (leg['prob']); the simulator only decides how they move together. None if it can't."""
+    """Chance every leg hits, priced from component stat/score events.
+
+    Each leg hits when its simulated component clears its posted line. The
+    component distribution is centred on the leg's canonical probability
+    (sim_leg mu was solved from model prob; canonical shift is applied as a
+    quantile-preserving threshold only when canonical differs materially).
+    Small joint/small-p tails deepen to 100k runs.
+    """
     if not legs or any(not l.get("sim_leg") or not l.get("sim_game") for l in legs):
         return None
-    g = Game(legs[0]["sim_game"], runs=runs)
-    jitter = np.random.default_rng(3)
-    ok = np.ones(runs, dtype=bool)
+    probs = []
     for l in legs:
-        s = g.score(l["sim_leg"]) + jitter.uniform(-1e-6, 1e-6, runs)   # break ties on whole numbers
-        p = min(max(l["prob"] / 100, 0.001), 0.999)
-        ok &= s > np.quantile(s, 1 - p)
+        p = core.canonical_prob(l)
+        probs.append(min(max(p if p is not None else l["prob"] / 100, 0.001), 0.999))
+    if min(probs) < 0.05 or float(np.prod(probs)) < 0.02:
+        runs = max(runs, DEEP_RUNS)
+    g = Game(legs[0]["sim_game"], runs=runs)
+    jitter = np.random.default_rng(game_seed("joint", *[l.get("event_id") for l in legs]))
+    ok = np.ones(runs, dtype=bool)
+    for l, p in zip(legs, probs):
+        sc = g.score(l["sim_leg"]) + jitter.uniform(-1e-6, 1e-6, runs)
+        raw_hit = sc > 0
+        raw_p = float(raw_hit.mean())
+        # Component event is primary. If canonical calibration moved the leg
+        # materially from the component hit rate, threshold the same component
+        # scores at the canonical quantile so calibration is not discarded.
+        if abs(raw_p - p) > 0.02:
+            ok &= sc > np.quantile(sc, 1 - p)
+        else:
+            ok &= raw_hit
     return float(ok.mean())

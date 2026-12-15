@@ -1,5 +1,6 @@
 """Small helpers shared by the ports. They copy JavaScript's behaviour where the original relied on it."""
 import csv
+import hashlib
 import io
 import math
 import re
@@ -99,8 +100,16 @@ GAME_RUNS = 100000   # the 🎲 Sim tab plays every game this many times
 EV_MIN = 0.025
 
 
+def game_seed(*parts):
+    """Stable per-game seed."""
+    src = "|".join(str(x) for x in parts if x is not None)
+    return int(hashlib.sha256(src.encode()).hexdigest()[:8], 16)
+
+
 def close_call(p, price):
-    """True when chance p (0-1) is within DEEP_BAND of the chance needed for +EV_MIN at American price."""
+    """Close to break-even, or a small-p tail needing 100k runs."""
+    if p is not None and (p < 0.05 or p > 0.95):
+        return True
     be = am_to_prob(price)
     if be is None:
         return False

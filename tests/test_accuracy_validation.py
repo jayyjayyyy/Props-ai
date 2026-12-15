@@ -1,0 +1,69 @@
+"""Accuracy pack 2: validation + calibration pooling/regularization."""
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import learn  # noqa: E402
+import validation  # noqa: E402
+
+
+def _rows(n=240):
+    rows = []
+    for i in range(n):
+        p = 0.45 + (i % 10) * 0.04
+        rows.append({
+            "sport": "NBA" if i % 2 else "NFL",
+            "market": "Points" if i % 3 else "Pass Yds",
+            "side": "Over", "p_cal": p, "model_prob": min(0.95, p + 0.05),
+            "market_prob": p, "result": "win" if (i * 37) % 100 < p * 100 else "loss",
+            "commence_time": f"2026-{(i // 28) + 1:02d}-{(i % 28) + 1:02d}T18:00:00Z",
+            "pick_key": f"k{i}"})
+    return rows
+
+
+def test_walk_forward_frozen_and_groups():
+    rep = validation.walk_forward(_rows(), folds=4)
+    assert rep["n"] == 240
+    assert rep["frozen_n"] == 36
+    assert rep["folds"] and all(f["test_n"] > 0 for f in rep["folds"])
+    assert rep["overall"]["ece"] is not None
+    assert rep["overall"]["log_loss"] is not None
+    assert set(rep["by_sport"]) == {"NBA", "NFL"}
+    assert rep["by_market"] and rep["by_price_bucket"]
+    assert validation.report_lines(rep)
+
+
+def test_metrics_reliability():
+    m = validation.metrics([(0.9, 1), (0.9, 1), (0.1, 0), (0.1, 0)])
+    assert m["n"] == 4 and m["ece"] < 0.11 and m["brier"] < 0.02
+    assert m["reliability"]
+
+
+def test_platt_regularized_and_isotonic_smoothed():
+    a, b = learn.fit_platt([0.01] * 20 + [0.99] * 20, [0] * 20 + [1] * 20)
+    assert 0.15 <= b <= 2.0  # prior keeps separable data from exploding
+    fn = learn.fit_isotonic([0.3] * 100 + [0.7] * 100, [0] * 100 + [1] * 100)
+    assert 0.005 < fn(0.3) < 0.25
+    assert 0.75 < fn(0.7) < 0.995
+
+
+def test_hierarchical_pooling_and_zero_shrink():
+    learn.STATE["models"] = {}; learn.STATE["sport_models"] = {}; learn.STATE["global_model"] = None
+    assert abs(learn.calibrated(0.8, 0.5, "NBA", "Points") - 0.56) < 1e-9
+    rows = [{"sport": "NBA", "market": "Rebounds", "model_prob": 0.8, "market_prob": 0.55,
+             "result": "win" if i % 2 else "loss"} for i in range(60)]
+    learn.fit(rows)
+    assert learn.STATE["sport_models"].get("NBA")
+    assert learn.STATE["global_model"]
+    # Thin/unseen market in same sport borrows parent instead of raw model.
+    p = learn.calibrated(0.8, 0.55, "NBA", "Points")
+    assert 0.55 < p < 0.8
+    learn.STATE["models"] = {}; learn.STATE["sport_models"] = {}; learn.STATE["global_model"] = None
+
+
+if __name__ == "__main__":
+    for name, fn in sorted(list(globals().items())):
+        if name.startswith("test_"):
+            fn(); print("ok", name)
+    print("accuracy validation tests passed")

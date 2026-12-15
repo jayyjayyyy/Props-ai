@@ -6,9 +6,9 @@ bets snaps to steps of 0% and 100%). Either way the result is blended with the
 market price. The model's share of that blend is picked on a held-out slice once
 there are enough bets with both prices; until then it grows with the sample but
 never passes half, because a bigger sample shows how sure we are, not that the
-model beats the market. Zero graded bets leave the model alone — there is nothing to shrink
-toward yet beyond the market price already on the row, and a 0-sample shrink
-would throw the model out.
+model beats the market. Even with zero graded bets the model is shrunk toward
+the pure market anchor (20% model / 80% market by default): no track record is
+not evidence the raw model should be trusted at face value.
 
 Check weights are chosen on the first part of the record and kept only when they
 improve the held-out part. Under 80 training picks, the weights stay at 1.
@@ -26,7 +26,7 @@ MAX_MODEL_W = 0.5  # model's share of the market blend until a held-out slice sa
 SHRINK_K = 30
 MIN_TRAIN = 80
 
-STATE = {"models": {}}
+STATE = {"models": {}, "sport_models": {}, "global_model": None}
 LAST_WF = {"adopted": False, "reason": "not run"}
 LAST_BLEND = {"ran": False, "adopted": [], "waiting": [], "kept": []}
 
@@ -44,8 +44,12 @@ def _sigmoid(z):
     return ez / (1 + ez)
 
 
-def fit_platt(ps, ys, steps=30, weights=None):
-    """logit(p_hat) = a + b · logit(p). Returns (a, b). weights: optional weight per bet."""
+def fit_platt(ps, ys, steps=30, weights=None, prior_strength=8.0):
+    """Regularized Platt: logit(p_hat)=a+b·logit(p), shrunk toward identity.
+
+    The L2 prior (a=0, b=1) keeps small/separable buckets from producing
+    extreme slopes. prior_strength is in effective bets.
+    """
     a, b = 0.0, 1.0
     xs = [_logit(p) for p in ps]
     ws = weights or [1.0] * len(xs)
@@ -59,6 +63,11 @@ def fit_platt(ps, ys, steps=30, weights=None):
             haa += w
             hab += w * x
             hbb += w * x * x
+        # Prior toward identity calibration.
+        ga += prior_strength * a
+        gb += prior_strength * (b - 1.0)
+        haa += prior_strength
+        hbb += prior_strength
         det = haa * hbb - hab * hab
         if det < 1e-8:
             break
@@ -73,29 +82,53 @@ def fit_isotonic(ps, ys, weights=None):
     weights: optional weight per bet (the counts below become sums of weights)."""
     order = sorted(range(len(ps)), key=lambda i: float(ps[i]))
     ws = weights or [1.0] * len(ps)
-    blocks = []  # sum of hits, count, highest x in the block
+    # Aggregate identical probabilities first so smoothing neighbours are
+    # distinct probability levels, not individual bets.
+    agg = {}
     for i in order:
-        blocks.append([float(ys[i]) * ws[i], ws[i], float(ps[i])])
+        x = float(ps[i])
+        a = agg.setdefault(x, [0.0, 0.0, x])
+        a[0] += float(ys[i]) * ws[i]; a[1] += ws[i]
+    blocks = []
+    for x in sorted(agg):
+        blocks.append(list(agg[x]))
         while len(blocks) >= 2 and blocks[-2][0] / blocks[-2][1] > blocks[-1][0] / blocks[-1][1] + 1e-12:
             a, b = blocks[-2], blocks[-1]
             blocks[-2] = [a[0] + b[0], a[1] + b[1], b[2]]
             blocks.pop()
 
+    # Smoothed block values: Beta(1,1)-style shrink, so a step does not jump
+    # to near-0/near-1 on one boundary. (Neighbour pooling was tried and made
+    # recency half-life selection false-positive on steady histories.)
+    vals = [(s + 1.0) / (n + 2.0) for s, n, _ in blocks]
+    smooth = list(vals)
+    # Re-monotonize after smoothing.
+    for i in range(1, len(smooth)):
+        smooth[i] = max(smooth[i], smooth[i - 1])
+
     def predict(p):
         p = float(p)
-        # (hits + 1) / (bets + 2): a block of all wins or all losses is not a certainty.
-        for s, n, hi in blocks:
+        for (_, _, hi), v in zip(blocks, smooth):
             if p <= hi + 1e-12:
-                return (s + 1) / (n + 2)
-        return (blocks[-1][0] + 1) / (blocks[-1][1] + 2)
+                return min(0.995, max(0.005, v))
+        return min(0.995, max(0.005, smooth[-1])) if smooth else p
 
     return predict
 
 
+DEFAULT_MODEL_W = 0.20  # zero graded bets: 20% model, 80% pure market anchor
+
+
 def _shrink(p_model, p_market, n, k=SHRINK_K, market_w=None):
-    if p_market is None or n <= 0:
+    if p_market is None:
         return p_model
-    w = (1 - market_w) if market_w is not None else min(MAX_MODEL_W, n / (n + k))
+    if market_w is not None:
+        w = 1 - market_w
+    elif not n or n <= 0:
+        w = DEFAULT_MODEL_W
+    else:
+        # Grow from the zero-sample prior toward the cap, never jumping.
+        w = DEFAULT_MODEL_W + (MAX_MODEL_W - DEFAULT_MODEL_W) * n / (n + k)
     return w * p_model + (1 - w) * p_market
 
 
@@ -467,17 +500,26 @@ def pick_half_life(xs, min_n=MIN_RECENCY, weights=None):
     split = int(len(xs) * 0.7)
     train, hold = xs[:split], xs[split:]
     now = max((t for _, _, t in train if t is not None), default=None)
-    scores = {}
+    scores, half_scores = {}, {}
+    mid = len(hold) // 2
     for h in HALF_LIVES:
         aw = age_weights([t for _, _, t in train], h, now)
         spec = _fit_cal([p for p, _, _ in train], [y for _, y, _ in train],
                         [a * g for a, g in zip(aw, gw[:split])])
         scores[h] = _wbrier([(p, y) for p, y, _ in hold], lambda x: _apply_cal(spec, x[0]), gw[split:])
+        half_scores[h] = [
+            _wbrier([(p, y) for p, y, _ in part], lambda x: _apply_cal(spec, x[0]), wpart)
+            for part, wpart in ((hold[:mid], gw[split:split + mid]),
+                                (hold[mid:], gw[split + mid:])) if part]
     best = min(HALF_LIVES, key=lambda h: (scores[h], h is not None))
     info = {"n": round(n_eff(gw)), "scores": {str(h): round(v, 5) for h, v in scores.items()}}
-    if best is not None and scores[best] < scores[None] - 0.0005:
+    # Require consistency across both holdout halves: one lucky half is not
+    # evidence the regime changed.
+    consistent = best is not None and all(
+        b <= a + 0.0005 for b, a in zip(half_scores[best], half_scores[None]))
+    if best is not None and consistent and scores[best] < scores[None] - 0.0005:
         return best, {**info, "adopted": True, "half_life": best}
-    return None, {**info, "adopted": False, "reason": "recent-weighted fit did not beat equal weights"}
+    return None, {**info, "adopted": False, "reason": "recent-weighted fit did not beat equal weights consistently"}
 
 
 def fit(rows):
@@ -518,7 +560,23 @@ def fit(rows):
         if mw is not None:
             spec["market_w"] = mw
         models[key] = spec
+    # Hierarchical pooling parents: sport-level and global calibrators. A thin
+    # (sport, market) bucket borrows these instead of pretending independence.
+    def parent_spec(xs):
+        if not xs:
+            return None
+        ps = [x[0] for x in xs]; ys = [x[1] for x in xs]; gws = [x[4] for x in xs]
+        spec = {"n": round(n_eff(gws)), "rows": len(xs), "kind": "shrink",
+                "over_space": any(x[5] for x in xs)}
+        spec.update(_fit_cal(ps, ys, gws))
+        return spec
+    sport_buckets = defaultdict(list)
+    all_xs = []
+    for (sport, _market), xs in buckets.items():
+        sport_buckets[sport].extend(xs); all_xs.extend(xs)
     STATE["models"] = models
+    STATE["sport_models"] = {sport: parent_spec(xs) for sport, xs in sport_buckets.items()}
+    STATE["global_model"] = parent_spec(all_xs)
     return models
 
 
@@ -634,7 +692,10 @@ def market_clv(plays):
     The bar only goes up for a market with MIN_CLV_PLAYS plays whose prices lost to the close
     by more than one standard error."""
     per = defaultdict(list)
-    for sport, mk, close, imp in plays:
+    eligible = defaultdict(int)
+    for play in plays:
+        sport, mk, close, imp = play[:4]
+        eligible[(sport, mk)] += 1
         if close is None or imp is None:
             continue
         per[(sport, mk)].append((float(close) - float(imp)) * 100)
@@ -646,7 +707,9 @@ def market_clv(plays):
         bump = 0.0
         if n >= MIN_CLV_PLAYS and se is not None and mean + se < 0:
             bump = round(min(MAX_EV_BUMP, max(1.0, -2 * mean)), 1)
-        out[key] = {"n": n, "clv": round(mean, 2), "se": round(se, 2) if se is not None else None,
+        elig = eligible.get(key, n)
+        out[key] = {"n": n, "eligible": elig, "coverage": (n / elig if elig else None),
+                    "clv": round(mean, 2), "se": round(se, 2) if se is not None else None,
                     "bump": bump}
     return out
 
@@ -672,13 +735,24 @@ def calibrated(model_p, market_p, sport, market, side=None):
         if market_p > 1:
             market_p = market_p / 100.0
     spec = STATE["models"].get((sport or "", market or ""))
-    if not spec:
-        return model_p
-    flip = side in UNDER_SIDES and spec.get("over_space")
+    parent = (STATE.get("sport_models") or {}).get(sport or "") or STATE.get("global_model")
+    if not spec and not parent:
+        out = _shrink(model_p, market_p, 0)
+        return min(0.99, max(0.01, out))
+    flip = side in UNDER_SIDES and bool((spec or parent or {}).get("over_space"))
     if flip:
         model_p, market_p = 1 - model_p, (None if market_p is None else 1 - market_p)
-    raw = _apply_cal(spec, model_p)
-    out = _shrink(raw, market_p, spec["n"], market_w=spec.get("market_w"))
+    if spec:
+        raw = _apply_cal(spec, model_p)
+        n = spec.get("n") or 0
+        if parent and n < 80:
+            # Pool thin buckets toward sport/global: weight grows with bucket n.
+            w_bucket = n / (n + 40.0)
+            raw = w_bucket * raw + (1 - w_bucket) * _apply_cal(parent, model_p)
+        out = _shrink(raw, market_p, n, market_w=spec.get("market_w"))
+    else:
+        raw = _apply_cal(parent, model_p)
+        out = _shrink(raw, market_p, min(parent.get("n") or 0, 40))
     return min(0.99, max(0.01, 1 - out if flip else out))
 
 
@@ -748,12 +822,14 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN):
     return None, report
 
 
-def quarter_kelly_units(model_p, ask, frac=0.25, max_units=2.0):
-    """Quarter-Kelly stake in units, from the fee-adjusted Kalshi cost. 0 when there is no edge."""
+def quarter_kelly_units(model_p, ask, frac=0.25, max_units=2.0, contracts=1.0, margin=0.0):
+    """Quarter-Kelly units from fee-adjusted cost at the actual contract count."""
     if model_p is None or ask is None:
         return 0.0
     from pricing import cost_per_contract
-    cost = cost_per_contract(ask)
+    cost = cost_per_contract(ask, contracts)
+    if float(model_p) <= cost + float(margin or 0.0):
+        return 0.0
     if cost <= 0 or cost >= 1:
         return 0.0
     dd = 1.0 / cost  # decimal odds including the fee
@@ -783,13 +859,25 @@ def size_rows(rows, profile):
     day_cap = float(profile.get("day_cap") or 8)
     depth_f = float(profile.get("depth_fraction") or 0.25)
     unit = float(profile.get("unit_dollars") or 10)
+    unknown_cap = profile.get("depth_unknown_max_units")
+    margin = float(profile.get("ev_margin") or 0.0) if profile.get("id") == "justin" else 0.0
     groups = defaultdict(list)
     for r in rows:
         ask = (r.get("kalshi") or {}).get("ask")
-        raw = quarter_kelly_units(r.get("p_cal"), ask, frac, max_u) if r.get("verdict") == "PLAY" else 0.0
-        cap = depth_units(ask, (r.get("kalshi") or {}).get("depth"), depth_f, unit)
+        p_can = r.get("p_canonical", r.get("prob_canonical", r.get("p_cal")))
+        if p_can is not None and float(p_can) > 1:
+            p_can = float(p_can) / 100.0
+        from pricing import contracts_for_stake
+        contracts = contracts_for_stake(unit * max_u, ask) if ask else 1.0
+        raw = quarter_kelly_units(p_can, ask, frac, max_u, contracts=contracts, margin=margin) \
+            if r.get("verdict") == "PLAY" else 0.0
+        depth = (r.get("kalshi") or {}).get("depth")
+        cap = depth_units(ask, depth, depth_f, unit)
         if cap is not None:
             raw = min(raw, cap)
+        elif depth is None and unknown_cap is not None:
+            # Unknown depth is not unlimited depth.
+            raw = min(raw, float(unknown_cap))
         r["_raw_u"] = raw
         groups[r.get("event_id")].append(r)
     day_left = day_cap
@@ -827,13 +915,17 @@ def clv_cents(paid_cents, close_cents):
     return int(close_cents) - int(paid_cents)
 
 
-def clv_summary(pairs):
-    """pairs: (paid_cents, close_cents). Average cents and the share that beat the close."""
+def clv_summary(pairs, eligible=None):
+    """pairs: (paid_cents, close_cents). Average, beat rate, n and coverage."""
+    pairs = list(pairs or [])
     vals = [clv_cents(a, b) for a, b in pairs if a is not None and b is not None]
     vals = [v for v in vals if v is not None]
+    elig = int(eligible) if eligible is not None else len(pairs)
     if not vals:
-        return None
-    return {"avg": sum(vals) / len(vals), "beat": sum(v > 0 for v in vals) / len(vals), "n": len(vals)}
+        return {"avg": None, "beat": None, "n": 0, "eligible": elig,
+                "coverage": 0.0 if elig else None} if eligible is not None else None
+    return {"avg": sum(vals) / len(vals), "beat": sum(v > 0 for v in vals) / len(vals),
+            "n": len(vals), "eligible": elig, "coverage": len(vals) / elig if elig else None}
 
 
 # ---------- historical picks CSV (Justin's log) ----------
