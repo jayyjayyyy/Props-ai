@@ -210,67 +210,158 @@ def n_eff(ws):
     return min(tot, tot * tot / sum(w * w for w in ws))
 
 
-def pick_blend(pairs, prior=0.8, min_n=MIN_BLEND, weights=None):
+# Honest adoption: every gate below chooses on an older slice and is kept
+# only when a newer slice it never saw beats the shipped default by a small
+# margin. The slices are EVENT-BLOCKED -- all rows from one game land on the
+# same side -- because alt lines / same-game legs share one outcome, so a
+# row-wise 70/30 cut leaks the answer into the holdout and flatters every
+# candidate. Thresholds are in n_eff units (group_weights), not raw rows.
+ADOPT_MARGIN_BRIER = 0.0005   # min held-out Brier gain to adopt anything
+ADOPT_MARGIN_LOGLOSS = 0.0005  # min held-out log-loss gain where that is the metric
+LOGLOSS_GUARD = 0.002         # Brier winners may not lose log-loss by more than this
+
+
+def blocked_split(groups, frac=0.7):
+    """(train_idx, hold_idx) splitting ~frac/1-frac with no group on both sides.
+
+    groups: one hashable event id per row, oldest first (None = every row its
+    own group, the old row-wise cut). Groups are assigned in first-appearance
+    order; the cut is the group boundary closest to frac of the rows, so a
+    huge game straddling the target moves whole to one side. Rows without a
+    group (None/"") are their own group and never block anyone."""
+    n = len(groups) if groups is not None else 0
+    if not n:
+        return [], []
+    keys = [g if g not in (None, "") else ("__row__", i) for i, g in enumerate(groups)]
+    order, size = [], {}
+    for k in keys:
+        if k not in size:
+            size[k] = 0
+            order.append(k)
+        size[k] += 1
+    target = frac * n
+    best_cut, best_dist, run = 0, None, 0
+    for cut in range(len(order) + 1):
+        dist = abs(run - target)
+        if best_dist is None or dist < best_dist:
+            best_cut, best_dist = cut, dist
+        if cut < len(order):
+            run += size[order[cut]]
+    train_groups = set(order[:best_cut])
+    train = [i for i, k in enumerate(keys) if k in train_groups]
+    hold = [i for i, k in enumerate(keys) if k not in train_groups]
+    return train, hold
+
+
+def _wlogloss(sample, fn, ws=None):
+    """Weighted log-loss of fn(x) against x's hit (rows end with hit)."""
+    ws = ws or [1.0] * len(sample)
+    tot = sum(ws)
+    if not tot:
+        return 0.0
+    out = 0.0
+    for x, w in zip(sample, ws):
+        p = min(0.995, max(0.005, fn(x)))
+        out += w * -(x[-1] * math.log(p) + (1 - x[-1]) * math.log(1 - p))
+    return out / tot
+
+
+def _event_groups(rows):
+    """Event id per row (None where unknown, so those rows split freely)."""
+    return [(r.get("event_id") or None) if isinstance(r, dict) else None for r in rows]
+
+
+def _share_weights(groups):
+    """1/group-size per row: one game counts once, however many rows it made."""
+    size = defaultdict(int)
+    keys = [g if g not in (None, "") else ("__row__", i) for i, g in enumerate(groups)]
+    for k in keys:
+        size[k] += 1
+    return [1.0 / size[k] for k in keys]
+
+
+def pick_blend(pairs, prior=0.8, min_n=MIN_BLEND, weights=None, groups=None):
     """Weight on the market in `w * p_market + (1-w) * p_model`.
 
     pairs are (p_market, p_model, hit) in time order. The weight is chosen on the
-    first 70% and kept only when the last 30% beats the prior. Otherwise None.
+    older ~70% and kept only when the newer ~30% beats the prior's Brier by a
+    margin without losing log-loss. groups (event id per pair) makes the split
+    event-blocked; weights (group_weights) make min_n an n_eff threshold.
+    Otherwise None.
     """
     ws_all = weights or [1.0] * len(pairs)
-    keep = [(float(a), float(b), float(h), w) for (a, b, h), w in zip(pairs, ws_all)
+    gs_all = groups if groups is not None else [None] * len(pairs)
+    keep = [(float(a), float(b), float(h), w, g) for (a, b, h), w, g in zip(pairs, ws_all, gs_all)
             if _prob(a) is not None and _prob(b) is not None and _finite(h) is not None and _finite(w)]
     usable = [x[:3] for x in keep]
     ws = [x[3] for x in keep]
-    split = int(len(usable) * 0.7)
-    n_tr, n_ho = n_eff(ws[:split]), n_eff(ws[split:])
+    tr_i, ho_i = blocked_split([x[4] for x in keep])
+    n_tr, n_ho = n_eff([ws[i] for i in tr_i]), n_eff([ws[i] for i in ho_i])
+    info0 = {"n": round(n_eff(ws)), "n_train": round(n_tr), "n_holdout": round(n_ho),
+             "split": "event-blocked" if groups is not None else "row"}
     if n_tr < min_n or n_ho < 25:
-        return None, {"adopted": False, "n": round(n_eff(ws)), "reason": f"need {min_n} in the training slice"}
+        return None, {"adopted": False, **info0,
+                      "reason": f"need {min_n} in the training slice"}
 
-    def brier(w, sample, sw):
-        return _wbrier(sample, lambda x: min(0.99, max(0.01, w * x[0] + (1 - w) * x[1])), sw)
+    def brier(w, idx):
+        return _wbrier([usable[i] for i in idx],
+                       lambda x: min(0.99, max(0.01, w * x[0] + (1 - w) * x[1])),
+                       [ws[i] for i in idx])
 
-    train, hold = usable[:split], usable[split:]
+    def logloss(w, idx):
+        return _wlogloss([usable[i] for i in idx],
+                         lambda x: min(0.99, max(0.01, w * x[0] + (1 - w) * x[1])),
+                         [ws[i] for i in idx])
+
     grid = [i / 10 for i in range(11)]
-    best = min(grid, key=lambda w: brier(w, train, ws[:split]))
-    base, new = brier(prior, hold, ws[split:]), brier(best, hold, ws[split:])
-    n = round(n_eff(ws))
-    if new < base - 0.001:
-        return best, {"adopted": True, "w": best, "holdout": new, "prior": base, "n": n}
-    return None, {"adopted": False, "w": best, "holdout": new, "prior": base, "n": n,
-                  "reason": "held-out Brier did not beat the prior"}
+    best = min(grid, key=lambda w: brier(w, tr_i))
+    base, new = brier(prior, ho_i), brier(best, ho_i)
+    base_ll, new_ll = logloss(prior, ho_i), logloss(best, ho_i)
+    info = {**info0, "w": best, "holdout": new, "prior": base,
+            "holdout_logloss": new_ll, "prior_logloss": base_ll}
+    if new < base - 0.001 and new_ll <= base_ll + LOGLOSS_GUARD:
+        return best, {**info, "adopted": True}
+    return None, {**info, "adopted": False,
+                  "reason": "held-out Brier did not beat the prior by the adoption margin"}
 
 
-def pick_blend_close(rows, prior=0.8, min_n=60, weights=None):
+def pick_blend_close(rows, prior=0.8, min_n=60, weights=None, groups=None):
     """Like pick_blend, but scored against the closing line instead of win/loss.
 
     rows are (p_market, p_model, hit, p_close) in time order; p_close is the last fair price
     before the game. The close is far less noisy than one result, so a weight shows up after
     dozens of bets instead of hundreds. The chosen weight must beat the prior against the close
-    on the held-out slice AND be no worse than the prior on the actual results there.
-    Returns (weight on the market or None, report).
+    on the held-out slice by a margin AND be no worse than the prior on the actual results
+    there. groups (event id per row) makes the split event-blocked; weights make min_n an
+    n_eff threshold. Returns (weight on the market or None, report).
     """
     ws_all = weights or [1.0] * len(rows)
-    keep = [((float(m), float(s), float(h), float(c)), w) for (m, s, h, c), w in zip(rows, ws_all)
+    gs_all = groups if groups is not None else [None] * len(rows)
+    keep = [((float(m), float(s), float(h), float(c)), w, g)
+            for (m, s, h, c), w, g in zip(rows, ws_all, gs_all)
             if _prob(m) is not None and _prob(s) is not None and _finite(h) is not None
             and _prob(c) is not None and _finite(w)]
-    usable, ws = [x for x, _ in keep], [w for _, w in keep]
-    split = int(len(usable) * 0.7)
-    if n_eff(ws[:split]) < min_n or n_eff(ws[split:]) < 25:
-        return None, {"adopted": False, "n": round(n_eff(ws)), "target": "close",
+    usable, ws = [x for x, _, _ in keep], [w for _, w, _ in keep]
+    tr_i, ho_i = blocked_split([g for _, _, g in keep])
+    n_tr, n_ho = n_eff([ws[i] for i in tr_i]), n_eff([ws[i] for i in ho_i])
+    info0 = {"n": round(n_eff(ws)), "n_train": round(n_tr), "n_holdout": round(n_ho),
+             "target": "close",
+             "split": "event-blocked" if groups is not None else "row"}
+    if n_tr < min_n or n_ho < 25:
+        return None, {"adopted": False, **info0,
                       "reason": f"need {min_n} with a closing line in the training slice"}
 
-    def brier(w, sample, k, sw):
+    def brier(w, idx, k):
+        sw = [ws[i] for i in idx]
         tot = sum(sw)
-        return sum(c * (min(0.99, max(0.01, w * x[0] + (1 - w) * x[1])) - x[k]) ** 2
-                   for x, c in zip(sample, sw)) / tot
+        return sum(c * (min(0.99, max(0.01, w * usable[i][0] + (1 - w) * usable[i][1]))
+                        - usable[i][k]) ** 2 for i, c in zip(idx, sw)) / tot
 
-    train, hold = usable[:split], usable[split:]
-    wt, wh = ws[:split], ws[split:]
     grid = [i / 10 for i in range(11)]
-    best = min(grid, key=lambda w: brier(w, train, 3, wt))
-    base_c, new_c = brier(prior, hold, 3, wh), brier(best, hold, 3, wh)
-    base_y, new_y = brier(prior, hold, 2, wh), brier(best, hold, 2, wh)
-    info = {"w": best, "n": round(n_eff(ws)), "target": "close", "holdout": new_c, "prior": base_c,
+    best = min(grid, key=lambda w: brier(w, tr_i, 3))
+    base_c, new_c = brier(prior, ho_i, 3), brier(best, ho_i, 3)
+    base_y, new_y = brier(prior, ho_i, 2), brier(best, ho_i, 2)
+    info = {**info0, "w": best, "holdout": new_c, "prior": base_c,
             "holdout_results": new_y, "prior_results": base_y}
     if new_c < base_c - 0.0002 and new_y <= base_y + 0.002:
         return best, {**info, "adopted": True}
@@ -307,35 +398,49 @@ CORR_GRID = [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5]
 MIN_CORR_PAIRS = 300
 
 
-def fit_corr_scale(pairs, min_n=MIN_CORR_PAIRS):
+def fit_corr_scale(pairs, min_n=MIN_CORR_PAIRS, weights=None, groups=None):
     """Rescale one kind of same-game correlation from graded pairs.
 
     pairs are (p1, p2, rho, both_hit) in time order: each leg's chance, the starting
-    correlation, and whether both legs won. The scale is chosen on the first 70% by
-    log-likelihood of 'both won' and kept only when the last 30% beats a scale of 1.
+    correlation, and whether both legs won. The scale is chosen on the older ~70% by
+    weighted log-likelihood of 'both won' and kept only when the newer ~30% beats a
+    scale of 1 by a log-loss margin. groups (event id per pair) makes the split
+    event-blocked -- pairs from one game share legs and outcomes, so they must not
+    straddle the cut -- and weights (one game counts once) make min_n an n_eff
+    threshold in game units; core passes both with a game-unit min_n.
     Returns (scale or None, report).
     """
     import numpy as np
     from statistics import NormalDist
-    usable = [(float(a), float(b), float(r), float(y)) for a, b, r, y in pairs
-              if _prob(a) is not None and _prob(b) is not None and _finite(r) and _finite(y) is not None]
-    split = int(len(usable) * 0.7)
-    if split < min_n or len(usable) - split < 100:
-        return None, {"adopted": False, "n": len(usable), "reason": f"need {min_n} graded pairs"}
+    ws_all = weights or [1.0] * len(pairs)
+    gs_all = groups if groups is not None else [None] * len(pairs)
+    keep = [((float(a), float(b), float(r), float(y)), w, g)
+            for (a, b, r, y), w, g in zip(pairs, ws_all, gs_all)
+            if _prob(a) is not None and _prob(b) is not None and _finite(r)
+            and _finite(y) is not None and _finite(w)]
+    usable, ws = [x for x, _, _ in keep], [w for _, w, _ in keep]
+    tr_i, ho_i = blocked_split([g for _, _, g in keep])
+    n_tr, n_ho = n_eff([ws[i] for i in tr_i]), n_eff([ws[i] for i in ho_i])
+    info0 = {"n": round(n_eff(ws)), "pairs": len(usable),
+             "n_train": round(n_tr), "n_holdout": round(n_ho),
+             "split": "event-blocked" if groups is not None else "row"}
+    if n_tr < min_n or n_ho < max(25, min_n // 3):
+        return None, {"adopted": False, **info0, "reason": f"need {min_n} graded pairs"}
     inv = NormalDist().inv_cdf
     arr = np.array([(inv(min(max(a, 0.01), 0.99)), inv(min(max(b, 0.01), 0.99)), r, y)
                     for a, b, r, y in usable])
+    warr = np.array(ws, float)
 
-    def ll(s, sl):
-        p = np.clip(bvn_cdf(sl[:, 0], sl[:, 1], np.clip(sl[:, 2] * s, -0.95, 0.95)), 1e-4, 1 - 1e-4)
+    def ll(scale, idx):
+        sl, sw = arr[idx], warr[idx]
+        p = np.clip(bvn_cdf(sl[:, 0], sl[:, 1], np.clip(sl[:, 2] * scale, -0.95, 0.95)), 1e-4, 1 - 1e-4)
         y = sl[:, 3]
-        return float((y * np.log(p) + (1 - y) * np.log(1 - p)).mean())
+        return float((sw * (y * np.log(p) + (1 - y) * np.log(1 - p))).sum() / sw.sum())
 
-    train, hold = arr[:split], arr[split:]
-    best = max(CORR_GRID, key=lambda s: ll(s, train))
-    base, new = ll(1.0, hold), ll(best, hold)
-    info = {"scale": best, "n": len(usable), "holdout": new, "prior": base}
-    if best != 1.0 and new > base + 0.0005:
+    best = max(CORR_GRID, key=lambda sc: ll(sc, tr_i))
+    base, new = ll(1.0, ho_i), ll(best, ho_i)
+    info = {**info0, "scale": best, "holdout": new, "prior": base}
+    if best != 1.0 and new > base + ADOPT_MARGIN_LOGLOSS:
         return best, {**info, "adopted": True}
     return None, {**info, "adopted": False, "reason": "held-out pairs did not beat the starting guess"}
 
@@ -345,30 +450,41 @@ MOMENTUM_MAX = 0.5   # never assume more than half of a move continues
 MIN_MOMENTUM = 150
 
 
-def fit_momentum(samples, min_n=MIN_MOMENTUM):
+def fit_momentum(samples, min_n=MIN_MOMENTUM, weights=None, groups=None, shrink_k=200):
     """How much of an early line move keeps going before the game.
 
     samples are (earlier move, later move) in fair-probability points, in time order: the
     move from the first look to a middle look, and the move from that middle look to the
-    close. lambda = least squares through zero on the first 70%, shrunk toward 0 with the
-    sample size, clipped to [0, MOMENTUM_MAX], and kept only when it cuts the error on the
-    last 30%. Returns (lambda or None, report).
+    close. lambda = weighted least squares through zero on the older ~70%, shrunk toward 0
+    with the effective sample size, clipped to [0, MOMENTUM_MAX], and kept only when it
+    cuts the weighted error on the newer ~30% by a margin. groups (event id per line)
+    makes the split event-blocked -- every line in a game moves on the same news -- and
+    weights (one game counts once) make min_n an n_eff threshold in game units; core
+    passes both with a game-unit min_n/shrink_k. Returns (lambda or None, report).
     """
-    usable = [(float(x), float(y)) for x, y in samples
-              if _finite(x) is not None and _finite(y) is not None]
-    split = int(len(usable) * 0.7)
-    if split < min_n or len(usable) - split < 50:
-        return None, {"adopted": False, "n": len(usable), "reason": f"need {min_n} lines with 3+ looks"}
-    train, hold = usable[:split], usable[split:]
-    sxx = sum(x * x for x, _ in train)
+    ws_all = weights or [1.0] * len(samples)
+    gs_all = groups if groups is not None else [None] * len(samples)
+    keep = [((float(x), float(y)), w, g) for (x, y), w, g in zip(samples, ws_all, gs_all)
+            if _finite(x) is not None and _finite(y) is not None and _finite(w)]
+    usable, ws = [x for x, _, _ in keep], [w for _, w, _ in keep]
+    tr_i, ho_i = blocked_split([g for _, _, g in keep])
+    n_tr, n_ho = n_eff([ws[i] for i in tr_i]), n_eff([ws[i] for i in ho_i])
+    info0 = {"n": round(n_eff(ws)), "lines": len(usable),
+             "n_train": round(n_tr), "n_holdout": round(n_ho),
+             "split": "event-blocked" if groups is not None else "row"}
+    if n_tr < min_n or n_ho < max(20, min_n // 3):
+        return None, {"adopted": False, **info0,
+                      "reason": f"need {min_n} lines with 3+ looks"}
+    sxx = sum(ws[i] * usable[i][0] ** 2 for i in tr_i)
     if sxx <= 0:
-        return None, {"adopted": False, "n": len(usable), "reason": "no early moves to learn from"}
-    lam = sum(x * y for x, y in train) / sxx
-    lam *= len(train) / (len(train) + 200)
+        return None, {"adopted": False, **info0, "reason": "no early moves to learn from"}
+    lam = sum(ws[i] * usable[i][0] * usable[i][1] for i in tr_i) / sxx
+    lam *= n_tr / (n_tr + shrink_k)
     lam = min(MOMENTUM_MAX, max(0.0, lam))
-    base = sum(y * y for _, y in hold) / len(hold)
-    new = sum((y - lam * x) ** 2 for x, y in hold) / len(hold)
-    info = {"lambda": round(lam, 3), "n": len(usable), "holdout": new, "prior": base}
+    w_ho = sum(ws[i] for i in ho_i)
+    base = sum(ws[i] * usable[i][1] ** 2 for i in ho_i) / w_ho
+    new = sum(ws[i] * (usable[i][1] - lam * usable[i][0]) ** 2 for i in ho_i) / w_ho
+    info = {**info0, "lambda": round(lam, 3), "holdout": new, "prior": base}
     if lam > 0 and new < base * 0.995:
         return lam, {**info, "adopted": True}
     return None, {**info, "adopted": False, "reason": "held-out lines did not move the way early moves pointed"}
@@ -389,14 +505,17 @@ def _book_probs(row):
     return out
 
 
-def _book_scores(rows):
+def _book_scores(rows, weights=None):
     """Paired score per book: its Brier minus the Brier of the other books on the same bet.
 
     Below 0 means the book was closer than the rest. Only bets priced by 3+ books count,
     so every book is judged against the same games as the others, not against easier ones.
+    weights (group_weights): alt lines of one player/market in one game share a weight of
+    1, and the returned n is that book's n_eff, not its raw row count.
     """
+    ws = weights or [1.0] * len(rows)
     diffs = defaultdict(list)
-    for r in rows:
+    for r, gw in zip(rows, ws):
         y = 1.0 if r.get("result") in ("win", "hit") else 0.0
         bp = _book_probs(r)
         if len(bp) < 3:
@@ -404,50 +523,77 @@ def _book_scores(rows):
         total = sum(bp.values())
         for b, q in bp.items():
             rest = (total - q) / (len(bp) - 1)
-            diffs[b].append((q - y) ** 2 - (rest - y) ** 2)
-    return {b: (sum(v) / len(v), len(v)) for b, v in diffs.items()}
+            diffs[b].append(((q - y) ** 2 - (rest - y) ** 2, gw))
+    out = {}
+    for b, v in diffs.items():
+        tw = sum(gw for _, gw in v)
+        out[b] = (sum(d * gw for d, gw in v) / tw if tw else 0.0,
+                  n_eff([gw for _, gw in v]))
+    return out
 
 
 def _weights_from(scores, base=0.24):
     w = {}
     for b, (d, n) in scores.items():
-        if n < MIN_BOOK_N:
+        if n < MIN_BOOK_N:   # n is n_eff shared bets, not raw rows
             continue
         d *= n / (n + BOOK_SHRINK)
         w[b] = round(min(2.0, max(0.5, 1 - 20 * d / base)), 3)
     return w
 
 
-def _consensus_brier(rows, weights):
-    err, n = 0.0, 0
-    for r in rows:
+def _consensus_scores(rows, weights, row_weights=None):
+    """(weighted Brier, weighted log-loss) of the book consensus, or (None, None)."""
+    ws = row_weights or [1.0] * len(rows)
+    err = ll = tot = 0.0
+    for r, gw in zip(rows, ws):
         bp = _book_probs(r)
         if len(bp) < 2:
             continue
         y = 1.0 if r.get("result") in ("win", "hit") else 0.0
         tw = sum(weights.get(b, 1.0) for b in bp)
-        p = sum(weights.get(b, 1.0) * q for b, q in bp.items()) / tw
-        err += (p - y) ** 2
-        n += 1
-    return err / n if n else None
+        p = min(0.995, max(0.005, sum(weights.get(b, 1.0) * q for b, q in bp.items()) / tw))
+        err += gw * (p - y) ** 2
+        ll += gw * -(y * math.log(p) + (1 - y) * math.log(1 - p))
+        tot += gw
+    return (err / tot, ll / tot) if tot else (None, None)
+
+
+def _consensus_brier(rows, weights, row_weights=None):
+    return _consensus_scores(rows, weights, row_weights)[0]
 
 
 def book_weights(rows):
     """Learned weight per book from graded bets in time order (oldest first).
 
-    Weights come from paired scores on the first 70% and are kept only when the
-    weighted consensus beats equal weights on the last 30%.
+    Weights come from paired scores on the older ~70% and are kept only when the
+    weighted consensus beats equal weights on the newer ~30% by a Brier margin
+    without losing log-loss. The split is event-blocked and every count is n_eff
+    under group_weights (one player/market/game counts once, alt lines or not),
+    so a board full of alternate lines cannot manufacture a sample.
     """
     rows = [r for r in rows if r.get("result") in ("win", "loss", "hit")]
-    split = int(len(rows) * 0.7)
-    train, hold = rows[:split], rows[split:]
-    w = _weights_from(_book_scores(train))
-    if len(w) < 3 or len(hold) < 100:
-        return {}, {"adopted": False, "reason": f"need {MIN_BOOK_N} shared bets for 3 books", "n": len(rows)}
-    base, new = _consensus_brier(hold, {}), _consensus_brier(hold, w)
-    if base is None or new is None or new >= base:
-        return {}, {"adopted": False, "reason": "held-out bets did not improve", "holdout": new, "equal": base}
-    return w, {"adopted": True, "holdout": new, "equal": base, "n": len(rows)}
+    gw = group_weights(rows)
+    tr_i, ho_i = blocked_split(_event_groups(rows))
+    train = [rows[i] for i in tr_i]
+    hold = [rows[i] for i in ho_i]
+    w = _weights_from(_book_scores(train, [gw[i] for i in tr_i]))
+    n_ho = n_eff([gw[i] for i in ho_i])
+    info0 = {"n": round(n_eff(gw)), "rows": len(rows),
+             "n_train": round(n_eff([gw[i] for i in tr_i])),
+             "n_holdout": round(n_ho), "split": "event-blocked"}
+    if len(w) < 3 or n_ho < 100:
+        return {}, {"adopted": False, **info0,
+                    "reason": f"need {MIN_BOOK_N} shared bets for 3 books"}
+    base, base_ll = _consensus_scores(hold, {}, [gw[i] for i in ho_i])
+    new, new_ll = _consensus_scores(hold, w, [gw[i] for i in ho_i])
+    info = {**info0, "holdout": new, "equal": base,
+            "holdout_logloss": new_ll, "equal_logloss": base_ll}
+    if base is None or new is None or new >= base - ADOPT_MARGIN_BRIER \
+            or new_ll > base_ll + LOGLOSS_GUARD:
+        return {}, {"adopted": False, **info,
+                    "reason": "held-out bets did not improve by the adoption margin"}
+    return w, {"adopted": True, **info}
 
 
 def blend_line():
@@ -517,34 +663,41 @@ def _apply_cal(spec, p):
     return p
 
 
-def pick_half_life(xs, min_n=MIN_RECENCY, weights=None):
+def pick_half_life(xs, min_n=MIN_RECENCY, weights=None, groups=None):
     """xs: (p, hit, time) oldest first. The half-life whose calibrator scores best on the newest
-    30% after fitting on the oldest 70%, or None when equal weights do as well.
-    weights: how much each bet counts (see group_weights)."""
+    ~30% after fitting on the oldest ~70%, or None when equal weights do as well.
+    weights: how much each bet counts (see group_weights). groups: event id per bet,
+    making the split event-blocked so one game's alt lines cannot straddle the cut."""
     gw = weights or [1.0] * len(xs)
     if n_eff(gw) < min_n or sum(1 for x in xs if x[2] is not None) < 0.8 * len(xs):
         return None, {"adopted": False, "n": round(n_eff(gw)), "reason": f"need {min_n} dated bets"}
-    split = int(len(xs) * 0.7)
-    train, hold = xs[:split], xs[split:]
+    tr_i, ho_i = blocked_split(groups if groups is not None else [None] * len(xs))
+    if n_eff([gw[i] for i in tr_i]) < min_n * 0.7 or n_eff([gw[i] for i in ho_i]) < 15:
+        return None, {"adopted": False, "n": round(n_eff(gw)),
+                      "reason": f"need {min_n} dated bets across enough games"}
+    train = [xs[i] for i in tr_i]
+    hold = [xs[i] for i in ho_i]
+    gw_tr = [gw[i] for i in tr_i]
+    gw_ho = [gw[i] for i in ho_i]
     now = max((t for _, _, t in train if t is not None), default=None)
     scores, half_scores = {}, {}
     mid = len(hold) // 2
     for h in HALF_LIVES:
         aw = age_weights([t for _, _, t in train], h, now)
         spec = _fit_cal([p for p, _, _ in train], [y for _, y, _ in train],
-                        [a * g for a, g in zip(aw, gw[:split])])
-        scores[h] = _wbrier([(p, y) for p, y, _ in hold], lambda x: _apply_cal(spec, x[0]), gw[split:])
+                        [a * g for a, g in zip(aw, gw_tr)])
+        scores[h] = _wbrier([(p, y) for p, y, _ in hold], lambda x: _apply_cal(spec, x[0]), gw_ho)
         half_scores[h] = [
             _wbrier([(p, y) for p, y, _ in part], lambda x: _apply_cal(spec, x[0]), wpart)
-            for part, wpart in ((hold[:mid], gw[split:split + mid]),
-                                (hold[mid:], gw[split + mid:])) if part]
+            for part, wpart in ((hold[:mid], gw_ho[:mid]), (hold[mid:], gw_ho[mid:])) if part]
     best = min(HALF_LIVES, key=lambda h: (scores[h], h is not None))
-    info = {"n": round(n_eff(gw)), "scores": {str(h): round(v, 5) for h, v in scores.items()}}
+    info = {"n": round(n_eff(gw)), "scores": {str(h): round(v, 5) for h, v in scores.items()},
+            "split": "event-blocked" if groups is not None else "row"}
     # Require consistency across both holdout halves: one lucky half is not
     # evidence the regime changed.
     consistent = best is not None and all(
-        b <= a + 0.0005 for b, a in zip(half_scores[best], half_scores[None]))
-    if best is not None and consistent and scores[best] < scores[None] - 0.0005:
+        b <= a + ADOPT_MARGIN_BRIER for b, a in zip(half_scores[best], half_scores[None]))
+    if best is not None and consistent and scores[best] < scores[None] - ADOPT_MARGIN_BRIER:
         return best, {**info, "adopted": True, "half_life": best}
     return None, {**info, "adopted": False, "reason": "recent-weighted fit did not beat equal weights consistently"}
 
@@ -563,7 +716,8 @@ def fit(rows):
         # Learned on the Over's chance, so a lean toward one side can be corrected.
         p, y, m = over_space(p, 1.0 if r["result"] in ("win", "hit") else 0.0, _market_p(r), r.get("side"))
         buckets[(r.get("sport") or "", r.get("market") or "")].append(
-            (p, y, m, _ts(r.get("commence_time")), gw, r.get("side") in OU_SIDES))
+            (p, y, m, _ts(r.get("commence_time")), gw, r.get("side") in OU_SIDES,
+             r.get("event_id") or None))
     models = {}
     RECENCY.clear()
     for key, xs in buckets.items():
@@ -576,7 +730,8 @@ def fit(rows):
         if n >= MIN_PLATT:
             # Rows come oldest first. Refit with recent bets counting more only when that
             # beat equal weights on the newest 30%.
-            hl, rinfo = pick_half_life([(x[0], x[1], x[3]) for x in xs], weights=gws)
+            hl, rinfo = pick_half_life([(x[0], x[1], x[3]) for x in xs], weights=gws,
+                                       groups=[x[6] for x in xs])
             RECENCY[key] = rinfo
             if hl:
                 spec.pop("fn", None)
@@ -585,7 +740,8 @@ def fit(rows):
         # Let a held-out slice say how far to trust the model over the market.
         with_m = [x for x in xs if x[2] is not None]
         mw, info = pick_blend([(x[2], x[0], x[1]) for x in with_m], prior=1 - MAX_MODEL_W,
-                              weights=[x[4] for x in with_m])
+                              weights=[x[4] for x in with_m],
+                              groups=[x[6] for x in with_m])
         if mw is not None:
             spec["market_w"] = mw
         models[key] = spec
@@ -625,7 +781,9 @@ def fit_skew(rows, skew_markets):
 
     Each pick saved both curves' chance: the one in use as "proj", the other as "skew_trial"
     (bell in use) or "bell" (lopsided in use). The lopsided curve is kept for a market only when
-    it scores better on all of its picks and on the newest 30%. Rows oldest first."""
+    it beats the bell by a Brier margin on all of its picks AND on the newest ~30%, with that
+    holdout event-blocked (one game's picks never straddle the cut) and big enough in n_eff
+    under group_weights. Rows oldest first."""
     per = defaultdict(list)
     rows = list(rows or [])
     for r, gw in zip(rows, group_weights(rows)):
@@ -640,7 +798,7 @@ def fit_skew(rows, skew_markets):
             bell, skew = float(c["bell"]), float(c["proj"])
         else:
             continue
-        per[r["market"]].append((bell, skew, _y(r), gw))
+        per[r["market"]].append((bell, skew, _y(r), gw, r.get("event_id") or None))
     on, report = set(), {}
     for mk, xs in per.items():
         ws = [x[3] for x in xs]
@@ -648,14 +806,18 @@ def fit_skew(rows, skew_markets):
         if n < MIN_SHAPE:
             report[mk] = {"adopted": False, "n": n, "reason": f"need {MIN_SHAPE} graded picks"}
             continue
-        cut = int(len(xs) * 0.7)
-        hold, wh = xs[cut:], ws[cut:]
+        _tr_i, ho_i = blocked_split([x[4] for x in xs])
+        hold, wh = [xs[i] for i in ho_i], [ws[i] for i in ho_i]
         b_all = _wbrier([(x[0], x[2]) for x in xs], lambda x: x[0], ws)
         s_all = _wbrier([(x[1], x[2]) for x in xs], lambda x: x[0], ws)
         b_h = _wbrier([(x[0], x[2]) for x in hold], lambda x: x[0], wh)
         s_h = _wbrier([(x[1], x[2]) for x in hold], lambda x: x[0], wh)
-        ok = s_all < b_all - SHAPE_MARGIN and s_h < b_h
-        report[mk] = {"adopted": ok, "n": n, "bell": round(b_all, 5), "skew": round(s_all, 5)}
+        ok = (n_eff(wh) >= 30 and s_all < b_all - SHAPE_MARGIN
+              and s_h < b_h - SHAPE_MARGIN)
+        report[mk] = {"adopted": ok, "n": n, "n_holdout": round(n_eff(wh)),
+                      "bell": round(b_all, 5), "skew": round(s_all, 5),
+                      "bell_holdout": round(b_h, 5), "skew_holdout": round(s_h, 5),
+                      "split": "event-blocked"}
         if ok:
             on.add(mk)
     return on, report
@@ -665,8 +827,10 @@ def fit_trials(rows, keys, share):
     """Trial checks that improve the final number. A pick logged while a check was off has it
     as key_trial and its final number without it; one logged while it was on has it as key and
     the number with it. The base number (no trial checks) is worked back out from the share, so
-    each check is scored as on vs off from the same base. Kept only when it helps on all picks
-    and on the newest 30%. Rows oldest first."""
+    each check is scored as on vs off from the same base. Kept only when it beats both the
+    off number and the pull-to-50 by a Brier margin on all picks AND on the newest ~30%,
+    with that holdout event-blocked and big enough in n_eff under group_weights.
+    Rows oldest first."""
     per = defaultdict(list)
     rows = list(rows or [])
     for r, gw in zip(rows, group_weights(rows)):
@@ -687,7 +851,7 @@ def fit_trials(rows, keys, share):
             # Mixing in anything pulls an overconfident number toward 50%, which can score
             # better by itself. So the check also has to beat the same pull toward 50%.
             plain = (1 - share) * base + share * 0.5
-            per[k].append((base, with_, _y(r), plain, gw))
+            per[k].append((base, with_, _y(r), plain, gw, r.get("event_id") or None))
     on, report = set(), {}
     for k in keys:
         xs = per.get(k, [])
@@ -696,14 +860,18 @@ def fit_trials(rows, keys, share):
         if n < MIN_TRIAL:
             report[k] = {"adopted": False, "n": n, "reason": f"need {MIN_TRIAL} graded picks"}
             continue
-        cut = int(len(xs) * 0.7)
-        hold, wh = xs[cut:], ws[cut:]
+        _tr_i, ho_i = blocked_split([x[5] for x in xs])
+        hold, wh = [xs[i] for i in ho_i], [ws[i] for i in ho_i]
         br = lambda sample, sw, i: _wbrier([(x[i], x[2]) for x in sample], lambda q: q[0], sw)
         off_a, on_a, flat_a = br(xs, ws, 0), br(xs, ws, 1), br(xs, ws, 3)
         off_h, on_h, flat_h = br(hold, wh, 0), br(hold, wh, 1), br(hold, wh, 3)
-        ok = on_a < min(off_a, flat_a) - TRIAL_MARGIN and on_h < min(off_h, flat_h)
-        report[k] = {"adopted": ok, "n": n, "off": round(off_a, 5), "on": round(on_a, 5),
-                     "pull_to_50": round(flat_a, 5)}
+        ok = (n_eff(wh) >= 30 and on_a < min(off_a, flat_a) - TRIAL_MARGIN
+              and on_h < min(off_h, flat_h) - TRIAL_MARGIN)
+        report[k] = {"adopted": ok, "n": n, "n_holdout": round(n_eff(wh)),
+                     "off": round(off_a, 5), "on": round(on_a, 5),
+                     "pull_to_50": round(flat_a, 5),
+                     "off_holdout": round(off_h, 5), "on_holdout": round(on_h, 5),
+                     "split": "event-blocked"}
         if ok:
             on.add(k)
     return on, report
@@ -878,7 +1046,11 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN, user_weights=None):
     `rows` must be oldest first. Each row needs model_checks and a win/loss.
     Candidate weights are scored by reconstruct_prob -- the shipped blend
     (stack once, trials at share, sim mixed last) -- and adoption is
-    constrained to effective_check_keys. Returns (weights or None, report).
+    constrained to effective_check_keys. The train/holdout split is
+    event-blocked and thresholds are n_eff under group_weights, so one
+    game's alt lines cannot leak into the holdout or inflate the sample;
+    adoption needs a held-out Brier margin without losing log-loss.
+    Returns (weights or None, report).
     """
     global LAST_WF
     usable = []
@@ -887,35 +1059,41 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN, user_weights=None):
         checks = {k: float(v) for k, v in r["model_checks"].items() if _prob(v) is not None}
         if reconstruct_prob(checks, base_weights, user_weights=user_weights) is None:
             continue
-        usable.append((checks, 1.0 if r["result"] in ("win", "hit") else 0.0, gw))
+        usable.append((checks, 1.0 if r["result"] in ("win", "hit") else 0.0, gw,
+                       r.get("event_id") or None))
     n_all = round(n_eff([u[2] for u in usable])) if usable else 0
     report = {"n": n_all, "adopted": False, "reason": "", "holdout_brier": None,
               "base_brier": None,
               "effective_keys": effective_check_keys(base_weights),
               "constrained_keys": sorted(set(base_weights) & STACK_KEYS)}
-    split = int(len(usable) * 0.7)
-    n_tr = n_eff([u[2] for u in usable[:split]]) if split else 0
-    n_ho = n_eff([u[2] for u in usable[split:]]) if usable[split:] else 0
+    tr_i, ho_i = blocked_split([u[3] for u in usable])
+    n_tr = n_eff([usable[i][2] for i in tr_i])
+    n_ho = n_eff([usable[i][2] for i in ho_i])
+    report.update(n_train=round(n_tr), n_holdout=round(n_ho), split="event-blocked")
     if n_tr < min_train or n_ho < 20:
         report["reason"] = f"{n_all} graded picks with check numbers; need {min_train} in the training slice and 20 held out"
         LAST_WF = report
         return None, report
-    train, hold = usable[:split], usable[split:]
+    train = [usable[i] for i in tr_i]
+    hold = [usable[i] for i in ho_i]
 
-    def brier(weights, sample):
-        err = den = 0.0
-        for checks, y, c in sample:
+    def scores_of(weights, sample):
+        """(weighted Brier, weighted log-loss) of the reconstructed blend."""
+        err = ll = den = 0.0
+        for checks, y, c, _eid in sample:
             p = reconstruct_prob(checks, base_weights, multipliers=weights,
                                  user_weights=user_weights)
             if p is None:
                 continue
+            p = min(0.995, max(0.005, p))
             err += c * (p - y) ** 2
+            ll += c * -(y * math.log(p) + (1 - y) * math.log(1 - p))
             den += c
-        return err / den if den else 0.0
+        return (err / den, ll / den) if den else (0.0, 0.0)
 
     # Per-check scores on the training slice, effective keys only.
     per = defaultdict(list)
-    for checks, y, c in train:
+    for checks, y, c, _eid in train:
         for k in report["effective_keys"]:
             if k in checks:
                 per[k].append(((checks[k] - y) ** 2, c))
@@ -926,13 +1104,15 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN, user_weights=None):
         med = sorted(scores.values())[len(scores) // 2]
         for k, v in scores.items():
             weights[k] = min(2.0, max(0.4, 1 + 15 * (med - v) / med)) if med else 1.0
-    base_b = brier({k: 1.0 for k in weights}, hold)
-    new_b = brier(weights, hold)
+    base_b, base_ll = scores_of({k: 1.0 for k in weights}, hold)
+    new_b, new_ll = scores_of(weights, hold)
     report["holdout_brier"] = new_b
     report["base_brier"] = base_b
-    report["train"] = split
+    report["holdout_logloss"] = new_ll
+    report["base_logloss"] = base_ll
+    report["train"] = len(train)
     report["holdout"] = len(hold)
-    if new_b < base_b - 0.001:
+    if new_b < base_b - 0.001 and new_ll <= base_ll + LOGLOSS_GUARD:
         report["adopted"] = True
         report["reason"] = (f"held-out Brier {new_b:.4f} vs {base_b:.4f} at equal weights "
                             f"(shipped-blend reconstruction; stack-context weights constrained)")
