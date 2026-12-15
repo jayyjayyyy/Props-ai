@@ -1519,9 +1519,9 @@ def placed_it(r, key):
         if r.get("units"):
             st.caption(f"Kelly {r['units']:g}u = ${sugg:,.0f} at 1u = ${cfg['unit_dollars']:g}"
                        + (f" (clipped by your {capped} cap)" if capped else ""))
-        exposure_candidate_warnings([r], sugg)
         stake = st.number_input("Stake ($)", min_value=1.0, value=max(1.0, sugg or 10.0),
                                 step=5.0, key=f"stk_{key}")
+        exposure_candidate_warnings([r], stake)
         odds = st.text_input("Odds you got", value=r["best odds"], key=f"odd_{key}")
         book = st.text_input("Where", value=r["book"], key=f"bk_{key}")
         if st.button("Save bet", key=f"sv_{key}", type="primary", width="stretch"):
