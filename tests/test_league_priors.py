@@ -36,15 +36,29 @@ def test_upsert_and_units():
     n = lp.upsert(priors, upsert_fn=lambda t, rows, c: calls.append((t, len(rows), c)))
     assert n == len(priors) and calls[0][0] == "props_player_priors"
     units = ab.work_units()
-    assert units[:3] == ["prior", "prior_nhl", "prior_nfl"]
+    assert units[:4] == ["prior", "prior_nhl", "prior_nfl", "prior_moneypuck"]
     # Existing marker (v1 done incl. old prior) picks up only new units.
-    done = [u for u in units if u not in ("prior_nhl", "prior_nfl")]
-    assert ab.next_units({"done": done}) == ["prior_nhl", "prior_nfl"]
+    done = [u for u in units if u not in ("prior_nhl", "prior_nfl", "prior_moneypuck")]
+    assert ab.next_units({"done": done}) == ["prior_nhl", "prior_nfl", "prior_moneypuck"]
 
 
 def test_blend_weight():
     assert lp.prior_weight(82, 5) > lp.prior_weight(82, 30) > 0
     assert lp.blend(2.0, 1.0, 82, 5) > 1.0
+
+
+def test_moneypuck():
+    import moneypuck as mp
+    assert len(mp.teams()) == 32
+    assert len(mp.skaters()) > 700 and len(mp.goalies()) >= 75
+    assert len(mp.lines()) > 100
+    notes = mp.context_notes("Connor McDavid", "Points", "2026-12-20T00:00:00Z")
+    assert notes and "context only" in notes[0]
+    assert mp.context_notes("Connor McDavid", "Points", "2027-03-01T00:00:00Z") == []
+    calls, saved = [], {}
+    n = mp.upsert_all(save_setting=saved.__setitem__,
+                      upsert_fn=lambda t, rows, c: calls.append((t, len(rows))))
+    assert n > 800 and "moneypuck_teams_2026" in saved
 
 
 if __name__ == "__main__":

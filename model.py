@@ -1246,6 +1246,12 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         _dn = nfl_depth_note(name, game_time)
         if _dn:
             notes.append(_dn)
+    if sport == "NHL":
+        try:
+            import moneypuck
+            notes.extend(moneypuck.context_notes(name, market, game_time))
+        except Exception:
+            pass
     blend.append((p_model, W("proj", 0.30)))
     checks.append({"key": "proj", "label": "Weighted projection", "prob": p_model, "n": min(len(vals), 20),
                    "detail": f"Recency-weighted projection of {mu:.1f}", "avg": mu})

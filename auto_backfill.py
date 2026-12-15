@@ -36,7 +36,7 @@ def yesterday_et(today=None):
 def work_units():
     """Ordered units: NBA prior first (fast), then league-weeks newest
     first so the most useful recent data lands earliest."""
-    units = ["prior", "prior_nhl", "prior_nfl"]
+    units = ["prior", "prior_nhl", "prior_nfl", "prior_moneypuck"]
     for i in range(WEEKS):
         for league in LEAGUES:
             units.append(f"{league}:{i}")
@@ -207,6 +207,9 @@ def run_from_pull(core, log=print):
                                          log=log)
 
     def upsert_prior(unit="prior"):
+        if unit == "prior_moneypuck":
+            import moneypuck
+            return moneypuck.upsert_all(save_setting=core.save_setting)
         if unit in ("prior_nhl", "prior_nfl"):
             import league_priors
             return (league_priors.upsert_nhl() if unit == "prior_nhl"
