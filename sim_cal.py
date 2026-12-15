@@ -12,6 +12,17 @@ so the curve can be refit on what actually happened -- but carefully:
   Rows saved after this change also carry the true pre-CAL raw prob;
   those fit the same residual family via their post-CAL value, so old
   and new rows pool cleanly.
+- Direct over-space refit: rows carrying the true pre-CAL raw OVER prob
+  (_meta_sim_raw_over, stamped by bsim.engine.prop_checks) fit CAL
+  directly -- logit(p_over) = a + b_over*max(x,0) + b_under*min(x,0),
+  x = logit(raw_over) -- with a prior toward the current CAL. Same
+  event-blocked holdout gate and sample minimums as the residual path;
+  it activates automatically once enough raw rows accumulate and is
+  preferred over the residual correction for its bucket. Deep tails
+  (raw_over outside 5%-95%) are excluded from the direct fit, matching
+  the alt-tail taper in dfs.calibrate. NOTE: before the engine stamp
+  existed, _meta_cal_bucket/_meta_sim_raw_true were always None, so no
+  usable raw (or residual) rows accumulated -- readiness starts now.
 - Adoption is holdout-gated per bucket: fit on the oldest 70%, adopt
   only if log-loss on the newest 30% beats current CAL by a margin,
   with minimum effective samples (group-weighted by game, so one game's
@@ -35,6 +46,7 @@ MIN_HOLDOUT_EFF = 100.0   # effective rows to judge it
 ADOPT_MARGIN = 0.002      # holdout log-loss must improve by this much
 PRIOR_STRENGTH = 120.0    # pseudo-rows of identity prior (alpha=0, beta=1)
 SHRINK_K = 400.0          # composition shrink toward current CAL: n/(n+K)
+DIRECT_TAIL = 0.05        # direct fit uses raw_over in [5%, 95%] only
 
 # Mirrors bsim.dfs.MARKET_KEY (sim_cal must stay import-light: dfs pulls numpy).
 MARKET_KEY = {
@@ -119,6 +131,162 @@ def samples(rows):
     return out
 
 
+def over_samples(rows):
+    """[(bucket, sport, raw_over, y_over, commence_time, group_weight,
+    event_id)] oldest first, from rows carrying the true pre-CAL raw.
+    raw_over comes from _meta_sim_raw_over, or is reconstructed from the
+    side raw (_meta_sim_raw_true) + side for rows saved between the two
+    stamps. Same leakage guard as samples()."""
+    rows = [r for r in rows or [] if r.get("result") in ("win", "loss", "hit")]
+    out = []
+    for r, gw in zip(rows, learn_mod.group_weights(rows)):
+        bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+        b = bucket_of(r)
+        if not b:
+            continue
+        side = r.get("side")
+        if side in ("Over", "Yes"):
+            over_side = True
+        elif side in ("Under", "No"):
+            over_side = False
+        else:
+            continue
+        raw_over = _prob(bp.get("_meta_sim_raw_over"))
+        if raw_over is None:
+            raw_side = _prob(bp.get("_meta_sim_raw_true"))
+            if raw_side is not None:
+                raw_over = raw_side if over_side else 1.0 - raw_side
+        if raw_over is None:
+            continue
+        pulled, start = r.get("board_pulled_at"), r.get("commence_time")
+        if pulled and start and str(pulled) >= str(start):
+            continue
+        y_side = 1.0 if r["result"] in ("win", "hit") else 0.0
+        out.append((b, r.get("sport") or "", raw_over,
+                    y_side if over_side else 1.0 - y_side,
+                    str(start or ""), gw, str(r.get("event_id") or "")))
+    out.sort(key=lambda s: s[4])
+    return out
+
+
+def _cal_z(cal, x):
+    return cal[0] + (cal[1] if x >= 0 else cal[2]) * x
+
+
+def fit_direct(xs, prior_cal, prior_strength=PRIOR_STRENGTH):
+    """Weighted direct CAL fit. xs: [(raw_over, y_over, w)] (tails already
+    excluded). Newton with a ridge prior toward prior_cal. Returns
+    [a, b_over, b_under] clamped to the same ranges compose() uses."""
+    theta = [float(prior_cal[0]), float(prior_cal[1]), float(prior_cal[2])]
+    prior = list(theta)
+    x_max = _logit(1.0 - DIRECT_TAIL)
+    feats = []
+    for raw, y, w in xs:
+        x = max(-x_max, min(x_max, _logit(raw)))
+        feats.append(((1.0, max(x, 0.0), min(x, 0.0)), y, w))
+    for _ in range(60):
+        g = [prior_strength * (theta[i] - prior[i]) for i in range(3)]
+        h = [[prior_strength if i == j else 0.0 for j in range(3)] for i in range(3)]
+        for f, y, w in feats:
+            q = _sigmoid(sum(theta[i] * f[i] for i in range(3)))
+            d = w * (q - y)
+            v = w * q * (1 - q)
+            for i in range(3):
+                g[i] += d * f[i]
+                for j in range(3):
+                    h[i][j] += v * f[i] * f[j]
+        # Solve h * step = g (3x3, Gauss-Jordan with partial pivot).
+        m = [row[:] + [g[i]] for i, row in enumerate(h)]
+        ok = True
+        for col in range(3):
+            piv = max(range(col, 3), key=lambda rr: abs(m[rr][col]))
+            if abs(m[piv][col]) < 1e-12:
+                ok = False
+                break
+            m[col], m[piv] = m[piv], m[col]
+            for rr in range(3):
+                if rr != col:
+                    factor = m[rr][col] / m[col][col]
+                    for cc in range(col, 4):
+                        m[rr][cc] -= factor * m[col][cc]
+        if not ok:
+            break
+        step = [m[i][3] / m[i][i] for i in range(3)]
+        theta = [theta[i] - max(-0.5, min(0.5, step[i])) for i in range(3)]
+        if max(abs(s) for s in step) < 1e-9:
+            break
+    return [round(max(-1.0, min(1.0, theta[0])), 4),
+            round(max(0.2, min(1.6, theta[1])), 4),
+            round(max(0.2, min(1.6, theta[2])), 4)]
+
+
+def _direct_logloss(xs, cal):
+    err = den = 0.0
+    for raw, y, w in xs:
+        q = min(0.999, max(0.001, _sigmoid(_cal_z(cal, _logit(raw)))))
+        err += w * (-(y * math.log(q) + (1 - y) * math.log(1 - q)))
+        den += w
+    return err / den if den else None
+
+
+def _event_split(xs):
+    """Index where the newest ~30% starts, snapped so one event never
+    straddles train/holdout. xs items carry event id at index 3."""
+    split = int(len(xs) * 0.7)
+    if xs and len(xs[0]) > 3 and xs[0][3]:
+        seen, cut = set(), split
+        for i, x in enumerate(xs):
+            if i >= split and x[3] not in seen:
+                cut = i
+                break
+            seen.add(x[3])
+        split = cut
+    return split
+
+
+def _gate_direct(xs, current):
+    """Direct-fit gate for one bucket. xs: [(raw_over, y_over, w, event)].
+    Returns (cal_or_None, info). Adoption needs the same effective
+    samples and holdout margin as the residual gate; the adopted curve
+    is shrunk toward current by total effective sample."""
+    kept = [x for x in xs if DIRECT_TAIL <= x[0] <= 1.0 - DIRECT_TAIL]
+    info = {"n": len(xs), "n_used": len(kept),
+            "tails_excluded": len(xs) - len(kept), "adopted": False,
+            "ready": False}
+    split = _event_split(kept)
+    train = [(x[0], x[1], x[2]) for x in kept[:split]]
+    hold = [(x[0], x[1], x[2]) for x in kept[split:]]
+    n_tr = learn_mod.n_eff([x[2] for x in train])
+    n_ho = learn_mod.n_eff([x[2] for x in hold])
+    n_eff = learn_mod.n_eff([x[2] for x in kept])
+    info.update({"n_eff": round(n_eff, 1), "train_eff": round(n_tr, 1),
+                 "holdout_eff": round(n_ho, 1)})
+    if n_tr < MIN_TRAIN_EFF or n_ho < MIN_HOLDOUT_EFF:
+        info["reason"] = (f"direct refit needs {MIN_TRAIN_EFF:.0f} eff. train / "
+                          f"{MIN_HOLDOUT_EFF:.0f} holdout raw rows, have "
+                          f"{n_tr:.0f}/{n_ho:.0f}")
+        return None, info
+    info["ready"] = True
+    fitted = fit_direct(train, current)
+    base = _direct_logloss(hold, current)
+    new = _direct_logloss(hold, fitted)
+    info.update({"fitted": fitted,
+                 "holdout_logloss": round(new, 5) if new is not None else None,
+                 "base_logloss": round(base, 5) if base is not None else None})
+    if new is None or base is None or new >= base - ADOPT_MARGIN:
+        info["reason"] = (f"direct holdout log-loss {new:.5f} vs current "
+                          f"{base:.5f}; not adopted")
+        return None, info
+    w = n_eff / (n_eff + SHRINK_K)
+    cal = [round(max(-1.0, min(1.0, current[i] + w * (fitted[i] - current[i]))), 4)
+           if i == 0 else
+           round(max(0.2, min(1.6, current[i] + w * (fitted[i] - current[i]))), 4)
+           for i in range(3)]
+    info.update({"adopted": True, "cal": cal, "was": list(current),
+                 "reason": f"direct holdout log-loss {new:.5f} beats current {base:.5f}"})
+    return cal, info
+
+
 def fit_residual(xs, prior_strength=PRIOR_STRENGTH):
     """Weighted logit fit alpha+beta*logit(p) with identity prior.
     xs: [(p, y, w)]. Returns (alpha, beta)."""
@@ -162,17 +330,7 @@ def _gate(xs):
     """Fit on oldest 70%, judge on newest 30%. Returns (alpha, beta, info)
     with alpha/beta None when the gate does not pass."""
     n_eff = learn_mod.n_eff([x[2] for x in xs])
-    # Event-blocked split: same game's alt lines never straddle
-    # train/holdout (row-count split leaked correlated rows).
-    split = int(len(xs) * 0.7)
-    if xs and len(xs[0]) > 3 and xs[0][3]:
-        seen, cut = set(), split
-        for i, x in enumerate(xs):
-            if i >= split and x[3] not in seen:
-                cut = i
-                break
-            seen.add(x[3])
-        split = cut
+    split = _event_split(xs)
     train = [(x[0], x[1], x[2]) for x in xs[:split]]
     hold = [(x[0], x[1], x[2]) for x in xs[split:]]
     n_tr = learn_mod.n_eff([x[2] for x in train])
@@ -216,10 +374,13 @@ def refit(rows, current_cal=None):
     if current_cal:
         current.update({k: list(v) for k, v in current_cal.items()})
     xs_all = samples(rows)
-    by_bucket, by_sport = defaultdict(list), defaultdict(list)
+    raw_all = over_samples(rows)
+    by_bucket, by_sport, raw_by_bucket = defaultdict(list), defaultdict(list), defaultdict(list)
     for b, sport, p, y, _t, gw, _e in xs_all:
         by_bucket[b].append((p, y, gw, _e))
         by_sport[sport].append((p, y, gw, _e))
+    for b, sport, raw, y, _t, gw, _e in raw_all:
+        raw_by_bucket[b].append((raw, y, gw, _e))
     sport_fit = {}
     for sport, xs in by_sport.items():
         sport_fit[sport] = _gate(xs)
@@ -227,17 +388,38 @@ def refit(rows, current_cal=None):
     bucket_sport = {}
     for b, sport, _p, _y, _t, _gw, _e in xs_all:
         bucket_sport.setdefault(b, sport)
-    adopted, report = {}, {"samples": len(xs_all), "buckets": {},
+    for b, sport, _p, _y, _t, _gw, _e in raw_all:
+        bucket_sport.setdefault(b, sport)
+    adopted, report = {}, {"samples": len(xs_all),
+                           "raw_samples": len(raw_all), "buckets": {},
                            "sport": {s: i for s, (_a, _b, i) in sport_fit.items()},
                            "global": global_fit[2]}
-    for b, xs in sorted(by_bucket.items()):
+    for b in sorted(set(by_bucket) | set(raw_by_bucket)):
+        xs = by_bucket.get(b, [])
+        # Direct over-space fit first: when raw rows suffice and its
+        # holdout beats current CAL, it is the bucket's curve.
+        dcal, dinfo = _gate_direct(raw_by_bucket.get(b, []), current[b]) \
+            if b in current else (None, {"adopted": False, "ready": False,
+                                         "reason": "unknown CAL bucket"})
         alpha, beta, info = _gate(xs)
+        info = {**info, "direct": dinfo}
+        if dcal is not None:
+            adopted[b] = dcal
+            info.update({"adopted": True, "source": "direct",
+                         "cal": dcal, "was": current[b],
+                         "reason": dinfo["reason"]})
+            report["buckets"][b] = info
+            continue
         source = "bucket"
         if alpha is None:
-            # No inheritance into a bucket whose own holdout worsened.
+            # No inheritance into a bucket whose own holdout worsened
+            # (residual or direct: either judged change made it worse).
             worsened = (info.get("holdout_logloss") is not None
                         and info.get("base_logloss") is not None
-                        and info["holdout_logloss"] > info["base_logloss"])
+                        and info["holdout_logloss"] > info["base_logloss"]) or \
+                       (dinfo.get("ready") and dinfo.get("holdout_logloss") is not None
+                        and dinfo.get("base_logloss") is not None
+                        and dinfo["holdout_logloss"] > dinfo["base_logloss"])
             sa, sb, _si = (None, None, {}) if worsened else \
                 sport_fit.get(bucket_sport.get(b, ""), (None, None, {}))
             if sa is not None:
@@ -251,6 +433,9 @@ def refit(rows, current_cal=None):
             info["was"] = current[b]
         report["buckets"][b] = info
     report["adopted_buckets"] = sorted(adopted)
+    report["direct_ready_buckets"] = sorted(
+        b for b, i in report["buckets"].items()
+        if (i.get("direct") or {}).get("ready"))
     return adopted, report
 
 
@@ -326,7 +511,8 @@ def refit_from_core(core):
                    "at": datetime.now(timezone.utc).isoformat()}
         core.save_setting(SETTING_KEY, payload)
         apply_to_dfs(adopted)
-        print(f"sim CAL refit: {report['samples']} samples, "
+        print(f"sim CAL refit: {report['samples']} samples "
+              f"({report.get('raw_samples', 0)} raw), "
               f"adopted {report['adopted_buckets'] or 'none (gates closed)'}")
         return payload
     except Exception as e:
@@ -337,11 +523,16 @@ def refit_from_core(core):
 def report_lines(report):
     if not report:
         return ["Sim CAL refit: not run yet."]
-    lines = [f"Sim CAL refit: {report.get('samples', 0)} graded sim samples; "
+    lines = [f"Sim CAL refit: {report.get('samples', 0)} graded sim samples "
+             f"({report.get('raw_samples', 0)} with true pre-CAL raw for the "
+             f"direct over-space fit); "
              f"adopted buckets: {', '.join(report.get('adopted_buckets') or []) or 'none'} "
              f"(holdout-gated, min {MIN_TRAIN_EFF:.0f} eff. train / "
-             f"{MIN_HOLDOUT_EFF:.0f} holdout)."]
+             f"{MIN_HOLDOUT_EFF:.0f} holdout per bucket)."]
     for b, info in sorted((report.get("buckets") or {}).items()):
         lines.append(f"  {b}: n_eff {info.get('n_eff')} — {info.get('reason') or ''}"
                      + (f" via {info['source']}" if info.get("source") else ""))
+        dinfo = info.get("direct") or {}
+        if dinfo and info.get("source") != "direct":
+            lines.append(f"    direct: {dinfo.get('reason') or ''}")
     return lines
