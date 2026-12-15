@@ -6,7 +6,11 @@ window multi-fold (train/calibrate on older folds, score the next fold),
 plus a frozen newest slice that is never used to choose anything here.
 
 Reports reliability bins, ECE, log-loss and Brier overall and by sport,
-market and price bucket. Pure functions; no network or database access.
+market, price bucket and verdict, with n and 95% CIs. Feed it whole-board
+outcomes (core.validation_rows), not only PLAY/HIGH picks: scoring only
+the highlighted subset measures the selection, not the probability, and
+the report says so when the input looks selection-only.
+Pure functions; no network or database access.
 """
 import math
 from collections import defaultdict
@@ -70,7 +74,9 @@ def metrics(pairs):
              if _finite_prob(p) is not None and math.isfinite(float(y))]
     n = len(pairs)
     if not n:
-        return {"n": 0, "ece": None, "log_loss": None, "brier": None, "reliability": []}
+        return {"n": 0, "ece": None, "log_loss": None, "brier": None, "reliability": [],
+                "predicted": None, "actual": None, "gap": None,
+                "actual_ci95": None, "gap_ci95": None, "brier_ci95": None}
     bins = []
     ece = 0.0
     for lo, hi in PRICE_BUCKETS:
@@ -84,8 +90,29 @@ def metrics(pairs):
                      "predicted": round(pred, 4), "actual": round(actual, 4)})
     ll = -sum(y * math.log(p) + (1 - y) * math.log(1 - p) for p, y in pairs) / n
     br = sum((p - y) ** 2 for p, y in pairs) / n
+    pred = sum(p for p, _ in pairs) / n
+    actual = sum(y for _, y in pairs) / n
+    # 95% CIs: Wilson for hit rate, normal approx on per-row terms for
+    # Brier and the calibration gap (actual - predicted). Rows from one
+    # game are correlated, so treat widths as a floor, not exact.
+    z = 1.96
+    den = 1 + z * z / n
+    centre = (actual + z * z / (2 * n)) / den
+    half = z * math.sqrt(actual * (1 - actual) / n + z * z / (4 * n * n)) / den
+    def _ci(vals):
+        if n < 2:
+            return None
+        mean = sum(vals) / n
+        se = math.sqrt(sum((v - mean) ** 2 for v in vals) / (n - 1) / n)
+        return [round(mean - z * se, 4), round(mean + z * se, 4)]
     return {"n": n, "ece": round(ece, 4), "log_loss": round(ll, 4),
-            "brier": round(br, 4), "reliability": bins}
+            "brier": round(br, 4), "reliability": bins,
+            "predicted": round(pred, 4), "actual": round(actual, 4),
+            "gap": round(actual - pred, 4),
+            "actual_ci95": [round(max(0.0, centre - half), 4),
+                            round(min(1.0, centre + half), 4)],
+            "gap_ci95": _ci([y - p for p, y in pairs]),
+            "brier_ci95": _ci([(p - y) ** 2 for p, y in pairs])}
 
 
 def _group_metrics(rows, key_fn):
@@ -155,8 +182,26 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
              learn_mod.STATE["global_model"]) = saved_state
     else:
         scored = body
+    def verdict_of(r):
+        v = str(r.get("verdict") or "").strip().upper()
+        return v or "BOARD"
+    verdict_counts = {}
+    for r in data:
+        verdict_counts[verdict_of(r)] = verdict_counts.get(verdict_of(r), 0) + 1
+    highlighted = sum(c for v, c in verdict_counts.items() if v in ("PLAY", "HIGH"))
+    selection_only = bool(data) and highlighted == len(data)
     return {
         "n": n,
+        "by_verdict": _group_metrics(scored, verdict_of),
+        "verdict_counts": verdict_counts,
+        "highlighted_n": highlighted,
+        "selection_only": selection_only,
+        "selection_note": (
+            "Input is PLAY/HIGH only: this scores the highlighted selection, "
+            "not the whole board. Feed core.validation_rows() for the "
+            "unbiased whole-board sample." if selection_only else
+            f"Whole-board sample: {highlighted} of {len(data)} rows are "
+            "PLAY/HIGH; the rest are unhighlighted board outcomes."),
         "body_n": len(body),
         "frozen_n": len(frozen),
         "frozen": metrics([(r["_p"], r["_y"]) for r in frozen]),
@@ -181,6 +226,16 @@ def report_lines(report):
         f"Walk-forward: {o['n']} scored · ECE {o['ece']} · log-loss {o['log_loss']} · Brier {o['brier']}",
         f"Frozen newest slice: {f['n']} · ECE {f['ece']} · log-loss {f['log_loss']} · Brier {f['brier']}",
     ]
+    if report.get("selection_note"):
+        lines.append(report["selection_note"])
+    for v in ("PLAY", "HIGH", "BOARD"):
+        m = (report.get("by_verdict") or {}).get(v)
+        if m and m["n"]:
+            ci = m.get("actual_ci95") or [None, None]
+            lines.append(
+                f"{v}: n={m['n']} · predicted {m['predicted']:.0%} · actual "
+                f"{m['actual']:.0%} (95% CI {ci[0]:.0%}-{ci[1]:.0%}) · "
+                f"ECE {m['ece']} · Brier {m['brier']}")
     worst = sorted(
         ((k, v) for k, v in report["by_market"].items() if v["n"] >= 20 and v["ece"] is not None),
         key=lambda kv: -kv[1]["ece"])[:3]

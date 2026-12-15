@@ -2150,11 +2150,28 @@ def track_record():
 
         st.subheader("Walk-forward validation")
         try:
-            vrep = validation.walk_forward(done.to_dict("records"))
+            # Whole-board outcomes, not just highlighted picks: scoring
+            # PLAY/HIGH only would measure the selection, not calibration.
+            try:
+                vrows = core.validation_rows()
+            except Exception:
+                vrows = []
+            vrep = validation.walk_forward(vrows or done.to_dict("records"))
             for line in validation.report_lines(vrep):
                 st.caption(line)
             if vrep.get("folds"):
                 st.dataframe(pd.DataFrame(vrep["folds"]), hide_index=True, width="stretch")
+            if vrep.get("by_verdict"):
+                st.caption("By verdict (whole board; BOARD = unhighlighted outcomes)")
+                st.dataframe(pd.DataFrame(
+                    [{"verdict": k, "n": v["n"], "predicted": v.get("predicted"),
+                      "actual": v.get("actual"),
+                      "actual_ci95": (f"{v['actual_ci95'][0]:.0%}-{v['actual_ci95'][1]:.0%}"
+                                      if v.get("actual_ci95") else None),
+                      "ece": v.get("ece"), "brier": v.get("brier"),
+                      "log_loss": v.get("log_loss")}
+                     for k, v in vrep["by_verdict"].items()]),
+                    hide_index=True, width="stretch")
             if vrep.get("by_price_bucket"):
                 st.caption("By price bucket")
                 st.dataframe(pd.DataFrame(
