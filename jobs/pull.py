@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import core  # noqa: E402
+import watchlist  # noqa: E402
 
 env = lambda k, d: os.environ.get(k) or d
 SPORTS = [s.strip() for s in env("PULL_SPORTS", "NBA,NHL,NFL,NCAAB,NCAAF").split(",") if s.strip()]
@@ -75,6 +76,8 @@ def main():
                     f"The last successful pull was {gap:.0f} minutes ago. The schedule is every 30 minutes.",
                     tags="warning")
     now = datetime.now(timezone.utc)
+    tracked = watchlist.tracked_event_ids(core.sb)  # clicked + watchlisted games
+    _watch_rows, _closing_ids = [], set()
     failures = []
     left = None
     for sport in SPORTS:
@@ -119,9 +122,15 @@ def main():
             mins_to_start = (core.ts(g["commence_time"]) - now).total_seconds() / 60
             b = boards.get(g["id"])
             age = core.board_age_min(b) if b else None
-            due = (b is None and mins_to_start <= 12 * 60) \
-                or (b is not None and mins_to_start <= PREGAME_MIN and age >= 30) \
-                or (b is not None and age >= every)
+            due = ((b is None and mins_to_start <= 12 * 60)
+                   or (b is not None and mins_to_start <= PREGAME_MIN and age >= 30)
+                   or (b is not None and age >= every)
+                   # closing snapshot for clicked/watchlisted games
+                   or (g["id"] in tracked and 0 < mins_to_start <= PREGAME_MIN
+                       and (age is None or age >= 25))
+                   # watchlist price-check cadence for tracked games
+                   or (g["id"] in tracked and b is not None and age >= 30
+                       and mins_to_start <= 12 * 60))
             if not due:
                 continue
             if not credits_ok(left):
@@ -136,6 +145,9 @@ def main():
                 failures.append(f"{sport} {g.get('id')}: {e}")
                 continue
             left = gv["credits"] or left
+            _watch_rows += gv.get("rows", [])
+            if g["id"] in tracked and mins_to_start <= PREGAME_MIN:
+                _closing_ids.add(g["id"])
             new = [r for r in gv["rows"] if r["verdict"] == "PLAY" or (ALERT_HIGH and r["verdict"] == "HIGH")]
             new = [r for r in new if core.pk(r) not in before]
             print(sport, gv["game"]["away_team"], "@", gv["game"]["home_team"], "rows:", len(gv["rows"]),
@@ -148,6 +160,18 @@ def main():
                             f"{r['prob']:.0f}% to hit · {r['best odds']} at {r['book']} · "
                             f"{r['ev']:+.1f}% EV{units}\n{r['game']} · {r['time']}",
                             tags="white_check_mark" if r["verdict"] == "PLAY" else "fire", click=APP_URL)
+
+    # 3b. Watchlist price-target alerts against every board we hold, and stamp
+    # closing capture for tracked games inside the pre-game window.
+    try:
+        sent = watchlist.check_and_alert(core.sb, _watch_rows, core.notify,
+                                         app_url=APP_URL, now=now)
+        if sent:
+            print("watchlist alerts:", sent)
+        for eid in _closing_ids:
+            watchlist.mark_closing(core.sb, eid, when=now)
+    except Exception as e:
+        print("watchlist check failed:", e)
 
     # 4. Grading.
     print("graded picks:", core.grade_pending(300), "graded bets:", core.grade_bets(),
