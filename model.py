@@ -691,6 +691,15 @@ def _dvp_table(espn_path, kind, grp, market):
             pos_map = league_priors.nhl_position_map()
         except Exception:
             pos_map = None
+    # Populate league dispersion prior from same rows (no extra query).
+    try:
+        import sim_dist
+        vals=[{"player":r.get("player_key"),"value":value(market,dict(r.get("stats") or {}))}
+              for r in rows]
+        agg=sim_dist.league_phi_from_logs([v for v in vals if v["value"] is not None])
+        if agg: sim_dist.set_league_phi(league, market, agg["phi"], agg["games"])
+    except Exception:
+        pass
     return dvp_from_logs(rows, kind, grp, market, pos_map=pos_map)
 
 

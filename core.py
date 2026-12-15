@@ -781,9 +781,9 @@ def game_context(sport, espn_path, games):
                 home_abbr = next((a for t, a in (info.get("abbr") or {}).items()
                                   if (info.get("home_away") or {}).get(t) == "home"), "")
                 stad = feeds.NFL_STADIUMS.get(home_abbr)
-                if stad and not stad[2] and info["indoor"] is not True:
+                if stad and stad[2] != "fixed" and info["indoor"] is not True:
                     info["weather"] = weather_at(stad[0], stad[1], g["_start"].isoformat())
-                    info["weather_source"] = "stadium"
+                    info["weather_source"] = "retractable-unknown" if stad[2]=="retractable" and info["indoor"] is None else "stadium"
                 elif stad:
                     info["weather_source"] = "dome"
             elif sport in OUTDOOR_SPORTS and info["indoor"] is False and city:
@@ -2493,7 +2493,7 @@ def graded_rows(select, extra=None, optional=()):
 def _graded_picks():
     return graded_rows("sport,prob,result,book_probs,model_prob,model_checks,"
                        "event_id,commence_time,market,selection,side,point,price,verdict",
-                       optional=("market_prob",))
+                       optional=("market_prob", "board_pulled_at"))
 
 
 def validation_rows():
@@ -2703,6 +2703,9 @@ def learn():
     except Exception as _exc:
         log_fail("sim_cal load", _exc)
     done = _graded_picks()
+    # Post-tip boards must never train production parameters.
+    done = [p for p in done if not (p.get("board_pulled_at") and p.get("commence_time")
+            and str(p["board_pulled_at"]) >= str(p["commence_time"]))]
     oldest = list(reversed(done))
     LEARNED_WEIGHT.clear()
     model.CHECK_W.clear()
@@ -3065,7 +3068,7 @@ def save_board(gv):
             continue
 
 
-def load_boards(sport, event_ids=None):
+def load_boards(sport, event_ids=None, strict=False):
     """Stored boards for upcoming games: {event_id: gv}."""
     if not SB_ON:
         return {}
@@ -3077,6 +3080,7 @@ def load_boards(sport, event_ids=None):
         data = sb("GET", "props_board", params=params) or []
     except Exception as _exc:
         log_fail("core", _exc)
+        if strict: raise
         return {}
     out = {}
     for b in data:

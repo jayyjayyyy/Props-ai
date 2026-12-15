@@ -2045,6 +2045,14 @@ def learned_card_html(lines):
     return H(f'<div class="learned"><div class="lt">🧠 What it learned</div>{rows}</div>')
 
 
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _cached_validation():
+    try: rows = core.validation_rows()
+    except Exception: rows = []
+    import backtest as _bt, model as _m
+    return rows, validation.walk_forward(rows), _bt.run(rows, base_weights=_m.BASE_W, gate_ev=2.5)
+
 def track_record():
     ui_panels.import_picks(core.save_imported_picks if core.SB_ON else None)
     if st.session_state.get("imported_picks") and not core.SB_ON:
@@ -2159,11 +2167,9 @@ def track_record():
         try:
             # Whole-board outcomes, not just highlighted picks: scoring
             # PLAY/HIGH only would measure the selection, not calibration.
-            try:
-                vrows = core.validation_rows()
-            except Exception:
-                vrows = []
-            vrep = validation.walk_forward(vrows or done.to_dict("records"))
+            vrows, vrep, _bt_cached = _cached_validation()
+            if not vrows:
+                vrep = validation.walk_forward(done.to_dict("records"))
             for line in validation.report_lines(vrep):
                 st.caption(line)
             if vrep.get("folds"):
@@ -2194,15 +2200,19 @@ def track_record():
             for line in sim_cal_mod.report_lines(
                     sim_cal_mod.load_from_setting(core.setting)):
                 st.caption(line)
-            bt = backtest_mod.run(vrows or done.to_dict("records"),
-                                  base_weights=model_mod.BASE_W, gate_ev=2.5)
+            bt = _bt_cached if vrows else backtest_mod.run(
+                done.to_dict("records"), base_weights=model_mod.BASE_W, gate_ev=2.5)
             for line in backtest_mod.report_lines(bt):
                 st.caption(line)
         except Exception as e:
             st.caption(f"Backtest unavailable: {e}")
 
         st.subheader("🧠 What the app has learned")
-        n = core.learn()
+        import time as _t
+        if _t.time() - st.session_state.get("_learn_at", 0) > 3600:
+            st.session_state["_learn_n"] = core.learn()
+            st.session_state["_learn_at"] = _t.time()
+        n = st.session_state.get("_learn_n", 0)
         st.markdown(learned_card_html(core.learn_summary()), unsafe_allow_html=True)
         st.caption(core.learn_mod.blend_line())
         wf = core.learn_mod.LAST_WF

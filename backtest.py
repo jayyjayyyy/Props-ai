@@ -120,14 +120,17 @@ def _clv(row):
     return close - implied
 
 
-def _fold_bounds(n, folds):
-    """Expanding-window test slices: fold i tests [n*(i+1)/(folds+1), ...)."""
-    bounds = []
+def _event_key(r):
+    return str(r.get("event_id") or r.get("commence_time") or r.get("pick_key") or "")
+
+def _fold_bounds(rows, folds):
+    """Expanding folds blocked by event: an event never splits train/test."""
+    n=len(rows); bounds=[]
     for i in range(folds):
-        lo = int(n * (i + 1) / (folds + 1))
-        hi = int(n * (i + 2) / (folds + 1)) if i < folds - 1 else n
-        if hi > lo:
-            bounds.append((lo, hi))
+        lo=int(n*(i+1)/(folds+1)); hi=int(n*(i+2)/(folds+1)) if i<folds-1 else n
+        while 0<lo<n and _event_key(rows[lo])==_event_key(rows[lo-1]): lo+=1
+        while 0<hi<n and _event_key(rows[hi])==_event_key(rows[hi-1]): hi+=1
+        if hi>lo and (not bounds or lo>bounds[-1][0]): bounds.append((lo,hi))
     return bounds
 
 
@@ -140,8 +143,8 @@ def run(rows, base_weights=None, folds=FOLDS, gate_ev=None):
     if len(usable) < 40:
         report["reason"] = f"{len(usable)} usable graded rows; need 40+ to backtest"
         return report
-    pooled = defaultdict(list)
-    for lo, hi in _fold_bounds(len(usable), folds):
+    pooled = defaultdict(list); paired = defaultdict(list)
+    for lo, hi in _fold_bounds(usable, folds):
         train, test = usable[:lo], usable[lo:hi]
         test_gw = gw[lo:hi]
         cands = {}
@@ -157,7 +160,7 @@ def run(rows, base_weights=None, folds=FOLDS, gate_ev=None):
         if base_weights:
             weights, _rep = learn_mod.walk_forward(train, base_weights)
             mult = weights or {}
-            add("weights", lambda r, m=mult: learn_mod.reconstruct_prob(
+            add("weights" if weights else "weights_base", lambda r, m=mult: learn_mod.reconstruct_prob(
                 r.get("model_checks") or {}, base_weights, multipliers=m))
         # Sim CAL candidate: residual fit on training samples only.
         train_xs = [(p, y, w) for _b, _s, p, y, _t, w in sim_cal.samples(train)]
@@ -183,13 +186,19 @@ def run(rows, base_weights=None, folds=FOLDS, gate_ev=None):
             if m.get("n"):
                 fold["candidates"][name] = m
                 pooled[name].extend(pairs)
+                # Paired common support vs baseline on identical rows.
+                paired[name].extend([(p,y,w,c) for (p,y,w,c),(bp,by,bw,bc)
+                    in zip(pairs,cands["baseline"]) if p is not None and bp is not None])
+                paired[name+"_base"].extend([(bp,by,bw,bc) for (p,y,w,c),(bp,by,bw,bc)
+                    in zip(pairs,cands["baseline"]) if p is not None and bp is not None])
         report["folds"].append(fold)
     report["pooled"] = {name: metrics(pairs) for name, pairs in pooled.items()
                         if metrics(pairs).get("n")}
-    base = report["pooled"].get("baseline", {}).get("log_loss")
     for name, m in report["pooled"].items():
-        if base is not None and m.get("log_loss") is not None:
-            m["vs_baseline_ll"] = round(m["log_loss"] - base, 5)
+        pm, bm = metrics(paired.get(name,[])), metrics(paired.get(name+"_base",[]))
+        if pm.get("log_loss") is not None and bm.get("log_loss") is not None:
+            m["vs_baseline_ll"] = round(pm["log_loss"] - bm["log_loss"], 5)
+            m["paired_n"] = pm["n"]
     return report
 
 

@@ -7,19 +7,21 @@ core previously dropped) and Open-Meteo (free, no key).
 import math
 from datetime import datetime, timezone
 
-# NFL stadiums by ESPN abbreviation: (lat, lon, dome/retractable-closed default)
+# NFL stadiums: (lat, lon, roof) roof=fixed|retractable|open. Retractable gets weather
+# unless ESPN confirms indoor; fixed domes never do.
+RETRACTABLE={"ARI","ATL","DAL","HOU","IND"}
 NFL_STADIUMS = {
- "ARI":(33.5276,-112.2626,True),"ATL":(33.7554,-84.4008,True),"BAL":(39.2780,-76.6227,False),
- "BUF":(42.7738,-78.7870,False),"CAR":(35.2258,-80.8528,False),"CHI":(41.8623,-87.6167,False),
- "CIN":(39.0954,-84.5160,False),"CLE":(41.5061,-81.6995,False),"DAL":(32.7473,-97.0945,True),
- "DEN":(39.7439,-105.0201,False),"DET":(42.3400,-83.0456,True),"GB":(44.5013,-88.0622,False),
- "HOU":(29.6847,-95.4107,True),"IND":(39.7601,-86.1639,True),"JAX":(30.3239,-81.6373,False),
- "KC":(39.0489,-94.4839,False),"LV":(36.0909,-115.1833,True),"LAC":(33.9535,-118.3392,True),
- "LAR":(33.9535,-118.3392,True),"MIA":(25.9580,-80.2389,False),"MIN":(44.9736,-93.2575,True),
- "NE":(42.0909,-71.2643,False),"NO":(29.9511,-90.0812,True),"NYG":(40.8135,-74.0745,False),
- "NYJ":(40.8135,-74.0745,False),"PHI":(39.9008,-75.1675,False),"PIT":(40.4468,-80.0158,False),
- "SF":(37.4030,-121.9700,False),"SEA":(47.5952,-122.3316,False),"TB":(27.9759,-82.5033,False),
- "TEN":(36.1665,-86.7713,False),"WSH":(38.9076,-76.8645,False),
+ "ARI":(33.5276,-112.2626,"retractable"),"ATL":(33.7554,-84.4008,"retractable"),"BAL":(39.2780,-76.6227,"open"),
+ "BUF":(42.7738,-78.7870,"open"),"CAR":(35.2258,-80.8528,"open"),"CHI":(41.8623,-87.6167,"open"),
+ "CIN":(39.0954,-84.5160,"open"),"CLE":(41.5061,-81.6995,"open"),"DAL":(32.7473,-97.0945,"retractable"),
+ "DEN":(39.7439,-105.0201,"open"),"DET":(42.3400,-83.0456,"fixed"),"GB":(44.5013,-88.0622,"open"),
+ "HOU":(29.6847,-95.4107,"retractable"),"IND":(39.7601,-86.1639,"retractable"),"JAX":(30.3239,-81.6373,"open"),
+ "KC":(39.0489,-94.4839,"open"),"LV":(36.0909,-115.1833,"fixed"),"LAC":(33.9535,-118.3392,"fixed"),
+ "LAR":(33.9535,-118.3392,"fixed"),"MIA":(25.9580,-80.2389,"open"),"MIN":(44.9736,-93.2575,"fixed"),
+ "NE":(42.0909,-71.2643,"open"),"NO":(29.9511,-90.0812,"fixed"),"NYG":(40.8135,-74.0745,"open"),
+ "NYJ":(40.8135,-74.0745,"open"),"PHI":(39.9008,-75.1675,"open"),"PIT":(40.4468,-80.0158,"open"),
+ "SF":(37.4030,-121.9700,"open"),"SEA":(47.5952,-122.3316,"open"),"TB":(27.9759,-82.5033,"open"),
+ "TEN":(36.1665,-86.7713,"open"),"WSH":(38.9076,-76.8645,"open"),
 }
 # Arena city coords (NBA/NHL) for travel distance; keyed by ESPN venue city.
 CITY_COORDS = {
@@ -97,9 +99,9 @@ def weather_pick(hourly,target):
     def v(k):
         s=hourly.get(k) or []
         return s[i] if i<len(s) else None
-    if v("wind_speed_10m") is None: return None
+    if v("wind_speed_10m") is None or v("temperature_2m") is None: return None
     temp=v("temperature_2m")
-    return {"temp_f":round(temp) if temp is not None else None,
+    return {"temp_f":round(temp),
             "rain_pct":v("precipitation_probability"),
             "wind_mph":round(v("wind_speed_10m")),"gust_mph":round(v("wind_gusts_10m") or 0),
             "precip_in":v("precipitation")}

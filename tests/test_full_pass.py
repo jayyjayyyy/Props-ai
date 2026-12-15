@@ -33,7 +33,7 @@ def test_weather_pick_null_temp_and_far_target():
               "wind_speed_10m": [10], "wind_gusts_10m": [15],
               "precipitation_probability": [20], "precipitation": [0]}
     t = datetime(2026, 12, 15, tzinfo=timezone.utc)
-    assert feeds.weather_pick(hourly, t)["temp_f"] is None
+    assert feeds.weather_pick(hourly, t) is None  # null temp: consumers do arithmetic
     assert feeds.weather_pick(hourly, t + timedelta(days=30)) is None
     assert "Anaheim" in feeds.CITY_COORDS
 

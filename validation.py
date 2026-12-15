@@ -151,10 +151,14 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
     if len(body) >= 40 and folds >= 2:
         # First fold is training-only; remaining body split into test folds.
         first_test = max(20, len(body) // (folds + 1))
-        edges = [first_test]
-        step = max(1, (len(body) - first_test) // folds)
-        while edges[-1] < len(body):
-            edges.append(min(len(body), edges[-1] + step))
+        def _snap(i):
+            while 0 < i < len(body) and str(body[i].get("event_id") or body[i].get("commence_time")) == str(body[i-1].get("event_id") or body[i-1].get("commence_time")):
+                i += 1
+            return i
+        edges = [_snap(first_test)]
+        for k in range(1, folds + 1):
+            e = _snap(len(body) if k == folds else first_test + (len(body)-first_test)*k//folds)
+            if e > edges[-1]: edges.append(e)
         saved_state = (learn_mod.STATE.get("models"), learn_mod.STATE.get("sport_models"),
                        learn_mod.STATE.get("global_model"))
         try:
