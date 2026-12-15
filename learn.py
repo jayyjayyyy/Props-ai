@@ -714,33 +714,55 @@ MIN_CLV_PLAYS = 40
 MAX_EV_BUMP = 5.0
 
 
+def _close_age_bucket(age):
+    a = _finite(age)
+    if a is None:
+        return "unknown"
+    return "<=15m" if a <= 15 else "15-45m" if a <= 45 else "45-90m" if a <= 90 else ">90m"
+
+
 def market_clv(plays):
-    """plays: (sport, market, close fair chance, chance the price implied). Per market: the
-    average gap in percentage points, its standard error, and how much to raise the EV bar.
-    The bar only goes up for a market with MIN_CLV_PLAYS plays whose prices lost to the close
-    by more than one standard error."""
+    """plays: (sport, market, close fair chance, chance the price implied[, close age min]).
+    Per market: the average gap in percentage points, its standard error, and how much to
+    raise the EV bar. The bar only goes up for a market with MIN_CLV_PLAYS plays whose
+    prices lost to the close by more than one standard error.
+
+    Markets with eligible plays but ZERO closes are included (n=0, clv=None,
+    coverage=0) so missing closing capture is visible instead of silently
+    absent. close_age buckets show whether the closes we do get are fresh
+    (<=15m) or stale (45-90m) — a market can look fine on old closes."""
     per = defaultdict(list)
     eligible = defaultdict(int)
+    ages = defaultdict(lambda: defaultdict(list))
     for play in plays:
         sport, mk, close, imp = play[:4]
+        age = play[4] if len(play) > 4 else None
         eligible[(sport, mk)] += 1
         if _finite(close) is None or _finite(imp) is None:
             continue
-        per[(sport, mk)].append((float(close) - float(imp)) * 100)
+        gap = (float(close) - float(imp)) * 100
+        per[(sport, mk)].append(gap)
+        ages[(sport, mk)][_close_age_bucket(age)].append(gap)
     out = {}
-    for key, xs in per.items():
+    for key in sorted(set(eligible) | set(per)):
+        xs = per.get(key, [])
         n = len(xs)
-        mean = sum(xs) / n
+        mean = sum(xs) / n if n else None
         se = (sum((x - mean) ** 2 for x in xs) / (n - 1)) ** 0.5 / n ** 0.5 if n > 1 else None
         bump = 0.0
         if n >= MIN_CLV_PLAYS and se is not None and mean + se < 0:
             bump = round(min(MAX_EV_BUMP, max(1.0, -2 * mean)), 1)
         elig = eligible.get(key, n)
+        buckets = {}
+        for b in ("<=15m", "15-45m", "45-90m", ">90m", "unknown"):
+            bx = ages.get(key, {}).get(b, [])
+            if bx:
+                buckets[b] = {"n": len(bx), "clv": round(sum(bx) / len(bx), 2)}
         out[key] = {"n": n, "eligible": elig, "coverage": (n / elig if elig else None),
-                    "clv": round(mean, 2), "se": round(se, 2) if se is not None else None,
-                    "bump": bump}
+                    "clv": round(mean, 2) if mean is not None else None,
+                    "se": round(se, 2) if se is not None else None,
+                    "bump": bump, "close_age": buckets}
     return out
-
 
 def _market_p(r):
     for k in ("market_prob", "prob_market"):

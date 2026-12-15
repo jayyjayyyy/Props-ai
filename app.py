@@ -35,7 +35,7 @@ for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs,
 import freshen  # noqa: E402
 # The engine's own helpers come first; if any of them changed, reload the engine too, since
 # it copies names out of them (log_fail, devig, ...).
-if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds")):
+if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds", "signals")):
     _bsim_new = True
 if _bsim_new:  # the engine holds the simulator: reload it too so it sees the new version
     core.LOADED_AT = 0
@@ -98,6 +98,17 @@ st.markdown("<style>" + FONTS + """
   h2, h3 {font-weight: 800 !important;}
   .block-container {padding-top: 2.2rem; padding-bottom: 6.5rem; max-width: 760px;}
   html, body, [data-testid="stAppViewContainer"] {overflow-x: hidden;}
+  /* pinned slip + Open Parlay button, clear of the phone home bar */
+  .slip {bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;}
+  .st-key-slip_open_parlay {position: fixed !important; left: 50%; transform: translateX(-50%);
+      bottom: calc(10px + env(safe-area-inset-bottom, 0px)); z-index: 999991;
+      width: min(560px, calc(100% - 24px));}
+  .st-key-slip_open_parlay button {box-shadow: 0 12px 30px rgba(0,0,0,.5);}
+  .block-container {padding-bottom: calc(11rem + env(safe-area-inset-bottom, 0px)) !important;}
+  /* truly compact cards: smaller ring column, tighter foot */
+  .tk-compact .tk-body {grid-template-columns: 76px minmax(0, 1fr) !important; gap: 10px !important;}
+  .tk-compact .sb.rg, .tk-compact .sb.rg .ring {width: 72px !important; height: 72px !important;}
+  .tk-compact .tk-foot {margin-top: 4px;}
   @media (max-width: 640px) {
     .block-container {padding-left: .7rem; padding-right: .7rem;}
     .stButton button, [data-testid="stPopover"] button, [data-baseweb="tab"] {min-height: 44px;}
@@ -1271,14 +1282,29 @@ def verdict_pill(r):
     return f'<span class="vd" style="background:{col}">{lab}{units}</span>'
 
 
+ICON_FALLBACK = {"fail": "❌", "pending": "⏳"}
+
+
 def gates_html(r, detail=True):
     """The 5 gates as chips, plus the reason behind each one and the devil's-advocate list."""
     if "gates" not in r:
-        return ui_panels.checks_html(r)
+        if detail:
+            return ui_panels.checks_html(r)
+        bad = "".join(f'<span class="pill p-warn">{ICON_FALLBACK.get(c.get("status"), "⚠️")} '
+                      f'{_esc(c.get("label"))}</span>'
+                      for c in (r.get("profile_checks") or [])
+                      if c.get("status") in ("fail", "pending"))
+        return bad
     chips = "".join(f'<span class="gt g-{r["gates"][g][0]}">{GATE_ICON[r["gates"][g][0]]} {g}</span>'
                     for g in GATES)
     if not detail:
-        return f'<div class="gates">{chips}</div>'
+        # Compact: chips only, but failed/pending profile checks stay
+        # visible — compact must never hide why a bet is not a play.
+        bad = "".join(f'<span class="pill p-warn">{ICON_FALLBACK.get(c.get("status"), "⚠️")} '
+                      f'{_esc(c.get("label"))}</span>'
+                      for c in (r.get("profile_checks") or [])
+                      if c.get("status") in ("fail", "pending"))
+        return f'<div class="gates">{chips}</div>{bad}'
     why = "".join(f'<div class="gw"><b>{GATE_ICON[r["gates"][g][0]]} {g}</b> {r["gates"][g][1]}</div>'
                   for g in GATES)
     risks = "".join(f"<li>{x}</li>" for x in r.get("risks", []))
@@ -1541,6 +1567,29 @@ def card(r, highlight, compact=False):
     when = r["time"].split(" ", 1)[-1] if r.get("time") else ""
     mk = f"{r['market']} " if player else ""
     tv = team_vars(r)
+    flag = signals.flag_label(r)
+    flag_html = f'<span class="pill p-warn">{_esc(flag)}</span>' if flag else ""
+    if compact:
+        # Truly compact: smaller ring, gate chips only (failed checks and
+        # alerts stay visible), why/stat/extra folded into one details.
+        detail_bits = stat_strip(r) + extra + why_html(r) + line_shop_html(r)
+        return H(f"""<div class="tk tk-compact v-{(r.get('verdict') or 'no').lower()}{' tc' if tv else ''}" style="{tv}">
+    <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
+    <div class="perf"></div>
+    <div class="tk-body">
+      <div class="sb rg">{ring(r['prob'], sub="to hit", size=72, big=True)}</div>
+      <div>
+        <div class="tk-who">{img(r.get('head'), 'hs') if player else ''}<div style="min-width:0">
+          <div class="tk-name">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
+        <div class="tk-odds">{ui_panels.price_line(r)}</div>
+        {ui_panels.kalshi_line(r)}
+        {ui_panels.edge_html(r)}
+        {ui_panels.tags_html(r)}
+        {f'<div class="pc-sub">{ui_panels.spark_html(r.get("l10_marks"))}{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
+      </div>
+    </div>
+    <div class="tk-foot">{alt}{good}{warns}{flag_html}{gates_html(r, detail=False)}
+    <details class="bks"><summary>Why + stats</summary>{read_strip(r)}{detail_bits}</details></div></div>""")
     return H(f"""<div class="tk v-{(r.get('verdict') or 'no').lower()}{' tc' if tv else ''}" style="{tv}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
     <div class="perf"></div>
@@ -1557,7 +1606,7 @@ def card(r, highlight, compact=False):
       </div>
     </div>
     {stat_strip(r)}
-    <div class="tk-foot">{read_strip(r)}{alt}{good}{warns}{extra}{why_html(r)}{line_shop_html(r)}{gates_html(r)}</div>""" + ("" if compact else f"""
+    <div class="tk-foot">{read_strip(r)}{alt}{good}{warns}{flag_html}{extra}{why_html(r)}{line_shop_html(r)}{gates_html(r)}</div>""" + ("" if compact else f"""
     {bars_html(r)}
     {history_chart(r)}
     {model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))}
@@ -1738,6 +1787,11 @@ def share_button(r, key):
 
 
 def show(picks, highlight, tab, limit=8, compact=False):
+    _density = ui_prefs().get("density") or "auto"
+    if _density == "compact":
+        compact = True
+    elif _density == "full":
+        compact = False
     legs = st.session_state.setdefault("parlay", {})
     seen = set()
     picks = [r for r in picks if not (pk(r) in seen or seen.add(pk(r)))]
@@ -1747,7 +1801,8 @@ def show(picks, highlight, tab, limit=8, compact=False):
             st.markdown(card(r, highlight, compact), unsafe_allow_html=True)
             clip = ui_panels.copy_text(r)
             if clip:
-                st.code(clip, language=None)
+                with st.expander("📋 Copy Kalshi ticker", expanded=False):
+                    st.code(clip, language=None)
             a, b, c, d = st.columns(4)
             a.button("✓ Parlay" if k in legs else "➕ Parlay", key=f"{tab}_{k}",
                      on_click=toggle_leg, args=(k, r), type="primary" if k in legs else "secondary",
@@ -2522,11 +2577,12 @@ def player_html(name, rs, open_):
     r0 = rs[0]
     flags = sum(r.get("verdict") in ("PLAY", "HIGH") for r in rs)
     plays = sum(r.get("verdict") == "PLAY" for r in rs)
-    pend = any(r.get("verdict") == "PENDING" for r in rs)
+    pend_n = sum(r.get("verdict") == "PENDING" for r in rs)
+    pend = bool(pend_n)
     top = max(rs, key=lambda r: (r.get("verdict") in ("PLAY", "HIGH"), r["prob"]))
     chips = (f'<span class="ch c-play">✅ {plays}</span>' if plays else "") + \
             (f'<span class="ch c-hi">🔥 {flags - plays}</span>' if flags - plays else "") + \
-            ('<span class="ch c-pend">⏳</span>' if pend else "")
+            (f'<span class="ch c-pend">⏳ {pend_n}</span>' if pend else "")
     body = "".join(market_block(mk, line, sides, alts) for mk, line, sides, alts in market_rows(rs))
     return H(f"""<details class="pl"{" open" if open_ else ""}><summary>
       {img(r0.get('head'), 'hs')}<div class="pn"><b class="{fit(name, 16, 21)}">{name}</b><div>{img(r0.get('logo'), 'lg')}{r0.get('team', '')}
@@ -2689,8 +2745,8 @@ def matchup_html(g, look, status):
         return (f'<div class="tm{" r" if right else ""}">{img(logo, "tlogo")}'
                 f'<div class="tx"><div class="nm {fit(nick, 8, 11)}">{nick}</div><div class="rc">{rec}</div></div></div>')
     mins = (ts(g["commence_time"]) - datetime.now(timezone.utc)).total_seconds() / 60
-    soon = (f'<div class="cd">starts in {int(mins)}m</div>' if mins < 60 else
-            f'<div class="cd">starts in {int(mins // 60)}h {int(mins % 60)}m</div>' if mins < 180 else "")
+    _cd = experience.countdown_label(mins)
+    soon = f'<div class="cd">{_cd}</div>' if _cd else ""
     def glow(name):
         c = (look.get(tkey(name), ("", "", "", ""))[3:4] or [""])[0] or "334155"
         r_, g_, b_ = (int(c[i:i + 2], 16) for i in (0, 2, 4)) if len(c) == 6 else (51, 65, 85)
@@ -2726,13 +2782,18 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
     have = {g["id"]: boards[g["id"]] for g in games if g["id"] in boards}  # rejudged by tonight_tab
     missing = [g for g in games if g["id"] not in have]
     rows = [r for gv in have.values() for r in gv["rows"]]
-    pool = rows
+    pool, pool_games = rows, games
     if scope and scope.startswith("⭐"):
-        cutoff = datetime.now(timezone.utc) + timedelta(hours=30)
-        pool = [r for sp in SPORTS for gv in boards_cached(sp).values()
-                if ts(gv["game"]["commence_time"]) < cutoff for r in rejudge(gv, min_prob)["rows"]]
+        _now = datetime.now(timezone.utc)
+        cutoff = _now + timedelta(hours=30)
+        _boards = [gv for sp in SPORTS for gv in boards_cached(sp).values()
+                   if _now < ts(gv["game"]["commence_time"]) < cutoff]
+        pool = [r for gv in _boards for r in rejudge(gv, min_prob)["rows"]]
+        # Next-game/exposure card must describe the same every-sport pool
+        # as the picks below it, not just this sport's slate.
+        pool_games = [gv["game"] for gv in _boards]
     best = core.rank_best(pool)
-    tonight_10s(pool, games)
+    tonight_10s(pool, pool_games)
     books_seen = sorted({b.get("book") for r in pool for b in (r.get("book_lines") or [])
                          if b.get("book")})
     if books_seen:
@@ -3012,6 +3073,13 @@ def tonight_digest(boards, total_games=None, game_ids=None):
     cols[0].metric("✅ PLAY", d["play"])
     cols[1].metric("🔥 HIGH %", d["high"])
     cols[2].metric("⏳ Pending news", d["pending"])
+    bits = []
+    if d.get("steam"):
+        bits.append(f"💨 {d['steam']} steam")
+    if d.get("stale"):
+        bits.append(f"⚠️ {d['stale']} possible stale book — verify price")
+    if bits:
+        st.caption(" · ".join(bits) + " (display only — verdicts unchanged)")
     if total_games:
         st.caption(f"From {len(boards)} of {total_games} games pulled.")
 def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
@@ -3103,7 +3171,9 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         if b:
             p = sum(signals.effective_verdict(r) == "PLAY" for r in b["rows"])
             h = sum(signals.effective_verdict(r) == "HIGH" for r in b["rows"])
-            status = " ".join(x for x in (f"<b>✅ {p}</b>" if p else "", f"<em>🔥 {h}</em>" if h else "") if x) \
+            pend = sum(signals.effective_verdict(r) == "PENDING" for r in b["rows"])
+            status = " ".join(x for x in (f"<b>✅ {p}</b>" if p else "", f"<em>🔥 {h}</em>" if h else "",
+                                          f"⏳ {pend} pending" if pend else "") if x) \
                 or "no plays yet"
         else:
             status = "not pulled yet"
@@ -4077,7 +4147,7 @@ def train_section(sport):
         graded = core.grade_pending(5000)
         graded += core.grade_boards(200)[1]
         core._graded_picks.clear()
-        n_all = core.learn()
+        n_all = core.learn(force=True)
         st.success(f"Saved {saved:,} closing lines ({used:,} credits) and graded {graded:,}. "
                    f"The learning now has {n_all:,} graded lines to work with.")
 
@@ -4895,6 +4965,13 @@ with st.sidebar:
     st.caption(core.learn_mod.blend_line())
     stale_min = st.slider("Drop prices older than (min)", 5, 120, int(_prefs.get("stale_min") or 30),
                           help="A book that hasn't updated since news broke can show fake value")
+    _dens_opts = ["auto", "compact", "full"]
+    density = st.segmented_control(
+        "Card density", _dens_opts,
+        default=_prefs.get("density") if _prefs.get("density") in _dens_opts else "auto",
+        format_func=lambda k: {"auto": "Auto", "compact": "Compact", "full": "Full"}[k],
+        help="Compact folds why/stats into one tap and shrinks the ring; "
+             "failed checks and alerts stay visible either way.")
     st.toggle("Show Underdog Flex", value=False, key="show_flex",
               help="Off by default. Justin doesn't use Underdog Flex.")
     st.caption(f"≈ {credits_per_game(markets, sharp, exchanges, alts)} credits per game pulled")
@@ -4911,6 +4988,7 @@ if not core.odds_key():  # no key anywhere yet: go straight to the place to add 
 
 st.session_state.pull_cfg = {"markets": markets, "sharp": sharp, "exchanges": exchanges}
 save_ui_prefs(sport=sport, profile=profile_name, min_prob=min_prob,
+              density=density or "auto",
               h2h_min=core.H2H_MIN, alts=alts, sharp=sharp, exchanges=exchanges,
               stale_min=stale_min,
               markets={**(_prefs.get("markets") or {}), f"{sport}:{profile_name}": markets})

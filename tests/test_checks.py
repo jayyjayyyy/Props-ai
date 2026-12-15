@@ -470,7 +470,7 @@ def test_model_mix_is_per_sport_and_only_where_held_out_bets_agree():
     core.learn_mod.walk_forward = lambda rows, base: ({}, {})
     core.load_user_weights = lambda: None
     try:
-        core.learn()
+        core.learn(force=True)  # memoized otherwise; mocked data must refit
         mix = dict(core.BLEND_W)
     finally:
         (core._graded_picks, core.learn_mod.fit, core._fit_market_blend, core.learn_mod.walk_forward,
@@ -1021,7 +1021,7 @@ def test_closing_line_scorecard_raises_the_bar_only_for_markets_that_keep_losing
     core.learn_mod.walk_forward = lambda rows, base: ({}, {})
     core.load_user_weights = lambda: None
     try:
-        core.learn()
+        core.learn(force=True)  # memoized otherwise; mocked data must refit
         bump = dict(core.EV_BUMP)
     finally:
         (core._graded_picks, core._line_history, core.learn_mod.fit, core.learn_mod.walk_forward,

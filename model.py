@@ -17,6 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import requests
+import threading as _threading
+import time as _time_mod
 
 import core
 import sim_dist
@@ -670,19 +672,46 @@ def dvp_from_logs(rows, kind, grp, market, now=None, pos_map=None):
             "newest": newest.isoformat(), "source": "logs"}
 
 
-@cache(21600)
-def _dvp_table(espn_path, kind, grp, market):
-    league = DVP_LEAGUE.get(espn_path)
-    if not league or not core.SB_ON:
+_DVP_ROWS = {}
+_DVP_ROWS_LOCK = _threading.Lock()
+
+
+def _dvp_rows(league):
+    """League game-log rows fetched ONCE per league (6h), shared by every
+    (group, market) DvP table. Before, each combo re-downloaded up to 60k
+    rows. Stable order (date, event, player) so paging can't shuffle rows
+    between pages and tables are reproducible."""
+    if not core.SB_ON:
         return None
+    # Own memo, not core.cache: cache deep-copies on every hit, and
+    # deep-copying 60k rows per (group, market) combo would eat the win.
+    # Rows are read-only downstream (dvp_from_logs copies stats).
+    with _DVP_ROWS_LOCK:
+        hit = _DVP_ROWS.get(league)
+        if hit and _time_mod.time() - hit[0] < 21600:
+            return hit[1]
     days = DVP_WINDOW_DAYS.get(league, 35)
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     try:
         rows = core._paged("props_player_game_logs", {
             "select": "espn_event_id,game_date,position,opponent_id,played,stats,player_name,player_key",
             "league": f"eq.{league}", "game_date": f"gte.{since}",
-            "played": "eq.true", "order": "game_date.desc"}, cap=60000)
+            "played": "eq.true",
+            "order": "game_date.desc,espn_event_id.asc,player_key.asc"}, cap=60000)
     except Exception:
+        return None
+    with _DVP_ROWS_LOCK:
+        _DVP_ROWS[league] = (_time_mod.time(), rows)
+    return rows
+
+
+@cache(21600)
+def _dvp_table(espn_path, kind, grp, market):
+    league = DVP_LEAGUE.get(espn_path)
+    if not league or not core.SB_ON:
+        return None
+    rows = _dvp_rows(league)
+    if rows is None:
         return None
     pos_map = None
     if kind == "nhl":

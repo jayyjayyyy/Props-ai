@@ -27,6 +27,7 @@ import kalshi_client
 import learn as learn_mod
 import pricing
 import profiles
+import signals as signals_mod
 from logutil import log_fail, db_error_info, classify_db_error, note_success
 from pricing import decimal, devig, fmt_odds, implied
 
@@ -286,6 +287,20 @@ def prob_meta(r):
         "_meta_sim_raw_true": _finite_prob(sim.get("raw_prob")),
         "_meta_cal_bucket": sim.get("cal_bucket"),
         "_meta_cal_key": f"{r.get('sport') or ''}|{r.get('market') or ''}|{r.get('side') or ''}",
+        # Market microstructure at log time (display/learning diagnostics;
+        # no verdict reads these back). Lets CLV/calibration be sliced by
+        # steam/stale/agreement later without a schema change.
+        "_meta_move_pp": _num(r.get("move_pp")),
+        "_meta_move_velocity_pp_hr": _num(r.get("move_velocity_pp_hr")),
+        "_meta_spread_pp": _num(r.get("spread_pp")),
+        "_meta_agreement": r.get("agreement"),
+        "_meta_books": int(r["books"]) if isinstance(r.get("books"), (int, float)) else None,
+        "_meta_ev": _num(r.get("ev")),
+        "_meta_quote_at": r.get("_quote_at") or r.get("quote_at"),
+        "_meta_best_quote_at": r.get("best_quote_at"),
+        "_meta_second_gap_pp": _num(r.get("second_gap_pp")),
+        "_meta_steam": True if signals_mod.steam_flag(r) else None,
+        "_meta_stale": True if signals_mod.stale_flag(r) else None,
     }
     return {k: v for k, v in meta.items() if v is not None}
 
@@ -650,6 +665,12 @@ def analyze(event, sport, stale_min):
             fair = wavg(no_kalshi) if justin and len(no_kalshi) >= 2 else fair_all
             quote_at = max((v[3].get("stamp") for v in per_book.values() if v[3].get("stamp")), default=None)
             best = max(exact, key=lambda q: q["price"])
+            # Second-best exact price at a DIFFERENT book: how much of the
+            # "edge" is one outlier book vs the next price you could get.
+            _second = max((q for q in exact if q["book"] != best["book"]),
+                          key=lambda q: q["price"], default=None)
+            second_gap_pp = (round((implied(_second["price"]) - implied(best["price"])) * 100, 2)
+                             if _second else None)
             # Judge the best price against the OTHER books, so an outlier can't vouch for itself.
             others = {b: v for b, v in per_book.items() if b != best["book"]}
             fair_ex = wavg(others) if len(others) >= 2 else fair
@@ -667,6 +688,10 @@ def analyze(event, sport, stale_min):
                 "prob_market": round(fair * 100, 1),
                 "market_prob": round(fair * 100, 1),
                 "_quote_at": quote_at.isoformat() if quote_at else None,
+                "best_quote_at": best["stamp"].isoformat() if best.get("stamp") else None,
+                "second_price": _second["price"] if _second else None,
+                "second_book": _second["title"] if _second else None,
+                "second_gap_pp": second_gap_pp,
                 "best odds": fmt_odds(best["price"]),
                 "book": best["title"],
                 "ev": round((fair_ex * decimal(best["price"]) - 1) * 100, 1),
@@ -1094,17 +1119,41 @@ def line_moves(rows):
         r.setdefault("_mkt0", r["prob"])
         r.setdefault("_ev0", r["ev"])
         r["move_adj"] = 0.0
-    first_at, first_any = {}, {}
+    first_at, first_any, series, last_at = {}, {}, defaultdict(list), {}
     for h in hist:
         k = (h["event_id"], h["market"], h["selection"], h["side"])
         first_any.setdefault(k, h)
         first_at.setdefault(k + (num(h["point"]),), h)
+        series[k + (num(h["point"]),)].append(h)
+        last_at[k + (num(h["point"]),)] = h
     current = defaultdict(set)
     for r in rows:
         current[(r["event_id"], r["market"], r["selection"], r["side"])].add(r["point"])
     now = datetime.now(timezone.utc)
     for r in rows:
         k = (r["event_id"], r["market"], r["selection"], r["side"])
+        # Recent velocity: last snapshot -> now, pp/hour (display/signals
+        # only; momentum learning still uses the opening delta). Duplicate
+        # snapshots (same time+fair) collapse first so a double-save can't
+        # fake a zero-interval jump.
+        pts = []
+        for h in series.get(k + (r["point"],), []):
+            key = (str(h.get("taken_at")), h.get("fair_prob"))
+            if pts and pts[-1][0] == key:
+                continue
+            pts.append((key, h))
+        r["snapshots_n"] = len(pts)
+        if pts:
+            last = pts[-1][1]
+            r["last_snapshot_at"] = last.get("taken_at")
+            try:
+                hrs = (now - ts(last["taken_at"])).total_seconds() / 3600.0
+            except Exception:
+                hrs = 0
+            if hrs >= 5 / 60:  # under 5m the rate is noise amplification
+                recent = r["_mkt0"] - float(last["fair_prob"]) * 100
+                r["recent_move_pp"] = round(recent, 2)
+                r["move_velocity_pp_hr"] = round(max(-20.0, min(20.0, recent / hrs)), 2)
         f = first_at.get(k + (r["point"],))
         if f:  # same line as before: did the fair probability move?
             if now - ts(f["taken_at"]) < timedelta(minutes=10):
@@ -1126,13 +1175,32 @@ def line_moves(rows):
             # A line moving away from your side means the market is backing it.
             r["move_pp"] = 3.0 if ((r["point"] > fp) == (r["side"] == "Over")) else -3.0
     try:
-        snap = []
+        snap, _seen_snap = [], set()
         for r in rows:
-            snap.append({
-                "sport": r["sport"], "event_id": r["event_id"], "market": r["market"],
-                "selection": r["selection"], "side": r["side"], "point": r["point"],
-                "fair_prob": round(r["_mkt0"] / 100, 4), "best_price": r["price"],
-                "best_book": r["book"], "n_books": r["books"]})
+            _sk = (r["event_id"], r["market"], r["selection"], r["side"], r["point"],
+                   round(r["_mkt0"] / 100, 4), r["price"])
+            if _sk in _seen_snap:
+                continue
+            _seen_snap.add(_sk)
+            # Identical fair chance saved <10m ago carries no new info;
+            # skipping it keeps duplicate rows out of closing/CLV history.
+            _last = last_at.get((r["event_id"], r["market"], r["selection"],
+                                 r["side"], r["point"]))
+            _dup = False
+            if _last is not None:
+                try:
+                    _age_m = (now - ts(_last["taken_at"])).total_seconds() / 60.0
+                except Exception:
+                    _age_m = None
+                if (_age_m is not None and 0 <= _age_m < 10
+                        and abs(float(_last["fair_prob"]) - r["_mkt0"] / 100) < 0.00005):
+                    _dup = True  # main row only; a moved Kalshi ask still saves below
+            if not _dup:
+                snap.append({
+                    "sport": r["sport"], "event_id": r["event_id"], "market": r["market"],
+                    "selection": r["selection"], "side": r["side"], "point": r["point"],
+                    "fair_prob": round(r["_mkt0"] / 100, 4), "best_price": r["price"],
+                    "best_book": r["book"], "n_books": r["books"]})
             kq = r.get("kalshi")
             if kq and kq.get("ask"):
                 # Separate row so the book-consensus CLV is unchanged. best_price is the ask in cents.
@@ -1141,7 +1209,8 @@ def line_moves(rows):
                     "selection": "Kalshi|" + (r["selection"] or ""), "side": r["side"], "point": r["point"],
                     "fair_prob": round(kq["ask"], 4), "best_price": kq["ask_cents"],
                     "best_book": "Kalshi", "n_books": kq.get("depth") or 0})
-        sb("POST", "props_snapshots", json=snap, prefer="return=minimal")
+        if snap:
+            sb("POST", "props_snapshots", json=snap, prefer="return=minimal")
     except Exception as _exc:
         log_fail("core", _exc)
     apply_momentum(rows)
@@ -1417,7 +1486,8 @@ def grade_boards(max_games=20):
                 "pick_key": k, "sport": sport, "event_id": b["event_id"], "game": game,
                 "commence_time": b["commence_time"], "market": p["market"], "selection": p["selection"],
                 "side": p["side"], "point": _num(p["point"]),
-                "prob": _num(r.get("prob"), 100), "market_prob": _num(r.get("market_prob", r.get("prob_market")), 100),
+                "prob": _num(r.get("prob"), 100), "ev": _num(r.get("ev")),
+                "market_prob": _num(r.get("market_prob", r.get("prob_market")), 100),
                 "true_prob": _num(r.get("true_prob"), 100), "edge_pp": _num(r.get("edge_pp")),
                 "price": int(r["price"]) if r.get("price") is not None else None, "book": r.get("book"),
                 "book_probs": {**(r.get("book_probs") or {}), **prob_meta(r)},
@@ -1429,8 +1499,17 @@ def grade_boards(max_games=20):
                 "board_pulled_at": b.get("pulled_at")})
         try:
             for i in range(0, len(out), 500):
-                sb("POST", "props_outcomes", params={"on_conflict": "pick_key"}, json=out[i:i + 500],
-                   prefer="resolution=merge-duplicates,return=minimal")
+                try:
+                    sb("POST", "props_outcomes", params={"on_conflict": "pick_key"}, json=out[i:i + 500],
+                       prefer="resolution=merge-duplicates,return=minimal")
+                except Exception as _e:
+                    # Older DB without the ev column (run supabase/schema.sql):
+                    # save the rest rather than losing the whole board.
+                    if getattr(getattr(_e, "response", None), "status_code", None) != 400:
+                        raise
+                    sb("POST", "props_outcomes", params={"on_conflict": "pick_key"},
+                       json=[{k: v for k, v in row.items() if k != "ev"} for row in out[i:i + 500]],
+                       prefer="resolution=merge-duplicates,return=minimal")
             sb("PATCH", "props_board", params={"event_id": f"eq.{b['event_id']}"},
                json={"graded_at": datetime.now(timezone.utc).isoformat()})
         except Exception as ex:
@@ -2604,35 +2683,69 @@ def _hist_vals(h):
     return [float(x[1]) if isinstance(x, (tuple, list)) else float(x) for x in h or []]
 
 
-def _close_value(h, commence=None, max_age_min=90):
-    """Last fair chance that qualifies as a close, or None.
+def _collapse_snaps(h):
+    """Drop duplicate snapshots (same taken_at + value), keep order."""
+    out, seen = [], set()
+    for x in h or []:
+        if isinstance(x, (tuple, list)):
+            key = (str(x[0]), float(x[1]))
+        elif isinstance(x, dict):
+            key = (str(x.get("taken_at")), x.get("fair_prob"), x.get("best_price"))
+        else:
+            key = ("legacy", float(x))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(x)
+    return out
 
-    Timed history must have >=2 looks and the last within max_age_min of
-    commence. Legacy float history (old tests/saved data) keeps >=2 rule.
+
+def _close_info(h, commence=None, max_age_min=90):
+    """(closing fair chance, age_min or None) or (None, None).
+
+    A SINGLE timed look inside max_age_min of commence counts as a close:
+    one pre-game snapshot 30m before tip is real closing evidence, and
+    requiring a second look threw away exactly the games the closing-tier
+    pull captured once. Legacy float history (no timestamps, old
+    tests/saved data) keeps the >=2 rule — without a time we cannot prove
+    the look was near the close. Duplicate snapshots collapse first.
     """
-    h = list(h or [])
-    if len(h) < 2:
-        return None
-    last = h[-1]
-    if isinstance(last, (tuple, list)):
-        if commence:
+    h = _collapse_snaps(h)
+    if not h:
+        return None, None
+    timed = [x for x in h if isinstance(x, (tuple, list))]
+    if timed:
+        if not commence:
+            return (float(timed[-1][1]), None) if len(timed) >= 2 else (None, None)
+        best = None
+        for taken, val in timed:
             try:
-                age = (ts(commence) - ts(last[0])).total_seconds() / 60.0
+                age = (ts(commence) - ts(taken)).total_seconds() / 60.0
             except Exception:
-                return None
-            if age < 0 or age > max_age_min:
-                return None
-        return float(last[1])
-    return float(last)
+                continue
+            if 0 <= age <= max_age_min and (best is None or age < best[1]):
+                best = (float(val), age)
+        return best if best else (None, None)
+    return (float(h[-1]), None) if len(h) >= 2 else (None, None)
+
+
+def _close_value(h, commence=None, max_age_min=90):
+    """Last fair chance that qualifies as a close, or None (see _close_info)."""
+    return _close_info(h, commence, max_age_min)[0]
 
 
 def closing_probs(rows, hist):
     """{pick_key: closing fair chance} for rows with a qualifying close."""
+    return {k: v for k, (v, _age) in closing_info(rows, hist).items()}
+
+
+def closing_info(rows, hist):
+    """{pick_key: (closing fair chance, age_min)} — age feeds CLV buckets."""
     out = {}
     for p in rows:
-        v = _close_value(hist.get(_hist_key(p)), p.get("commence_time"))
+        v, age = _close_info(hist.get(_hist_key(p)), p.get("commence_time"))
         if v is not None and p.get("pick_key"):
-            out[p["pick_key"]] = v
+            out[p["pick_key"]] = (v, age)
     return out
 
 
@@ -2698,18 +2811,34 @@ EV_BUMP = {}
 MARKET_CLV = {}
 
 
-def _fit_market_blend(rows, close=None):
+_BLEND_MEMO = {"t": 0.0, "with_close": False}
+_BLEND_LOCK = threading.Lock()
+BLEND_TTL = 900
+
+
+def _fit_market_blend(rows, close=None, force=False):
     """Replace the 0.8 line-weight only when a held-out slice of graded bets says so.
 
     Uses a separate read so a database without the sim columns cannot wipe the
     rest of learning.
     """
     from bsim import engine as bsim_engine
+    # Sidebar calls this on every Streamlit rerun just to print blend_line;
+    # refitting (and re-reading graded rows) each tap is pure waste. A
+    # no-close call reuses any fresh fit; a with-close call only reuses a
+    # fresh with-close fit, so learn()'s richer fit is never masked.
+    with _BLEND_LOCK:
+        fresh = time.time() - _BLEND_MEMO["t"] < BLEND_TTL
+        if fresh and not force and (_BLEND_MEMO["with_close"] or not close):
+            return
+        _BLEND_MEMO["t"] = time.time()
+        _BLEND_MEMO["with_close"] = bool(close)
     try:
         rows = graded_rows("sport,market,result,event_id,selection,side", optional=("market_prob", "sim_prob"))
         close = close or {}
     except Exception as exc:
         log_fail("market blend", exc)
+        _BLEND_MEMO["t"] = 0.0  # failed fit must not memo-block the retry
         learn_mod.LAST_BLEND = {"ran": False, "adopted": [], "waiting": [], "kept": []}
         return
     by = defaultdict(list)
@@ -2744,7 +2873,26 @@ def _fit_market_blend(rows, close=None):
     learn_mod.LAST_BLEND = report
 
 
-def learn():
+_LEARN_MEMO = {"t": 0.0, "n": 0}
+_LEARN_LOCK = threading.RLock()
+LEARN_TTL = 900
+
+
+def learn(force=False):
+    """Memoized learn(): process_game calls this per game and the sidebar
+    per rerun, but graded data changes at most when games finish. Refit at
+    most every LEARN_TTL seconds unless force=True (explicit retrain after
+    a backfill). Lock keeps concurrent Streamlit sessions from refitting
+    on top of each other / reading half-cleared weight dicts."""
+    with _LEARN_LOCK:
+        if not force and _LEARN_MEMO["t"] and time.time() - _LEARN_MEMO["t"] < LEARN_TTL:
+            return _LEARN_MEMO["n"]
+        n = _learn_impl()
+        _LEARN_MEMO.update(t=time.time(), n=n)
+        return n
+
+
+def _learn_impl():
     """Re-weight books by how accurate their own prices have been, and fit per-market calibration.
 
     Check weights are chosen on older picks and kept only when they improve the held-out
@@ -2778,7 +2926,8 @@ def learn():
     except Exception as exc:
         log_fail("line history", exc)
         hist = {}
-    close = closing_probs(oldest, hist)
+    close_info = closing_info(oldest, hist)
+    close = {k: v for k, (v, _age) in close_info.items()}
     lam, minfo = learn_mod.fit_momentum(momentum_samples(hist, [e for e, _ in recent]))
     MOMENTUM["lambda"], MOMENTUM["info"] = (lam or 0.0), minfo
     LEARN_REPORT["momentum"] = minfo
@@ -2806,9 +2955,11 @@ def learn():
     for p in oldest:
         if p.get("verdict") not in ("PLAY", "HIGH") or p.get("price") is None:
             continue
-        cl = close.get(p.get("pick_key"))
-        # Include eligible plays without a close so coverage is visible.
-        plays.append((p.get("sport") or "", p.get("market") or "", cl, implied(p["price"])))
+        cl, age = close_info.get(p.get("pick_key"), (None, None))
+        # Include eligible plays without a close so coverage (and
+        # zero-close markets) is visible; age feeds close-age buckets.
+        plays.append((p.get("sport") or "", p.get("market") or "", cl,
+                      implied(p["price"]), age))
     MARKET_CLV.clear()
     MARKET_CLV.update(learn_mod.market_clv(plays))
     EV_BUMP.clear()
@@ -2873,7 +3024,15 @@ def learn_summary():
         n_clv = sum(v.get("n", 0) for v in (LEARN_REPORT.get("clv") or {}).values())
         elig = sum(v.get("eligible", v.get("n", 0)) for v in (LEARN_REPORT.get("clv") or {}).values())
         cov = f", {n_clv / elig:.0%} coverage" if elig else ""
-        out.append(("Closing-line scorecard", f"No market has raised its bar ({n_clv} plays with a closing line so far{cov})."))
+        zero = sum(1 for v in (LEARN_REPORT.get("clv") or {}).values()
+                   if v.get("eligible") and not v.get("n"))
+        zero_s = f"; {zero} market(s) have plays but no closing line yet" if zero else ""
+        _bk = {}
+        for v in (LEARN_REPORT.get("clv") or {}).values():
+            for b, bv in (v.get("close_age") or {}).items():
+                _bk[b] = _bk.get(b, 0) + bv.get("n", 0)
+        age_s = ("; closes by age: " + ", ".join(f"{b} {n}" for b, n in _bk.items() if n)) if _bk else ""
+        out.append(("Closing-line scorecard", f"No market has raised its bar ({n_clv} plays with a closing line so far{cov}{zero_s}{age_s})."))
     mo = LEARN_REPORT.get("momentum") or {}
     out.append(("Line moves", f"Early moves carry on: weight {mo['lambda']:.2f}." if mo.get("adopted")
                 else "Early line moves don't change the numbers yet."))
@@ -3651,9 +3810,10 @@ def closing_line_value(done):
             continue
         eligible += 1
         h = hist.get((p["event_id"], p["market"], p["selection"], p["side"], num(p["point"])), [])
-        before = [s_ for s_ in h if ts(s_["taken_at"]) < ts(p["commence_time"])]
-        if len(before) < 2:
+        before = _collapse_snaps([s_ for s_ in h if ts(s_["taken_at"]) < ts(p["commence_time"])])
+        if not before:
             continue
+        # One timed look <=90m before start IS a close (see _close_info).
         age = (ts(p["commence_time"]) - ts(before[-1]["taken_at"])).total_seconds() / 60.0
         if age > 90:
             continue  # last look too early to call a close
@@ -3695,8 +3855,8 @@ def kalshi_clv(done):
             continue
         eligible += 1
         h = hist.get((p.get("event_id"), p.get("market"), p.get("selection"), p.get("side"), num(p.get("point"))), [])
-        before = [s_ for s_ in h if ts(s_["taken_at"]) < ts(p["commence_time"])]
-        if len(before) < 2:
+        before = _collapse_snaps([s_ for s_ in h if ts(s_["taken_at"]) < ts(p["commence_time"])])
+        if not before:
             continue
         age = (ts(p["commence_time"]) - ts(before[-1]["taken_at"])).total_seconds() / 60.0
         if age > 90:
@@ -3705,8 +3865,12 @@ def kalshi_clv(done):
         bp = p.get("book_probs") or {}
         if isinstance(bp, dict) and bp.get("kalshi_ask_cents") is not None:
             paid = int(bp["kalshi_ask_cents"])
-        else:
+        elif len(before) >= 2:
             paid = int(before[0]["best_price"])
+        else:
+            # Single look and no logged paid ask: paid would equal the
+            # close by construction, faking 0 CLV. Skip it.
+            continue
         close = int(before[-1]["best_price"])
         if paid is None:
             continue
@@ -3812,6 +3976,8 @@ def refresh_moves(gv, min_prob):
         r.pop("move", None)
         r.pop("move_pp", None)
         r.pop("move_adj", None)
+        r.pop("recent_move_pp", None)
+        r.pop("move_velocity_pp_hr", None)
     line_moves([r for r in rows if not r.get("alt")])
     apply_checks(rows, gv["sport"], gv["ctx"], gv["inj"], min_prob)
     save_board(gv)
