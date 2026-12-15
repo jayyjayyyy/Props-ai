@@ -46,12 +46,14 @@ for _mod in (core, model, share):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim", "slip", "ui_auth", "ui_panels", "demo_board"))
+freshen.freshen(("teams", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, parlay_math, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
                   grade_bets, closing_line_value)
 
+import signals  # noqa: E402
+import watchlist  # noqa: E402
 import ui_auth  # noqa: E402
 import ui_panels  # noqa: E402
 import demo_board  # noqa: E402
@@ -2539,6 +2541,76 @@ def age_words(m):
     return f"{m} min" if m < 60 else f"{m // 60} h {m % 60} min" if m < 24 * 60 else f"{m // 1440} days"
 
 
+
+def watchlist_panel(gv=None):
+    """Star a prop with a target price; the scheduled pull ntfy-alerts on a hit."""
+    with st.expander("⭐ Watchlist — price-target alerts", expanded=False):
+        if not SB_ON:
+            st.caption("Turn on Supabase in ⚙️ Settings to save a watchlist.")
+            return
+        try:
+            entries = watchlist.list_entries(core.sb)
+        except Exception:
+            st.caption("Watchlist table not set up yet — run supabase/watchlist.sql "
+                       "once in Supabase's SQL editor.")
+            return
+        rows = (gv or {}).get("rows") or []
+        if rows:
+            labels = [f"{r['player/team']} {r['pick']} ({r['market']}) {r['best odds']}"
+                      for r in rows]
+            pick_i = st.selectbox("Star a bet from this game", range(len(rows)),
+                                  format_func=lambda i: labels[i], key="wl_pick")
+            r = rows[pick_i]
+            c1, c2 = st.columns(2)
+            ttype = c1.selectbox("Target type", ["american", "cents"], key="wl_type",
+                                 help="American: alert at that odds or better. "
+                                      "Cents: alert when Kalshi ask is at/under it.")
+            default = float(r["price"]) if ttype == "american" else 55.0
+            target = c2.number_input("Target price", value=default, step=1.0, key="wl_target")
+            if st.button("⭐ Add to watchlist", key="wl_add"):
+                try:
+                    watchlist.add_entry(core.sb, watchlist.entry_from_row(r, target, ttype))
+                    watchlist.track_game(core.sb, r.get("sport"), gv["game"],
+                                         opening_at=gv.get("pulled"))
+                    st.toast("Watching — you'll get a push when the price hits.")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Couldn't save: {e}")
+        if not entries:
+            st.caption("Nothing watched yet. Open a game and star a bet above.")
+        for e in entries:
+            c1, c2 = st.columns([5, 1])
+            hit = any(watchlist.target_hit(e, r) for r in rows)
+            c1.markdown(f"{'🟢 ' if hit else ''}**{watchlist.label(e)}**"
+                        f"<br><small>{e.get('game') or ''}</small>", unsafe_allow_html=True)
+            if c2.button("Remove", key=f"wl_rm_{e['id']}"):
+                watchlist.remove_entry(core.sb, e["id"])
+                st.rerun()
+
+
+def tonight_digest(boards):
+    """One-glance summary so Tonight doesn't need scrolling to triage."""
+    rows = [r for b in boards.values() for r in b.get("rows", [])]
+    if not rows:
+        return
+    for b in boards.values():
+        pass
+    d = signals.digest_counts(rows)
+    credits = st.session_state.get("last_credits")
+    cols = st.columns(5)
+    cols[0].metric("✅ PLAY", d["play"])
+    cols[1].metric("🔥 HIGH %", d["high"])
+    cols[2].metric("⏳ Pending news", d["pending"])
+    cols[3].metric("💨 Steam / ⚠️ stale", f"{d['steam']} / {d['stale']}",
+                   help="Steam: line moving with the side. Stale: big edge but "
+                        "books disagree — verify that best price exists.")
+    cols[4].metric("API credits left", credits if credits else "—")
+    flagged = [r for r in rows if signals.flag_label(r)][:3]
+    for r in flagged:
+        st.caption(f"{signals.flag_label(r)}: {r['player/team']} {r['pick']} "
+                   f"({r['market']}) {r['best odds']} at {r['book']}")
+
+
 def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     sel = st.session_state.get("game")
     if sel and sel["sport"] == sport:
@@ -2576,10 +2648,19 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                     st.toast("No prices moved since your last pull — used the saved odds (1 credit to check). "
                              "Injuries and stats were refreshed.")
         gv = st.session_state.gv = rejudge(gv, min_prob)
+        if gv.get("credits"):
+            st.session_state.last_credits = gv["credits"]
+        if SB_ON and st.session_state.get("tracked_game") != sel["id"]:
+            st.session_state.tracked_game = sel["id"]
+            try:  # opening snapshot already saved by the pull; closing is forced pre-game
+                watchlist.track_game(core.sb, sport, sel, opening_at=gv.get("pulled"))
+            except Exception:
+                pass
         age = board_age_min(gv)
         st.caption(f"💾 Odds pulled {age_words(age)} ago and saved — reopening costs no credits. "
                    "Tap 🔄 for fresh prices (lines move, especially near game time).")
         game_view(gv, min_prob)
+        watchlist_panel(gv)
         if gv.get("credits"):
             st.caption(f"API credits left: {gv['credits']}")
         return gv["rows"]
@@ -2600,6 +2681,8 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             unsafe_allow_html=True)
         return []
     boards = boards_cached(sport)
+    tonight_digest(boards)
+    watchlist_panel()
     strip = record_strip()
     if strip:
         st.markdown(strip, unsafe_allow_html=True)
