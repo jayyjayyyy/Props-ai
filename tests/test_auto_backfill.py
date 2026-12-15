@@ -15,9 +15,9 @@ def harness(marker=None, fail_units=(), clock_step=0):
         if unit in fail_units:
             return {league: {"games": 1, "player_rows": 2, "failures": 1}}
         return {league: {"games": 3, "player_rows": 30, "failures": 0}}
-    def prior():
-        calls.append("prior")
-        if "prior" in fail_units: raise RuntimeError("boom")
+    def prior(unit="prior"):
+        calls.append(unit)
+        if unit in fail_units: raise RuntimeError("boom")
         return 591
     done = ab.maybe_run(store.get, store.__setitem__, run_chunk, prior,
                         budget_s=100, clock=clock, today=ab.date(2026,12,15),
@@ -45,8 +45,9 @@ store, calls, done = harness(fail_units={"prior"})
 assert "prior" not in done and "NBA:0" in done
 
 # resume: skips done units
-part = {"anchor": "2026-12-14", "done": ["prior", "NBA:0"]}
+part = {"anchor": "2026-12-14", "done": [u for u in ab.work_units() if u.startswith("prior")] + ["NBA:0"]}
 store, calls, done = harness(marker=part, clock_step=30)
 assert calls[0] == "NHL:0", calls
 
 print("auto_backfill tests passed")
+

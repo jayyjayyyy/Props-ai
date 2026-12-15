@@ -1246,6 +1246,12 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         _dn = nfl_depth_note(name, game_time)
         if _dn:
             notes.append(_dn)
+        try:
+            import nfl_team_stats
+            notes.extend(nfl_team_stats.context_notes(
+                team_key, opp_abbr, market, game_time, team_total))
+        except Exception:
+            pass
     if sport == "NHL":
         try:
             import moneypuck
@@ -1782,3 +1788,4 @@ def teams(sport):
     ts = data.get("sports", [{}])[0].get("leagues", [{}])[0].get("teams", [])
     return sorted([{"id": str(t["team"]["id"]), "abbr": t["team"].get("abbreviation", ""),
                     "name": t["team"].get("displayName", "")} for t in ts], key=lambda t: t["name"])
+
