@@ -18,7 +18,7 @@ if not log.handlers:
 FAILURES = []
 
 
-def log_fail(where, exc, level="warning"):
+def log_fail(where, exc, level="warning", optional=False):
     """Record a caught error. `where` is a short label, not a secret."""
     if where == "core":  # the generic label tells you nothing: name the function that failed
         try:
@@ -29,21 +29,32 @@ def log_fail(where, exc, level="warning"):
     getattr(log, level if level in ("debug", "info", "warning", "error") else "warning")(text)
     if level == "debug":
         return
+    # Optional reads (saved tickets, watchlist-style extras) degrade in
+    # place; they must not trip the global "Data stale or failed" banner.
     # Dedupe repeats: the same failing read on every Streamlit rerun used
     # to fill the badge with "40 data calls failed" for ONE broken table.
-    key = (str(where), str(exc)[:240])
+    key = (str(where), str(exc)[:240], bool(optional))
+    status, code, _msg = db_error_info(exc)
+    detail = ""
+    if status:
+        table = getattr(exc, "db_table", None)
+        detail = f"HTTP {status}" + (f" {code}" if code else "") + (f" · {table}" if table else "")
     for f in FAILURES:
-        if (f["where"], f["error"]) == key and time.time() - f["at"] < 3600:
+        if (f["where"], f["error"], bool(f.get("optional"))) == key and time.time() - f["at"] < 3600:
             f["at"] = time.time()
             f["count"] = f.get("count", 1) + 1
+            if detail:
+                f["detail"] = detail
             return
-    FAILURES.append({"where": str(where), "error": str(exc)[:240], "at": time.time(), "count": 1})
+    FAILURES.append({"where": str(where), "error": str(exc)[:240], "at": time.time(),
+                     "count": 1, "optional": bool(optional), "detail": detail})
     del FAILURES[:-40]
 
 
-def recent(seconds=3600):
+def recent(seconds=3600, include_optional=False):
     cut = time.time() - seconds
-    return [f for f in FAILURES if f["at"] >= cut]
+    return [f for f in FAILURES if f["at"] >= cut
+            and (include_optional or not f.get("optional"))]
 
 
 def db_error_info(exc):

@@ -20,3 +20,14 @@ logutil.FAILURES.clear()
 for _ in range(40): logutil.log_fail("read props_outcomes", Exception("HTTP 403"))
 assert len(logutil.recent(3600))==1 and logutil.FAILURES[0]["count"]==40
 print("screenshot fixes ok")
+
+# optional tickets failure: recorded with detail, excluded from banner recent()
+logutil.FAILURES.clear()
+e=E(403,"42501","permission denied for table props_tickets"); e.db_table="props_tickets"
+logutil.log_fail("core.my_tickets", e, optional=True)
+assert logutil.recent(3600)==[]
+assert logutil.recent(3600, include_optional=True)[0]["detail"]=="HTTP 403 42501 · props_tickets"
+# non-optional carries detail for banner
+logutil.log_fail("read props_picks", e)
+assert logutil.recent(3600)[-1]["detail"].startswith("HTTP 403")
+print("tickets optional ok")

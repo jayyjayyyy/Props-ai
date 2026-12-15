@@ -1576,7 +1576,10 @@ def plain_db_error(e, what="watchlist"):
     """Phone-readable, accurate Supabase diagnosis (see logutil.classify_db_error):
     403/RLS on one table is NOT a wrong key when other tables read fine."""
     from logutil import classify_db_error
-    return classify_db_error(e, what=what, table=getattr(e, "db_table", None) or "props_watchlist")
+    table = getattr(e, "db_table", None) or "props_watchlist"
+    if table == "props_tracked_games":
+        what = "tracked games"
+    return classify_db_error(e, what=what, table=table)
 
 
 def watch_button(r, key):
@@ -1974,6 +1977,8 @@ def tickets_section():
     st.subheader("🎟️ My tickets")
     tix = cached_tickets()
     if not tix:
+        if getattr(core, "TICKETS_ERROR", None):
+            st.caption(core.TICKETS_ERROR)
         st.caption("Upload a slip photo in 🧾 Analyze a bet and it's saved here automatically, then graded "
                    "after the games.")
         return
