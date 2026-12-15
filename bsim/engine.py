@@ -139,6 +139,8 @@ def run(sport, D, g, L=None, n=8000, mkt=None, out=None, goalie=None, weather=No
         g2 = {**g}
         if L.get("tot") is not None:
             g2["total"] = L["tot"]
+            if L.get("fairO") is not None:
+                g2["fairO"] = L["fairO"]        # the books' no-vig chance of the Over at that line
         if sport == "NBA" and L.get("spread") is not None:
             g2["spread"] = L["spread"]
         has = L.get("tot") is not None and (sport == "NHL" or L.get("spread") is not None)

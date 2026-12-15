@@ -107,7 +107,7 @@ def _matchups(sport, D, g, R):
             notes.append(f"Pace: {R['poss']:.0f} possessions expected ({pct(pace)} vs average) → "
                          f"{'more' if pace > 1 else 'fewer'} counting stats on both sides")
     if sport == "NHL":
-        lg_sv = 1 - D["lg"]["sh"]
+        lg_sv = 1 - D["lg"].get("gk", D["lg"]["sh"])  # per shot a goalie faces
         for s in R["sides"]:
             gk = s.get("goalie")
             if gk:

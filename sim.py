@@ -139,18 +139,51 @@ class Game:
         # A huge margin used to push one side below zero. Clip, then the other side keeps the points.
         self.H = np.maximum((self.T + self.M) / 2, 0)
         self.A = np.maximum((self.T - self.M) / 2, 0)
-        if gp.get("sport") == "NHL":
-            from bsim.nhl import empty_net_addons
-            extra_h, extra_a = empty_net_addons(np.rint(self.H) - np.rint(self.A), self.rng)
-            self.H = self.H + extra_h
-            self.A = self.A + extra_a
-            if gp.get("goalie_uncertain"):
-                # Two plausible starters, neither named: same mean, wider total.
-                self.H = np.maximum(self.H + self.rng.normal(0, 0.25, runs), 0)
-                self.A = np.maximum(self.A + self.rng.normal(0, 0.25, runs), 0)
-            self.T = self.H + self.A
-            self.M = self.H - self.A
+        if gp.get("sport") in ("NHL", "MLB"):
+            self._counts(gp, z_m, z_t)
         self._period, self._form, self._passing, self._team = {}, {}, {}, {}
+
+    def _counts(self, gp, z_m, z_t):
+        """Hockey and baseball: each team scores a whole number of goals or runs, from the same
+        curve as the team model (teams.score_grid), and a tie ends with one more for the winner.
+        The draws follow the same game script (z_m, z_t), so periods and player stats still move
+        with the final score. The team model's totals come from final scores, so empty-net goals
+        are already in them."""
+        import teams
+        sport, runs = gp["sport"], self.runs
+        tot, mar = max(gp["total"], 0.5), gp["margin"]
+        mh, ma = max((tot + mar) / 2, 0.1), max((tot - mar) / 2, 0.1)
+        # Regulation averages a little lower, so that with the tie goal they land on the projection.
+        first = teams._grid(sport, mh, ma, 0.0)
+        extra = sum((h + a) * v for (h, a), v in first.items()) - (mh + ma)
+        f = max(0.5, (mh + ma - extra) / (mh + ma))
+        mh, ma = mh * f, ma * f
+        if gp.get("goalie_uncertain"):
+            # Two plausible starters, neither named: same average, wider spread of goals.
+            mh = mh * np.exp(self.rng.normal(-0.01 / 2, 0.1, runs))
+            ma = ma * np.exp(self.rng.normal(-0.01 / 2, 0.1, runs))
+        s = math.sqrt(gp["sd"] ** 2 + gp["tsd"] ** 2) or 1.0
+        erf = np.vectorize(math.erf)
+        u_h = 0.5 * (1 + erf((gp["tsd"] * z_t + gp["sd"] * z_m) / s / math.sqrt(2)))
+        u_a = 0.5 * (1 + erf((gp["tsd"] * z_t - gp["sd"] * z_m) / s / math.sqrt(2)))
+        phi_, kmax = teams.SCORE_PHI[sport], (20 if sport == "NHL" else 30)
+
+        def draw(mu, u):
+            mus = np.broadcast_to(np.asarray(mu, dtype=float), u.shape)
+            out = np.empty(u.shape)
+            # A handful of rounded means covers every run; one cumulative table for each.
+            keys = np.round(mus, 2)
+            for m_ in np.unique(keys):
+                sel = keys == m_
+                cdf = np.cumsum(teams._nb_pmf(float(m_), phi_, kmax))
+                out[sel] = np.minimum(np.searchsorted(cdf, u[sel]), kmax)
+            return out
+        H, A = draw(mh, u_h), draw(ma, u_a)
+        tie = H == A
+        hw = self.rng.random(runs) < (np.asarray(mh) / (np.asarray(mh) + np.asarray(ma)))
+        H, A = H + (tie & hw), A + (tie & ~hw)
+        self.H, self.A = H, A
+        self.T, self.M = H + A, H - A
 
     def period(self, p):
         if p not in self._period:

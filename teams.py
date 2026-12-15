@@ -239,18 +239,194 @@ def football_cover(sport, m, sd, point):
     return win / (1 - push) if push < 1 else 0.5
 
 
+# ---------- hockey and baseball: whole-number scores ----------
+# Each team's score is a count. Hockey goals are close to Poisson; baseball runs swing more
+# (variance mean + phi * mean^2). With these the margin SD lands on the sport's usual 2.4 / 4.2.
+SCORE_PHI = {"NHL": 0.02, "MLB": 0.25}
+# A tie after regulation (or nine innings) ends with one more goal or run for the winner,
+# and books count it: the overtime goal, the shootout winner, the extra-inning run.
+COUNT_SPORTS = set(SCORE_PHI)
+
+
+def _nb_pmf(mu, phi, kmax):
+    mu = max(mu, 0.05)
+    if phi <= 1e-9:
+        p = [math.exp(-mu)]
+        for k in range(1, kmax + 1):
+            p.append(p[-1] * mu / k)
+    else:
+        r = 1 / phi
+        q = mu / (r + mu)
+        p = [(1 - q) ** r]
+        for k in range(1, kmax + 1):
+            p.append(p[-1] * (k - 1 + r) / k * q)
+    tot = sum(p)
+    return [x / tot for x in p]
+
+
+def score_grid(sport, mu_home, mu_away, rating_sd=0.0):
+    """{(home, away): chance} for final scores, ties settled by one more goal / run for the winner.
+
+    mu_home / mu_away are final-score averages (they come from final scores, which already hold the
+    tie-breaking goal), so the regulation averages are set a little lower to land on them.
+    rating_sd: how unsure the two ratings are, in goals or runs of margin. The grid is averaged over
+    three margins around the projection (low, middle, high), so an unsure rating widens it."""
+    first = _grid(sport, mu_home, mu_away, rating_sd)
+    extra = sum((h + a) * v for (h, a), v in first.items()) - (mu_home + mu_away)
+    f = max(0.5, (mu_home + mu_away - extra) / (mu_home + mu_away)) if mu_home + mu_away > 0 else 1.0
+    return _grid(sport, mu_home * f, mu_away * f, rating_sd)
+
+
+def _grid(sport, mu_home, mu_away, rating_sd):
+    phi_ = SCORE_PHI[sport]
+    kmax = 20 if sport == "NHL" else 30
+    nodes = [(0.0, 1.0)] if rating_sd <= 1e-6 else [(-1.2247, 1 / 6), (0.0, 2 / 3), (1.2247, 1 / 6)]
+    grid = {}
+    for z_, w_ in nodes:
+        d = z_ * rating_sd / 2
+        mh, ma = max(mu_home + d, 0.1), max(mu_away - d, 0.1)
+        ph, pa = _nb_pmf(mh, phi_, kmax), _nb_pmf(ma, phi_, kmax)
+        share = mh / (mh + ma)
+        for i, x in enumerate(ph):
+            for j, y in enumerate(pa):
+                v = w_ * x * y
+                if v < 1e-9:
+                    continue
+                if i == j:
+                    grid[(i + 1, j)] = grid.get((i + 1, j), 0) + v * share
+                    grid[(i, j + 1)] = grid.get((i, j + 1), 0) + v * (1 - share)
+                else:
+                    grid[(i, j)] = grid.get((i, j), 0) + v
+    return grid
+
+
+def count_chance(grid, market, side_is_home, side, point):
+    """Chance of the bet from the score grid, given it doesn't push (a push is a refund)."""
+    win = push = 0.0
+    for (h, a), v in grid.items():
+        mine, theirs = (h, a) if side_is_home else (a, h)
+        if market == "Game Total":
+            x = h + a - point
+            x = x if side == "Over" else -x
+        elif market == "Team Total":
+            x = mine - point if side == "Over" else point - mine
+        elif market == "Spread":
+            x = mine - theirs + point
+        else:                                   # Moneyline
+            x = mine - theirs
+        if x > 0:
+            win += v
+        elif x == 0:
+            push += v
+    return win / (1 - push) if push < 1 else 0.5
+
+
+# ---------- tonight's starter: goalie (NHL) or pitcher (MLB) ----------
+LG_ERA = 4.2          # MLB earned runs per 9 innings, recent seasons
+ERA_PRIOR_IP = 40     # innings of league average a pitcher's ERA starts from
+STARTER_SHARE = 0.6   # part of a pitcher's gap to league average that his team's runs allowed don't already hold
+
+
+def _innings(v):
+    """ESPN writes 5.2 for 5 and 2/3 innings."""
+    try:
+        whole, _, part = str(v).partition(".")
+        return int(whole or 0) + (int(part[:1]) / 3 if part else 0)
+    except ValueError:
+        return 0.0
+
+
+@cache(10800)
+def nhl_goalie_shift(team_name, goalie_name):
+    """Extra goals the team allows tonight with this goalie in net, vs its usual mix of goalies:
+    (the team's season save % - his, both pulled toward league average) x shots it allows."""
+    try:
+        from bsim import data as bd
+        from bsim.common import norm
+        D = bd.load("NHL")
+    except Exception:
+        return None
+    ab = bd.abbr("NHL", team_name)
+    lst = (D.get("goalies") or {}).get(ab) or []
+    me = next((x for x in lst if norm(x.get("n", "")) == norm(goalie_name)), None)
+    if not me or not lst:
+        return None
+    lg_sv = 1 - D["lg"].get("gk", 0.104)
+    sa, sv = sum(x["sa"] for x in lst), sum(x["sv"] for x in lst)
+    team_svp = (sv + 900 * lg_sv) / (sa + 900)
+    shots = D["lg"]["sog"] * (D["teams"].get(ab) or {}).get("sa", 1.0)
+    return {"shift": round((team_svp - me["svp"]) * shots, 3), "svp": me["svp"], "team_svp": round(team_svp, 4)}
+
+
+@cache(10800)
+def mlb_pitcher_shift(pitcher_id):
+    """Extra runs the team allows tonight with this starter, vs a league-average one, over the
+    innings he usually lasts. ERA pulled toward league average by ERA_PRIOR_IP innings."""
+    import model
+    try:
+        games = model.season_log("baseball/mlb", pitcher_id)[:15]
+    except Exception:
+        return None
+    ip = sum(_innings(g["nums"].get("inningsPitched")) for g in games)
+    er = sum(g["nums"].get("earnedRuns") or 0 for g in games)
+    if not games or ip < 5:
+        return None
+    era = 9 * (er + LG_ERA / 9 * ERA_PRIOR_IP) / (ip + ERA_PRIOR_IP)
+    per = min(7.0, ip / len(games))
+    return {"shift": round(STARTER_SHARE * (era - LG_ERA) / 9 * per, 3), "era": round(era, 2),
+            "ip": round(per, 1)}
+
+
+def starter_shift(sport, team_name, starter):
+    """{shift, detail} for tonight's probable goalie / pitcher, or None."""
+    if not starter or sport not in ("NHL", "MLB"):
+        return None
+    if sport == "NHL":
+        r = nhl_goalie_shift(team_name, starter.get("name", ""))
+        if r:
+            r["detail"] = (f"{starter['name']} in goal (.{round(r['svp'] * 1000)} save %, team "
+                           f".{round(r['team_svp'] * 1000)}) → {r['shift']:+.2f} goals allowed")
+    else:
+        r = mlb_pitcher_shift(starter.get("id")) if starter.get("id") else None
+        if r:
+            r["detail"] = (f"{starter['name']} starting ({r['era']:.2f} ERA, about {r['ip']:g} innings) "
+                           f"→ {r['shift']:+.2f} runs allowed")
+    return r
+
+
+# ---------- weather on totals ----------
+def weather_total(sport, w):
+    """Total scale and detail from tonight's forecast (outdoor games only). NFL: wind, rain and cold
+    cut the passing game, which moves totals; MLB: warm air carries the ball."""
+    if not w or sport not in ("NFL", "NCAAF", "MLB"):
+        return None
+    wind, temp, rain = w.get("wind_mph") or 0, w.get("temp_f"), (w.get("rain_pct") or 0) >= 50
+    if sport in ("NFL", "NCAAF"):
+        dent = min(0.15, 0.01 * max(0, wind - 10)) + (0.05 if rain else 0) + (0.03 if temp is not None and temp < 25 else 0)
+        scale = 1 - 0.5 * dent          # passing is about half of a total; rushing gains some back
+    else:
+        scale = max(0.9, min(1.1, 1 + 0.0015 * ((temp if temp is not None else 70) - 70)))
+    desc = f"{temp}°F, wind {wind} mph, rain {w.get('rain_pct') or 0}%"
+    if abs(scale - 1) < 0.005:
+        return {"scale": 1.0, "detail": f"{desc}: no real effect on scoring"}
+    return {"scale": scale, "detail": f"{desc} → {(scale - 1) * 100:+.1f}% to the total"}
+
+
 def project(sport, *, home_id, away_id, b2b_home=False, b2b_away=False, out_home=(), out_away=(),
-            neutral=False):
+            neutral=False, ga_home=None, ga_away=None, weather=None):
     """Full-game projection: home margin, total and their spreads. Used by the simulator too."""
     r = evaluate(sport, "Game Total", "Over", 0, home_id=home_id, away_id=away_id, side_is_home=True,
-                 b2b_home=b2b_home, b2b_away=b2b_away, out_home=out_home, out_away=out_away, neutral=neutral)
+                 b2b_home=b2b_home, b2b_away=b2b_away, out_home=out_home, out_away=out_away, neutral=neutral,
+                 ga_home=ga_home, ga_away=ga_away, weather=weather)
     return r and r.get("game")
 
 
 def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None, b2b_home=False,
-             b2b_away=False, out_home=(), out_away=(), neutral=False, period=None):
+             b2b_away=False, out_home=(), out_away=(), neutral=False, period=None, ga_home=None, ga_away=None,
+             weather=None):
     """Chance for one team bet. market: Moneyline / Spread / Game Total / Team Total, optionally for
-    a period ("1H", "1Q", "1P"). Returns model-shaped dict."""
+    a period ("1H", "1Q", "1P"). ga_home / ga_away: starter_shift() for each side's goalie or pitcher
+    tonight. weather: tonight's forecast (outdoor games). Returns model-shaped dict."""
     if sport not in SPORT:
         return None
     cfg = SPORT[sport]
@@ -303,6 +479,20 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
         tot = 0.5 * (hp + ap) + 0.5 * env_total
         how = f"points for/against {hp + ap:.1f}, scoring environment {env_total:.1f}"
     tot -= 0.5 * (lh + la) + 0.5 * cfg["b2b"] * (b2b_home + b2b_away)   # missing players, tired legs
+    # Tonight's goalie or pitcher vs the team's usual: what each side allows moves the margin and total.
+    sh_h = (ga_home or {}).get("shift") or 0.0
+    sh_a = (ga_away or {}).get("shift") or 0.0
+    if sh_h or sh_a:
+        margin += sh_a - sh_h
+        tot += sh_h + sh_a
+        word = "goalie" if sport == "NHL" else "pitcher"
+        checks.append({"key": "starter", "label": f"Starting {word}s", "prob": None, "n": 0,
+                       "detail": "; ".join(f"{side}: {x['detail']}" for side, x in (("Home", ga_home), ("Away", ga_away))
+                                           if x and x.get("detail"))})
+    wx = weather_total(sport, weather)
+    if wx:
+        tot *= wx["scale"]
+        checks.append({"key": "weather", "label": "Weather", "prob": None, "n": 0, "detail": wx["detail"]})
     if game_poss_:
         widen = math.sqrt(game_poss_ / POSS_BASE[sport])  # more possessions = wider range of results
     else:
@@ -312,6 +502,9 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
     # The ratings are estimates too; their uncertainty adds to the range of margins.
     msd = math.sqrt(msd ** 2 + h.get("se", 0) ** 2 + a.get("se", 0) ** 2)
     game = {"margin": round(margin, 2), "total": round(tot, 2), "sd": round(msd, 2), "tsd": round(tsd, 2)}
+    counts = sport in COUNT_SPORTS and not period
+    grid = score_grid(sport, (tot + margin) / 2, (tot - margin) / 2,
+                      math.sqrt(h.get("se", 0) ** 2 + a.get("se", 0) ** 2)) if counts else None
     f, k = PERIOD_F.get(period, 1.0), PERIOD_SD.get(period, 1.0)
     pm, pt_, psd, ptsd = margin * f, tot * f, msd * k, tsd * k
     tag = f" ({period})" if period else ""
@@ -349,6 +542,13 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
         proj = m
         checks.append({"key": "margin", "label": "Projected margin" + tag, "prob": p, "n": min(h["n"], a["n"]),
                        "detail": detail})
+    if grid is not None and (market == "Moneyline" or point is not None):
+        # Hockey and baseball scores are whole numbers: read the chance off the score grid, with
+        # pushes refunded and a tie settled by one more goal / run, as books grade it.
+        p = count_chance(grid, market, bool(side_is_home), side, float(point or 0))
+        checks[-1]["prob"] = p
+        if float(point or 0).is_integer() and market != "Moneyline":
+            checks[-1]["detail"] += f" · a whole-number line can push, so this is the chance given no push"
     p = min(max(p, 0.02), 0.98)
     n = min(h["n"], a["n"])
     conf = "High" if n >= 25 else "Medium" if n >= 10 else "Low"

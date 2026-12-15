@@ -82,12 +82,13 @@ def test_shared_team_night_keeps_the_marginal_and_raises_the_joint():
     assert joint > pa * pb + 0.01
 
 
-def test_nhl_light_sim_total_rises_a_little_with_empty_nets():
+def test_nhl_light_sim_scores_are_whole_numbers_on_the_projection():
     gp = {"sport": "NHL", "margin": 0.2, "total": 6.0, "sd": 2.2, "tsd": 2.0}
-    nba_g = sim.Game({**gp, "sport": "NBA"}, runs=8000, seed=9)
-    nhl_g = sim.Game(gp, runs=8000, seed=9)
-    assert float(nhl_g.T.mean()) >= float(nba_g.T.mean()) - 0.02
-    assert float(nhl_g.T.mean()) - float(nba_g.T.mean()) < 0.25
+    g = sim.Game(gp, runs=20000, seed=9)
+    assert np.all(g.H == np.round(g.H)) and np.all(g.A == np.round(g.A))
+    assert np.all(g.H != g.A)                       # a tie ends with one more goal
+    assert abs(float(g.T.mean()) - 6.0) < 0.12
+    assert abs(float(g.M.mean()) - 0.2) < 0.12
 
 
 if __name__ == "__main__":
