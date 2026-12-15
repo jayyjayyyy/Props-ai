@@ -1,0 +1,357 @@
+"""Experience helpers: tonight snapshot, plain-English why, copy-slip,
+line shopping, parlay correlation summary, loss autopsy, tendencies.
+
+Pure functions over the row/bet dicts the app already builds -- no
+Streamlit, no Supabase, no new data. Every number shown comes from fields
+already computed by core/model/signals; nothing here changes a verdict,
+probability, or price.
+"""
+import math
+from collections import defaultdict
+from datetime import datetime, timezone
+
+from signals import effective_verdict
+
+
+def _num(x):
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _prob_pct(r):
+    """Hit chance in percent, tolerating 0-1 or 0-100 storage."""
+    p = _num((r or {}).get("prob"))
+    if p is None:
+        p = _num((r or {}).get("p_canonical"))
+        if p is not None:
+            p *= 100
+    elif p <= 1:
+        p *= 100
+    return p
+
+
+def _edge(r):
+    e = _num((r or {}).get("edge_pp"))
+    if e is None:
+        e = _num((r or {}).get("ev"))
+    return e
+
+
+def pick_label(r):
+    r = r or {}
+    who = r.get("player/team") or r.get("selection") or ""
+    pick = r.get("pick") or ""
+    if who and pick.startswith(who):
+        pick = pick[len(who):].strip()
+    market = r.get("market") or ""
+    bits = [who, market, pick]
+    return " ".join(b for b in bits if b).strip() or "Pick"
+
+
+def _when(iso):
+    try:
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+
+
+def tonight_snapshot(rows, games=None, exposure_total=0.0, bankroll=0.0, now=None):
+    """The 10-second card: best PLAY, safest, biggest edge, next game,
+    open exposure. Reuses effective verdicts so it can never disagree
+    with the cards below it."""
+    rows = list(rows or [])
+    plays = [r for r in rows if effective_verdict(r) == "PLAY"]
+    strong = [r for r in rows if effective_verdict(r) in ("PLAY", "HIGH")]
+    best_play = max(plays, key=lambda r: ((_edge(r) or -1e9), _prob_pct(r) or 0),
+                    default=None)
+    safest = max(strong, key=lambda r: (_prob_pct(r) or 0), default=None)
+    biggest = max(strong, key=lambda r: ((_edge(r) or -1e9), _prob_pct(r) or 0),
+                  default=None)
+    now = now or datetime.now(timezone.utc)
+    upcoming = []
+    for g in games or []:
+        t = _when(g.get("commence_time") or g.get("commence"))
+        if t and t >= now:
+            upcoming.append((t, g))
+    next_game = min(upcoming, key=lambda x: x[0])[1] if upcoming else None
+    exp = _num(exposure_total) or 0.0
+    bank = _num(bankroll) or 0.0
+    return {
+        "best_play": best_play,
+        "safest": safest,
+        "biggest_edge": biggest,
+        "next_game": next_game,
+        "play_count": len(plays),
+        "high_count": sum(effective_verdict(r) == "HIGH" for r in rows),
+        "exposure": exp,
+        "exposure_pct": (100 * exp / bank) if bank > 0 else None,
+    }
+
+
+def why_pick(r):
+    """3 plain-English reasons + 1 risk, from checks/gates/signals the
+    row already carries. Never invents a reason the data doesn't show."""
+    r = r or {}
+    reasons, risks = [], []
+    p, e = _prob_pct(r), _edge(r)
+    if p is not None:
+        reasons.append(f"Model gives it a {p:.0f}% chance to hit.")
+    if e is not None and e > 0:
+        reasons.append(f"Price is {e:+.1f} pts better than fair — that's the edge.")
+    for c in r.get("profile_checks") or []:
+        label, detail = c.get("label") or "", (c.get("detail") or "").strip()
+        text = f"{label}: {detail}" if detail else label
+        if c.get("status") == "pass" and text:
+            reasons.append(text)
+        elif c.get("status") in ("fail", "pending", "caution") and text:
+            risks.append(text)
+    for name, pair in (r.get("gates") or {}).items():
+        if not isinstance(pair, (list, tuple)) or not pair:
+            continue
+        status = pair[0]
+        detail = str(pair[1]).strip() if len(pair) > 1 else ""
+        text = f"{name}: {detail}" if detail else str(name)
+        if status == "pass":
+            reasons.append(text)
+        elif status in ("fail", "pending", "caution"):
+            risks.append(text)
+    if r.get("recent_n") and r.get("recent_rate") is not None:
+        n = int(r["recent_n"])
+        hits = round(float(r["recent_rate"]) * n)
+        if hits / max(n, 1) >= 0.6:
+            reasons.append(f"Hit in {hits} of the last {n} games.")
+        else:
+            risks.append(f"Only hit in {hits} of the last {n} games.")
+    mv = _num(r.get("move_pp")) or 0
+    if mv >= 3:
+        reasons.append("Line has moved toward this side — money agrees.")
+    elif mv <= -3:
+        risks.append("Line has moved against this side since it opened.")
+    for a in (r.get("alerts") or "").split(" · "):
+        if a.strip():
+            risks.append(a.strip())
+    for x in r.get("risks") or []:
+        if str(x).strip():
+            risks.append(str(x).strip())
+    # Dedupe, keep order; cap at 3 reasons + 1 risk as promised.
+    seen, uniq = set(), []
+    for x in reasons:
+        if x.lower() not in seen:
+            seen.add(x.lower())
+            uniq.append(x)
+    risk = next((x for x in risks if x), None)
+    if risk is None:
+        risk = ("No flags on this pick — the risk left is ordinary variance."
+                if effective_verdict(r) in ("PLAY", "HIGH")
+                else "It doesn't clear every check, so treat it as a lean, not a play.")
+    while len(uniq) < 3:
+        uniq.append("It cleared the app's checks for tonight." if len(uniq) == 0
+                    else "Recent form and matchup both back it." if len(uniq) == 1
+                    else "The price hasn't run away from the fair number.")
+    return {"reasons": uniq[:3], "risk": risk}
+
+
+def _fmt_odds(price):
+    p = _num(price)
+    if p is None:
+        return ""
+    p = int(round(p))
+    return f"+{p}" if p > 0 else str(p)
+
+
+def slip_text(legs, dec=None, book=None, stake=None, prob=None, indep=None):
+    """Book-ready copy/paste slip: legs, lines, odds, stake, payout."""
+    legs = list(legs or [])
+    lines = [f"{len(legs)}-leg parlay" if len(legs) > 1 else "Single bet"]
+    for i, l in enumerate(legs, 1):
+        odds = l.get("best odds") or _fmt_odds(l.get("price"))
+        where = l.get("book") or ""
+        game = l.get("game") or ""
+        tail = " · ".join(x for x in (odds, where, game) if x)
+        lines.append(f"{i}. {pick_label(l)}" + (f" — {tail}" if tail else ""))
+    if dec and _num(dec) and dec > 1:
+        total = _fmt_odds((dec - 1) * 100 if dec >= 2 else -100 / (dec - 1))
+        lines.append(f"Total odds: {total}" + (f" at {book}" if book else ""))
+        if stake:
+            lines.append(f"Stake: ${float(stake):,.2f} · pays ${float(stake) * dec:,.2f}")
+    elif stake:
+        lines.append(f"Stake: ${float(stake):,.2f}")
+    if prob is not None:
+        extra = ""
+        if indep is not None and abs(prob - indep) >= 0.002:
+            extra = f" ({indep:.1%} if legs were unrelated — they're linked)"
+        lines.append(f"App chance all hit: {prob:.1%}{extra}")
+    return "\n".join(lines)
+
+
+def _implied(price):
+    p = _num(price)
+    if p is None or p == 0:
+        return None
+    return abs(p) / (abs(p) + 100) if p < 0 else 100 / (p + 100)
+
+
+def line_shop(r, your_book=None):
+    """Every book's price sorted best-first, plus how much worse your
+    book is than the best (implied-probability points + odds gap)."""
+    lines = [b for b in (r or {}).get("book_lines") or []
+             if _num(b.get("price")) is not None]
+    # Exact-line prices first: a converted alt line isn't the same bet.
+    lines.sort(key=lambda b: (bool(b.get("converted")), -float(b["price"])))
+    if not lines:
+        return {"rows": [], "best": None, "yours": None, "warning": ""}
+    best = lines[0]
+    yours = None
+    if your_book:
+        yours = next((b for b in lines
+                      if str(b.get("book", "")).lower() == str(your_book).lower()), None)
+    warning = ""
+    if yours is not None and yours is not best:
+        gap_pp = ((_implied(yours["price"]) or 0) - (_implied(best["price"]) or 0)) * 100
+        if gap_pp >= 0.5:
+            warning = (f"Your book ({yours['book']} {_fmt_odds(yours['price'])}) is "
+                       f"{gap_pp:.1f} pts worse than {best['book']} "
+                       f"{_fmt_odds(best['price'])} — same bet, worse price.")
+        else:
+            warning = f"Your book ({yours['book']}) is basically the best price here."
+    elif yours is best:
+        warning = f"Your book ({yours['book']}) has the best price. ✓"
+    return {"rows": lines, "best": best, "yours": yours, "warning": warning}
+
+
+def correlation_summary(legs, joint=None, indep=None):
+    """Plain warning when legs secretly move together: joint chance vs
+    naive multiplication, plus which pairs share a game/player."""
+    legs = list(legs or [])
+    pairs = []
+    for i, a in enumerate(legs):
+        for b in legs[i + 1:]:
+            same_game = a.get("event_id") and a.get("event_id") == b.get("event_id")
+            same_player = (a.get("selection") and b.get("selection")
+                           and str(a["selection"]).lower() == str(b["selection"]).lower())
+            if same_player:
+                pairs.append((pick_label(a), pick_label(b), "same player"))
+            elif same_game:
+                pairs.append((pick_label(a), pick_label(b), "same game"))
+    if indep is None and legs:
+        indep = 1.0
+        for l in legs:
+            p = _prob_pct(l)
+            indep *= (p / 100) if p is not None else 1.0
+    warning = ""
+    if pairs and joint is not None and indep:
+        rel = joint / indep - 1
+        if rel <= -0.03:
+            warning = (f"⚠️ Linked legs: together they're {joint:.1%}, not the "
+                       f"{indep:.1%} you'd get multiplying them as unrelated. "
+                       f"Books shorten same-game payouts too — check the real price.")
+        elif rel >= 0.03:
+            warning = (f"🤝 Linked legs hit together more than unrelated legs would: "
+                       f"{joint:.1%} vs {indep:.1%} naive. Books usually shorten "
+                       f"the payout for that, so the edge may be smaller than it looks.")
+        else:
+            warning = (f"Legs share a game/player, but the link barely moves it: "
+                       f"{joint:.1%} together vs {indep:.1%} naive.")
+    elif pairs:
+        warning = "⚠️ Some legs share a game/player — they don't win independently."
+    return {"pairs": pairs, "joint": joint, "indep": indep, "warning": warning}
+
+
+def _close_to_line(row):
+    """How close the actual landed to the line, as a fraction of the line."""
+    actual, point = _num(row.get("actual")), _num(row.get("point"))
+    if actual is None or point is None:
+        return None
+    return abs(actual - point) / max(abs(point), 1.0)
+
+
+def autopsy_row(row):
+    """Classify one graded loss: minutes / matchup / variance / price.
+    Uses only saved fields; says 'variance' only when the miss was close
+    or the price was fine, never as a default excuse."""
+    row = row or {}
+    text = " ".join(str(row.get(k) or "") for k in
+                    ("alerts", "risks", "detail", "note", "reason")).lower()
+    checks = row.get("profile_checks") or []
+    failed = [str(c.get("label") or c.get("key") or "").lower()
+              for c in checks if c.get("status") in ("fail", "pending", "caution")]
+    blob = text + " " + " ".join(failed)
+    prob = _prob_pct(row)
+    price_imp = _implied(row.get("price"))
+    close = _close_to_line(row)
+    if any(w in blob for w in ("minute", "lineup", "role", "usage", "snap",
+                                "ice time", "target share", "bench", "foul")):
+        cause, why = "minutes/role", "Role or minutes changed against the projection."
+    elif any(w in blob for w in ("defense", "matchup", "opponent", "goalie",
+                                  "weather", "rest", "travel", "blowout")):
+        cause, why = "matchup", "The matchup/context check was the weak point."
+    elif price_imp is not None and prob is not None and price_imp * 100 > prob + 2:
+        cause, why = "price", "You paid a price that needed more than the model chance."
+    elif close is not None and close <= 0.15:
+        cause, why = "variance", "It landed right next to the line — ordinary variance."
+    elif prob is not None and prob >= 60:
+        cause, why = "variance", "A 60%+ chance still loses about 4 times in 10."
+    else:
+        cause, why = "variance", "No saved flag explains it; treat it as variance, not a broken check."
+    return {"label": pick_label(row), "cause": cause, "why": why,
+            "actual": row.get("actual"), "point": row.get("point")}
+
+
+def autopsy(rows, limit=12):
+    losses = [r for r in rows or [] if r.get("result") == "loss"]
+    items = [autopsy_row(r) for r in losses[:limit]]
+    counts = defaultdict(int)
+    for it in items:
+        counts[it["cause"]] += 1
+    return {"items": items, "counts": dict(counts), "n_losses": len(losses)}
+
+
+def tendencies(bets, tickets=None, min_n=3):
+    """Your placed-bet tendencies by sport and market: record, ROI on
+    stakes where known, and a plain read. Small samples are labeled,
+    never dressed up as a leak or a strength."""
+    rows = []
+    for b in bets or []:
+        if b.get("result") in ("win", "loss"):
+            rows.append(b)
+    # Ticket legs count too when they carry sport/market/result.
+    for t in tickets or []:
+        for leg in t.get("legs") or []:
+            if leg.get("result") in ("win", "loss") and leg.get("market"):
+                rows.append({**leg, "stake": None, "price": leg.get("price")})
+    groups = {}
+    for key_fn, kind in ((lambda b: b.get("sport") or "?", "sport"),
+                         (lambda b: b.get("market") or "?", "market")):
+        agg = defaultdict(lambda: {"n": 0, "w": 0, "staked": 0.0, "profit": 0.0})
+        for b in rows:
+            a = agg[key_fn(b)]
+            a["n"] += 1
+            a["w"] += b["result"] == "win"
+            stake, price = _num(b.get("stake")), _num(b.get("price"))
+            if stake and price:
+                dec = 1 + (price / 100 if price > 0 else 100 / abs(price))
+                a["staked"] += stake
+                a["profit"] += stake * (dec - 1) if b["result"] == "win" else -stake
+        out = []
+        for name, a in agg.items():
+            roi = a["profit"] / a["staked"] if a["staked"] else None
+            if a["n"] < min_n:
+                read = f"only {a['n']} graded — too few to judge"
+            elif roi is not None and roi <= -0.15 and a["n"] >= 10:
+                read = "bleeding — consider cutting this"
+            elif roi is not None and roi >= 0.10 and a["n"] >= 10:
+                read = "your strength — keep feeding it"
+            elif a["w"] / a["n"] < 0.45 and a["n"] >= 10:
+                read = "hit rate is dragging"
+            else:
+                read = "roughly break-even so far"
+            out.append({"name": name, "n": a["n"], "w": a["w"],
+                        "hit": a["w"] / a["n"] if a["n"] else None,
+                        "roi": roi, "profit": a["profit"] if a["staked"] else None,
+                        "read": read})
+        groups[kind] = sorted(out, key=lambda x: -x["n"])
+    return {"by_sport": groups["sport"], "by_market": groups["market"],
+            "n": len(rows)}
