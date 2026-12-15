@@ -46,7 +46,7 @@ for _mod in (core, model, share):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll"))
+freshen.freshen(("teams", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, parlay_math, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -1560,13 +1560,67 @@ def cached_tickets():
     return core.my_tickets()
 
 
+@st.cache_data(ttl=60, show_spinner=False)
+def cached_watchlist():
+    return watchlist.list_entries(core.sb)
+
+
+def plain_db_error(e, what="watchlist"):
+    """Phone-readable Supabase errors: missing table / bad keys, no raw dump."""
+    msg = str(e).lower()
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    if status in (401, 403) or "api key" in msg or "jwt" in msg or "permission" in msg:
+        return ("Supabase keys look wrong or expired — check SUPABASE_URL / "
+                "SUPABASE_KEY in Settings / Streamlit secrets.")
+    if status == 404 or "props_watchlist" in msg or "props_tracked_games" in msg \
+            or "relation" in msg or "does not exist" in msg or "schema cache" in msg:
+        return ("Watchlist isn't set up yet — run supabase/watchlist.sql once "
+                "in Supabase's SQL editor, then reopen the app.")
+    return f"Couldn't reach the {what} just now — try again in a minute."
+
+
+def watch_button(r, key):
+    """⭐ on the bet card: pre-filled price-target popover."""
+    with st.popover("⭐ Watch", width="stretch"):
+        st.caption(f"{r['player/team']} — {r['pick']} ({r['market']}) · now {r.get('best odds', '')}")
+        if not SB_ON:
+            st.caption("Turn on Supabase in ⚙️ Settings to save a watchlist.")
+            return
+        label = st.selectbox("Alert me when", ["Odds at least", "Kalshi cents at most"],
+                             key=f"wb_type_{key}")
+        ttype = "american" if label == "Odds at least" else "cents"
+        kq = r.get("kalshi") or {}
+        default = float(r["price"]) if ttype == "american" and r.get("price") is not None else \
+            float(kq.get("ask_cents") or watchlist.implied_cents(r.get("price")) or 55)
+        target = st.number_input(label, value=default, step=1.0,
+                                 key=f"wb_target_{key}_{ttype}")
+        if st.button("⭐ Watch this price", key=f"wb_add_{key}", type="primary", width="stretch"):
+            try:
+                entry = watchlist.entry_from_row(r, target, ttype)
+                already = any(watchlist.entry_key(e) == watchlist.entry_key(entry)
+                              for e in cached_watchlist())
+                watchlist.add_entry(core.sb, entry)
+                try:
+                    watchlist.track_game(core.sb, r.get("sport"), {
+                        "id": r.get("event_id"), "away_team": r.get("away", ""),
+                        "home_team": r.get("home", ""),
+                        "commence_time": r.get("commence")})
+                except Exception:
+                    pass
+                cached_watchlist.clear()
+                st.toast("Already watching that one." if already else
+                         "Watching — you'll get a push when the price hits.")
+            except Exception as e:
+                st.error(plain_db_error(e))
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def cached_clv(rows):
     return closing_line_value(rows)
 
 
 def refresh_record():
-    for f in (record_picks, cached_bets, cached_tickets, cached_clv):
+    for f in (record_picks, cached_bets, cached_tickets, cached_clv, cached_watchlist):
         f.clear()
 
 
@@ -1611,13 +1665,15 @@ def show(picks, highlight, tab, limit=8, compact=False):
             clip = ui_panels.copy_text(r)
             if clip:
                 st.code(clip, language=None)
-            a, b, c = st.columns(3)
-            a.button("✓ In parlay" if k in legs else "➕ Parlay", key=f"{tab}_{k}",
+            a, b, c, d = st.columns(4)
+            a.button("✓ Parlay" if k in legs else "➕ Parlay", key=f"{tab}_{k}",
                      on_click=toggle_leg, args=(k, r), type="primary" if k in legs else "secondary",
                      width="stretch")
             with b:
                 placed_it(r, f"{tab}_{k}")
             with c:
+                watch_button(r, f"{tab}_{k}")
+            with d:
                 share_button(r, f"{tab}_{k}")
     if len(picks) > limit:
         st.caption(f"{len(picks) - limit} more:")
@@ -1743,17 +1799,19 @@ def place_bet_ui(legs, dec, book):
     if sig in placed:
         st.success(placed[sig])
         return
-    exposure_candidate_warnings(legs)
-    with st.form(f"place_{zlib.crc32(sig.encode())}"):
-        st.markdown("**📝 Place bet**: save these legs as a bet you're placing. They're checked against the "
-                    "box scores after the games (by the next morning), the result shows in 📈 Record, and "
-                    "every leg feeds the learning. This only records it here; place the bet at your book.")
-        a, b, c = st.columns(3)
-        odds = a.text_input("Odds you got", value=american(dec) if book and dec and dec > 1 else "",
-                            placeholder="+250")
-        stake = b.number_input("Stake $ (optional)", min_value=0.0, value=0.0, step=5.0)
-        where = c.text_input("Book (optional)", value=book or "", placeholder="FanDuel, Underdog…")
-        go = st.form_submit_button("📝 Place bet", type="primary", width="stretch")
+    st.markdown("**📝 Place bet**: save these legs as a bet you're placing. They're checked against the "
+                "box scores after the games (by the next morning), the result shows in 📈 Record, and "
+                "every leg feeds the learning. This only records it here; place the bet at your book.")
+    a, b, c = st.columns(3)
+    odds = a.text_input("Odds you got", value=american(dec) if book and dec and dec > 1 else "",
+                        placeholder="+250", key=f"pb_odds_{zlib.crc32(sig.encode())}")
+    stake = b.number_input("Stake $ (optional)", min_value=0.0, value=0.0, step=5.0,
+                           key=f"pb_stake_{zlib.crc32(sig.encode())}")
+    where = c.text_input("Book (optional)", value=book or "", placeholder="FanDuel, Underdog…",
+                         key=f"pb_book_{zlib.crc32(sig.encode())}")
+    exposure_candidate_warnings(legs, stake)
+    go = st.button("📝 Place bet", type="primary", width="stretch",
+                   key=f"pb_go_{zlib.crc32(sig.encode())}")
     if not go:
         return
     price = parse_odds(odds) if odds.strip() else None
@@ -1815,8 +1873,13 @@ def parlay_chat_section(legs, summary):
         st.rerun()
 
 
+def _open_parlay():
+    st.session_state.section = "🎰 Parlay"
+    st.session_state.last_section = "🎰 Parlay"
+
+
 def slip_bar():
-    """Bet slip pinned to the bottom of the screen."""
+    """Bet slip pinned to the bottom, with a real button into Parlay."""
     legs = list(st.session_state.get("parlay", {}).values())
     if not legs:
         return
@@ -1827,10 +1890,10 @@ def slip_bar():
     more = f"<i>+{len(legs) - 6}</i>" if len(legs) > 6 else ""
     st.markdown(H(f'<div class="slip"><span>🎰 <b>{len(legs)}</b> leg{"s" if len(legs) > 1 else ""}</span>'
                   f'<span><b>{prob:.0%}</b> to hit{price}</span>{pay}'
-                  f'<span class="chips">{chips}{more}</span>'
-                  f'<span class="go">Open 🎰 Parlay ↑</span></div>'), unsafe_allow_html=True)
-
-
+                  f'<span class="chips">{chips}{more}</span></div>'), unsafe_allow_html=True)
+    if st.session_state.get("section") != "🎰 Parlay":
+        st.button(f"🎰 Open Parlay ({len(legs)} leg{'s' if len(legs) > 1 else ''})",
+                  key="slip_open_parlay", on_click=_open_parlay, width="stretch")
 CHECK_NAMES = {
     "proj": "Weighted projection", "l5": "Last 5 games", "l10": "Last 10 games",
     "season": "Season + last season", "venue_home": "Home games", "venue_away": "Away games",
@@ -2579,6 +2642,11 @@ def bankroll_cfg():
         return bankroll.parse_config(None)
 
 
+def bankroll_saved():
+    try:
+        return bool(SB_ON and bankroll.is_saved_config(core.setting(bankroll.SETTING_KEY)))
+    except Exception:
+        return False
 def open_exposure_items():
     if not SB_ON:
         return []
@@ -2587,15 +2655,26 @@ def open_exposure_items():
 
 
 def bankroll_panel(compact=False):
-    """Bankroll, open exposure and concentration warnings in one glance."""
+    """Bankroll, open exposure and concentration warnings in one glance.
+    Compact (Tonight) is one line; defaults are labeled until saved."""
     if not SB_ON:
         return
     cfg = bankroll_cfg()
     items = open_exposure_items()
     exp = bankroll.exposure(items)
+    default_note = "" if bankroll_saved() else " (default — set yours in ⚙️ Settings)"
+    if compact:
+        st.caption(f"💰 Bankroll ${cfg['bankroll']:,.0f}{default_note} · 1u = "
+                   f"${cfg['unit_dollars']:g} · open ${exp['total']:,.0f} "
+                   f"({exp['count']} open, {100 * exp['total'] / cfg['bankroll']:.0f}%)")
+        for w in bankroll.overlap_warnings(items, cfg)[:2]:
+            st.caption(w)
+        return
     cols = st.columns(4)
-    cols[0].metric("💰 Bankroll", f"${cfg['bankroll']:,.0f}",
-                   f"1u = ${cfg['unit_dollars']:g}")
+    cols[0].metric("💰 Bankroll" + ("" if bankroll_saved() else " (default)"),
+                   f"${cfg['bankroll']:,.0f}", f"1u = ${cfg['unit_dollars']:g}")
+    if default_note:
+        st.caption("Bankroll/unit are defaults — set yours below / in ⚙️ Settings.")
     cols[1].metric("Open exposure", f"${exp['total']:,.0f}",
                    f"{exp['count']} open · {100 * exp['total'] / cfg['bankroll']:.0f}% of bankroll")
     cols[2].metric("Max bet", f"${cfg['bankroll'] * cfg['max_bet_pct'] / 100:,.0f}",
@@ -2603,16 +2682,14 @@ def bankroll_panel(compact=False):
     cols[3].metric("Day cap left",
                    f"${max(0.0, cfg['bankroll'] * cfg['max_day_pct'] / 100 - exp['total']):,.0f}",
                    f"{cfg['max_day_pct']:g}% cap")
-    for w in bankroll.overlap_warnings(items, cfg)[:4 if compact else 8]:
+    for w in bankroll.overlap_warnings(items, cfg)[:8]:
         st.caption(w)
-    if not compact and exp["total"]:
+    if exp["total"]:
         for title, rows in (("By game", exp["by_game"]), ("By player", exp["by_player"]),
                             ("By market", exp["by_market"])):
             if rows:
                 st.caption(title + ": " + " · ".join(
                     f"{r['name']} ${r['dollars']:,.0f}" for r in rows[:6]))
-
-
 def bankroll_record_section():
     """Bankroll curve + drawdown/ROI from graded tickets and bets."""
     if not SB_ON:
@@ -2657,68 +2734,77 @@ def watchlist_panel(gv=None):
             st.caption("Turn on Supabase in ⚙️ Settings to save a watchlist.")
             return
         try:
-            entries = watchlist.list_entries(core.sb)
-        except Exception:
-            st.caption("Watchlist table not set up yet — run supabase/watchlist.sql "
-                       "once in Supabase's SQL editor.")
+            entries = cached_watchlist()
+        except Exception as e:
+            st.caption(plain_db_error(e))
             return
         rows = (gv or {}).get("rows") or []
         if rows:
+            event_id = (gv or {}).get("id") or rows[0].get("event_id") or "game"
             labels = [f"{r['player/team']} {r['pick']} ({r['market']}) {r['best odds']}"
                       for r in rows]
+            # Widget keys carry the event/selection: a target typed for one
+            # pick must never carry over to the next pick or game.
             pick_i = st.selectbox("Star a bet from this game", range(len(rows)),
-                                  format_func=lambda i: labels[i], key="wl_pick")
+                                  format_func=lambda i: labels[i],
+                                  key=f"wl_pick_{event_id}")
             r = rows[pick_i]
+            pick_key = f"{event_id}_{r.get('selection')}_{r.get('side')}_{r.get('point')}"
             c1, c2 = st.columns(2)
-            ttype = c1.selectbox("Target type", ["american", "cents"], key="wl_type",
-                                 help="American: alert at that odds or better. "
-                                      "Cents: alert when Kalshi ask is at/under it.")
-            default = float(r["price"]) if ttype == "american" else 55.0
-            target = c2.number_input("Target price", value=default, step=1.0, key="wl_target")
-            if st.button("⭐ Add to watchlist", key="wl_add"):
+            label = c1.selectbox("Alert me when", ["Odds at least", "Kalshi cents at most"],
+                                 key=f"wl_type_{pick_key}")
+            ttype = "american" if label == "Odds at least" else "cents"
+            kq = r.get("kalshi") or {}
+            default = float(r["price"]) if ttype == "american" and r.get("price") is not None else \
+                float(kq.get("ask_cents") or watchlist.implied_cents(r.get("price")) or 55)
+            target = c2.number_input(label, value=default, step=1.0,
+                                     key=f"wl_target_{pick_key}_{ttype}")
+            if st.button("⭐ Add to watchlist", key=f"wl_add_{pick_key}"):
                 try:
-                    watchlist.add_entry(core.sb, watchlist.entry_from_row(r, target, ttype))
-                    watchlist.track_game(core.sb, r.get("sport"), gv["game"],
-                                         opening_at=gv.get("pulled"))
-                    st.toast("Watching — you'll get a push when the price hits.")
+                    entry = watchlist.entry_from_row(r, target, ttype)
+                    already = any(watchlist.entry_key(e) == watchlist.entry_key(entry)
+                                  for e in entries)
+                    watchlist.add_entry(core.sb, entry)
+                    try:
+                        watchlist.track_game(core.sb, r.get("sport"), gv["game"],
+                                             opening_at=gv.get("pulled"))
+                    except Exception:
+                        pass
+                    cached_watchlist.clear()
+                    st.toast("Already watching that one." if already else
+                             "Watching — you'll get a push when the price hits.")
                     st.rerun()
                 except Exception as e:
-                    st.error(f"Couldn't save: {e}")
+                    st.error(plain_db_error(e))
         if not entries:
-            st.caption("Nothing watched yet. Open a game and star a bet above.")
+            st.caption("Nothing watched yet. Open a game and star a bet above, "
+                       "or tap ⭐ Watch on any bet card.")
         for e in entries:
             c1, c2 = st.columns([5, 1])
             hit = any(watchlist.target_hit(e, r) for r in rows)
             c1.markdown(f"{'🟢 ' if hit else ''}**{watchlist.label(e)}**"
                         f"<br><small>{e.get('game') or ''}</small>", unsafe_allow_html=True)
             if c2.button("Remove", key=f"wl_rm_{e['id']}"):
-                watchlist.remove_entry(core.sb, e["id"])
-                st.rerun()
-
-
-def tonight_digest(boards):
-    """One-glance summary so Tonight doesn't need scrolling to triage."""
+                try:
+                    watchlist.remove_entry(core.sb, e["id"])
+                    cached_watchlist.clear()
+                    st.rerun()
+                except Exception as exc:
+                    st.error(plain_db_error(exc))
+def tonight_digest(boards, total_games=None):
+    """Slim one-glance summary: PLAY / HIGH / Pending + pulled scope."""
     rows = [r for b in boards.values() for r in b.get("rows", [])]
     if not rows:
+        if total_games:
+            st.caption(f"0 of {total_games} games pulled yet — pull below to see best bets.")
         return
-    for b in boards.values():
-        pass
     d = signals.digest_counts(rows)
-    credits = st.session_state.get("last_credits")
-    cols = st.columns(5)
+    cols = st.columns(3)
     cols[0].metric("✅ PLAY", d["play"])
     cols[1].metric("🔥 HIGH %", d["high"])
     cols[2].metric("⏳ Pending news", d["pending"])
-    cols[3].metric("💨 Steam / ⚠️ stale", f"{d['steam']} / {d['stale']}",
-                   help="Steam: line moving with the side. Stale: big edge but "
-                        "books disagree — verify that best price exists.")
-    cols[4].metric("API credits left", credits if credits else "—")
-    flagged = [r for r in rows if signals.flag_label(r)][:3]
-    for r in flagged:
-        st.caption(f"{signals.flag_label(r)}: {r['player/team']} {r['pick']} "
-                   f"({r['market']}) {r['best odds']} at {r['book']}")
-
-
+    if total_games:
+        st.caption(f"From {len(boards)} of {total_games} games pulled.")
 def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     sel = st.session_state.get("game")
     if sel and sel["sport"] == sport:
@@ -2789,12 +2875,8 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             unsafe_allow_html=True)
         return []
     boards = boards_cached(sport)
-    tonight_digest(boards)
-    bankroll_panel(compact=True)
-    watchlist_panel()
-    strip = record_strip()
-    if strip:
-        st.markdown(strip, unsafe_allow_html=True)
+    tonight_digest(boards, total_games=len(games))
+    rows = best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min)
     today = datetime.now(LOCAL_TZ).date()
     st.subheader(("Tonight's games" if day == today else f"{day:%A, %b %-d}"))
     am = st.session_state.get("auto_msg")
@@ -2813,7 +2895,12 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             status = "not pulled yet"
         st.markdown(matchup_html(g, look, status), unsafe_allow_html=True)
         st.button("Open game", key=f"g_{g['id']}", on_click=open_game, args=(g, sport), width="stretch")
-    return best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min)
+    bankroll_panel(compact=True)
+    watchlist_panel()
+    strip = record_strip()
+    if strip:
+        st.markdown(strip, unsafe_allow_html=True)
+    return rows
 def toggle_leg(k, r):
     legs = st.session_state.setdefault("parlay", {})
     if k in legs:
@@ -3422,14 +3509,16 @@ def save_ticket_ui(ab, rows, legs):
     if ab.get("saved"):
         st.success(ab["saved"])
         return
-    exposure_candidate_warnings(rows)
-    with st.form(f"tk_{h or ab.get('text_hash')}"):
-        st.markdown("**💾 Save this ticket**: it's graded automatically after the games (next morning at the "
-                    "latest), and every leg feeds the learning for next week.")
-        a, b = st.columns(2)
-        stake = a.number_input("Stake $ (optional)", min_value=0.0, value=0.0, step=5.0)
-        book = b.text_input("Book (optional)", placeholder="FanDuel, Underdog…")
-        go = st.form_submit_button("Save ticket", type="primary", width="stretch")
+    st.markdown("**💾 Save this ticket**: it's graded automatically after the games (next morning at the "
+                "latest), and every leg feeds the learning for next week.")
+    a, b = st.columns(2)
+    stake = a.number_input("Stake $ (optional)", min_value=0.0, value=0.0, step=5.0,
+                           key=f"tk_stake_{h or ab.get('text_hash')}")
+    book = b.text_input("Book (optional)", placeholder="FanDuel, Underdog…",
+                        key=f"tk_book_{h or ab.get('text_hash')}")
+    exposure_candidate_warnings(rows, stake)
+    go = st.button("Save ticket", type="primary", width="stretch",
+                   key=f"tk_go_{h or ab.get('text_hash')}")
     auto = h and st.session_state.get("auto_save_slips", True) and not ab.get("tried")
     if go or auto:
         ab["tried"] = True
@@ -3568,10 +3657,14 @@ def settings_tab():
     st.caption("Kelly units become dollars here. Caps clip suggested stakes and warn when "
                "open tickets stack the same game or player. Saved in the app settings.")
     cfg = bankroll_cfg()
+    if not bankroll_saved():
+        st.caption("These are defaults (not saved yet) — set yours and tap Save.")
     a, b = st.columns(2)
-    br = a.number_input("Bankroll $", min_value=0.0, value=float(cfg["bankroll"]),
+    br = a.number_input("Bankroll $" + ("" if bankroll_saved() else " (default — set yours)"),
+                        min_value=0.0, value=float(cfg["bankroll"]),
                         step=50.0, key="bk_bankroll")
-    unit = b.number_input("Unit $ (1u)", min_value=0.0, value=float(cfg["unit_dollars"]),
+    unit = b.number_input("Unit $ (1u)" + ("" if bankroll_saved() else " (default — set yours)"),
+                          min_value=0.0, value=float(cfg["unit_dollars"]),
                           step=5.0, key="bk_unit")
     c, d, e = st.columns(3)
     max_bet = c.number_input("Max bet % of bankroll", min_value=0.0,
@@ -3581,14 +3674,18 @@ def settings_tab():
     max_game = e.number_input("Warn over % on one game/player", min_value=0.0,
                               value=float(cfg["max_game_pct"]), step=1.0, key="bk_max_game")
     if st.button("Save bankroll settings", type="primary", disabled=not core.SB_ON):
-        try:
-            core.save_setting(bankroll.SETTING_KEY, bankroll.config_json({
-                "bankroll": br, "unit_dollars": unit, "max_bet_pct": max_bet,
-                "max_day_pct": max_day, "max_game_pct": max_game,
-                "max_player_pct": max_game}))
-            st.success("Saved. Suggested stakes and exposure warnings use these now.")
-        except Exception as exc:
-            st.error(f"Couldn't save: {exc}")
+        new_cfg = {"bankroll": br, "unit_dollars": unit, "max_bet_pct": max_bet,
+                   "max_day_pct": max_day, "max_game_pct": max_game,
+                   "max_player_pct": max_game}
+        errs = bankroll.config_errors(new_cfg)
+        if errs:
+            st.error("Not saved: " + " ".join(errs))
+        else:
+            try:
+                core.save_setting(bankroll.SETTING_KEY, bankroll.config_json(new_cfg))
+                st.success("Saved. Suggested stakes and exposure warnings use these now.")
+            except Exception as exc:
+                st.error(plain_db_error(exc, "bankroll settings"))
     bankroll_panel()
 
     st.subheader("Odds API key")

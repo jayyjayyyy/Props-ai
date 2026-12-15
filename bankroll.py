@@ -10,6 +10,7 @@ breakdowns always sum back to the total at risk instead of double-counting
 parlay legs.
 """
 import json
+import math
 from collections import defaultdict
 from datetime import datetime, timezone
 
@@ -39,9 +40,38 @@ def parse_config(raw):
                 v = float(data[k])
             except (KeyError, TypeError, ValueError):
                 continue
-            if v > 0:
+            if math.isfinite(v) and v > 0:
                 cfg[k] = v
     return cfg
+
+
+def config_errors(cfg):
+    """Plain-English problems with bankroll settings, [] when saveable.
+    Zero/NaN bankroll or unit must never silently save as a default."""
+    errs = []
+    labels = {"bankroll": "Bankroll", "unit_dollars": "Unit $ (1u)",
+              "max_bet_pct": "Max bet %", "max_day_pct": "Max open/day %",
+              "max_game_pct": "Warn-over %", "max_player_pct": "Warn-over %"}
+    for k, lab in labels.items():
+        try:
+            v = float((cfg or {}).get(k))
+        except (TypeError, ValueError):
+            v = float("nan")
+        if not math.isfinite(v) or v <= 0:
+            errs.append(f"{lab} must be more than 0.")
+    return errs
+
+
+def is_saved_config(raw):
+    """True when a bankroll setting was actually saved (vs built-in defaults)."""
+    data = raw
+    if isinstance(raw, str):
+        try:
+            data = json.loads(raw)
+        except Exception:
+            return False
+    return isinstance(data, dict) and not config_errors(
+        {**DEFAULTS, **{k: data[k] for k in DEFAULTS if k in data}})
 
 
 def config_json(cfg):
@@ -61,7 +91,7 @@ def stake_for_units(units, cfg, open_exposure=0.0):
         units = float(units or 0)
     except (TypeError, ValueError):
         units = 0.0
-    if units <= 0:
+    if not math.isfinite(units) or units <= 0:
         return 0.0, None
     dollars = units * cfg["unit_dollars"]
     capped = None
@@ -79,7 +109,7 @@ def decimal_odds(price):
         p = float(price)
     except (TypeError, ValueError):
         return None
-    if p == 0:
+    if not math.isfinite(p) or p == 0:
         return None
     return 1 + (p / 100.0 if p > 0 else 100.0 / -p)
 
@@ -89,6 +119,8 @@ def profit_for(result, stake, price):
     try:
         stake = float(stake or 0)
     except (TypeError, ValueError):
+        stake = 0.0
+    if not math.isfinite(stake):
         stake = 0.0
     if result == "loss":
         return -stake
@@ -118,7 +150,7 @@ def normalize(items, kind="ticket"):
             stake = float(it.get("stake") or 0)
         except (TypeError, ValueError):
             stake = 0.0
-        if stake <= 0:
+        if not math.isfinite(stake) or stake <= 0:
             continue
         legs = _legs_of(it)
         out.append({"kind": kind, "stake": stake, "legs": legs,
@@ -197,7 +229,13 @@ def overlap_warnings(items, cfg):
 
 def candidate_warnings(items, legs, stake, cfg):
     """Warnings if a candidate ticket (legs + stake) were added to the open book."""
-    cand = {"kind": "candidate", "stake": float(stake or 0),
+    try:
+        stake_f = float(stake or 0)
+    except (TypeError, ValueError):
+        stake_f = 0.0
+    if not math.isfinite(stake_f) or stake_f < 0:
+        stake_f = 0.0
+    cand = {"kind": "candidate", "stake": stake_f,
             "legs": [{"game": l.get("game"), "selection": l.get("selection")
                       or l.get("player/team"), "market": l.get("market")} for l in legs or []]}
     before = set(overlap_warnings(items, cfg))
@@ -221,8 +259,14 @@ def bankroll_curve(graded, cfg):
     Returns points [(label, bankroll)], profit, roi, max drawdown $ and %.
     Bankroll setting is the starting point; curve = start + cumulative profit.
     """
+    def _stake(g):
+        try:
+            v = float(g.get("stake") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+        return v if math.isfinite(v) else 0.0
     rows = [g for g in graded or []
-            if g.get("result") in ("win", "loss", "push", "void") and float(g.get("stake") or 0) > 0]
+            if g.get("result") in ("win", "loss", "push", "void") and _stake(g) > 0]
     rows.sort(key=_when)
     start = cfg["bankroll"]
     bal, peak, max_dd, staked, profit = start, start, 0.0, 0.0, 0.0

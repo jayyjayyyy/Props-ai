@@ -90,13 +90,14 @@ def pkey(name):
     return " ".join(x for x in w if x not in {"jr", "sr", "ii", "iii", "iv", "v"})
 
 
-def window(weeks, end=None):
-    """Inclusive [start, end] covering the last `weeks` * 7 days ending `end`
-    (default: today in America/New_York, the app's day boundary)."""
-    if weeks < 1:
-        raise ValueError("weeks must be >= 1")
+def window(weeks, end=None, days=None):
+    """Inclusive [start, end] covering the last `weeks` * 7 days (or `days`
+    days, for the rolling refresh) ending `end` (default: today ET)."""
+    n = days if days is not None else 7 * weeks
+    if n < 1:
+        raise ValueError("window must be at least 1 day")
     end = end or datetime.now(LOCAL_TZ).date()
-    return end - timedelta(days=7 * weeks - 1), end
+    return end - timedelta(days=n - 1), end
 
 
 def parse_leagues(raw):
@@ -370,7 +371,7 @@ def load_team_results(league, team_id, weeks=5, limit=100, env=None):
 
 
 # ---------- the backfill itself ----------
-def run_backfill(leagues=None, weeks=5, end=None, dry_run=False, include_players=True,
+def run_backfill(leagues=None, weeks=5, end=None, days=None, dry_run=False, include_players=True,
                  max_games=None, delay=0.25, batch_size=500, fetch_json=None,
                  upsert=None, sleep=time.sleep, log=print):
     """Fetch the window league by league, day by day; upsert as we go so a
@@ -381,7 +382,7 @@ def run_backfill(leagues=None, weeks=5, end=None, dry_run=False, include_players
     Returns {league: {games, completed, player_rows, failures, ...}, ...}."""
     leagues = parse_leagues(leagues) if isinstance(leagues, str) or leagues is None \
         else [str(x).upper() for x in leagues]
-    start, end = window(weeks, end)
+    start, end = window(weeks, end, days=days)
     fetch_json = fetch_json or (lambda url, params=None: http_get_json(url, params))
     if not dry_run and upsert is None:
         url, key = supabase_env()
@@ -390,7 +391,7 @@ def run_backfill(leagues=None, weeks=5, end=None, dry_run=False, include_players
                                "(or pass --dry-run to fetch without writing)")
         upsert = make_upsert(url, key)
 
-    log(f"backfill {start}..{end} ({weeks}wk) leagues={','.join(leagues)} "
+    log(f"backfill {start}..{end} ({days or 7 * weeks}d) leagues={','.join(leagues)} "
         f"{'DRY-RUN (no writes)' if dry_run else 'writing to Supabase'} "
         f"players={'yes' if include_players else 'no'}")
     summary = {}

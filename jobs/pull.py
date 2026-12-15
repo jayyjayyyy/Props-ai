@@ -76,7 +76,8 @@ def main():
                     f"The last successful pull was {gap:.0f} minutes ago. The schedule is every 30 minutes.",
                     tags="warning")
     now = datetime.now(timezone.utc)
-    tracked = watchlist.tracked_event_ids(core.sb)  # clicked + watchlisted games
+    clicked, watched = watchlist.tracked_event_id_sets(core.sb)
+    tracked = clicked | watched  # closing capture; cadence differs below
     _watch_rows, _closing_ids = [], set()
     failures = []
     left = None
@@ -122,15 +123,13 @@ def main():
             mins_to_start = (core.ts(g["commence_time"]) - now).total_seconds() / 60
             b = boards.get(g["id"])
             age = core.board_age_min(b) if b else None
-            due = ((b is None and mins_to_start <= 12 * 60)
-                   or (b is not None and mins_to_start <= PREGAME_MIN and age >= 30)
-                   or (b is not None and age >= every)
-                   # closing snapshot for clicked/watchlisted games
-                   or (g["id"] in tracked and 0 < mins_to_start <= PREGAME_MIN
-                       and (age is None or age >= 25))
-                   # watchlist price-check cadence for tracked games
-                   or (g["id"] in tracked and b is not None and age >= 30
-                       and mins_to_start <= 12 * 60))
+            # Watchlisted games keep the 30m price-check cadence; a game
+            # Justin merely clicked only forces a refresh inside the
+            # <=90m closing window (clicked games were burning credits
+            # all day at watchlist cadence).
+            due = watchlist.pull_due(g["id"], mins_to_start, age,
+                                     clicked, watched,
+                                     pregame_min=PREGAME_MIN, every_min=every)
             if not due:
                 continue
             if not credits_ok(left):

@@ -31,8 +31,25 @@ LAST_WF = {"adopted": False, "reason": "not run"}
 LAST_BLEND = {"ran": False, "adopted": [], "waiting": [], "kept": []}
 
 
+def _finite(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _prob(v):
+    v = _finite(v)
+    if v is None:
+        return None
+    v = v / 100.0 if v > 1 else v
+    return v if 0 <= v <= 1 else None
+
+
 def _logit(p):
-    p = min(max(float(p), 1e-4), 1 - 1e-4)
+    p = _prob(p)
+    p = min(max(p if p is not None else 0.5, 1e-4), 1 - 1e-4)
     return math.log(p / (1 - p))
 
 
@@ -51,8 +68,11 @@ def fit_platt(ps, ys, steps=30, weights=None, prior_strength=8.0):
     extreme slopes. prior_strength is in effective bets.
     """
     a, b = 0.0, 1.0
+    pairs = [(p, y, w) for p, y, w in zip(ps, ys, weights or [1.0] * len(ps))
+             if _prob(p) is not None and _finite(y) is not None and _finite(w)]
+    ps = [x[0] for x in pairs]; ys = [x[1] for x in pairs]
     xs = [_logit(p) for p in ps]
-    ws = weights or [1.0] * len(xs)
+    ws = [x[2] for x in pairs]
     for _ in range(steps):
         ga = gb = haa = hab = hbb = 0.0
         for x, y, c in zip(xs, ys, ws):
@@ -80,8 +100,11 @@ def fit_platt(ps, ys, steps=30, weights=None, prior_strength=8.0):
 def fit_isotonic(ps, ys, weights=None):
     """Pool-adjacent-violators on (probability, hit). Returns a function p → calibrated p.
     weights: optional weight per bet (the counts below become sums of weights)."""
+    pairs = [(p, y, w) for p, y, w in zip(ps, ys, weights or [1.0] * len(ps))
+             if _prob(p) is not None and _finite(y) is not None and _finite(w)]
+    ps = [x[0] for x in pairs]; ys = [x[1] for x in pairs]
     order = sorted(range(len(ps)), key=lambda i: float(ps[i]))
-    ws = weights or [1.0] * len(ps)
+    ws = [x[2] for x in pairs]
     # Aggregate identical probabilities first so smoothing neighbours are
     # distinct probability levels, not individual bets.
     agg = {}
@@ -107,7 +130,9 @@ def fit_isotonic(ps, ys, weights=None):
         smooth[i] = max(smooth[i], smooth[i - 1])
 
     def predict(p):
-        p = float(p)
+        p = _prob(p)
+        if p is None:
+            return 0.5
         for (_, _, hi), v in zip(blocks, smooth):
             if p <= hi + 1e-12:
                 return min(0.995, max(0.005, v))
@@ -120,6 +145,9 @@ DEFAULT_MODEL_W = 0.20  # zero graded bets: 20% model, 80% pure market anchor
 
 
 def _shrink(p_model, p_market, n, k=SHRINK_K, market_w=None):
+    p_model, p_market = _prob(p_model), _prob(p_market)
+    if p_model is None:
+        return p_market
     if p_market is None:
         return p_model
     if market_w is not None:
@@ -190,7 +218,7 @@ def pick_blend(pairs, prior=0.8, min_n=MIN_BLEND, weights=None):
     """
     ws_all = weights or [1.0] * len(pairs)
     keep = [(float(a), float(b), float(h), w) for (a, b, h), w in zip(pairs, ws_all)
-            if a is not None and b is not None and h is not None]
+            if _prob(a) is not None and _prob(b) is not None and _finite(h) is not None and _finite(w)]
     usable = [x[:3] for x in keep]
     ws = [x[3] for x in keep]
     split = int(len(usable) * 0.7)
@@ -223,7 +251,8 @@ def pick_blend_close(rows, prior=0.8, min_n=60, weights=None):
     """
     ws_all = weights or [1.0] * len(rows)
     keep = [((float(m), float(s), float(h), float(c)), w) for (m, s, h, c), w in zip(rows, ws_all)
-            if None not in (m, s, h, c)]
+            if _prob(m) is not None and _prob(s) is not None and _finite(h) is not None
+            and _prob(c) is not None and _finite(w)]
     usable, ws = [x for x, _ in keep], [w for _, w in keep]
     split = int(len(usable) * 0.7)
     if n_eff(ws[:split]) < min_n or n_eff(ws[split:]) < 25:
@@ -289,7 +318,7 @@ def fit_corr_scale(pairs, min_n=MIN_CORR_PAIRS):
     import numpy as np
     from statistics import NormalDist
     usable = [(float(a), float(b), float(r), float(y)) for a, b, r, y in pairs
-              if None not in (a, b, r, y) and r]
+              if _prob(a) is not None and _prob(b) is not None and _finite(r) and _finite(y) is not None]
     split = int(len(usable) * 0.7)
     if split < min_n or len(usable) - split < 100:
         return None, {"adopted": False, "n": len(usable), "reason": f"need {min_n} graded pairs"}
@@ -325,7 +354,8 @@ def fit_momentum(samples, min_n=MIN_MOMENTUM):
     sample size, clipped to [0, MOMENTUM_MAX], and kept only when it cuts the error on the
     last 30%. Returns (lambda or None, report).
     """
-    usable = [(float(x), float(y)) for x, y in samples if x is not None and y is not None]
+    usable = [(float(x), float(y)) for x, y in samples
+              if _finite(x) is not None and _finite(y) is not None]
     split = int(len(usable) * 0.7)
     if split < min_n or len(usable) - split < 50:
         return None, {"adopted": False, "n": len(usable), "reason": f"need {min_n} lines with 3+ looks"}
@@ -351,13 +381,10 @@ BOOK_SHRINK = 300  # pulls a book's score toward 0 (no better or worse than the 
 def _book_probs(row):
     out = {}
     for b, q in (row.get("book_probs") or {}).items():
-        if str(b).startswith("kalshi"):
+        if str(b).startswith(("kalshi", "_")):
             continue
-        try:
-            q = float(q)
-        except (TypeError, ValueError):
-            continue
-        if 0 < q < 1:
+        q = _finite(q)
+        if q is not None and 0 < q < 1:
             out[b] = q
     return out
 
@@ -526,11 +553,13 @@ def fit(rows):
     """Learn one calibrator per (sport, market) from graded rows. `prob` is the model's probability."""
     buckets = defaultdict(list)
     rows = [r for r in rows or [] if r.get("result") in ("win", "loss", "hit")
-            and r.get("model_prob", r.get("prob")) is not None]
+            and _prob(r.get("model_prob")) is not None or
+            (r.get("result") in ("win", "loss", "hit") and _prob(r.get("prob")) is not None
+             and _prob(r.get("model_prob")) is None)]
     for r, gw in zip(rows, group_weights(rows)):
-        p = float(r.get("model_prob", r.get("prob")))
-        if p > 1:
-            p = p / 100.0
+        p = _prob(r.get("model_prob"))
+        if p is None:
+            p = _prob(r.get("prob"))
         # Learned on the Over's chance, so a lean toward one side can be corrected.
         p, y, m = over_space(p, 1.0 if r["result"] in ("win", "hit") else 0.0, _market_p(r), r.get("side"))
         buckets[(r.get("sport") or "", r.get("market") or "")].append(
@@ -603,11 +632,11 @@ def fit_skew(rows, skew_markets):
         if r.get("result") not in ("win", "loss", "hit") or r.get("market") not in skew_markets:
             continue
         c = r.get("model_checks") or {}
-        if c.get("proj") is None:
+        if _prob(c.get("proj")) is None:
             continue
-        if c.get("skew_trial") is not None:
+        if _prob(c.get("skew_trial")) is not None:
             bell, skew = float(c["proj"]), float(c["skew_trial"])
-        elif c.get("bell") is not None:
+        elif _prob(c.get("bell")) is not None:
             bell, skew = float(c["bell"]), float(c["proj"])
         else:
             continue
@@ -641,19 +670,18 @@ def fit_trials(rows, keys, share):
     per = defaultdict(list)
     rows = list(rows or [])
     for r, gw in zip(rows, group_weights(rows)):
-        if r.get("result") not in ("win", "loss", "hit") or r.get("model_prob") is None:
+        if r.get("result") not in ("win", "loss", "hit") or _prob(r.get("model_prob")) is None:
             continue
         c = r.get("model_checks") or {}
-        p = float(r["model_prob"])
-        p = p / 100 if p > 1 else p
-        on_q = [float(c[k]) for k in keys if c.get(k) is not None]
+        p = _prob(r["model_prob"])
+        on_q = [float(c[k]) for k in keys if _prob(c.get(k)) is not None]
         if len(on_q) * share >= 1:
             continue
         base = (p - share * sum(on_q)) / (1 - share * len(on_q))
         base = min(0.99, max(0.01, base))
         for k in keys:
             q = c.get(k, c.get(f"{k}_trial"))
-            if q is None:
+            if _prob(q) is None:
                 continue
             with_ = min(0.99, max(0.01, (1 - share) * base + share * float(q)))
             # Mixing in anything pulls an overconfident number toward 50%, which can score
@@ -696,7 +724,7 @@ def market_clv(plays):
     for play in plays:
         sport, mk, close, imp = play[:4]
         eligible[(sport, mk)] += 1
-        if close is None or imp is None:
+        if _finite(close) is None or _finite(imp) is None:
             continue
         per[(sport, mk)].append((float(close) - float(imp)) * 100)
     out = {}
@@ -716,24 +744,20 @@ def market_clv(plays):
 
 def _market_p(r):
     for k in ("market_prob", "prob_market"):
-        if r.get(k) is not None:
-            v = float(r[k])
-            return v / 100.0 if v > 1 else v
+        v = _prob(r.get(k))
+        if v is not None:
+            return v
     return None
 
 
 def calibrated(model_p, market_p, sport, market, side=None):
     """The probability the gates and the stake both use. side: the bet's side; an Under is
     calibrated as its Over and turned back, since that is how the bucket was learned."""
+    model_p, market_p = _prob(model_p), _prob(market_p)
     if model_p is None:
-        return None
-    model_p = float(model_p)
-    if model_p > 1:
-        model_p = model_p / 100.0
-    if market_p is not None:
-        market_p = float(market_p)
-        if market_p > 1:
-            market_p = market_p / 100.0
+        # NaN model (pandas NULL) must not become a 1% "calibration":
+        # fall back to the market anchor, or nothing.
+        return None if market_p is None else min(0.99, max(0.01, market_p))
     spec = STATE["models"].get((sport or "", market or ""))
     parent = (STATE.get("sport_models") or {}).get(sport or "") or STATE.get("global_model")
     if not spec and not parent:
@@ -767,7 +791,8 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN):
     rows = [r for r in rows or [] if r.get("model_checks") and r.get("result") in ("win", "loss", "hit")]
     for r, gw in zip(rows, group_weights(rows)):
         usable.append((
-            {k: float(v) for k, v in r["model_checks"].items() if v is not None and k in base_weights},
+            {k: float(v) for k, v in r["model_checks"].items()
+             if _prob(v) is not None and k in base_weights},
             1.0 if r["result"] in ("win", "hit") else 0.0,
             gw,
         ))
@@ -824,8 +849,9 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN):
 
 def quarter_kelly_units(model_p, ask, frac=0.25, max_units=2.0, contracts=1.0, margin=0.0):
     """Quarter-Kelly units from fee-adjusted cost at the actual contract count."""
-    if model_p is None or ask is None:
+    if _prob(model_p) is None or _finite(ask) is None:
         return 0.0
+    model_p = _prob(model_p)
     from pricing import cost_per_contract
     cost = cost_per_contract(ask, contracts)
     if float(model_p) <= cost + float(margin or 0.0):
@@ -864,9 +890,8 @@ def size_rows(rows, profile):
     groups = defaultdict(list)
     for r in rows:
         ask = (r.get("kalshi") or {}).get("ask")
-        p_can = r.get("p_canonical", r.get("prob_canonical", r.get("p_cal")))
-        if p_can is not None and float(p_can) > 1:
-            p_can = float(p_can) / 100.0
+        p_can = next((q for q in (_prob(r.get(k)) for k in
+                      ("p_canonical", "prob_canonical", "p_cal")) if q is not None), None)
         from pricing import contracts_for_stake
         contracts = contracts_for_stake(unit * max_u, ask) if ask else 1.0
         raw = quarter_kelly_units(p_can, ask, frac, max_u, contracts=contracts, margin=margin) \
@@ -910,7 +935,7 @@ def size_rows(rows, profile):
 
 def clv_cents(paid_cents, close_cents):
     """Closing-line value in cents. Positive means the contract closed higher than the price paid."""
-    if paid_cents is None or close_cents is None:
+    if _finite(paid_cents) is None or _finite(close_cents) is None:
         return None
     return int(close_cents) - int(paid_cents)
 
