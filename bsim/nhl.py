@@ -58,6 +58,10 @@ def build(csv, today=None, decay=0.97):
         lg_s += r["sf"]; lg_g += r["gf"]; n += 1
     lg = {"sog": lg_s / n if n else 28, "gpg": lg_g / n if n else 3.05}
     lg["sh"] = lg["gpg"] / lg["sog"]
+    # Team goals count empty-net goals and the shootout winner; a goalie's save % counts neither.
+    # Keep the three apart so the sim can add each back the way it happens.
+    lg.update(league_extras([r for r in sk if before(r)], [r for r in gl if before(r)],
+                            [r for r in tb if before(r)], len(by_g)))
     so, sd, gp = {}, {}, {}
     for r in tg:
         so[r["t"]] = 1.0; sd[r["t"]] = 1.0; gp[r["t"]] = gp.get(r["t"], 0) + 1
@@ -187,6 +191,45 @@ def build(csv, today=None, decay=0.97):
             "built": date.today().isoformat()}
 
 
+# Share of NHL games tied after 60 minutes (about 23% in recent seasons). Each one adds exactly one
+# goal to the score books grade: the overtime goal, or the shootout winner, which books count as a goal.
+TIE_RATE = 0.23
+
+
+def league_extras(sk, gl, tb, games):
+    """League rates the save % and the team goal totals don't share.
+
+    gk: goals per shot a goalie faces. eng: empty-net goals per game (skater goals minus goals
+    scored on a goalie). so: shootout winner goals per game (team goals minus skater goals)."""
+    team_g = sum(num(r["goals"]) for r in tb)
+    skater_g = sum(z(num(r.get("goals"))) for r in sk)
+    gk_sa = sum(num(r.get("shots_against")) for r in gl)
+    gk_ga = sum(max(0.0, num(r.get("shots_against")) - num(r.get("saves"))) for r in gl)
+    if not games or not gk_sa or not skater_g:
+        return {"gk": 0.104, "eng": 0.40, "so": 0.09}
+    return {"gk": gk_ga / gk_sa, "eng": max(0.0, (skater_g - gk_ga) / games),
+            "so": max(0.0, (team_g - skater_g) / games)}
+
+
+def empty_net_goals(margin, rng, eng_target, p_pull1=0.95, p_pull2=0.55, p_trail=0.08):
+    """Late empty-net goals: the trailing team pulls its goalie down one or two goals.
+
+    The trailing side scores 6-on-5 with chance p_trail; otherwise the leader adds empty-net
+    goals, as many as the league's rate says on average (eng_target per game), so the sim
+    matches how often they really happen. Returns (home_extra, away_extra)."""
+    m = np.asarray(margin, dtype=float)
+    n = int(m.shape[0])
+    u = rng.random(n)
+    pulled = ((np.abs(m) == 1) & (u < p_pull1)) | ((np.abs(m) == 2) & (u < p_pull2))
+    rate = float(pulled.mean()) if n else 0.0
+    trail = pulled & (rng.random(n) < p_trail)
+    lam = max(0.0, (eng_target - p_trail * rate) / max(rate * (1 - p_trail), 1e-6)) if rate else 0.0
+    lead = rng.poisson(lam, n) * (pulled & ~trail)
+    home = np.where(m > 0, lead, 0) + np.where(m < 0, trail, 0)
+    away = np.where(m < 0, lead, 0) + np.where(m > 0, trail, 0)
+    return home.astype(float), away.astype(float)
+
+
 def shrunk_sh(goals, shots, prior, pseudo=60.0):
     """Shooting rate pulled toward `prior` by `pseudo` shots. Forwards and defensemen do not share a prior."""
     return (float(goals) + float(prior) * pseudo) / (float(shots) + pseudo)
@@ -301,9 +344,25 @@ def simulate(D, g, n=10000, seed=7, out=None, goalie=None, **kw):
         s["eGoals"] = s["shots"] * s["pGoal"]
         roster = [p for p in D["players"].get(s["t"], []) if p["missed"] <= 5]
         s["act"] = [p for p in roster if not is_out(p)][:18]
-    if o["mw"] > 0 and g.get("total") is not None:
-        Tt = sides[0]["eGoals"] + sides[1]["eGoals"]
-        f = ((1 - o["mw"]) * Tt + o["mw"] * g["total"]) / Tt
+    if o["mw"] > 0 and g.get("total") is not None and not o.get("_pilot"):
+        # Lean toward the books by what their price says the average total is, not by the line
+        # itself: a 6.5 line priced even means an average a bit under 6.5, and the sim's own
+        # empty-net and tie goals come on top of the goals scored on a goalie. A small run of
+        # the sim's own game gives its average and its chance at the line; the books' chance
+        # moves that average along the sim's own spread of totals.
+        pilot = simulate(D, g, n=min(n, 6000), seed=seed + 101, out=out, goalie=goalie,
+                         **{**kw, "mw": 0, "_pilot": True})
+        tot = pilot["total"].astype(float)
+        mean_sim, sd_sim = float(tot.mean()), float(tot.std()) or 1.0
+        p_sim = min(max(float(np.mean(tot > g["total"])), 0.02), 0.98)
+        fair = min(max(float(g.get("fairO") if g.get("fairO") is not None else 0.5), 0.02), 0.98)
+        from statistics import NormalDist
+        nd = NormalDist()
+        market_mean = mean_sim + (nd.inv_cdf(fair) - nd.inv_cdf(p_sim)) * sd_sim
+        want = (1 - o["mw"]) * mean_sim + o["mw"] * market_mean
+        on_goalie = pilot["eh"] + pilot["ea"]
+        extras = mean_sim - on_goalie          # empty-net and tie goals the pilot added
+        f = max(0.5, min(1.6, (want - extras) / on_goalie)) if on_goalie > 0 else 1.0
         for s in sides:
             s["shots"] *= f ** 0.5; s["pGoal"] *= f ** 0.5; s["eGoals"] = s["shots"] * s["pGoal"]
     PA = D["posAvg"]
@@ -339,8 +398,11 @@ def simulate(D, g, n=10000, seed=7, out=None, goalie=None, **kw):
         sog_exp = s["mExp"] * np.array([r["sog"] for r in s["rate"]], dtype=float) * s["sScale"]
         pg_bar = np.minimum(0.35, s["shp"] * s["pGoal"] / (L["sh"] or 1))
         exp_g = float(np.sum(sog_exp * pg_bar))
-        eng = float(o.get("engMean", 0.02)) if o.get("eng", True) else 0.0
-        s["goalScale"] = goal_scale(exp_g, max(0.05, s["eGoals"] - eng)) if o.get("matchTeam", True) else 1.0
+        # pGoal is goals per shot a goalie faces, so empty-net goals are not in it (they are added
+        # below). The overtime goal is in those rates but comes back as the tie goal below, so
+        # take its share out here to count it once.
+        ot = max(0.0, TIE_RATE - L.get("so", 0.09)) / 2 if o.get("ties", True) else 0.0
+        s["goalScale"] = goal_scale(exp_g, max(0.05, s["eGoals"] - ot)) if o.get("matchTeam", True) else 1.0
 
     N = n
     pace = rng.gamma(30, 1 / 30, N)
@@ -384,27 +446,40 @@ def simulate(D, g, n=10000, seed=7, out=None, goalie=None, **kw):
                 s["toi"][j] = s["toi"][j] * (1 - cut)
     # Empty-net goals count for the total, the team total, and the puck line. They are
     # real goals, so one skater on that side is credited. Shootouts are still separate.
-    if o.get("eng", True):
-        home_x, away_x = empty_net_addons(sides[0]["score"] - sides[1]["score"], rng,
-                                          o.get("engPull", 0.65), o.get("engLead", 0.16), o.get("engTrail", 0.06))
-        for extra, s in ((home_x, sides[0]), (away_x, sides[1])):
-            mask = extra > 0
-            if mask.any() and len(s["act"]):
-                wts = np.array([s["rate"][j]["sog"] * float(s["mExp"][j]) for j in range(len(s["act"]))])
-                W = np.broadcast_to(np.maximum(wts, 1e-6), (N, len(wts)))
+    def credit(s, extra):
+        """Give each added goal to a skater on that side, by shots x ice time."""
+        if not len(s["act"]):
+            s["score"] = s["score"] + extra
+            return
+        wts = np.array([s["rate"][j]["sog"] * float(s["mExp"][j]) for j in range(len(s["act"]))])
+        W = np.broadcast_to(np.maximum(wts, 1e-6), (N, len(wts)))
+        for q in range(int(np.max(extra)) if len(extra) else 0):
+            mask = extra > q
+            if mask.any():
                 idx, j = _cat(rng, W, mask)
                 np.add.at(s["hg"], (j, idx), 1)
-            s["score"] = s["hg"].sum(axis=0) if len(s["act"]) else s["score"] + extra
-    # Shootouts pick a winner for the moneyline only. Sportsbook totals, team totals,
-    # and player goals do not include that goal (ESPN's displayed score does).
-    for s in sides:
-        s["score_reg"] = s["score"].copy()
-    tie = sides[0]["score_reg"] == sides[1]["score_reg"]
+        s["score"] = s["hg"].sum(axis=0)
+    # Empty-net goals count for the total, the team total, the puck line and player goals.
+    if o.get("eng", True):
+        home_x, away_x = empty_net_goals(sides[0]["score"] - sides[1]["score"], rng, L.get("eng", 0.40))
+        for extra, s in ((home_x, sides[0]), (away_x, sides[1])):
+            credit(s, extra)
+    # A tie after 60 minutes ends with one more goal for the winner: in overtime (a skater scores
+    # it) or the shootout (books count the winner as one goal, player props don't).
+    tie = sides[0]["score"] == sides[1]["score"]
     pH = sides[0]["eGoals"] / (sides[0]["eGoals"] + sides[1]["eGoals"])
     hw = rng.random(N) < pH
+    tie_rate = float(tie.mean())
+    p_ot = min(1.0, max(0.0, 1 - L.get("so", 0.09) / tie_rate)) if tie_rate else 0.0
+    in_ot = rng.random(N) < p_ot
     for k, s in enumerate(sides):
         won = tie & (hw if k == 0 else ~hw)
-        s["score"] = s["score_reg"] + won.astype(s["score_reg"].dtype)
+        s["score_reg"] = s["score"].copy()
+        if o.get("ties", True):
+            credit(s, (won & in_ot).astype(int))
+            s["score"] = s["score"] + (won & ~in_ot)
+        else:
+            s["score"] = s["score"] + won
     # assists on each goal (by assist rate x ice time, never the scorer)
     for s in sides:
         P = len(s["act"])
@@ -440,7 +515,9 @@ def simulate(D, g, n=10000, seed=7, out=None, goalie=None, **kw):
         s["stats"] = [{"hsog": s["hsog"][j], "hg": s["hg"][j], "ha": s["ha"][j], "hpts": s["hpts"][j],
                        "hblk": s["hblk"][j], "hhit": s["hhit"][j], "toi": s["toi"][j]} for j in range(len(s["act"]))]
         s["gStats"] = {"hsv": s["hsv"]}
-    # Moneyline margin includes the shootout winner. The total does not.
+    # Moneyline margin and the total both include the overtime goal or the shootout winner,
+    # as books grade them.
     margin = (sides[0]["score"] - sides[1]["score"]).astype(np.int16)
-    total = (sides[0]["score_reg"] + sides[1]["score_reg"]).astype(np.int16)
+    key = "score" if o.get("ties", True) else "score_reg"
+    total = (sides[0][key] + sides[1][key]).astype(np.int16)
     return {"N": N, "sides": sides, "margin": margin, "total": total, "eh": sides[0]["eGoals"], "ea": sides[1]["eGoals"]}

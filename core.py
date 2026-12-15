@@ -5,6 +5,7 @@ not depend on a running Streamlit page. Secrets come from environment variables 
 Streamlit secrets.
 """
 import copy
+import math
 import json
 import os
 import re
@@ -390,6 +391,37 @@ def one_sided_quotes(one_sided, quotes):
     return out
 
 
+LADDER_PRIOR = 3      # lines' worth of the standard spread a ladder's own reading starts from
+
+
+def ladder_spread(quotes, sport):
+    """{(market, player): ratio} of the spread the books price into a player's ladder of lines to
+    the standard one (sigma_for). From 3+ different lines: the no-vig Over chance, as a z-score,
+    falls by 1/sigma per unit of line, so a weighted straight-line fit gives sigma. The ratio is
+    pulled toward 1 by LADDER_PRIOR lines and kept within 0.6 to 1.6."""
+    out = {}
+    for (mk, desc, side), qs in quotes.items():
+        if side != "Over":
+            continue
+        pts = [(float(q["point"]), N.inv_cdf(min(max(q["p"], 0.03), 0.97)), q["w"])
+               for q in qs if q.get("point") is not None]
+        lines = {p for p, _, _ in pts}
+        if len(lines) < 3:
+            continue
+        W = sum(w for _, _, w in pts)
+        mx = sum(p * w for p, _, w in pts) / W
+        mz = sum(z_ * w for _, z_, w in pts) / W
+        sxx = sum(w * (p - mx) ** 2 for p, _, w in pts)
+        sxz = sum(w * (p - mx) * (z_ - mz) for p, z_, w in pts)
+        s0 = sigma_for(mk, sport, max(mx, 0.5))
+        if sxx <= 0 or sxz >= 0 or not s0:
+            continue
+        ratio = min(max(-sxx / sxz / s0, 0.6), 1.6)
+        n = len(lines) - 2                      # two lines only set the level and the slope
+        out[(mk, desc)] = math.exp(n * math.log(ratio) / (n + LADDER_PRIOR))
+    return out
+
+
 def analyze(event, sport, stale_min):
     """Fair probability for every side at every line, from a weighted no-vig consensus.
     Books quoting a slightly different line are converted to this line. Stale quotes
@@ -429,6 +461,12 @@ def analyze(event, sport, stale_min):
     for q in one_sided_quotes(one_sided, quotes):
         quotes[q.pop("_key")].append(q)
 
+    # How far the market thinks this player's stat spreads: read off the books' own ladder of
+    # lines (the Over chance falls faster across lines when the spread is narrow).
+    sig_r = ladder_spread(quotes, sport)
+    sigma_for_ = lambda mk, desc, line: (lambda s0: s0 * sig_r.get((mk, desc), 1.0) if s0 else s0)(
+        sigma_for(mk, sport, line))
+
     # Market projection: every book's over price at every line says where the market thinks
     # the stat lands (line + sigma * z). Averaging those gives one consistent number per player.
     proj = {}
@@ -439,7 +477,7 @@ def analyze(event, sport, stale_min):
         for q in qs:
             if q["point"] is None:
                 continue
-            sg = sigma_for(mk, sport, q["point"])
+            sg = sigma_for_(mk, desc, q["point"])
             if not sg:
                 continue
             num += (q["point"] + sg * N.inv_cdf(min(max(q["p"], 0.02), 0.98))) * q["w"]
@@ -463,7 +501,7 @@ def analyze(event, sport, stale_min):
                 if q["point"] == P:
                     est, wt, dist = q["p"], q["w"], 0
                 elif P is not None and q["point"] is not None \
-                        and (sigma := sigma_for(mk, sport, abs(P + q["point"]) / 2)) \
+                        and (sigma := sigma_for_(mk, desc, abs(P + q["point"]) / 2)) \
                         and abs(q["point"] - P) <= 0.5 * sigma:
                     z = N.inv_cdf(min(max(q["p"], 0.01), 0.99))
                     est = N.cdf(z + d * (P - q["point"]) / sigma)
@@ -1419,13 +1457,24 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 return res_
             team_memo[(r["event_id"], "out")] = (outs(hk), outs(ak))
         out_h, out_a = team_memo[(r["event_id"], "out")]
+        if (r["event_id"], "starters") not in team_memo:
+            pids = c.get("probable_ids") or {}
+            try:
+                team_memo[(r["event_id"], "starters")] = (
+                    teams.starter_shift(sport, r.get("home", ""), pids.get(hk)),
+                    teams.starter_shift(sport, r.get("away", ""), pids.get(ak)))
+            except Exception as _exc:
+                log_fail("core", _exc)
+                team_memo[(r["event_id"], "starters")] = (None, None)
+        ga_h, ga_a = team_memo[(r["event_id"], "starters")]
         tired = {tkey(t) for t in c.get("b2b", [])}
         try:
             who = r["selection"] if base_mk == "Team Total" else r["side"]
             r["model"] = teams.evaluate(
                 sport, base_mk, r["side"], r["point"], home_id=tm[hk], away_id=tm[ak],
                 side_is_home=tkey(who) == hk, b2b_home=hk in tired, b2b_away=ak in tired,
-                out_home=out_h, out_away=out_a, period=period)
+                out_home=out_h, out_away=out_a, period=period, ga_home=ga_h, ga_away=ga_a,
+                weather=c.get("weather"))
         except Exception as _exc:
             log_fail("core", _exc)
             r["model"] = None
