@@ -86,3 +86,28 @@ revoke all on public.props_game_results from anon, authenticated;
 revoke all on public.props_player_game_logs from anon, authenticated;
 grant all on public.props_game_results to service_role;
 grant all on public.props_player_game_logs to service_role;
+
+-- Prior-season player aggregates (nba_prior.py; currently the uploaded 2025
+-- NBA ranking CSV). Aggregates only: per-game rates and shooting splits
+-- derived from season totals, no dates/opponents/minutes/game logs.
+create table if not exists public.props_player_priors (
+    league         text not null,
+    season         integer not null,
+    player_key     text not null,  -- core.pkey(name)
+    player_name    text not null default '',
+    team           text not null default '',  -- as listed in the source (current team)
+    position       text not null default '',
+    games          integer not null check (games > 0),
+    per_game       jsonb not null default '{}'::jsonb,  -- {market: rate}, model market names
+    shooting       jsonb not null default '{}'::jsonb,  -- fg/fg2/fg3/ft/efg/ts pct, rates
+    totals         jsonb not null default '{}'::jsonb,  -- raw season totals as uploaded
+    player_ranking real,  -- source's own ranking, undocumented; preserved, unused
+    rank_per_game  real,
+    source         text not null default '',
+    fetched_at     timestamptz not null default now(),
+    primary key (league, season, player_key)
+);
+
+alter table public.props_player_priors enable row level security;
+revoke all on public.props_player_priors from anon, authenticated;
+grant all on public.props_player_priors to service_role;
