@@ -2426,6 +2426,17 @@ def _graded_picks():
                        optional=("market_prob",))
 
 
+def validation_rows():
+    """Whole-board graded outcomes for validation: every graded board row
+    (props_outcomes) plus saved picks not on a board, deduped by pick_key
+    via graded_rows. This is the unbiased sample -- validating only on
+    PLAY/HIGH picks scores the selection, not the probability."""
+    return graded_rows(
+        "sport,market,side,prob,result,book_probs,model_prob,verdict,"
+        "event_id,commence_time,selection,point",
+        optional=("market_prob",))
+
+
 LINE_HIST_EVENTS = 400  # most recent graded games whose line history learning reads
 
 
@@ -2759,33 +2770,28 @@ def backtest_picks():
 
 def reweigh(p, weights):
     """The stats model's chance for a graded pick under other check weights.
-    weights: {check: multiplier}. Uses each check's saved number and the default blend weights."""
+
+    Delta method on learn.reconstruct_prob (the shipped blend: stack once,
+    trials at share, sim mixed last), so anything reconstruction cannot
+    see (injury-tag delta, slice shrink) stays in the stored number.
+    weights: {check: multiplier} replacing the user's own multipliers (CHECK_W held fixed).
+    """
     import model
     q = {k: float(v) for k, v in (p.get("model_checks") or {}).items() if v is not None}
     stored = p.get("model_prob")
     if stored is None or not q:
         return None
     stored = float(stored)
-    core_ = {k: v for k, v in q.items() if k != "sim" and k in model.BASE_W}
-    if not core_:
-        return stored
-    def avg(mult):
-        ws = {k: model.BASE_W[k] * model.CHECK_W.get(k, 1.0) * mult(k) for k in core_}
-        tot = sum(ws.values())
-        return sum(core_[k] * w for k, w in ws.items()) / tot if tot else None
-    now = avg(lambda k: USER_W.get(k, 1.0))
-    new = avg(lambda k: weights.get(k, 1.0))
+    stored = stored / 100 if stored > 1 else stored
+    # Current shipped multipliers are CHECK_W x USER_W; reconstruction
+    # takes candidate CHECK_W-style multipliers with USER_W held fixed.
+    now = learn_mod.reconstruct_prob(q, model.BASE_W, multipliers=model.CHECK_W,
+                                     user_weights=USER_W)
+    new = learn_mod.reconstruct_prob(q, model.BASE_W, multipliers=model.CHECK_W,
+                                     user_weights=weights)
     if now is None or new is None:
         return stored
-    pre = stored
-    w0 = SIM_W * model.CHECK_W.get("sim", 1.0) * USER_W.get("sim", 1.0)
-    w1 = SIM_W * model.CHECK_W.get("sim", 1.0) * weights.get("sim", 1.0)
-    if "sim" in q and w0 < 1:
-        pre = (stored - w0 * q["sim"]) / (1 - w0)
-    pre += new - now
-    out = (1 - min(w1, 1)) * pre + min(w1, 1) * q["sim"] if "sim" in q else pre
-    return min(0.99, max(0.01, out))
-
+    return min(0.99, max(0.01, stored + (new - now)))
 
 def backtest(weights, edge=0.02):
     """How the stats model would have done on graded picks with these weights vs the saved ones.

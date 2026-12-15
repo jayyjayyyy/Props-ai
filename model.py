@@ -516,8 +516,154 @@ def league_events(espn_path, kind):
     return done[:24]
 
 
+# ---------- defense vs position from stored player game logs ----------
+# props_player_game_logs (5-week backfill + rolling refresh) is the primary
+# DvP source when it is fresh and position coverage is real: it replaces the
+# opponent-last-6 vs 4-day-league ESPN estimate below, it is never added to
+# it (that would double-count the same defense). Any gate failure falls
+# back to the ESPN estimate unchanged.
+DVP_LEAGUE = {"basketball/nba": "NBA", "hockey/nhl": "NHL", "football/nfl": "NFL",
+              "basketball/mens-college-basketball": "NCAAB",
+              "football/college-football": "NCAAF", "baseball/mlb": "MLB"}
+DVP_WINDOW_DAYS = {"NBA": 35, "NHL": 35, "NFL": 42, "NCAAB": 21, "NCAAF": 42, "MLB": 35}
+DVP_STALE_DAYS = {"nba": 10, "nhl": 10, "nfl": 21, "mlb": 10}
+DVP_K = 6.0            # effective games of league average shrunk toward
+DVP_MIN_COVERAGE = 0.80
+# Positions we trust to map to a group. group_of() defaults blanks to G/F/B,
+# which would silently misfile players, so blanks/unknowns count against
+# coverage instead of being guessed. NFL group is ALL: position irrelevant.
+DVP_POSITIONS = {
+    "nba": {"PG", "SG", "G", "SF", "PF", "F", "C", "G-F", "F-G", "F-C", "C-F"},
+    "nhl": {"C", "LW", "RW", "F", "D", "G"},
+    "mlb": {"P", "SP", "RP", "C", "1B", "2B", "3B", "SS", "LF", "CF", "RF", "OF", "DH", "IF"},
+}
+
+
+def _dvp_group(kind, pos):
+    pos = (pos or "").strip().upper()
+    if kind == "nfl":
+        return "ALL"
+    if pos not in DVP_POSITIONS.get(kind, set()):
+        return None
+    return group_of(kind, pos)
+
+
+def dvp_from_logs(rows, kind, grp, market, now=None):
+    """Pure DvP table from props_player_game_logs rows, or None.
+
+    Returns {"teams": {defending_id: {...factor/allowed/games...}},
+             "baseline": league allowed/game, "coverage": float,
+             "teams_n": int, "games_n": int, "newest": iso}
+    Gates: position coverage, freshness, enough teams/games. Recency
+    half-life 21 days; per-game allowed pace-normalized like allowed().
+    """
+    now = now or datetime.now(timezone.utc)
+    per_game = {}   # (defending, event) -> [allowed, group_minutes, date]
+    dated = []
+    eligible = covered = 0
+    for r in rows or []:
+        if r.get("played") is False:
+            continue
+        stats = dict(r.get("stats") or {})
+        for k, v in list(stats.items()):
+            stats[BOX_RENAME.get(k, k)] = v
+        if kind == "nhl" and stats.get("points") is None and "goals" in stats and "assists" in stats:
+            stats["points"] = str((to_num(stats["goals"]) or 0) + (to_num(stats["assists"]) or 0))
+        v = value(market, stats)
+        if v is None:
+            continue
+        eligible += 1
+        g = _dvp_group(kind, r.get("position"))
+        if g is None:
+            continue
+        covered += 1
+        if g != grp:
+            continue
+        defending = str(r.get("opponent_id") or "")
+        eid = str(r.get("espn_event_id") or "")
+        if not defending or not eid:
+            continue
+        try:
+            gd = datetime.fromisoformat(str(r.get("game_date") or "").replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if gd.tzinfo is None:
+            gd = gd.replace(tzinfo=timezone.utc)
+        dated.append(gd)
+        entry = per_game.setdefault((defending, eid), [0.0, 0.0, gd])
+        entry[0] += v
+        m = _group_minutes(kind, stats)
+        if m:
+            entry[1] += m
+    if not eligible or not per_game or not dated:
+        return None
+    coverage = covered / eligible
+    newest = max(dated)
+    if coverage < DVP_MIN_COVERAGE:
+        return None
+    if (now - newest).days > DVP_STALE_DAYS.get(kind, 10):
+        return None
+    typical = {"nba": 240.0, "nhl": 180.0}.get(kind)
+    by_team = {}
+    for (defending, _eid), (allowed_v, mins, gd) in per_game.items():
+        val = allowed_v * typical / mins if typical and mins else allowed_v
+        age = max(0.0, (now - gd).total_seconds() / 86400.0)
+        w = 0.5 ** (age / 21.0)
+        by_team.setdefault(defending, []).append((val, w))
+    teams = {t: xs for t, xs in by_team.items() if len(xs) >= 3}
+    games_n = sum(len(xs) for xs in by_team.values())
+    if len(teams) < 10 or games_n < 30:
+        return None
+    base_w = sum(w for xs in by_team.values() for _v, w in xs)
+    baseline = sum(v * w for xs in by_team.values() for v, w in xs) / base_w if base_w else 0
+    if not baseline:
+        return None
+    out = {}
+    for t, xs in by_team.items():
+        eff = sum(w for _v, w in xs)
+        allowed_avg = sum(v * w for v, w in xs) / eff if eff else baseline
+        raw = allowed_avg / baseline
+        factor = 1.0 + (raw - 1.0) * eff / (eff + DVP_K)
+        out[t] = {"factor": max(0.6, min(1.5, factor)), "raw_factor": raw,
+                  "allowed": allowed_avg, "baseline": baseline,
+                  "games": len(xs), "eff_games": round(eff, 2)}
+    ranked = sorted((t for t in out if out[t]["games"] >= 3),
+                    key=lambda t: out[t]["allowed"])
+    for i, t in enumerate(ranked):
+        out[t]["rank"] = i + 1
+        out[t]["of"] = len(ranked)
+        out[t]["rank_of"] = len(ranked)
+        out[t]["percentile"] = (i + 1) / len(ranked)
+    return {"teams": out, "baseline": baseline, "coverage": round(coverage, 3),
+            "teams_n": len(teams), "games_n": games_n,
+            "newest": newest.isoformat(), "source": "logs"}
+
+
+@cache(21600)
+def _dvp_table(espn_path, kind, grp, market):
+    league = DVP_LEAGUE.get(espn_path)
+    if not league or not core.SB_ON:
+        return None
+    days = DVP_WINDOW_DAYS.get(league, 35)
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    try:
+        rows = core._paged("props_player_game_logs", {
+            "select": "espn_event_id,game_date,position,opponent_id,played,stats",
+            "league": f"eq.{league}", "game_date": f"gte.{since}",
+            "played": "eq.true", "order": "game_date.desc"}, cap=60000)
+    except Exception:
+        return None
+    return dvp_from_logs(rows, kind, grp, market)
+
+
 @cache(21600)
 def defense_factor(espn_path, kind, opp_id, grp, market):
+    if opp_id:
+        tbl = _dvp_table(espn_path, kind, grp, market)
+        team = (tbl or {}).get("teams", {}).get(str(opp_id))
+        if team and team["games"] >= 4:
+            return {**team, "source": "logs", "coverage": tbl["coverage"],
+                    "league_teams": tbl["teams_n"], "league_games": tbl["games_n"]}
     games = [g["id"] for g in core.team_games(espn_path, opp_id)][:6] if opp_id else []
     lg = league_events(espn_path, kind)
     if not games or not lg:
@@ -559,6 +705,10 @@ def league_allowed(espn_path, kind, grp, market):
     """{team id: how much that defense allows to this position group vs the league average},
     from the same recent league games the defense check reads. A team seen in one or two games
     is pulled most of the way back to average."""
+    tbl = _dvp_table(espn_path, kind, grp, market)
+    if tbl and tbl["teams"]:
+        return {t: max(0.75, min(1.3, x["factor"])) for t, x in tbl["teams"].items()
+                if x["games"] >= 3}
     per = {}
     for eid in league_events(espn_path, kind) or []:
         for tid, a in _game_allowed(espn_path, kind, eid, grp, market).items():
@@ -1291,6 +1441,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                            "percentile": dfn.get("percentile"),
                            "detail": f"Allows {abs(pct):.0f}% {'more' if pct >= 0 else 'less'} "
                            f"than league average to this position ({dfn['allowed']:.1f} vs {dfn['baseline']:.1f}/gm)"
+                           + (f" · {dfn['games']} stored games" if dfn.get("source") == "logs" else "")
                            + rank_bit})
     # Per-minute: his scoring rate per minute times the minutes he is likely to play. Games cut
     # short (foul trouble, an injury exit, a blowout) count at their real rate instead of as a bad game.

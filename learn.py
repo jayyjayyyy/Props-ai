@@ -780,24 +780,97 @@ def calibrated(model_p, market_p, sport, market, side=None):
     return min(0.99, max(0.01, 1 - out if flip else out))
 
 
-def walk_forward(rows, base_weights, min_train=MIN_TRAIN):
+# Shipped-blend constants, mirrored from model.py/core.py (learn cannot
+# import model: model -> core -> learn). Keep in sync:
+#   model.STACK_KEYS / TRIAL_KEYS / TRIAL_SHARE, core.SIM_W.
+STACK_KEYS = {"blowout", "rest", "return", "mateback", "luck", "nhlrole", "targets",
+              "defout", "defense", "mates", "role", "weather", "starter", "env", "pace"}
+TRIAL_KEYS = ("permin", "oppadj", "fresh", "stack")
+TRIAL_SHARE = 0.12
+SIM_W = 0.25
+
+
+def reconstruct_prob(checks, base_weights, multipliers=None, user_weights=None,
+                     stack_keys=STACK_KEYS, trial_keys=TRIAL_KEYS,
+                     trial_share=TRIAL_SHARE, sim_w=SIM_W):
+    """Rebuild the shipped model probability from saved model_checks.
+
+    Matches model.evaluate + core.apply_checks as shipped:
+    - context checks in STACK_KEYS are NOT averaged individually when the
+      single-mu "stack" check is present (they are already inside it);
+      stack enters once with weight proj_base*mult(proj)*user(proj) + 0.25.
+    - trial checks saved under their plain key were ON and mixed in at
+      TRIAL_SHARE each; *_trial / bell / skew_trial never counted.
+    - sim mixes last: (1-w)*prob + w*sim, w = SIM_W*mult(sim)*user(sim).
+    Slice shrink factors (n/(n+k)) are not saved, so slices rebuild at
+    full BASE_W -- the one known approximation, same for every candidate.
+    Returns None when no usable core check is present.
+    """
+    mult = multipliers or {}
+    user = user_weights or {}
+    q = {}
+    for k, v in (checks or {}).items():
+        pv = _prob(v)
+        if pv is not None:
+            q[k] = pv
+    has_stack = "stack" in q
+    parts = []
+    for k, v in q.items():
+        if k not in base_weights:
+            continue
+        if has_stack and k in stack_keys:
+            continue
+        w = base_weights[k] * mult.get(k, 1.0) * user.get(k, 1.0)
+        if w > 0:
+            parts.append((v, w))
+    if has_stack:
+        w_stack = base_weights.get("proj", 0.30) * mult.get("proj", 1.0) \
+            * user.get("proj", 1.0) + 0.25
+        parts.append((q["stack"], w_stack))
+    if not parts:
+        return None
+    prob = sum(v * w for v, w in parts) / sum(w for _v, w in parts)
+    trial_on = [q[k] for k in trial_keys if k in q and k != "stack"]
+    if trial_on and len(trial_on) * trial_share < 1:
+        prob = (1 - trial_share * len(trial_on)) * prob + trial_share * sum(trial_on)
+    if "sim" in q:
+        w = min(0.95, max(0.0, sim_w * mult.get("sim", 1.0) * user.get("sim", 1.0)))
+        prob = (1 - w) * prob + w * q["sim"]
+    return min(0.99, max(0.01, prob))
+
+
+def effective_check_keys(base_weights, stack_keys=STACK_KEYS):
+    """Keys whose learned multiplier actually moves the shipped number.
+
+    Stack-context keys are excluded: once context is applied once via the
+    single-mu stack, CHECK_W[defense] etc. change nothing in evaluate(),
+    so adopting learned values for them would optimize a model that is
+    not shipped. sim is included (CHECK_W[sim] scales the sim mix).
+    """
+    return [k for k in base_weights if k not in stack_keys] + ["sim"]
+
+
+def walk_forward(rows, base_weights, min_train=MIN_TRAIN, user_weights=None):
     """Re-weight checks on the older picks; keep the weights only if the newer picks get better.
 
     `rows` must be oldest first. Each row needs model_checks and a win/loss.
-    Returns (weights or None, report).
+    Candidate weights are scored by reconstruct_prob -- the shipped blend
+    (stack once, trials at share, sim mixed last) -- and adoption is
+    constrained to effective_check_keys. Returns (weights or None, report).
     """
     global LAST_WF
     usable = []
     rows = [r for r in rows or [] if r.get("model_checks") and r.get("result") in ("win", "loss", "hit")]
     for r, gw in zip(rows, group_weights(rows)):
-        usable.append((
-            {k: float(v) for k, v in r["model_checks"].items()
-             if _prob(v) is not None and k in base_weights},
-            1.0 if r["result"] in ("win", "hit") else 0.0,
-            gw,
-        ))
+        checks = {k: float(v) for k, v in r["model_checks"].items() if _prob(v) is not None}
+        if reconstruct_prob(checks, base_weights, user_weights=user_weights) is None:
+            continue
+        usable.append((checks, 1.0 if r["result"] in ("win", "hit") else 0.0, gw))
     n_all = round(n_eff([u[2] for u in usable])) if usable else 0
-    report = {"n": n_all, "adopted": False, "reason": "", "holdout_brier": None, "base_brier": None}
+    report = {"n": n_all, "adopted": False, "reason": "", "holdout_brier": None,
+              "base_brier": None,
+              "effective_keys": effective_check_keys(base_weights),
+              "constrained_keys": sorted(set(base_weights) & STACK_KEYS)}
     split = int(len(usable) * 0.7)
     n_tr = n_eff([u[2] for u in usable[:split]]) if split else 0
     n_ho = n_eff([u[2] for u in usable[split:]]) if usable[split:] else 0
@@ -810,28 +883,28 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN):
     def brier(weights, sample):
         err = den = 0.0
         for checks, y, c in sample:
-            ws = {k: base_weights[k] * weights.get(k, 1.0) for k in checks if k in base_weights}
-            tot = sum(ws.values())
-            if not tot:
+            p = reconstruct_prob(checks, base_weights, multipliers=weights,
+                                 user_weights=user_weights)
+            if p is None:
                 continue
-            p = sum(checks[k] * ws[k] for k in ws) / tot
             err += c * (p - y) ** 2
             den += c
         return err / den if den else 0.0
 
-    # Same idea as the old in-sample reweight, but scored only on the training slice.
+    # Per-check scores on the training slice, effective keys only.
     per = defaultdict(list)
     for checks, y, c in train:
-        for k, q in checks.items():
-            per[k].append(((q - y) ** 2, c))
+        for k in report["effective_keys"]:
+            if k in checks:
+                per[k].append(((checks[k] - y) ** 2, c))
     scores = {k: sum(e * c for e, c in v) / sum(c for _, c in v) for k, v in per.items()
               if n_eff([c for _, c in v]) >= 25}
-    weights = {k: 1.0 for k in base_weights}
+    weights = {k: 1.0 for k in report["effective_keys"]}
     if len(scores) >= 3:
         med = sorted(scores.values())[len(scores) // 2]
         for k, v in scores.items():
             weights[k] = min(2.0, max(0.4, 1 + 15 * (med - v) / med)) if med else 1.0
-    base_b = brier({k: 1.0 for k in base_weights}, hold)
+    base_b = brier({k: 1.0 for k in weights}, hold)
     new_b = brier(weights, hold)
     report["holdout_brier"] = new_b
     report["base_brier"] = base_b
@@ -839,13 +912,13 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN):
     report["holdout"] = len(hold)
     if new_b < base_b - 0.001:
         report["adopted"] = True
-        report["reason"] = f"held-out Brier {new_b:.4f} vs {base_b:.4f} at equal weights"
+        report["reason"] = (f"held-out Brier {new_b:.4f} vs {base_b:.4f} at equal weights "
+                            f"(shipped-blend reconstruction; stack-context weights constrained)")
         LAST_WF = report
         return weights, report
     report["reason"] = f"held-out Brier did not improve ({new_b:.4f} vs {base_b:.4f}); weights left at 1"
     LAST_WF = report
     return None, report
-
 
 def quarter_kelly_units(model_p, ask, frac=0.25, max_units=2.0, contracts=1.0, margin=0.0):
     """Quarter-Kelly units from fee-adjusted cost at the actual contract count."""
