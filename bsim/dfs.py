@@ -304,6 +304,9 @@ CAL = {"pyds": [-0.073, 0.645, 0.323], "ryds": [-0.181, 0.468, 0.594], "rec": [-
        "stl": [-0.012, 0.803, 1.008], "stl+blk": [-0.017, 0.789, 0.812], "tov": [-0.014, 0.896, 0.878],
        "ha": [-0.004, 0.912, 0.929], "hblk": [-0.037, 0.841, 1.11], "hg": [0, 1, 1], "hhit": [-0.015, 0.69, 0.739],
        "hpts": [0.164, 0.982, 1.144], "hsog": [0.104, 1.087, 1.129], "hsv": [0.088, 1.294, 1.528]}
+# Adopted refit from graded outcomes (sim_cal.py, stored in props_settings,
+# loaded by core.learn()). Empty = shipped CAL above, unchanged.
+CAL_OVERRIDE = {}
 lgt = lambda p: math.log(p / (1 - p))
 sgm = lambda x: 1 / (1 + math.exp(-x))
 
@@ -315,7 +318,7 @@ def calibrate(p_over, k):
     an artificial floor/ceiling (raw 0.5% -> ~5%), so beyond |logit| for
     95%/5% the slope tapers back toward 1 and deep alts approach 0/1.
     """
-    c = CAL.get(k) or [0, 0.6, 0.6]
+    c = CAL_OVERRIDE.get(k) or CAL.get(k) or [0, 0.6, 0.6]
     p = min(0.9995, max(0.0005, float(p_over)))
     x = lgt(p)
     slope = c[1] if x >= 0 else c[2]

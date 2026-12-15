@@ -1,0 +1,297 @@
+"""Sim CAL refit from graded outcomes, holdout-gated.
+
+bsim.dfs.CAL was fitted offline on 2022-26 stat lines. Since PR #26 every
+graded board row saves the sim probability + cal_key in book_probs _meta_,
+so the curve can be refit on what actually happened -- but carefully:
+
+- The saved sim prob for full-roster rows is POST-CAL (engine prices with
+  dfs.calibrate). So the refit learns a residual logit correction
+  logit(p') = alpha + beta*logit(p_post), shrunk hard toward identity
+  (alpha=0, beta=1), then composes it into new CAL coefficients
+  a' = alpha + beta*a, b' = beta*b (exact outside the alt-tail taper).
+  Rows saved after this change also carry the true pre-CAL raw prob;
+  those fit the same residual family via their post-CAL value, so old
+  and new rows pool cleanly.
+- Adoption is holdout-gated per bucket: fit on the oldest 70%, adopt
+  only if log-loss on the newest 30% beats current CAL by a margin,
+  with minimum effective samples (group-weighted by game, so one game's
+  alt lines count once) on both sides. Thin sample -> current CAL stays.
+- Hierarchy: (sport, market-bucket) -> sport -> global. A bucket that
+  cannot adopt on its own may inherit a sport/global correction that
+  passed its own gate, shrunk further.
+- Adopted CAL is stored in props_settings (sim_cal_v1) by the scheduled
+  pull/grade job and loaded into bsim.dfs.CAL_OVERRIDE by core.learn(),
+  so app, pull and DFS pricing all read the same curve. No schema change.
+"""
+import math
+from collections import defaultdict
+from datetime import datetime, timezone
+
+import learn as learn_mod
+
+SETTING_KEY = "sim_cal_v1"
+MIN_TRAIN_EFF = 250.0     # effective (group-weighted) rows to fit a bucket
+MIN_HOLDOUT_EFF = 100.0   # effective rows to judge it
+ADOPT_MARGIN = 0.002      # holdout log-loss must improve by this much
+PRIOR_STRENGTH = 120.0    # pseudo-rows of identity prior (alpha=0, beta=1)
+SHRINK_K = 400.0          # composition shrink toward current CAL: n/(n+K)
+
+# Mirrors bsim.dfs.MARKET_KEY (sim_cal must stay import-light: dfs pulls numpy).
+MARKET_KEY = {
+    "NFL": {"Pass Yds": "pyds", "Pass TDs": "ptd", "Rush Yds": "ryds", "Receptions": "rec",
+            "Rec Yds": "recyds", "Anytime TD": "td", "Rush+Rec Yds": "ryds+recyds",
+            "Completions": "cmp"},
+    "NBA": {"Points": "pts", "Rebounds": "reb", "Assists": "ast", "3PM": "fg3m",
+            "Pts+Reb+Ast": "pts+reb+ast", "Pts+Reb": "pts+reb", "Pts+Ast": "pts+ast",
+            "Reb+Ast": "reb+ast", "Steals": "stl", "Blocks": "blk", "Turnovers": "tov"},
+    "NHL": {"Shots on Goal": "hsog", "Points": "hpts", "Goals": "hg", "Assists": "ha",
+            "Saves": "hsv", "Blocked Shots": "hblk"},
+}
+# Mirrors bsim.dfs.CAL defaults, used only when dfs is not importable.
+DEFAULT_CAL = {"pyds": [-0.073, 0.645, 0.323], "ryds": [-0.181, 0.468, 0.594],
+               "rec": [-0.167, 0.445, 0.746], "recyds": [-0.133, 0.436, 0.661],
+               "ptd": [-0.156, 0.885, 0.631], "td": [-0.35, 0.745, 0.718],
+               "ryds+recyds": [-0.17, 0.532, 0.614], "pyds+ryds": [-0.16, 0.792, 0.28],
+               "ast": [0.059, 0.729, 0.774], "blk": [0.093, 0.971, 1.005],
+               "fg3m": [0.151, 0.849, 0.985], "pts": [-0.034, 0.554, 0.527],
+               "pts+ast": [-0.005, 0.537, 0.562], "pts+reb": [-0.018, 0.542, 0.518],
+               "pts+reb+ast": [0.0, 0.515, 0.526], "reb": [-0.025, 0.77, 0.629],
+               "reb+ast": [0.035, 0.675, 0.648], "stl": [-0.012, 0.803, 1.008],
+               "stl+blk": [-0.017, 0.789, 0.812], "tov": [-0.014, 0.896, 0.878],
+               "ha": [-0.004, 0.912, 0.929], "hblk": [-0.037, 0.841, 1.11],
+               "hg": [0, 1, 1], "hhit": [-0.015, 0.69, 0.739],
+               "hpts": [0.164, 0.982, 1.144], "hsog": [0.104, 1.087, 1.129],
+               "hsv": [0.088, 1.294, 1.528]}
+
+
+def _prob(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v):
+        return None
+    v = v / 100.0 if v > 1 else v
+    return v if 0 < v < 1 else None
+
+
+def _logit(p):
+    p = min(0.999, max(0.001, p))
+    return math.log(p / (1 - p))
+
+
+def _sigmoid(z):
+    return 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, z))))
+
+
+def bucket_of(row):
+    """dfs CAL bucket for a graded row, or None if the sim doesn't price it."""
+    bp = row.get("book_probs") if isinstance(row.get("book_probs"), dict) else {}
+    b = bp.get("_meta_cal_bucket") or row.get("cal_bucket")
+    if b:
+        return str(b)
+    sport = row.get("sport") or ""
+    return MARKET_KEY.get(sport, {}).get(row.get("market") or "")
+
+
+def samples(rows):
+    """[(bucket, sport, p_post_cal_side, y, commence_time, group_weight)]
+    oldest first. Only rows whose board was pulled before tip (when the
+    timestamp is saved) count -- post-tip rows would leak the result."""
+    rows = [r for r in rows or [] if r.get("result") in ("win", "loss", "hit")]
+    out = []
+    for r, gw in zip(rows, learn_mod.group_weights(rows)):
+        bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+        p = _prob(bp.get("_meta_raw_sim_prob"))
+        if p is None:
+            p = _prob(r.get("raw_sim_prob"))
+        if p is None:
+            p = _prob(r.get("sim_prob"))
+        b = bucket_of(r)
+        if p is None or not b:
+            continue
+        pulled, start = r.get("board_pulled_at"), r.get("commence_time")
+        if pulled and start and str(pulled) >= str(start):
+            continue  # leakage guard
+        out.append((b, r.get("sport") or "", p,
+                    1.0 if r["result"] in ("win", "hit") else 0.0,
+                    str(start or ""), gw))
+    out.sort(key=lambda s: s[4])
+    return out
+
+
+def fit_residual(xs, prior_strength=PRIOR_STRENGTH):
+    """Weighted logit fit alpha+beta*logit(p) with identity prior.
+    xs: [(p, y, w)]. Returns (alpha, beta)."""
+    a, b = 0.0, 1.0
+    for _ in range(60):
+        ga = prior_strength * a
+        gb = prior_strength * (b - 1.0)
+        haa, hab, hbb = prior_strength, 0.0, prior_strength
+        for p, y, w in xs:
+            x = _logit(p)
+            q = _sigmoid(a + b * x)
+            d = w * (q - y)
+            ga += d
+            gb += d * x
+            v = w * q * (1 - q)
+            haa += v
+            hab += v * x
+            hbb += v * x * x
+        det = haa * hbb - hab * hab
+        if abs(det) < 1e-12:
+            break
+        da = (ga * hbb - gb * hab) / det
+        db = (gb * haa - ga * hab) / det
+        a -= max(-0.5, min(0.5, da))
+        b -= max(-0.5, min(0.5, db))
+        if abs(da) < 1e-9 and abs(db) < 1e-9:
+            break
+    return max(-1.0, min(1.0, a)), max(0.3, min(1.7, b))
+
+
+def _logloss(xs, alpha, beta):
+    err = den = 0.0
+    for p, y, w in xs:
+        q = min(0.999, max(0.001, _sigmoid(alpha + beta * _logit(p))))
+        err += w * (-(y * math.log(q) + (1 - y) * math.log(1 - q)))
+        den += w
+    return err / den if den else None
+
+
+def _gate(xs):
+    """Fit on oldest 70%, judge on newest 30%. Returns (alpha, beta, info)
+    with alpha/beta None when the gate does not pass."""
+    n_eff = learn_mod.n_eff([x[2] for x in xs])
+    split = int(len(xs) * 0.7)
+    train, hold = xs[:split], xs[split:]
+    n_tr = learn_mod.n_eff([x[2] for x in train])
+    n_ho = learn_mod.n_eff([x[2] for x in hold])
+    info = {"n": len(xs), "n_eff": round(n_eff, 1), "train_eff": round(n_tr, 1),
+            "holdout_eff": round(n_ho, 1), "adopted": False}
+    if n_tr < MIN_TRAIN_EFF or n_ho < MIN_HOLDOUT_EFF:
+        info["reason"] = (f"need {MIN_TRAIN_EFF:.0f} eff. train / {MIN_HOLDOUT_EFF:.0f} "
+                          f"holdout, have {n_tr:.0f}/{n_ho:.0f}")
+        return None, None, info
+    alpha, beta = fit_residual(train)
+    base = _logloss(hold, 0.0, 1.0)
+    new = _logloss(hold, alpha, beta)
+    info.update({"alpha": round(alpha, 4), "beta": round(beta, 4),
+                 "holdout_logloss": round(new, 5), "base_logloss": round(base, 5)})
+    if new is None or base is None or new >= base - ADOPT_MARGIN:
+        info["reason"] = f"holdout log-loss {new:.5f} vs current {base:.5f}; not adopted"
+        return None, None, info
+    info["adopted"] = True
+    info["reason"] = f"holdout log-loss {new:.5f} beats current {base:.5f}"
+    return alpha, beta, info
+
+
+def compose(current, alpha, beta, n_eff, shrink_k=SHRINK_K):
+    """Residual correction composed into CAL coefficients, shrunk toward
+    current by sample size and clamped to sane ranges."""
+    w = n_eff / (n_eff + shrink_k)
+    a = current[0] + w * (alpha + (beta - 1.0) * current[0])
+    b_over = current[1] * (1.0 + w * (beta - 1.0))
+    b_under = current[2] * (1.0 + w * (beta - 1.0))
+    return [round(max(-1.0, min(1.0, a)), 4),
+            round(max(0.2, min(1.6, b_over)), 4),
+            round(max(0.2, min(1.6, b_under)), 4)]
+
+
+def refit(rows, current_cal=None):
+    """Full refit over graded rows. Returns (adopted_cal, report) where
+    adopted_cal maps bucket -> [a, b_over, b_under] for buckets whose
+    correction passed its gate (own, sport, or global)."""
+    current = dict(DEFAULT_CAL)
+    if current_cal:
+        current.update({k: list(v) for k, v in current_cal.items()})
+    xs_all = samples(rows)
+    by_bucket, by_sport = defaultdict(list), defaultdict(list)
+    for b, sport, p, y, _t, gw in xs_all:
+        by_bucket[b].append((p, y, gw))
+        by_sport[sport].append((p, y, gw))
+    sport_fit = {}
+    for sport, xs in by_sport.items():
+        sport_fit[sport] = _gate(xs)
+    global_fit = _gate([(p, y, gw) for _b, _s, p, y, _t, gw in xs_all])
+    bucket_sport = {}
+    for b, sport, _p, _y, _t, _gw in xs_all:
+        bucket_sport.setdefault(b, sport)
+    adopted, report = {}, {"samples": len(xs_all), "buckets": {},
+                           "sport": {s: i for s, (_a, _b, i) in sport_fit.items()},
+                           "global": global_fit[2]}
+    for b, xs in sorted(by_bucket.items()):
+        alpha, beta, info = _gate(xs)
+        source = "bucket"
+        if alpha is None:
+            sa, sb, _si = sport_fit.get(bucket_sport.get(b, ""), (None, None, {}))
+            if sa is not None:
+                alpha, beta, source = sa, sb, "sport"
+            elif global_fit[0] is not None:
+                alpha, beta, source = global_fit[0], global_fit[1], "global"
+        info = {**info, "source": source if alpha is not None else None}
+        if alpha is not None and b in current:
+            adopted[b] = compose(current[b], alpha, beta, info["n_eff"])
+            info["cal"] = adopted[b]
+            info["was"] = current[b]
+        report["buckets"][b] = info
+    report["adopted_buckets"] = sorted(adopted)
+    return adopted, report
+
+
+def apply_to_dfs(adopted):
+    """Install adopted CAL into bsim.dfs (override, defaults untouched)."""
+    try:
+        from bsim import dfs
+    except Exception:
+        return False
+    dfs.CAL_OVERRIDE.clear()
+    for k, v in (adopted or {}).items():
+        if isinstance(v, (list, tuple)) and len(v) == 3:
+            dfs.CAL_OVERRIDE[k] = [float(x) for x in v]
+    return True
+
+
+def load_from_setting(setting_fn):
+    """Read sim_cal_v1 from props_settings and install it. Returns report."""
+    try:
+        saved = setting_fn(SETTING_KEY)
+    except Exception:
+        saved = None
+    if not isinstance(saved, dict):
+        return {"adopted_buckets": [], "reason": "no saved sim CAL refit yet"}
+    apply_to_dfs(saved.get("cal") or {})
+    return saved.get("report") or {"adopted_buckets": sorted(saved.get("cal") or {})}
+
+
+def refit_from_core(core):
+    """Scheduled-job entry: refit from graded rows, save adopted CAL +
+    report to props_settings, install locally. Never raises."""
+    try:
+        rows = core.graded_rows(
+            "sport,market,side,result,book_probs,event_id,commence_time",
+            optional=("sim_prob", "board_pulled_at"))
+        adopted, report = refit(rows)
+        payload = {"cal": adopted, "report": report,
+                   "at": datetime.now(timezone.utc).isoformat()}
+        core.save_setting(SETTING_KEY, payload)
+        apply_to_dfs(adopted)
+        print(f"sim CAL refit: {report['samples']} samples, "
+              f"adopted {report['adopted_buckets'] or 'none (gates closed)'}")
+        return payload
+    except Exception as e:
+        print("sim CAL refit failed (current CAL kept):", e)
+        return None
+
+
+def report_lines(report):
+    if not report:
+        return ["Sim CAL refit: not run yet."]
+    lines = [f"Sim CAL refit: {report.get('samples', 0)} graded sim samples; "
+             f"adopted buckets: {', '.join(report.get('adopted_buckets') or []) or 'none'} "
+             f"(holdout-gated, min {MIN_TRAIN_EFF:.0f} eff. train / "
+             f"{MIN_HOLDOUT_EFF:.0f} holdout)."]
+    for b, info in sorted((report.get("buckets") or {}).items()):
+        lines.append(f"  {b}: n_eff {info.get('n_eff')} — {info.get('reason') or ''}"
+                     + (f" via {info['source']}" if info.get("source") else ""))
+    return lines

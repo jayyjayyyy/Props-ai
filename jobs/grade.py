@@ -22,6 +22,11 @@ def main():
           "graded tickets:", core.grade_tickets())
     g, n = core.grade_boards(40)
     print("graded boards:", g, "games,", n, "bets saved for learning")
+    try:
+        import sim_cal
+        sim_cal.refit_from_core(core)
+    except Exception as e:
+        print("sim CAL refit failed (will retry):", e)
 
 
 if __name__ == "__main__":

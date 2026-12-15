@@ -46,7 +46,7 @@ for _mod in (core, model, share):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior"))
+freshen.freshen(("teams", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, parlay_math, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -2180,6 +2180,19 @@ def track_record():
                     hide_index=True, width="stretch")
         except Exception as e:
             st.caption(f"Validation unavailable: {e}")
+        try:
+            import backtest as backtest_mod
+            import model as model_mod
+            import sim_cal as sim_cal_mod
+            for line in sim_cal_mod.report_lines(
+                    sim_cal_mod.load_from_setting(core.setting)):
+                st.caption(line)
+            bt = backtest_mod.run(vrows or done.to_dict("records"),
+                                  base_weights=model_mod.BASE_W, gate_ev=2.5)
+            for line in backtest_mod.report_lines(bt):
+                st.caption(line)
+        except Exception as e:
+            st.caption(f"Backtest unavailable: {e}")
 
         st.subheader("🧠 What the app has learned")
         n = core.learn()

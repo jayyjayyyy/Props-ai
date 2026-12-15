@@ -237,11 +237,16 @@ def prob_meta(r):
     under _meta_ keys (no schema change needed; learn._book_probs skips
     them) and mirrored to optional columns when the DB has them."""
     stamp_canonical(r)
-    sim_p = _finite_prob((r.get("sim") or {}).get("prob"))
+    sim = r.get("sim") or {}
+    sim_p = _finite_prob(sim.get("prob"))
     meta = {
         "_meta_p_canonical": _finite_prob(r.get("p_canonical")),
         "_meta_p_cal": _finite_prob(r.get("p_cal")),
+        # Post-CAL sim prob (the refit learns a residual on this; see sim_cal.py).
         "_meta_raw_sim_prob": round(sim_p, 4) if sim_p is not None else None,
+        # True pre-CAL raw + dfs bucket, saved since the sim CAL refit shipped.
+        "_meta_sim_raw_true": _finite_prob(sim.get("raw_prob")),
+        "_meta_cal_bucket": sim.get("cal_bucket"),
         "_meta_cal_key": f"{r.get('sport') or ''}|{r.get('market') or ''}|{r.get('side') or ''}",
     }
     return {k: v for k, v in meta.items() if v is not None}
@@ -2491,9 +2496,9 @@ def validation_rows():
     via graded_rows. This is the unbiased sample -- validating only on
     PLAY/HIGH picks scores the selection, not the probability."""
     return graded_rows(
-        "sport,market,side,prob,result,book_probs,model_prob,verdict,"
-        "event_id,commence_time,selection,point",
-        optional=("market_prob",))
+        "sport,market,side,prob,result,book_probs,model_prob,model_checks,verdict,"
+        "event_id,commence_time,selection,point,price",
+        optional=("market_prob", "board_pulled_at"))
 
 
 LINE_HIST_EVENTS = 400  # most recent graded games whose line history learning reads
@@ -2621,7 +2626,7 @@ def corr_pairs(oldest):
     return out
 
 
-LEARN_REPORT = {"close": {}, "corr": {}, "momentum": {}, "skew": {}, "trials": {}, "clv": {},
+LEARN_REPORT = {"close": {}, "corr": {}, "momentum": {}, "skew": {}, "trials": {}, "clv": {}, "sim_cal": {},
                 "refit": {"note": "learn() refits on every process_game() call from globally "
                                    "time-sorted graded rows (newest first; fits read oldest first). "
                                    "Graded picks/line history are cached 6h; other fits rerun."}}
@@ -2686,6 +2691,11 @@ def learn():
     """
     import model
     load_user_weights()
+    try:
+        import sim_cal
+        LEARN_REPORT["sim_cal"] = sim_cal.load_from_setting(setting)
+    except Exception as _exc:
+        log_fail("sim_cal load", _exc)
     done = _graded_picks()
     oldest = list(reversed(done))
     LEARNED_WEIGHT.clear()
