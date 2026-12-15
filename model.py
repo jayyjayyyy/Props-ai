@@ -57,7 +57,9 @@ TRIAL_KEYS = ("permin", "oppadj", "fresh", "stack")
 # averaged with everything else, so it moves the chance by only a slice of its size, and two that
 # agree don't add up. The "stack" trial applies them all to the projection at once.
 STACK_KEYS = {"blowout", "rest", "return", "mateback", "luck", "nhlrole", "targets", "defout",
-              "defense", "mates", "role", "weather", "starter"}
+              "defense", "mates", "role", "weather", "starter", "env", "pace"}
+# Date recency half-life (days) by kind; index weights remain a fallback.
+RECENCY_HALF_LIFE = {"nba": 45, "nhl": 60, "nfl": 120, "mlb": 60}
 # Fresh-form trial: older-season games and games for another team count this much as much as
 # this season's games with his current team.
 OLD_GAME_W = 0.5
@@ -70,7 +72,7 @@ TRIAL_ON = set()
 BASE_W = {"proj": 0.30, "l5": 0.12, "l10": 0.18, "season": 0.12, "venue": 0.16, "h2h": 0.12,
           "defense": 0.18, "env": 0.25, "volume": 0.25, "blowout": 0.15, "rest": 0.10, "return": 0.15,
           "mateback": 0.12, "luck": 0.15, "nhlrole": 0.12, "targets": 0.15, "defout": 0.12,
-          "role": 0.15, "weather": 0.12, "starter": 0.12, "mates": 0.12}
+          "role": 0.15, "weather": 0.12, "starter": 0.12, "mates": 0.12, "pace": 0.15}
 CHECK_NAMES = {"proj": "Weighted projection", "l5": "Last 5 games", "l10": "Last 10 games",
                "season": "Season hit rate", "venue": "Home / away split", "h2h": "vs this opponent",
                "defense": "Defense vs position", "env": "Game environment (team total)",
@@ -302,7 +304,34 @@ def skew_market(market, sport=None):
     return is_continuous(market, sport) and market in SKEW_SHIFT
 
 
-def outcome_spread(vals, market, sport=None):
+def date_weights(dates, half_life_days, as_of=None):
+    """Calendar recency weights, newest first. Falls back to 0.9**i."""
+    parsed = []
+    for d in dates or []:
+        try:
+            parsed.append(datetime.fromisoformat(str(d).replace("Z", "+00:00")))
+        except (TypeError, ValueError):
+            parsed.append(None)
+    known = [d for d in parsed if d is not None]
+    if not known or not half_life_days:
+        return [0.9 ** i for i in range(len(dates or []))]
+    ref = as_of or max(known)
+    if isinstance(ref, str):
+        try:
+            ref = datetime.fromisoformat(ref.replace("Z", "+00:00"))
+        except ValueError:
+            ref = max(known)
+    out = []
+    for i, d in enumerate(parsed):
+        if d is None:
+            out.append(0.9 ** i)
+        else:
+            age = max(0.0, (ref - d).total_seconds() / 86400.0)
+            out.append(0.5 ** (age / float(half_life_days)))
+    return out
+
+
+def outcome_spread(vals, market, sport=None, weights=None, minutes_cv=0.0):
     """(average, spread, overdispersion) for his next game from his recent games, newest first.
 
     The average of a handful of games is itself a guess, so his next game can land further from
@@ -311,7 +340,9 @@ def outcome_spread(vals, market, sport=None):
     the weighted sample spread is corrected for being measured around its own average, and the
     average's own uncertainty is added on top. Count stats get the same widening through the
     overdispersion of the negative binomial (0 means a plain Poisson)."""
-    w = [0.9 ** i for i in range(len(vals))]
+    w = list(weights)[:len(vals)] if weights else [0.9 ** i for i in range(len(vals))]
+    if len(w) < len(vals):
+        w += [0.9 ** i for i in range(len(w), len(vals))]
     tot = sum(w)
     mu = sum(a * b for a, b in zip(w, vals)) / tot
     n = tot * tot / sum(a * a for a in w)
@@ -320,19 +351,23 @@ def outcome_spread(vals, market, sport=None):
         var = sum(a * (v - mu) ** 2 for a, v in zip(w, vals)) / tot
         if n > 1.5:
             var = var / (1 - 1 / n) * (1 + 1 / n)
+        # Minutes/usage uncertainty: stat roughly proportional to minutes.
+        var += (float(minutes_cv or 0.0) * mu) ** 2
         return mu, max(math.sqrt(var), 1.0), phi
     if mu > 0 and n > 0:
         phi = phi + (1 / mu + phi) / n
+    phi += float(minutes_cv or 0.0) ** 2
     return mu, None, phi
 
 
-def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None):
+def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None,
+               weights=None, minutes_cv=0.0):
     """Recency-weighted mean -> chance of the side. Returns (prob, projected mean).
 
     A whole-number line can push. A push is a refund, not a win for either side, so the
     chance is of winning given the bet doesn't push.
     shape: "normal" or "skew" to force a curve for a smooth stat; None uses the learned choice."""
-    mu, sd, phi = outcome_spread(vals, market, sport)
+    mu, sd, phi = outcome_spread(vals, market, sport, weights=weights, minutes_cv=minutes_cv)
     line = float(line)
     whole = line.is_integer()
     if is_continuous(market, sport):
@@ -362,12 +397,12 @@ def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None):
             p_under = 1 - p_over
     total = p_over + p_under
     p_over = p_over / total if total > 0 else 0.5
-    return (p_over if side == "Over" else 1 - p_over), mu
+    return (p_over if side in ("Over", "Yes") else 1 - p_over), mu
 
 
 def hit(v, line, side):
     over = v >= line if float(line).is_integer() else v > line
-    return over if side == "Over" else not over
+    return over if side in ("Over", "Yes") else not over
 
 
 def hit_rate(vals, line, side):
@@ -428,15 +463,39 @@ def box_lines(espn_path, kind, eid):
     return rows
 
 
+def _group_minutes(kind, st):
+    for k in ("minutes", "timeOnIcePerGame", "timeOnIce", "atBats"):
+        v = to_num(st.get(k))
+        if v:
+            return v
+    return None
+
+
 def allowed(espn_path, kind, eid, defending, grp, market):
-    totals = {}
+    """Allowed stat per game, pace-normalized by group minutes when present.
+
+    Returns per-240-team-minutes (NBA) / per-180 skater-minutes (NHL) style
+    rates scaled back to a typical game, so fast teams don't look leaky
+    merely for playing more possessions/shifts.
+    """
+    totals, mins = {}, {}
     for tid, g, st in box_lines(espn_path, kind, eid):
         if g != grp or (defending and tid == defending):
             continue
         v = value(market, st)
         if v is not None:
             totals[tid] = totals.get(tid, 0) + v
-    return list(totals.values())
+            m = _group_minutes(kind, st)
+            if m:
+                mins[tid] = mins.get(tid, 0) + m
+    typical = {"nba": 240.0, "nhl": 180.0}.get(kind)
+    out = []
+    for tid, v in totals.items():
+        if typical and mins.get(tid):
+            out.append(v * typical / mins[tid])
+        else:
+            out.append(v)
+    return out
 
 
 @cache(21600)
@@ -466,8 +525,13 @@ def defense_factor(espn_path, kind, opp_id, grp, market):
         return None
     aa, bb = sum(a) / len(a), sum(b) / len(b)
     rank, n_teams = _defense_rank(espn_path, kind, str(opp_id), grp, market, lg)
-    return {"factor": max(0.6, min(1.5, aa / bb)), "allowed": aa, "baseline": bb, "games": len(a),
-            "rank": rank, "of": n_teams}
+    raw = aa / bb if bb else 1.0
+    # Shrink by games observed (OPP_ADJ_K games of league average).
+    factor = 1.0 + (raw - 1.0) * len(a) / (len(a) + OPP_ADJ_K)
+    return {"factor": max(0.6, min(1.5, factor)), "raw_factor": raw, "allowed": aa,
+            "baseline": bb, "games": len(a), "rank": rank, "of": n_teams,
+            "rank_of": n_teams,
+            "percentile": (rank / n_teams if rank and n_teams else None)}
 
 
 def _game_allowed(espn_path, kind, eid, grp, market):
@@ -511,7 +575,10 @@ def _defense_rank(espn_path, kind, opp_id, grp, market, league_ids):
     for eid in league_ids or []:
         for tid, allowed in _game_allowed(espn_path, kind, eid, grp, market).items():
             per.setdefault(tid, []).append(allowed)
-    avgs = {t: sum(v) / len(v) for t, v in per.items() if len(v) >= 2}
+    allv = [x for v in per.values() for x in v]
+    base = sum(allv) / len(allv) if allv else 0
+    avgs = {t: (sum(v) + OPP_ADJ_K * base) / (len(v) + OPP_ADJ_K)
+            for t, v in per.items() if len(v) >= 2}
     if opp_id not in avgs or len(avgs) < 8:
         return None, len(avgs)
     opp = avgs[opp_id]
@@ -572,14 +639,19 @@ def role_check(kind, name, pos, games):
 def weather_check(kind, market, w):
     if kind not in ("nfl", "mlb") or not w:
         return None
-    wind, temp, rain = w["wind_mph"], w["temp_f"], (w.get("rain_pct") or 0) >= 50
+    wind, temp = w["wind_mph"], w["temp_f"]
+    gust = w.get("gust_mph") or w.get("gust") or wind
+    eff_wind = max(wind, 0.7 * gust)
+    rain_pct = float(w.get("rain_pct") or 0)
     scale = 1.0
     if kind == "nfl":
-        dent = min(0.15, 0.01 * max(0, wind - 10)) + (0.05 if rain else 0) + (0.03 if temp < 25 else 0)
+        dent = (min(0.15, 0.01 * max(0, eff_wind - 10))
+                + 0.05 * min(1.0, rain_pct / 100.0)
+                + 0.03 * min(1.0, max(0.0, (32 - temp) / 20.0)))
         scale = 1 - dent if market in PASS_GAME else 1 + dent * 0.5 if market in RUSH_GAME else 1.0
     elif market in ("Hits", "Total Bases"):
         scale = max(0.85, min(1.12, 1 + 0.003 * (temp - 70)))
-    desc = f"{temp}°F, wind {wind} mph, rain {w.get('rain_pct') or 0}%"
+    desc = f"{temp}°F, wind {wind} mph (gusts {gust}), rain {w.get('rain_pct') or 0}%"
     if abs(scale - 1) < 0.01:
         return {"label": "Weather", "scale": None, "detail": f"{desc} — no real impact"}
     return {"label": "Weather", "scale": scale, "weight": 0.12,
@@ -800,17 +872,46 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
              opp_abbr="", status=None, mates_out=(), opp_out=(), weather=None, starters=None,
              team_key="", opp_key="", espn_event=None, book_line_mu=None, team_total=None, spread=None,
              game_time=None, city=None, key_def_out=(), mate_logs=(), team_id=None, returning=(),
-             minutes=None, usage_pct=None):
+             minutes=None, usage_pct=None, pace_ratio=None):
     """The stats model's chance for one prop. Returns a dict, or None without enough games.
     minutes: your expected minutes (NBA/NCAAB) or ice time (NHL) tonight; usage_pct: +/- % change in
     his role for other sports. Either one re-projects him and outweighs the normal checks."""
     kind = KIND.get(sport, "nba")
     espn_path = core.SPORTS[sport][1]
     games = games if games is not None else season_log(espn_path, pid)
+    # As-of cutoff: never train on games at/after tonight's start.
+    if game_time:
+        try:
+            gt_cut = datetime.fromisoformat(str(game_time).replace("Z", "+00:00"))
+            kept = []
+            for g in games:
+                try:
+                    gd = datetime.fromisoformat(str(g.get("date", "")).replace("Z", "+00:00"))
+                except ValueError:
+                    kept.append(g); continue
+                if gd.tzinfo is None and gt_cut.tzinfo is not None:
+                    gd = gd.replace(tzinfo=timezone.utc)
+                if gd < gt_cut:
+                    kept.append(g)
+            games = kept
+        except ValueError:
+            pass
     rows = [(g, v) for g in games if (v := value(market, g["stats"])) is not None]
     if len(rows) < 3:
         return None
     vals = [v for _, v in rows]
+    rec_w = date_weights([g.get("date") for g, _ in rows],
+                         RECENCY_HALF_LIFE.get(kind, 60), as_of=game_time)
+    # Minutes/usage uncertainty from recent usage spread.
+    minutes_cv = 0.0
+    uk0 = USAGE_STAT.get(kind, (None,))[0]
+    if uk0:
+        used = [g["nums"].get(uk0) for g in games[:15] if g["nums"].get(uk0)]
+        if len(used) >= 5 and sum(used) > 0:
+            mean_u = sum(used) / len(used)
+            var_u = sum((x - mean_u) ** 2 for x in used) / len(used)
+            minutes_cv = min(0.35, (var_u ** 0.5) / mean_u) if mean_u else 0.0
+    mp_kw = {"weights": rec_w[:20], "minutes_cv": minutes_cv}
     checks, blend, notes = [], [], []
     W = lambda key, w: w * CHECK_W.get(key, 1.0) * core.USER_W.get(key, 1.0)
 
@@ -830,7 +931,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         else:
             m_sub = sum(sub) / n
             shr = (n * m_sub + SUB_PRIOR * mu) / (n + SUB_PRIOR)
-            p, _ = model_prob(vals[:20], line, side, market, shr / mu if mu else 1.0, sport=sport)
+            p, _ = model_prob(vals[:20], line, side, market, shr / mu if mu else 1.0, sport=sport, **mp_kw)
         w = W(key, base_w) * n / (n + shrink)
         blend.append((p, w))
         checks.append({"key": key, "label": label, "prob": p, "n": n, "detail": f"{detail} · hit {raw:.0%}",
@@ -841,7 +942,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     def scaled(key, label, scale, weight, detail, n=0):
         if key in STACK_KEYS:
             stack.append((label, scale))
-        p_x, _ = model_prob(vals[:20], line, side, market, scale, sport=sport)
+        p_x, _ = model_prob(vals[:20], line, side, market, scale, sport=sport, **mp_kw)
         blend.append((p_x, W(key, weight)))
         checks.append({"key": key, "label": label, "prob": p_x, "n": n, "detail": detail})
 
@@ -850,7 +951,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     def trial(key, label, scale, detail, n=0):
         """A new check that only counts once graded results back it (TRIAL_ON). Until then its
         number is saved with the pick, under key_trial, so learning can score it."""
-        p_x, _ = model_prob(vals[:20], line, side, market, scale, sport=sport)
+        p_x, _ = model_prob(vals[:20], line, side, market, scale, sport=sport, **mp_kw)
         on = key in TRIAL_ON
         if on:
             trial_mix.append(p_x)
@@ -858,14 +959,14 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                        "prob": p_x, "n": n, "trial": not on,
                        "detail": detail + ("" if on else " · not counted until your results back it")})
 
-    p_model, mu = model_prob(vals[:20], line, side, market, sport=sport)
+    p_model, mu = model_prob(vals[:20], line, side, market, sport=sport, **mp_kw)
     blend.append((p_model, W("proj", 0.30)))
     checks.append({"key": "proj", "label": "Weighted projection", "prob": p_model, "n": min(len(vals), 20),
                    "detail": f"Recency-weighted projection of {mu:.1f}", "avg": mu})
     if skew_market(market, sport):
         # The other curve's chance, saved so learning can tell which shape fits this market.
         skew_on = market in SKEW_ON
-        p_alt, _ = model_prob(vals[:20], line, side, market, sport=sport, shape="normal" if skew_on else "skew")
+        p_alt, _ = model_prob(vals[:20], line, side, market, sport=sport, shape="normal" if skew_on else "skew", **mp_kw)
         checks.append({"key": "bell" if skew_on else "skew_trial", "trial": True, "prob": p_alt,
                        "n": min(len(vals), 20),
                        "label": "Bell curve (comparison)" if skew_on else "Lopsided curve (trial)",
@@ -874,7 +975,18 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                                   " · not counted until your results back it")})
     add("l5", "Last 5 games", vals[:5], 0.12, 2, "Short-term form")
     add("l10", "Last 10 games", vals[:10], 0.18, 3, "Recent form")
-    add("season", "Season + last season", vals[:82], 0.12, 5, "Full sample hit rate")
+    season_vals, prev_d = [], None
+    for g_, v_ in rows:
+        try:
+            d_ = datetime.fromisoformat(str(g_.get("date", "")).replace("Z", "+00:00"))
+        except ValueError:
+            d_ = None
+        if prev_d and d_ and (prev_d - d_).days >= SEASON_GAP_DAYS:
+            break
+        season_vals.append(v_)
+        if d_:
+            prev_d = d_
+    add("season", "This season", season_vals[:82], 0.12, 5, "Current-season hit rate")
     if home is not None:
         add("venue", "Home games" if home else "Away games", [v for g, v in rows if g["home"] == home][:20], 0.16, 4,
             "Split for this venue")
@@ -929,17 +1041,28 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                     att.append(a_)
                     made.append(b_)
         if len(att) >= 5 and sum(att):
-            w_ = [0.9 ** i for i in range(min(20, len(att)))]
+            w_ = rec_w[:min(20, len(att))]
             att_mu = sum(a * b for a, b in zip(w_, att)) / sum(w_)
             rate = (sum(made) + prior * k) / (sum(att) + k)
             lam = att_mu * rate
             whole = float(line).is_integer()
             kk = int(math.ceil(line)) if whole else int(math.floor(line)) + 1
-            p_over = 1 - poisson_cdf(kk - 1, lam)
+            # Negative-binomial volume: attempt counts swing game to game.
+            att_var = sum(a * (b - att_mu) ** 2 for a, b in zip(w_, att)) / sum(w_)
+            phi_vol = max(0.0, (att_var - att_mu) / (att_mu ** 2)) if att_mu > 0 else 0.0
+            phi_vol += nb_phi(market, sport)
+            p_over = 1 - nb_cdf(kk - 1, lam, phi_vol)
             p_v = p_over if side == "Over" else 1 - p_over
             blend.append((p_v, W("volume", 0.25)))
             checks.append({"key": "volume", "label": "Volume model", "prob": p_v, "n": len(att),
-                           "detail": f"{att_mu:.1f} attempts × {rate:.0%} rate → {lam:.2f} expected"})
+                           "detail": f"{att_mu:.1f} attempts × {rate:.0%} rate → {lam:.2f} expected (NB volume)"})
+
+    # Pace: tonight's expected scoring pace vs these teams' recent totals.
+    if pace_ratio and market in ENV_MARKETS:
+        pace_scale = max(0.88, min(1.12, 1 + 0.6 * (float(pace_ratio) - 1)))
+        if abs(pace_scale - 1) >= 0.01:
+            scaled("pace", "Pace", pace_scale, 0.15,
+                   f"Game pace {float(pace_ratio):.2f}× recent average → {(pace_scale - 1) * 100:+.0f}% to projection")
 
     # Blowout risk: big spreads mean starters can sit late
     thr = BLOWOUT.get(sport)
@@ -1097,12 +1220,14 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         if dfn:
             scale = 1 + 0.6 * (dfn["factor"] - 1)
             stack.append((f"{opp_abbr or 'Opponent'} defense", scale))
-            p_def, _ = model_prob(vals[:20], line, side, market, scale, sport=sport)
+            p_def, _ = model_prob(vals[:20], line, side, market, scale, sport=sport, **mp_kw)
             blend.append((p_def, W("defense", 0.18)))
             pct = (dfn["factor"] - 1) * 100
             rank_bit = f" · rank {dfn['rank']} of {dfn['of']} defending this stat" if dfn.get("rank") else ""
             checks.append({"key": "defense", "label": f"{opp_abbr or 'Opponent'} defense", "prob": p_def,
                            "n": dfn["games"], "avg": dfn["allowed"], "rank": dfn.get("rank"),
+                           "rank_of": dfn.get("rank_of") or dfn.get("of"),
+                           "percentile": dfn.get("percentile"),
                            "detail": f"Allows {abs(pct):.0f}% {'more' if pct >= 0 else 'less'} "
                            f"than league average to this position ({dfn['allowed']:.1f} vs {dfn['baseline']:.1f}/gm)"
                            + rank_bit})
@@ -1189,7 +1314,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         if x.get("scale") is not None:
             if key in STACK_KEYS:
                 stack.append((x["label"], x["scale"]))
-            p_x, _ = model_prob(vals[:20], line, side, market, x["scale"], sport=sport)
+            p_x, _ = model_prob(vals[:20], line, side, market, x["scale"], sport=sport, **mp_kw)
             blend.append((p_x, W(key, x["weight"])))
             checks.append({"key": key, "label": x["label"], "prob": p_x, "n": x.get("n", 0), "detail": x["detail"]})
         else:
@@ -1197,16 +1322,37 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         if x.get("risk"):
             notes.append(x["detail"])
 
-    # All of tonight's tweaks applied together, as a trial until graded results back it.
+    # Intermediate single-mu step (documented in ACCURACY_PACKS.md): every
+    # multiplicative context scale is applied ONCE to the projection mu to
+    # form mu_adj, and that adjusted projection replaces the individual
+    # scaled checks in the blend. Hit-rate slices remain as evidence. This
+    # de-duplicates context without a risky full refactor of every check.
     moved = [(lab, sc) for lab, sc in stack if abs(sc - 1) >= 0.005]
-    if len(moved) >= 2:
-        tot_sc = 1.0
-        for _, sc in moved:
-            tot_sc *= sc
-        tot_sc = max(0.7, min(1.35, tot_sc))
-        trial("stack", "Adjustments together", tot_sc,
-              ", ".join(f"{lab} {(sc - 1) * 100:+.0f}%" for lab, sc in moved[:4])
-              + f" → {(tot_sc - 1) * 100:+.0f}% to projection together", len(moved))
+    tot_sc = 1.0
+    for _, sc in moved:
+        tot_sc *= sc
+    tot_sc = max(0.7, min(1.35, tot_sc)) if moved else 1.0
+    mu_adj = mu * tot_sc
+    if moved:
+        p_adj, _ = model_prob(vals[:20], line, side, market, tot_sc, sport=sport, **mp_kw)
+        checks.append({"key": "stack", "label": "Adjustments together (single mu)", "prob": p_adj,
+                       "n": len(moved),
+                       "detail": ", ".join(f"{lab} {(sc - 1) * 100:+.0f}%" for lab, sc in moved[:4])
+                       + f" → mu {mu:.1f} → {mu_adj:.1f} once"})
+        # Remove individual scaled-check blend entries: they are now in mu_adj.
+        # Blend entries have no keys, so rebuild from checks with BASE_W.
+        keep = []
+        for c in checks:
+            if c.get("prob") is None or c.get("trial"):
+                continue
+            if c["key"] in STACK_KEYS:
+                continue
+            wgt = W(c["key"], BASE_W.get(c["key"], 0.12))
+            if c["key"] in ("l5", "l10", "season", "venue", "h2h"):
+                wgt *= (c.get("n") or 0) / ((c.get("n") or 0) + 3)
+            keep.append((c["prob"], wgt))
+        keep.append((p_adj, W("proj", 0.30) + 0.25))
+        blend = keep
     prob = sum(p * w for p, w in blend) / sum(w for _, w in blend)
     if trial_mix:
         prob = (1 - TRIAL_SHARE * len(trial_mix)) * prob + TRIAL_SHARE * sum(trial_mix)
@@ -1216,12 +1362,14 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     if tag:
         # If he sits, the prop is voided, so this is his chance if he plays: a bit less time on
         # the floor. That lowers the Over and raises the Under, where a flat cut lowered both.
-        p_tag, _ = model_prob(vals[:20], line, side, market, TAG_SCALE[tag], sport=sport)
-        prob += p_tag - p_model
+        # Delta at the context-adjusted mu, not the raw projection.
+        p_base_adj, _ = model_prob(vals[:20], line, side, market, tot_sc, sport=sport, **mp_kw)
+        p_tag, _ = model_prob(vals[:20], line, side, market, tot_sc * TAG_SCALE[tag], sport=sport, **mp_kw)
+        prob += p_tag - p_base_adj
         cut = (1 - TAG_SCALE[tag]) * 100
         checks.append({"key": "tag", "label": "Injury tag", "prob": None, "n": 0,
                        "detail": f"Listed {status}: if he plays, expect about {cut:.0f}% less "
-                                 f"→ {(p_tag - p_model) * 100:+.1f} pts on this side"})
+                                 f"→ {(p_tag - p_base_adj) * 100:+.1f} pts on this side"})
         notes.append(f"Listed {status}")
     # Who's out is in the checks above (game environment, teammates out, opponent defenders out).
     # A flat nudge after the blend used to push every pick toward the Over, for every stat,
@@ -1241,12 +1389,15 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     conf = "High" if len(rows) >= 25 and total_w > 0.85 else "Medium" if len(rows) >= 10 else "Low"
     w20 = [0.9 ** i for i in range(len(vals[:20]))]
     sd20 = math.sqrt(sum(a * (v - mu) ** 2 for a, v in zip(w20, vals[:20])) / sum(w20))
-    _, sd_pred, phi_pred = outcome_spread(vals[:20], market, sport)
+    _, sd_pred, phi_pred = outcome_spread(vals[:20], market, sport, weights=rec_w[:20],
+                                          minutes_cv=minutes_cv)
     if sd_pred:
         sd20 = sd_pred
     skew_sh = SKEW_SHIFT[market] if is_continuous(market, sport) and market in SKEW_ON \
         and skew_market(market, sport) else None
-    return {"prob": round(prob * 100, 1), "proj": round(mu, 1), "checks": checks, "notes": notes,
+    return {"prob": round(prob * 100, 1), "proj": round(mu_adj, 1), "mu": round(mu, 2),
+            "mu_adj": round(mu_adj, 2), "context_scale": round(tot_sc, 4),
+            "minutes_cv": round(minutes_cv, 3), "checks": checks, "notes": notes,
             "line": line, "side": side, "sd": round(max(sd20, 1.0), 2),
             "dist": "normal" if is_continuous(market, sport) else "poisson",
             "phi": round(phi_pred, 4), "skew_shift": skew_sh,

@@ -309,10 +309,27 @@ sgm = lambda x: 1 / (1 + math.exp(-x))
 
 
 def calibrate(p_over, k):
+    """Logit calibration with alt-tail taper.
+
+    The fitted slopes (<1) are for ordinary lines. In deep tails they create
+    an artificial floor/ceiling (raw 0.5% -> ~5%), so beyond |logit| for
+    95%/5% the slope tapers back toward 1 and deep alts approach 0/1.
+    """
     c = CAL.get(k) or [0, 0.6, 0.6]
-    p = min(0.995, max(0.005, p_over))
+    p = min(0.9995, max(0.0005, float(p_over)))
     x = lgt(p)
-    return sgm(c[0] + c[1] * max(x, 0) + c[2] * min(x, 0))
+    slope = c[1] if x >= 0 else c[2]
+    tail_start = lgt(0.95)
+    ax = abs(x)
+    if ax <= tail_start:
+        z = c[0] + slope * x
+    else:
+        # Continue from the calibrated value at 95%/5% with slope -> 1.
+        z0 = c[0] + slope * (tail_start if x >= 0 else -tail_start)
+        excess = ax - tail_start
+        eff_slope = slope + (1.0 - slope) * min(1.0, excess / 2.0)
+        z = z0 + (1 if x >= 0 else -1) * eff_slope * excess
+    return min(0.999, max(0.001, sgm(z)))
 
 
 def sharp_at(arr, point, fair_over, line, k):
@@ -320,9 +337,9 @@ def sharp_at(arr, point, fair_over, line, k):
     chance by however much the (calibrated) sim's chance changes between the two lines, in log-odds."""
     if abs(point - line) < 0.01:
         return fair_over
-    c = lambda x: min(0.97, max(0.03, calibrate(over_prob(arr, x), k)))
-    f = min(0.97, max(0.03, fair_over))
-    return min(0.95, max(0.05, sgm(lgt(f) + lgt(c(line)) - lgt(c(point)))))
+    c = lambda x: min(0.995, max(0.005, calibrate(over_prob(arr, x), k)))
+    f = min(0.995, max(0.005, fair_over))
+    return min(0.99, max(0.01, sgm(lgt(f) + lgt(c(line)) - lgt(c(point)))))
 
 
 def market(bk, kz):

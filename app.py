@@ -57,6 +57,7 @@ import signals  # noqa: E402
 import watchlist  # noqa: E402
 import ui_auth  # noqa: E402
 import ui_panels  # noqa: E402
+import validation  # noqa: E402
 import demo_board  # noqa: E402
 for _mod in (ui_auth, ui_panels, demo_board):
     try:
@@ -2047,19 +2048,22 @@ def track_record():
             st.dataframe(byv.style.format({"hit_rate": "{:.0%}", "roi": "{:+.1%}"}), width="stretch")
 
         clv = cached_clv(done.head(400).to_dict("records"))
-        if clv:
+        if clv and clv.get("n"):
             c1, c2, c3 = st.columns(3)
             c1.metric("Avg closing line value", f"{clv['avg']:+.1f} pts",
-                      help="Fair chance at the last odds pull before the game, minus the chance "
-                           "implied by the price you got. Positive = you beat the closing line, "
-                           "the best long-run sign a system is real.")
+                      help="Fair chance at a qualifying close (last pull within 90m of start), "
+                           "minus the chance implied by the price you got.")
             c2.metric("Beat the close", f"{clv['beat']:.0%}")
-            c3.metric("Picks with a closing price", clv["n"])
+            cov = f" ({clv['coverage']:.0%} of {clv['eligible']})" if clv.get("coverage") is not None else ""
+            c3.metric("Picks with a closing price", f"{clv['n']}{cov}")
+        elif clv:
+            st.caption(f"No qualifying closing prices yet (0 of {clv.get('eligible', 0)} eligible; "
+                       "a close must be within 90m of start).")
         kclv = core.kalshi_clv(done.to_dict("records")) if "event_id" in done.columns else None
-        if kclv:
+        if kclv and kclv.get("n"):
+            cov = f", {kclv['coverage']:.0%} coverage" if kclv.get("coverage") is not None else ""
             st.caption(f"Kalshi CLV: {kclv['avg']:+.1f}¢ on average "
-                       f"({kclv['beat']:.0%} of prices beat the closing ask, {kclv['n']} picks). "
-                       "That's the closing ask minus the ask that was on the board.")
+                       f"({kclv['beat']:.0%} beat the closing ask, {kclv['n']} picks{cov}).")
 
         st.subheader("Calibration")
         st.caption("If the probabilities are accurate, each bar pair should be about equal.")
@@ -2081,6 +2085,22 @@ def track_record():
 
         check_accuracy(data)
 
+        st.subheader("Walk-forward validation")
+        try:
+            vrep = validation.walk_forward(done.to_dict("records"))
+            for line in validation.report_lines(vrep):
+                st.caption(line)
+            if vrep.get("folds"):
+                st.dataframe(pd.DataFrame(vrep["folds"]), hide_index=True, width="stretch")
+            if vrep.get("by_price_bucket"):
+                st.caption("By price bucket")
+                st.dataframe(pd.DataFrame(
+                    [{"bucket": k, **{kk: vv for kk, vv in v.items() if kk != "reliability"}}
+                     for k, v in vrep["by_price_bucket"].items()]),
+                    hide_index=True, width="stretch")
+        except Exception as e:
+            st.caption(f"Validation unavailable: {e}")
+
         st.subheader("🧠 What the app has learned")
         n = core.learn()
         st.markdown(learned_card_html(core.learn_summary()), unsafe_allow_html=True)
@@ -2097,10 +2117,6 @@ def track_record():
                 st.dataframe(pd.DataFrame([{"book": b, "weight": round(w, 2)} for b, w in
                                            sorted(core.LEARNED_WEIGHT.items(), key=lambda x: -x[1])]),
                              hide_index=True, width="stretch")
-            if core.CALIBRATION:
-                st.caption("Probability corrections in use:")
-                st.dataframe(pd.DataFrame([{"band": f"{lo:.0%}–{hi:.0%}", "shift": f"{sh * 100:+.1f} pts"}
-                                           for lo, hi, sh in core.CALIBRATION]), hide_index=True, width="stretch")
     else:
         st.info("No graded picks yet - check back after games finish.")
 

@@ -4,7 +4,35 @@ The standard profile still uses the five gates in core.py. Justin's profile
 adds these and a pick is a PLAY only when every blocking check passes. The
 same calibrated probability feeds the price check and the stake.
 """
-from pricing import beats_ask, implied
+from datetime import datetime, timezone
+
+from pricing import beats_ask, contracts_for_stake, cost_per_contract, ev_pct, implied
+
+
+def canonical_prob(r):
+    """The one probability PLAY/Kelly/parlays should use, when available."""
+    for k in ("p_canonical", "prob_canonical", "p_cal"):
+        if r.get(k) is not None:
+            v = float(r[k]); return v / 100.0 if v > 1 else v
+    if r.get("true_prob") is not None:
+        v = float(r["true_prob"]); return v / 100.0 if v > 1 else v
+    m = (r.get("model") or {}).get("prob")
+    return None if m is None else float(m) / 100.0
+
+
+def _age_min(value, now=None):
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    return max(0.0, (now - dt).total_seconds() / 60.0)
 
 
 def _add(out, key, label, status, detail, blocks=True):
@@ -41,9 +69,7 @@ def evaluate(r, profile):
     if head in ("1H", "1Q", "1P"):
         team = True
     over = side in ("Over", "Yes")
-    model_p = r.get("p_cal")
-    if model_p is None and (r.get("model") or {}).get("prob") is not None:
-        model_p = r["model"]["prob"] / 100.0
+    model_p = canonical_prob(r)
     kq = r.get("kalshi") or None
     book_be = None
     if r.get("price") is not None:
@@ -67,17 +93,53 @@ def evaluate(r, profile):
             _add(checks, "kalshi", "Kalshi ask", "fail",
                  f"{kq['ticker']} buy {kq['action']} at {kq['ask_cents']}¢ — no model probability")
         else:
-            ok = beats_ask(model_p, kq["ask"])
+            stake = float(p.get("unit_dollars") or 10.0) * float(p.get("max_units") or 2.0)
+            contracts = contracts_for_stake(stake, kq["ask"])
+            margin = float(p.get("ev_margin") or 0.0) if justin else 0.0
+            cost = cost_per_contract(kq["ask"], contracts)
+            ev = ev_pct(model_p, kq["ask"], contracts=contracts)
+            ok = beats_ask(model_p, kq["ask"], contracts=contracts, margin=margin)
             thin = " · thin book" if kq.get("thin") else ""
             depth = "depth unknown" if kq.get("depth") is None else f"depth {kq['depth']}"
+            margin_bit = f" · needs +{margin:.0%} margin" if margin else ""
             _add(checks, "kalshi", "Kalshi ask", "pass" if ok else "fail",
                  f"{kq['ticker']} · buy {kq['action']} · {kq['ask_cents']}¢ ask · {depth}{thin} · "
-                 f"costs {kq['implied']:.0%} after fees · model {model_p:.0%}"
-                 + (f" · {kq['ev']:+.1f}% EV" if kq.get("ev") is not None else ""))
+                 f"costs {cost:.0%} after fees at stake · model {model_p:.0%}{margin_bit}"
+                 + (f" · {ev:+.1f}% EV" if ev is not None else ""))
     elif justin:
         _add(checks, "kalshi", "Kalshi ask", "fail", "No Kalshi ask at this line")
     else:
         _add(checks, "kalshi", "Kalshi ask", "na", "No Kalshi quote (standard profile uses the books)", blocks=False)
+
+    # Absolute staleness: a board/ask/injury report can be uniformly old even
+    # when every quote is fresh relative to the others.
+    if justin:
+        ages = []
+        stale_bits = []
+        for label, value, cap_key in (
+                ("Kalshi ask", (kq or {}).get("fetched_at") or r.get("_kalshi_fetched_at"), "max_ask_age_min"),
+                ("board", r.get("_board_pulled_at") or r.get("board_pulled_at"), "max_board_age_min"),
+                ("odds quote", r.get("_quote_at") or r.get("quote_at"), "max_quote_age_min"),
+                ("injury report", r.get("_injury_at") or r.get("injury_at"), "max_injury_age_min")):
+            cap = p.get(cap_key)
+            age = _age_min(value)
+            if cap is None:
+                continue
+            if age is None:
+                # Only the ask is knowable on every Justin row; missing board
+                # stamps on legacy saved rows are labelled, not silently fresh.
+                if label == "Kalshi ask" and kq:
+                    stale_bits.append(f"{label} age unknown")
+                continue
+            ages.append(age)
+            if age > float(cap):
+                stale_bits.append(f"{label} {age:.0f}m old (cap {float(cap):.0f}m)")
+        if stale_bits:
+            _add(checks, "staleness", "Data freshness", "fail", "; ".join(stale_bits))
+        elif ages:
+            _add(checks, "staleness", "Data freshness", "pass", f"Oldest checked input {max(ages):.0f}m old")
+        else:
+            _add(checks, "staleness", "Data freshness", "na", "No timestamps on this saved row", blocks=False)
 
     # 70% is a player-prop floor. Team sides, totals, and moneylines are not held to it.
     if not team:
@@ -120,18 +182,31 @@ def evaluate(r, profile):
         _add(checks, "h2h", "Head to head", "pass" if ok else "fail",
              f"{h2h[1]}/{h2h[2]} ({h2h[0]:.0%}) vs this opponent, needs {h_min:.0%}")
 
-    # Opponent defense: an over dies against a top-10 defense for that stat.
+    # Opponent defense, symmetrically: Overs die against stingy defenses and
+    # Unders/No die against leaky ones. Rank is judged by percentile when the
+    # denominator is known, so 10th of 12 is not treated like 10th of 30.
     rank = r.get("_def_rank")
-    if team or not over:
-        _add(checks, "defense", "Opponent defense", "na",
-             "Checked on overs" if not over else "Not a player over", blocks=False)
+    rank_of = r.get("_def_rank_of")
+    if team:
+        _add(checks, "defense", "Opponent defense", "na", "Not a player prop", blocks=False)
     elif rank is None:
         _add(checks, "defense", "Opponent defense", "na", "No defensive rank yet", blocks=False)
-    elif rank <= int(p.get("def_rank_fail") or 10):
-        _add(checks, "defense", "Opponent defense", "fail",
-             f"Opponent ranks {rank} at defending this stat (top {p.get('def_rank_fail') or 10} fails an over)")
     else:
-        _add(checks, "defense", "Opponent defense", "pass", f"Opponent ranks {rank} defending this stat")
+        fail_n = int(p.get("def_rank_fail") or 10)
+        denom = int(rank_of) if rank_of else 30
+        pct = float(rank) / max(denom, 1)  # 0 = stingiest, 1 = leakiest
+        tough = pct <= fail_n / 30.0
+        leaky = pct >= 1.0 - fail_n / 30.0
+        where = f"{rank} of {denom}" if rank_of else str(rank)
+        if over and tough:
+            _add(checks, "defense", "Opponent defense", "fail",
+                 f"Opponent ranks {where} at defending this stat (stingiest third fails an over)")
+        elif not over and leaky:
+            _add(checks, "defense", "Opponent defense", "fail",
+                 f"Opponent ranks {where} at defending this stat (leakiest third fails an under/no)")
+        else:
+            _add(checks, "defense", "Opponent defense", "pass",
+                 f"Opponent ranks {where} defending this stat")
 
     # Just back from an injury, and teammates who are out.
     if r.get("_just_back"):

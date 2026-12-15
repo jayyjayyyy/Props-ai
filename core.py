@@ -204,6 +204,28 @@ def book_weight(book):
     return BOOK_WEIGHT.get(book, 1.0) * LEARNED_WEIGHT.get(book, 1.0)
 
 
+def canonical_prob(r):
+    """One probability for PLAY, Kelly, edge and parlays (0-1), or None."""
+    for k in ("p_canonical", "prob_canonical", "p_cal"):
+        if r.get(k) is not None:
+            v = float(r[k]); return v / 100.0 if v > 1 else v
+    if r.get("true_prob") is not None:
+        v = float(r["true_prob"]); return v / 100.0 if v > 1 else v
+    m = (r.get("model") or {}).get("prob")
+    if m is not None:
+        return float(m) / 100.0
+    return float(r["prob"]) / 100.0 if r.get("prob") is not None else None
+
+
+def stamp_canonical(r):
+    p = canonical_prob(r)
+    if p is not None:
+        r["p_canonical"] = round(p, 4)
+        r["prob_canonical"] = round(p * 100, 1)
+        r["true_prob"] = round(p * 100, 1)
+    return p
+
+
 # Prop markets that also come as alternate lines (The Odds API "<market>_alternate").
 NO_ALTS = {"player_anytime_td", "player_pass_tds", "batter_hits", "pitcher_strikeouts",
            "batter_total_bases"}
@@ -436,10 +458,23 @@ def analyze(event, sport, stale_min):
 
     quotes, stale = defaultdict(list), 0
     one_sided = []  # Yes-only props (most books list just "Yes" for an anytime TD)
+    # Absolute cap for live pulls: uniformly old quotes are stale even if they
+    # agree with each other. Historical pulls pass a huge stale_min and bypass.
+    absolute_cap = None if stale_min is None or stale_min > 10000 else max(60.0, float(stale_min))
+    now = datetime.now(timezone.utc)
+    try:
+        commence = ts(event.get("commence_time"))
+    except Exception:
+        commence = None
+    if not commence or now > commence:
+        absolute_cap = None  # historical/fixture pull, not a live PLAY board
     for bk in books:
         w = book_weight(bk["key"])
         for m in bk["markets"]:
             if fresh[m["key"]] - stamp(bk, m) > timedelta(minutes=stale_min):
+                stale += 1
+                continue
+            if absolute_cap is not None and (now - stamp(bk, m)).total_seconds() / 60.0 > absolute_cap:
                 stale += 1
                 continue
             mkey = m["key"].removesuffix("_alternate")  # alt lines feed the same market
@@ -457,7 +492,8 @@ def analyze(event, sport, stale_min):
                 for o, p in zip(outs, devig([o["price"] for o in outs])):
                     quotes[(mkey, desc, o["name"])].append(
                         {"book": bk["key"], "title": bk["title"], "point": o.get("point"),
-                         "p": p, "price": o["price"], "w": w, "alt": mkey != m["key"]})
+                         "p": p, "price": o["price"], "w": w, "alt": mkey != m["key"],
+                         "stamp": stamp(bk, m)})
     for q in one_sided_quotes(one_sided, quotes):
         quotes[q.pop("_key")].append(q)
 
@@ -514,7 +550,16 @@ def analyze(event, sport, stale_min):
             if len(per_book) < MIN_BOOKS or not exact:
                 continue
             wavg = lambda d: sum(v[0] * v[1] for v in d.values()) / sum(v[1] for v in d.values())
-            fair = wavg(per_book)
+            fair_all = wavg(per_book)
+            # Justin rows must beat the Kalshi ask; Kalshi cannot also anchor
+            # the consensus those rows are calibrated against.
+            try:
+                justin = active_profile().get("id") == "justin"
+            except Exception:
+                justin = False
+            no_kalshi = {b: v for b, v in per_book.items() if b != "kalshi"}
+            fair = wavg(no_kalshi) if justin and len(no_kalshi) >= 2 else fair_all
+            quote_at = max((v[3].get("stamp") for v in per_book.values() if v[3].get("stamp")), default=None)
             best = max(exact, key=lambda q: q["price"])
             # Judge the best price against the OTHER books, so an outlier can't vouch for itself.
             others = {b: v for b, v in per_book.items() if b != best["book"]}
@@ -530,6 +575,9 @@ def analyze(event, sport, stale_min):
                 "player/team": desc or side,
                 "pick": f"{side} {'' if P is None else (f'+{P}' if mk.startswith('spreads') and P > 0 else P)}".strip(),
                 "prob": round(fair * 100, 1),
+                "prob_market": round(fair * 100, 1),
+                "market_prob": round(fair * 100, 1),
+                "_quote_at": quote_at.isoformat() if quote_at else None,
                 "best odds": fmt_odds(best["price"]),
                 "book": best["title"],
                 "ev": round((fair_ex * decimal(best["price"]) - 1) * 100, 1),
@@ -866,9 +914,10 @@ def add_recent(picks, sport, ctx):
                 vals = [v for _, v in gs]
                 line = -(r["point"] or 0)  # margin needed to win / cover
             if vals:
-                hits = sum(v > line if r["side"] != "Under" else v < line for v in vals)
-                r["recent_rate"], r["recent_n"] = hits / len(vals), len(vals)
-                r["recent"] = f"L{len(vals)}: {hits}/{len(vals)}"
+                graded = [v for v in vals if v != line]
+                hits = sum(v > line if r["side"] not in ("Under", "No") else v < line for v in graded)
+                r["recent_rate"], r["recent_n"] = (hits / len(graded) if graded else None), len(graded)
+                r["recent"] = f"L{len(vals)}: {hits}/{len(graded)}"
             continue
         if r["point"] is None:
             continue
@@ -882,9 +931,10 @@ def add_recent(picks, sport, ctx):
         gs = [(o, v) for o, v in gs if v is not None][:10]
         if gs:
             vals = [v for _, v in gs]
-            hits = sum(v > r["point"] if r["side"] == "Over" else v < r["point"] for v in vals)
-            r["recent"] = f"L{len(vals)}: {hits}/{len(vals)} · avg {sum(vals) / len(vals):.1f}"
-            r["recent_rate"], r["recent_n"] = hits / len(vals), len(vals)
+            graded = [v for v in vals if v != r["point"]]
+            hits = sum(v > r["point"] if r["side"] in ("Over", "Yes") else v < r["point"] for v in graded)
+            r["recent"] = f"L{len(vals)}: {hits}/{len(graded)} · avg {sum(vals) / len(vals):.1f}"
+            r["recent_rate"], r["recent_n"] = (hits / len(graded) if graded else None), len(graded)
             r["recent_games"] = [(r["market"], gs)]
 
 
@@ -1152,7 +1202,7 @@ def grade_one(p, espn, e, comp, boxes):
         if val is None:
             return None, None  # can't find the player - leave for manual grading
         line = pt if pt is not None else 0.5
-    if p["side"] == "Under":
+    if p["side"] in ("Under", "No"):
         res = "win" if val < line else "loss" if val > line else "push"
     else:
         res = "win" if val > line else "loss" if val < line else "push"
@@ -1321,10 +1371,12 @@ def pace_ratio(espn, c, total_line):
 
 
 def rate(vals, line, side):
-    if not vals:
+    """Hit rate excluding pushes; No grades like Under, Yes like Over."""
+    graded = [v for v in vals or [] if v != line]
+    if not graded:
         return None, 0, 0
-    hits = sum(v > line if side != "Under" else v < line for v in vals)
-    return hits / len(vals), hits, len(vals)
+    hits = sum(v > line if side not in ("Under", "No") else v < line for v in graded)
+    return hits / len(graded), hits, len(graded)
 
 
 def fetch_logs(espn, ids):
@@ -1404,6 +1456,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 key_def.append({"name": i["player"], "pos": o[2], "min": avg_usage(o[0])})
         total, sp = totals.get(r["event_id"]), spreads[r["event_id"]].get(tk)
         team_total = (total - sp) / 2 if total is not None and sp is not None else None
+        if r["event_id"] not in pace_memo:
+            pace_memo[r["event_id"]] = pace_ratio(espn, c, totals.get(r["event_id"]))
         s_ = status.get(pkey(r["selection"]))
         try:
             r["model"] = model.evaluate(
@@ -1416,8 +1470,9 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 espn_event=c.get("espn_id"), book_line_mu=r.get("proj"), team_total=team_total,
                 spread=sp, game_time=r.get("commence"), city=c.get("city"), key_def_out=key_def,
                 mate_logs=[logs.get(ix[pkey(i["player"])][0]) for i in mates if pkey(i["player"]) in ix],
-                team_id=tm.get(tk), returning=[x for x in returning[(r["event_id"], tk)]
-                                               if pkey(x[0]) != pkey(r["selection"])])
+                team_id=tm.get(tk), pace_ratio=pace_memo.get(r["event_id"]),
+                returning=[x for x in returning[(r["event_id"], tk)]
+                           if pkey(x[0]) != pkey(r["selection"])])
         except Exception as _exc:
             log_fail("core", _exc)
             r["model"] = None
@@ -1597,7 +1652,19 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             l10 = vals[:10]
             form["l5"] = rate([v for _, v in vals[:5]], line, side)
             form["l10"] = rate([v for _, v in l10], line, side)
-            form["season"] = rate([v for _, v in vals], line, side)
+            # Current season only: stop at the first off-season-sized gap.
+            season_vals, prev_d = [], None
+            for g_, v_ in vals:
+                try:
+                    d_ = datetime.fromisoformat(str(g_.get("date", "")).replace("Z", "+00:00"))
+                except ValueError:
+                    d_ = None
+                if prev_d and d_ and (prev_d - d_).days >= 75:
+                    break
+                season_vals.append(v_)
+                if d_:
+                    prev_d = d_
+            form["season"] = rate(season_vals, line, side)
             away = (c.get("home_away") or {}).get(tk) == "away"
             form["venue"] = rate([v for g, v in vals if g["away"] == away], line, side)
             form["venue_lbl"] = "Away" if away else "Home"
@@ -1624,7 +1691,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 r["recent_rate"], r["recent_n"] = form["l10"][0], form["l10"][2]
                 r["recent"] = f"L{len(l10)}: {form['l10'][1]}/{len(l10)} · avg {form['avg']:.1f}"
                 r["recent_games"] = [(r["market"], [(g["opp"], v) for g, v in l10])]
-                r["l10_marks"] = [(v > line) if side != "Under" else (v < line) for _, v in reversed(l10)]
+                r["l10_marks"] = [(v > line) if side not in ("Under", "No") else (v < line)
+                                  for _, v in reversed(l10)]
             mres = r.get("model")
             if mres:
                 dfn = next((x for x in mres["checks"] if x["label"].endswith(" defense")), None)
@@ -1736,7 +1804,13 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         if prof["id"] == "justin" and r.get("_profile_stamped"):
             gate_rules.evaluate(r, prof)
             gate_rules.justin_verdict(r)
+    # Final monotone pass including canonical probabilities, then re-judge.
+    order_ladders(rows)
     if active_profile()["id"] == "justin":
+        for r in rows:
+            if r.get("_profile_stamped"):
+                gate_rules.evaluate(r, active_profile())
+                gate_rules.justin_verdict(r)
         learn_mod.size_rows(rows, active_profile())
 
 
@@ -1797,23 +1871,36 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
     r["_mates"] = mates
     dfn = next((x for x in ((r.get("model") or {}).get("checks") or []) if x.get("key") == "defense"), None)
     r["_def_rank"] = dfn.get("rank") if dfn else None
+    r["_def_rank_of"] = dfn.get("rank_of") if dfn else None
     if sport == "NHL" and base_market(r["market"]) == "Moneyline":
         r["_goalies"] = len(c.get("probables") or {}) >= 2
     else:
         r["_goalies"] = None
     raw = (r.get("model") or {}).get("prob")
-    r["p_cal"] = learn_mod.calibrated(raw / 100.0 if raw is not None else None, r["prob"] / 100.0,
+    # Pure market anchor: prob_market is set before any model blend and, for
+    # Justin rows, excludes Kalshi. Never anchor to blended r["prob"].
+    anchor = r.get("prob_market", r.get("market_prob", r["prob"]))
+    r["prob_market"] = anchor
+    r["market_prob"] = anchor
+    r["p_cal"] = learn_mod.calibrated(raw / 100.0 if raw is not None else None, anchor / 100.0,
                                       sport, r["market"], r.get("side")) if raw is not None else None
-    if r["p_cal"] is not None:  # few games behind the model: pull its edge back toward the market
-        mkt = r["prob"] / 100.0
+    if r["p_cal"] is not None:  # few games: pull edge back toward pure market
+        mkt = anchor / 100.0
         r["p_cal"] = round(mkt + (r["p_cal"] - mkt) * thin_factor((r.get("model") or {}).get("n")), 4)
+    stamp_canonical(r)
     kq = r.get("kalshi")
     if kq and kq.get("ask") is not None:
+        prof = active_profile()
+        contracts = pricing.contracts_for_stake(
+            float(prof.get("unit_dollars") or 10) * float(prof.get("max_units") or 2), kq["ask"])
+        margin = float(prof.get("ev_margin") or 0.0) if prof.get("id") == "justin" else 0.0
         kq["model_p"] = r["p_cal"]
-        kq["beats"] = pricing.beats_ask(r["p_cal"], kq["ask"]) if r["p_cal"] is not None else False
-        ev = pricing.ev_pct(r["p_cal"], kq["ask"]) if r["p_cal"] is not None else None
+        kq["contracts_at_stake"] = round(contracts, 1)
+        kq["beats"] = pricing.beats_ask(r["p_cal"], kq["ask"], contracts=contracts, margin=margin) \
+            if r["p_cal"] is not None else False
+        ev = pricing.ev_pct(r["p_cal"], kq["ask"], contracts=contracts) if r["p_cal"] is not None else None
         kq["ev"] = None if ev is None else round(ev, 1)
-        kq["implied"] = pricing.cost_per_contract(kq["ask"])
+        kq["implied"] = pricing.cost_per_contract(kq["ask"], contracts)
     r["_profile_stamped"] = True
 
 
@@ -1821,7 +1908,7 @@ def edge_of(r):
     """How far his chance clears the price, in points: the calibrated model chance where there is
     one (else the app's chance) minus what the price needs to break even (the Kalshi ask after
     fees when there is one). None without a price."""
-    p = r.get("p_cal")
+    p = canonical_prob(r)
     if p is None:
         p = (r.get("prob") or 0) / 100.0
     kq = r.get("kalshi") or {}
@@ -1884,7 +1971,9 @@ def order_ladders(rows):
         rs.sort(key=lambda r: float(r["point"]))
         sign = -1 if side in ("Over", "Yes") else 1   # Over: chance falls as the line rises
         for get, put in ((lambda r: r["prob"], "prob"),
-                         (lambda r: (r.get("model") or {}).get("prob"), "model")):
+                         (lambda r: (r.get("model") or {}).get("prob"), "model"),
+                         (lambda r: None if r.get("p_cal") is None else r["p_cal"] * 100, "p_cal"),
+                         (lambda r: (r.get("sim") or {}).get("prob"), "sim")):
             vals = [get(r) for r in rs]
             if any(v is None for v in vals):
                 continue
@@ -1898,8 +1987,13 @@ def order_ladders(rows):
                         if r.get("ev") is not None and r.get("price") is not None else r.get("ev")
                     r["prob"] = new
                     r["ladder"] = True
-                else:
+                elif put == "model":
                     r["model"]["prob"] = new
+                elif put == "p_cal":
+                    r["p_cal"] = round(new / 100.0, 4)
+                    stamp_canonical(r)
+                elif put == "sim":
+                    r["sim"]["prob"] = new
 
 
 def set_verdict(r, min_prob):
@@ -1925,14 +2019,17 @@ TIER_UNITS = {"Top play": 2.0, "Solid play": 1.0, "Lean": 0.5, "Pass": 0.0, "Wai
 
 
 def score_bet(r):
-    market = r.get("prob_market", r["prob"])            # no-vig consensus across books
+    market = r.get("prob_market", r.get("market_prob", r["prob"]))  # pure no-vig anchor
     m = r.get("model")
-    true = round((market + m["prob"]) / 2, 1) if m else r["prob"]  # model, shrunk halfway to the market
+    # One canonical probability: calibrated model when stamped, else the
+    # market/model fallback in canonical_prob. No second halfway blend.
+    p_can = stamp_canonical(r)
+    true = round(p_can * 100, 1) if p_can is not None else r["prob"]
     r["market_prob"], r["true_prob"] = round(market, 1), true
     price = r.get("price")
     imp = implied(price) * 100 if price is not None else None
     r["implied"] = round(imp, 1) if imp is not None else None
-    if m:
+    if m or r.get("p_cal") is not None:
         r["edge_kind"], r["edge_pp"] = "model", round(true - market, 1)
     else:  # no model for this market: the edge is the best price vs the fair price
         r["edge_kind"], r["edge_pp"] = "price", round(market - imp, 1) if imp is not None else None
@@ -2222,7 +2319,6 @@ def parlay_chat(legs, summary, history, question, sport=""):
 
 
 # ---------- learning from the track record ----------
-CALIBRATION = []  # [(lo, hi, shift)] — how far off our probabilities ran in each band
 BLEND_W = {}       # per sport: how much of the stats model to mix into the market %, learned from results
 MIN_BLEND_N = 120  # graded bets a sport needs in the training slice before its mix can move
 
@@ -2271,6 +2367,14 @@ def graded_rows(select, extra=None, optional=()):
     if not mine and optional:
         mine = _paged("props_picks", {**params, "select": "pick_key," + select})
     rows += [r for r in mine if r["pick_key"] not in have]
+    # Global time sort (newest first). Outcomes and picks were each sorted,
+    # but interleaving them unsorted corrupted every oldest-first refit.
+    def _when(r):
+        try:
+            return ts(r.get("commence_time"))
+        except Exception:
+            return datetime.min.replace(tzinfo=timezone.utc)
+    rows.sort(key=lambda r: (_when(r), str(r.get("pick_key") or "")), reverse=True)
     return rows
 
 
@@ -2286,8 +2390,9 @@ LINE_HIST_EVENTS = 400  # most recent graded games whose line history learning r
 
 @cache(21600)
 def _line_history(events):
-    """{(event_id, market, selection, side, point): [fair chance, ...]} from the line snapshots
-    taken before each game started, oldest first. events: tuple of (event_id, commence_time).
+    """{(event_id, market, selection, side, point): [(taken_at, fair chance), ...]}
+    from snapshots before each game, oldest first. Timed tuples let closing
+    logic enforce a real close (<=90m before start) instead of any last look.
     Kalshi rows are left out (their fair_prob is an ask, not a consensus)."""
     if not SB_ON or not events:
         return {}
@@ -2306,7 +2411,7 @@ def _line_history(events):
             if c and ts(s_["taken_at"]) >= ts(c):
                 continue
             hist[(s_["event_id"], s_["market"], s_["selection"], s_["side"], num(s_["point"]))].append(
-                float(s_["fair_prob"]))
+                (s_.get("taken_at"), float(s_["fair_prob"])))
     return dict(hist)
 
 
@@ -2316,13 +2421,40 @@ def _hist_key(p):
             None if pt is None else float(pt))
 
 
+def _hist_vals(h):
+    """Fair chances from timed tuples or legacy float history."""
+    return [float(x[1]) if isinstance(x, (tuple, list)) else float(x) for x in h or []]
+
+
+def _close_value(h, commence=None, max_age_min=90):
+    """Last fair chance that qualifies as a close, or None.
+
+    Timed history must have >=2 looks and the last within max_age_min of
+    commence. Legacy float history (old tests/saved data) keeps >=2 rule.
+    """
+    h = list(h or [])
+    if len(h) < 2:
+        return None
+    last = h[-1]
+    if isinstance(last, (tuple, list)):
+        if commence:
+            try:
+                age = (ts(commence) - ts(last[0])).total_seconds() / 60.0
+            except Exception:
+                return None
+            if age < 0 or age > max_age_min:
+                return None
+        return float(last[1])
+    return float(last)
+
+
 def closing_probs(rows, hist):
-    """{pick_key: last fair chance before the game} for rows whose line was seen at least twice."""
+    """{pick_key: closing fair chance} for rows with a qualifying close."""
     out = {}
     for p in rows:
-        h = hist.get(_hist_key(p)) or []
-        if len(h) >= 2 and p.get("pick_key"):
-            out[p["pick_key"]] = h[-1]
+        v = _close_value(hist.get(_hist_key(p)), p.get("commence_time"))
+        if v is not None and p.get("pick_key"):
+            out[p["pick_key"]] = v
     return out
 
 
@@ -2330,8 +2462,9 @@ def momentum_samples(hist, order):
     """(early move, later move) per line with 3+ looks before the game, in game order."""
     by_game = defaultdict(list)
     for key, h in hist.items():
-        if len(h) >= 3:
-            by_game[key[0]].append(h)
+        vals = _hist_vals(h)
+        if len(vals) >= 3:
+            by_game[key[0]].append(vals)
     out = []
     for eid in order:
         for h in by_game.get(eid, []):
@@ -2377,7 +2510,10 @@ def corr_pairs(oldest):
     return out
 
 
-LEARN_REPORT = {"close": {}, "corr": {}, "momentum": {}, "skew": {}, "trials": {}, "clv": {}}
+LEARN_REPORT = {"close": {}, "corr": {}, "momentum": {}, "skew": {}, "trials": {}, "clv": {},
+                "refit": {"note": "learn() refits on every process_game() call from globally "
+                                   "time-sorted graded rows (newest first; fits read oldest first). "
+                                   "Graded picks/line history are cached 6h; other fits rerun."}}
 # Per (sport, market): EV points added to the bar when that market's plays keep losing to the
 # closing line (learn.market_clv). Empty until a market has enough plays to show it.
 EV_BUMP = {}
@@ -2442,7 +2578,6 @@ def learn():
     done = _graded_picks()
     oldest = list(reversed(done))
     LEARNED_WEIGHT.clear()
-    CALIBRATION.clear()
     model.CHECK_W.clear()
     BLEND_W.clear()
     learn_mod.fit(oldest)
@@ -2486,8 +2621,8 @@ def learn():
         if p.get("verdict") not in ("PLAY", "HIGH") or p.get("price") is None:
             continue
         cl = close.get(p.get("pick_key"))
-        if cl is not None:
-            plays.append((p.get("sport") or "", p.get("market") or "", cl, implied(p["price"])))
+        # Include eligible plays without a close so coverage is visible.
+        plays.append((p.get("sport") or "", p.get("market") or "", cl, implied(p["price"])))
     MARKET_CLV.clear()
     MARKET_CLV.update(learn_mod.market_clv(plays))
     EV_BUMP.clear()
@@ -2550,7 +2685,9 @@ def learn_summary():
             for k, v in bumps[:6]) + "."))
     else:
         n_clv = sum(v.get("n", 0) for v in (LEARN_REPORT.get("clv") or {}).values())
-        out.append(("Closing-line scorecard", f"No market has raised its bar ({n_clv} plays with a closing line so far)."))
+        elig = sum(v.get("eligible", v.get("n", 0)) for v in (LEARN_REPORT.get("clv") or {}).values())
+        cov = f", {n_clv / elig:.0%} coverage" if elig else ""
+        out.append(("Closing-line scorecard", f"No market has raised its bar ({n_clv} plays with a closing line so far{cov})."))
     mo = LEARN_REPORT.get("momentum") or {}
     out.append(("Line moves", f"Early moves carry on: weight {mo['lambda']:.2f}." if mo.get("adopted")
                 else "Early line moves don't change the numbers yet."))
@@ -2641,17 +2778,6 @@ def backtest(weights, edge=0.02):
     rows.sort(key=lambda r: (r["market"] != "All markets", -r["picks"]))
     return rows, len(picks)
 
-
-def calibrate(rows):
-    if not CALIBRATION:
-        return
-    for r in rows:
-        p = r["prob"] / 100
-        shift = next((sh for lo, hi, sh in CALIBRATION if lo <= p < hi), 0.0)
-        if shift:
-            r["prob_market"] = r["prob"]
-            r["prob"] = round(min(99.0, max(1.0, (p + shift) * 100)), 1)
-            r["ev"] = round(r["ev"] + shift * decimal(r["price"]) * 100, 1)
 
 
 # ---------- tonight: game list → one game ----------
@@ -2762,6 +2888,8 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
     espn = SPORTS[sport][1]
     learn()
     g = dict(g, _start=ts(g["commence_time"]))
+    if isinstance(ev, dict) and not ev.get("commence_time"):
+        ev = {**ev, "commence_time": g["commence_time"]}
     got, stale = analyze(ev, sport, stale_min)
     base = {"game": f"{g['away_team']} @ {g['home_team']}",
             "time": g["_start"].astimezone(LOCAL_TZ).strftime("%a %-I:%M %p"),
@@ -2774,10 +2902,14 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
         log_fail("kalshi attach", exc)
     ctx = game_context(sport, espn, [g])
     inj = injuries(espn, tuple(sorted({g["home_team"], g["away_team"]})))
+    pulled_now = datetime.now(timezone.utc).isoformat()
     for r in rows:
         r["time"] = ctx.get(g["id"], {}).get("listed") or r["time"]
+        r["_board_pulled_at"] = pulled_now
+        # Injury list is cached <=15m in core.injuries; stamp pull time so the
+        # 60m PLAY cap is absolute rather than relative.
+        r["_injury_at"] = pulled_now
     line_moves([r for r in rows if not r.get("alt")])
-    calibrate(rows)
     add_flags(rows, inj, ctx)
     add_recent([r for r in rows if r["market"] in TEAM_MARKETS], sport, ctx)
     apply_checks(rows, sport, ctx, inj, min_prob)
@@ -2844,6 +2976,10 @@ def rejudge(gv, min_prob):
     """Re-apply the profile. Justin's checks are re-run when the board stored their inputs."""
     prof = active_profile()
     for r in gv["rows"]:
+        if gv.get("pulled"):
+            r.setdefault("_board_pulled_at", gv["pulled"])
+            r["_board_pulled_at"] = gv["pulled"]
+            r.setdefault("_injury_at", gv["pulled"])
         if r.get("gates"):
             set_verdict(r, min_prob)
         if prof["id"] == "justin" and r.get("_profile_stamped"):
@@ -3072,9 +3208,15 @@ PARLAY_METHOD = {"last": None}  # "sim" when same-game legs were priced from the
 
 
 def parlay_math(legs, sims=40000):
-    """(chance all legs hit, best single book, its decimal odds, chance if independent)."""
+    """(chance all legs hit, best single book, its decimal odds, chance if independent).
+
+    Leg chances are canonical probabilities. Small-p tails deepen to 100k.
+    """
+    import hashlib
     import numpy as np
-    probs = [min(max(l["prob"] / 100, 0.001), 0.999) for l in legs]
+    probs = [min(max(canonical_prob(l) or l["prob"] / 100, 0.001), 0.999) for l in legs]
+    if probs and (min(probs) < 0.05 or float(np.prod(probs)) < 0.02):
+        sims = max(sims, 100000)
     indep = float(np.prod(probs)) if probs else 1.0
     prob = indep
     n = len(legs)
@@ -3084,11 +3226,11 @@ def parlay_math(legs, sims=40000):
         groups[l["event_id"]].append(l)
     if n >= 2 and any(len(g) > 1 for g in groups.values()):
         import sim
-        sims_ok = {e: sim.joint(g) for e, g in groups.items() if len(g) > 1}
+        sims_ok = {e: sim.joint(g, runs=max(10000, sims)) for e, g in groups.items() if len(g) > 1}
         if all(v is not None for v in sims_ok.values()):
             prob = 1.0
             for e, g in groups.items():
-                prob *= sims_ok[e] if len(g) > 1 else min(max(g[0]["prob"] / 100, 0.001), 0.999)
+                prob *= sims_ok[e] if len(g) > 1 else min(max(canonical_prob(g[0]) or g[0]["prob"] / 100, 0.001), 0.999)
             PARLAY_METHOD["last"] = "sim"
             n = 0  # skip the rough-correlation fallback below
         else:
@@ -3103,7 +3245,8 @@ def parlay_math(legs, sims=40000):
         C = V @ np.diag(np.clip(w, 1e-6, None)) @ V.T
         d = np.sqrt(np.diag(C))
         C = C / np.outer(d, d)
-        rng = np.random.default_rng(7)
+        seed_src = "|".join(str(l.get("event_id")) for l in legs)
+        rng = np.random.default_rng(int(hashlib.sha256(seed_src.encode()).hexdigest()[:8], 16))
         z = rng.multivariate_normal(np.zeros(n), C, size=sims)
         cut = np.array([N.inv_cdf(p) for p in probs])
         prob = float((z < cut).all(axis=1).mean())
@@ -3297,16 +3440,24 @@ def closing_line_value(done):
     num = lambda x: None if x is None else float(x)
     for s_ in snaps:
         hist[(s_["event_id"], s_["market"], s_["selection"], s_["side"], num(s_["point"]))].append(s_)
-    vals = []
+    vals, eligible = [], 0
     for p in done:
+        if p.get("price") is None or not p.get("commence_time"):
+            continue
+        eligible += 1
         h = hist.get((p["event_id"], p["market"], p["selection"], p["side"], num(p["point"])), [])
         before = [s_ for s_ in h if ts(s_["taken_at"]) < ts(p["commence_time"])]
         if len(before) < 2:
-            continue  # only one look at the line = no closing price
+            continue
+        age = (ts(p["commence_time"]) - ts(before[-1]["taken_at"])).total_seconds() / 60.0
+        if age > 90:
+            continue  # last look too early to call a close
         vals.append((float(before[-1]["fair_prob"]) - implied(p["price"])) * 100)
     if not vals:
-        return None
-    return {"avg": sum(vals) / len(vals), "beat": sum(v > 0 for v in vals) / len(vals), "n": len(vals)}
+        return {"avg": None, "beat": None, "n": 0, "eligible": eligible,
+                "coverage": 0.0 if eligible else None}
+    return {"avg": sum(vals) / len(vals), "beat": sum(v > 0 for v in vals) / len(vals),
+            "n": len(vals), "eligible": eligible, "coverage": len(vals) / eligible if eligible else None}
 
 
 def kalshi_clv(done):
@@ -3333,11 +3484,17 @@ def kalshi_clv(done):
         if sel.startswith("Kalshi|"):
             sel = sel[len("Kalshi|"):]
         hist[(s_["event_id"], s_["market"], sel, s_["side"], num(s_["point"]))].append(s_)
-    pairs = []
+    pairs, eligible = [], 0
     for p in done:
+        if not p.get("commence_time"):
+            continue
+        eligible += 1
         h = hist.get((p.get("event_id"), p.get("market"), p.get("selection"), p.get("side"), num(p.get("point"))), [])
-        before = [s_ for s_ in h if p.get("commence_time") and ts(s_["taken_at"]) < ts(p["commence_time"])]
-        if not before:
+        before = [s_ for s_ in h if ts(s_["taken_at"]) < ts(p["commence_time"])]
+        if len(before) < 2:
+            continue
+        age = (ts(p["commence_time"]) - ts(before[-1]["taken_at"])).total_seconds() / 60.0
+        if age > 90:
             continue
         paid = None
         bp = p.get("book_probs") or {}
@@ -3349,7 +3506,7 @@ def kalshi_clv(done):
         if paid is None:
             continue
         pairs.append((paid, close))
-    return learn_mod.clv_summary(pairs)
+    return learn_mod.clv_summary(pairs, eligible=eligible)
 
 
 # ---------- push alerts ----------

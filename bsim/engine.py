@@ -3,7 +3,7 @@ Odds API response, win chances blended with the market, and the full-roster chec
 import numpy as np
 
 from . import data, dfs, matchup, nba, nfl, nhl
-from .common import GAME_RUNS, DEEP_BAND, DEEP_RUNS, FIRST_RUNS, am_to_prob, close_call, norm, over_prob, median
+from .common import GAME_RUNS, DEEP_BAND, DEEP_RUNS, FIRST_RUNS, am_to_prob, close_call, game_seed, norm, over_prob, median
 
 SPORTS = ("NFL", "NBA", "NHL")
 # Prior: how far a total leans on the posted line when one is there. A walk-forward
@@ -113,8 +113,10 @@ def lines_from_odds(ev):
     return L
 
 
-def run(sport, D, g, L=None, n=8000, mkt=None, out=None, goalie=None, weather=None, seed=7, use_matchup=True):
+def run(sport, D, g, L=None, n=8000, mkt=None, out=None, goalie=None, weather=None, seed=None, use_matchup=True):
     """Simulate one game. L: lines (tot / spread / fairH...). Returns the sim result with win chances added."""
+    if seed is None:
+        seed = game_seed(sport, g.get("id"), g.get("home"), g.get("away"), g.get("day"), g.get("at"))
     if mkt is None:
         mkt = market_weight(sport, "Game Total")
     L = L or {}
@@ -124,7 +126,7 @@ def run(sport, D, g, L=None, n=8000, mkt=None, out=None, goalie=None, weather=No
         g2 = {**g, **({"total": L["tot"]} if L.get("tot") is not None else {}),
               **({"spread": L["spread"]} if L.get("spread") is not None else {})}
         wx = weather if weather is not None else data.nfl_weather(g)
-        R = nfl.simulate(D, g2, n=n, seed=seed, out=out, weather=wx, marketWeight=mkt)
+        R = nfl.simulate(D, g2, n=n, seed=seed, out=out, weather=wx, marketWeight=mkt, qMix=True)
         hw, aw = float(np.mean(R["margin"] > 0)), float(np.mean(R["margin"] < 0))
         v = L.get("fairH")
         if v is None:
@@ -145,7 +147,7 @@ def run(sport, D, g, L=None, n=8000, mkt=None, out=None, goalie=None, weather=No
             g2["spread"] = L["spread"]
         has = L.get("tot") is not None and (sport == "NHL" or L.get("spread") is not None)
         mod = nba if sport == "NBA" else nhl
-        kw = {"goalie": goalie} if sport == "NHL" else {}
+        kw = {"goalie": goalie, "qMix": True} if sport == "NHL" else {"qMix": True}
         R = mod.simulate(D, g2, n=n, seed=seed, out=out, mw=mkt if has else 0, **kw)
         hw, aw = int(np.sum(R["margin"] > 0)), int(np.sum(R["margin"] < 0))
         ph = hw / (hw + aw) if hw + aw else 0.5

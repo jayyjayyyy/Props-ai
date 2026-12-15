@@ -1,0 +1,172 @@
+"""Joint walk-forward validation of the final canonical probability.
+
+The graded record is scored as the app actually bet it: final p_cal /
+p_canonical when saved, otherwise true_prob/prob. Evaluation is expanding
+window multi-fold (train/calibrate on older folds, score the next fold),
+plus a frozen newest slice that is never used to choose anything here.
+
+Reports reliability bins, ECE, log-loss and Brier overall and by sport,
+market and price bucket. Pure functions; no network or database access.
+"""
+import math
+from collections import defaultdict
+
+import learn as learn_mod
+
+FROZEN_FRACTION = 0.15
+PRICE_BUCKETS = ((0.0, 0.40), (0.40, 0.50), (0.50, 0.60), (0.60, 0.70),
+                 (0.70, 0.80), (0.80, 1.01))
+
+
+def _p(row):
+    for k in ("p_canonical", "prob_canonical", "p_cal", "true_prob", "prob"):
+        if row.get(k) is not None:
+            v = float(row[k])
+            return v / 100.0 if v > 1 else v
+    return None
+
+
+def _y(row):
+    if row.get("result") in ("win", "hit"):
+        return 1.0
+    if row.get("result") == "loss":
+        return 0.0
+    return None
+
+
+def _when(row):
+    return str(row.get("commence_time") or row.get("date") or "")
+
+
+def usable(rows):
+    out = []
+    for r in rows or []:
+        p, y = _p(r), _y(r)
+        if p is None or y is None or not 0 < p < 1:
+            continue
+        out.append({**r, "_p": min(0.995, max(0.005, p)), "_y": y})
+    out.sort(key=lambda r: (_when(r), str(r.get("pick_key") or "")))
+    return out
+
+
+def metrics(pairs):
+    """pairs: [(p, y)]. Reliability/ECE/log-loss/Brier."""
+    pairs = [(min(0.995, max(0.005, float(p))), float(y)) for p, y in pairs]
+    n = len(pairs)
+    if not n:
+        return {"n": 0, "ece": None, "log_loss": None, "brier": None, "reliability": []}
+    bins = []
+    ece = 0.0
+    for lo, hi in PRICE_BUCKETS:
+        xs = [(p, y) for p, y in pairs if lo <= p < hi]
+        if not xs:
+            continue
+        pred = sum(p for p, _ in xs) / len(xs)
+        actual = sum(y for _, y in xs) / len(xs)
+        ece += len(xs) / n * abs(pred - actual)
+        bins.append({"lo": lo, "hi": min(hi, 1.0), "n": len(xs),
+                     "predicted": round(pred, 4), "actual": round(actual, 4)})
+    ll = -sum(y * math.log(p) + (1 - y) * math.log(1 - p) for p, y in pairs) / n
+    br = sum((p - y) ** 2 for p, y in pairs) / n
+    return {"n": n, "ece": round(ece, 4), "log_loss": round(ll, 4),
+            "brier": round(br, 4), "reliability": bins}
+
+
+def _group_metrics(rows, key_fn):
+    groups = defaultdict(list)
+    for r in rows:
+        groups[key_fn(r)].append((r["_p"], r["_y"]))
+    return {str(k): metrics(v) for k, v in sorted(groups.items(), key=lambda kv: str(kv[0]))}
+
+
+def price_bucket(p):
+    for lo, hi in PRICE_BUCKETS:
+        if lo <= p < hi:
+            return f"{lo:.0%}-{min(hi, 1.0):.0%}"
+    return "other"
+
+
+def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
+    """Expanding-window folds over the non-frozen record + frozen newest slice.
+
+    Each fold refits calibration (hierarchically pooled via learn.fit) on all
+    older rows, then scores the next fold's final probability. When a row has
+    model_prob + market_prob, the fold calibrator is applied to it; otherwise
+    the saved final p_cal/prob is scored as-is. That distinction is reported.
+    """
+    data = usable(rows)
+    n = len(data)
+    frozen_n = int(n * frozen_fraction) if n >= 40 else 0
+    frozen = data[n - frozen_n:] if frozen_n else []
+    body = data[:n - frozen_n] if frozen_n else data
+    fold_reports = []
+    scored = []
+    recalibrated = 0
+    if len(body) >= 40 and folds >= 2:
+        # First fold is training-only; remaining body split into test folds.
+        first_test = max(20, len(body) // (folds + 1))
+        edges = [first_test]
+        step = max(1, (len(body) - first_test) // folds)
+        while edges[-1] < len(body):
+            edges.append(min(len(body), edges[-1] + step))
+        saved_state = (learn_mod.STATE.get("models"), learn_mod.STATE.get("sport_models"),
+                       learn_mod.STATE.get("global_model"))
+        try:
+            for i in range(len(edges) - 1):
+                train, test = body[:edges[i]], body[edges[i]:edges[i + 1]]
+                if not test:
+                    continue
+                learn_mod.fit(train)
+                fold_pairs = []
+                for r in test:
+                    p = r["_p"]
+                    if r.get("model_prob") is not None and (
+                            r.get("market_prob") is not None or r.get("prob_market") is not None):
+                        mp = float(r["model_prob"]); mp = mp / 100.0 if mp > 1 else mp
+                        mk = r.get("market_prob", r.get("prob_market"))
+                        mk = float(mk); mk = mk / 100.0 if mk > 1 else mk
+                        p = learn_mod.calibrated(mp, mk, r.get("sport"), r.get("market"), r.get("side"))
+                        recalibrated += 1
+                    rr = {**r, "_p": p}
+                    scored.append(rr)
+                    fold_pairs.append((p, r["_y"]))
+                fold_reports.append({"fold": i + 1, "train_n": len(train),
+                                     "test_n": len(test), **metrics(fold_pairs)})
+        finally:
+            (learn_mod.STATE["models"], learn_mod.STATE["sport_models"],
+             learn_mod.STATE["global_model"]) = saved_state
+    else:
+        scored = body
+    return {
+        "n": n,
+        "body_n": len(body),
+        "frozen_n": len(frozen),
+        "frozen": metrics([(r["_p"], r["_y"]) for r in frozen]),
+        "overall": metrics([(r["_p"], r["_y"]) for r in scored]),
+        "folds": fold_reports,
+        "by_sport": _group_metrics(scored, lambda r: r.get("sport") or "?"),
+        "by_market": _group_metrics(scored, lambda r: r.get("market") or "?"),
+        "by_price_bucket": _group_metrics(scored, lambda r: price_bucket(r["_p"])),
+        "recalibrated_rows": recalibrated,
+        "note": ("Expanding-window multi-fold scoring of final p_cal/canonical; "
+                 "newest 15% frozen and scored separately. Rows without saved "
+                 "model+market probabilities are scored as saved."),
+    }
+
+
+def report_lines(report):
+    """Short plain lines for the Record screen."""
+    if not report or not report.get("n"):
+        return ["No graded rows with a final probability yet."]
+    o, f = report["overall"], report["frozen"]
+    lines = [
+        f"Walk-forward: {o['n']} scored · ECE {o['ece']} · log-loss {o['log_loss']} · Brier {o['brier']}",
+        f"Frozen newest slice: {f['n']} · ECE {f['ece']} · log-loss {f['log_loss']} · Brier {f['brier']}",
+    ]
+    worst = sorted(
+        ((k, v) for k, v in report["by_market"].items() if v["n"] >= 20 and v["ece"] is not None),
+        key=lambda kv: -kv[1]["ece"])[:3]
+    if worst:
+        lines.append("Worst-calibrated markets (n>=20): " +
+                     "; ".join(f"{k} ECE {v['ece']} (n={v['n']})" for k, v in worst))
+    return lines

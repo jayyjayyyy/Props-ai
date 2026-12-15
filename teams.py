@@ -264,20 +264,22 @@ def _nb_pmf(mu, phi, kmax):
     return [x / tot for x in p]
 
 
-def score_grid(sport, mu_home, mu_away, rating_sd=0.0):
-    """{(home, away): chance} for final scores, ties settled by one more goal / run for the winner.
+NHL_SHOOTOUT_SHARE = 0.39  # share of tied NHL games decided in shootout (~9% of all games / 23% tied)
 
-    mu_home / mu_away are final-score averages (they come from final scores, which already hold the
-    tie-breaking goal), so the regulation averages are set a little lower to land on them.
-    rating_sd: how unsure the two ratings are, in goals or runs of margin. The grid is averaged over
-    three margins around the projection (low, middle, high), so an unsure rating widens it."""
-    first = _grid(sport, mu_home, mu_away, rating_sd)
+
+def score_grid(sport, mu_home, mu_away, rating_sd=0.0, counting=False):
+    """{(home, away): chance} for final scores, ties settled by one more goal / run.
+
+    counting=True (NHL totals/spreads/team totals): shootout winner goal is
+    excluded; overtime goal still counts. Moneyline uses counting=False.
+    """
+    first = _grid(sport, mu_home, mu_away, rating_sd, counting=counting)
     extra = sum((h + a) * v for (h, a), v in first.items()) - (mu_home + mu_away)
     f = max(0.5, (mu_home + mu_away - extra) / (mu_home + mu_away)) if mu_home + mu_away > 0 else 1.0
-    return _grid(sport, mu_home * f, mu_away * f, rating_sd)
+    return _grid(sport, mu_home * f, mu_away * f, rating_sd, counting=counting)
 
 
-def _grid(sport, mu_home, mu_away, rating_sd):
+def _grid(sport, mu_home, mu_away, rating_sd, counting=False):
     phi_ = SCORE_PHI[sport]
     kmax = 20 if sport == "NHL" else 30
     nodes = [(0.0, 1.0)] if rating_sd <= 1e-6 else [(-1.2247, 1 / 6), (0.0, 2 / 3), (1.2247, 1 / 6)]
@@ -293,8 +295,16 @@ def _grid(sport, mu_home, mu_away, rating_sd):
                 if v < 1e-9:
                     continue
                 if i == j:
-                    grid[(i + 1, j)] = grid.get((i + 1, j), 0) + v * share
-                    grid[(i, j + 1)] = grid.get((i, j + 1), 0) + v * (1 - share)
+                    if sport == "NHL" and counting:
+                        # OT goal counts; shootout goal does not, leaving a
+                        # counting tie (spread/total can push on it).
+                        ot = 1.0 - NHL_SHOOTOUT_SHARE
+                        grid[(i + 1, j)] = grid.get((i + 1, j), 0) + v * share * ot
+                        grid[(i, j + 1)] = grid.get((i, j + 1), 0) + v * (1 - share) * ot
+                        grid[(i, j)] = grid.get((i, j), 0) + v * NHL_SHOOTOUT_SHARE
+                    else:
+                        grid[(i + 1, j)] = grid.get((i + 1, j), 0) + v * share
+                        grid[(i, j + 1)] = grid.get((i, j + 1), 0) + v * (1 - share)
                 else:
                     grid[(i, j)] = grid.get((i, j), 0) + v
     return grid
@@ -400,13 +410,18 @@ def weather_total(sport, w):
     cut the passing game, which moves totals; MLB: warm air carries the ball."""
     if not w or sport not in ("NFL", "NCAAF", "MLB"):
         return None
-    wind, temp, rain = w.get("wind_mph") or 0, w.get("temp_f"), (w.get("rain_pct") or 0) >= 50
+    wind, temp = w.get("wind_mph") or 0, w.get("temp_f")
+    gust = w.get("gust_mph") or w.get("gust") or wind
+    eff_wind = max(wind, 0.7 * gust)
+    rain_pct = float(w.get("rain_pct") or 0)
     if sport in ("NFL", "NCAAF"):
-        dent = min(0.15, 0.01 * max(0, wind - 10)) + (0.05 if rain else 0) + (0.03 if temp is not None and temp < 25 else 0)
+        dent = (min(0.15, 0.01 * max(0, eff_wind - 10))
+                + 0.05 * min(1.0, rain_pct / 100.0)
+                + (0.03 * min(1.0, max(0.0, (32 - temp) / 20.0)) if temp is not None else 0))
         scale = 1 - 0.5 * dent          # passing is about half of a total; rushing gains some back
     else:
         scale = max(0.9, min(1.1, 1 + 0.0015 * ((temp if temp is not None else 70) - 70)))
-    desc = f"{temp}°F, wind {wind} mph, rain {w.get('rain_pct') or 0}%"
+    desc = f"{temp}°F, wind {wind} mph (gusts {gust}), rain {w.get('rain_pct') or 0}%"
     if abs(scale - 1) < 0.005:
         return {"scale": 1.0, "detail": f"{desc}: no real effect on scoring"}
     return {"scale": scale, "detail": f"{desc} → {(scale - 1) * 100:+.1f}% to the total"}
@@ -504,7 +519,8 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
     game = {"margin": round(margin, 2), "total": round(tot, 2), "sd": round(msd, 2), "tsd": round(tsd, 2)}
     counts = sport in COUNT_SPORTS and not period
     grid = score_grid(sport, (tot + margin) / 2, (tot - margin) / 2,
-                      math.sqrt(h.get("se", 0) ** 2 + a.get("se", 0) ** 2)) if counts else None
+                      math.sqrt(h.get("se", 0) ** 2 + a.get("se", 0) ** 2),
+                      counting=(sport == "NHL" and market != "Moneyline")) if counts else None
     f, k = PERIOD_F.get(period, 1.0), PERIOD_SD.get(period, 1.0)
     pm, pt_, psd, ptsd = margin * f, tot * f, msd * k, tsd * k
     tag = f" ({period})" if period else ""

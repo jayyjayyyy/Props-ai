@@ -33,6 +33,14 @@ JUSTIN = {
     "day_cap": 8.0,
     "depth_fraction": 0.25,
     "unit_dollars": 10.0,
+    # Accuracy-pack PLAY safeguards. Ages are absolute, not relative to the
+    # freshest quote on an otherwise stale board.
+    "ev_margin": 0.02,
+    "max_ask_age_min": 45,
+    "max_board_age_min": 60,
+    "max_quote_age_min": 60,
+    "max_injury_age_min": 60,
+    "depth_unknown_max_units": 0.25,
     "star_minutes": {"NBA": 30, "NCAAB": 30, "NHL": 18, "NFL": 0.6},
     "mate_minutes": {"NBA": 24, "NCAAB": 24, "NHL": 16, "NFL": 0.4},
 }
@@ -64,6 +72,12 @@ STANDARD = {
     "day_cap": 20.0,
     "depth_fraction": 1.0,
     "unit_dollars": 10.0,
+    "ev_margin": 0.0,
+    "max_ask_age_min": None,
+    "max_board_age_min": None,
+    "max_quote_age_min": None,
+    "max_injury_age_min": None,
+    "depth_unknown_max_units": None,
     "star_minutes": JUSTIN["star_minutes"],
     "mate_minutes": JUSTIN["mate_minutes"],
 }
