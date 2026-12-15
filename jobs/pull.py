@@ -51,12 +51,33 @@ def credits_ok(left, est=0):
     return n is not None and n - max(0, est) >= MIN_CREDITS
 
 
-def known_keys(event_id):
+def known_verdicts(event_id):
+    """{pick_key: verdict} already saved for this game, or None when the
+    lookup failed (unknown: suppress alerts, do not re-send)."""
     try:
-        return {p["pick_key"] for p in core.sb("GET", "props_picks", params={
-            "select": "pick_key", "event_id": f"eq.{event_id}"}) or []}
+        return {p["pick_key"]: p.get("verdict") for p in core.sb(
+            "GET", "props_picks", params={
+                "select": "pick_key,verdict", "event_id": f"eq.{event_id}"}) or []}
     except Exception:
-        return None  # unknown: suppress new alerts, do not re-send
+        return None
+
+
+def new_alerts(rows, before, alert_high=True):
+    """PLAY/HIGH rows worth a push: brand-new highlights, plus a HIGH (or
+    NO) that upgraded to PLAY. Key-existence alone (the old test) meant an
+    upgrade never alerted, because the pick was already saved as HIGH.
+    log_picks now updates the saved verdict, so an upgrade alerts once."""
+    if before is None:
+        return []
+    out = []
+    for r in rows or []:
+        v = r.get("verdict")
+        if v == "PLAY":
+            if before.get(core.pk(r)) != "PLAY":
+                out.append(r)
+        elif v == "HIGH" and alert_high and core.pk(r) not in before:
+            out.append(r)
+    return out
 
 
 def _heartbeat_gap():
@@ -239,7 +260,7 @@ def main():
             print(sport, g["id"], "skipped: credits unknown/below floor", MIN_CREDITS,
                   f"({mins_to_start:.0f}m to start)")
             return "credit"
-        before = known_keys(g["id"])
+        before = known_verdicts(g["id"])
         try:
             fn = core.refresh_game if b is not None else core.load_game
             gv = fn(sport, g, markets, SHARP, EXCH, 30, MIN_PROB, alts=ALTS, team_props=TEAM_PROPS)
@@ -256,8 +277,7 @@ def main():
         _watch_rows.extend(gv.get("rows", []))
         if g["id"] in tracked and mins_to_start <= PREGAME_MIN:
             _closing_ids.add(g["id"])
-        new = [r for r in gv["rows"] if r["verdict"] == "PLAY" or (ALERT_HIGH and r["verdict"] == "HIGH")]
-        new = [r for r in new if before is not None and core.pk(r) not in before]
+        new = new_alerts(gv["rows"], before, ALERT_HIGH)
         print(sport, gv["game"]["away_team"], "@", gv["game"]["home_team"], "rows:", len(gv["rows"]),
               "new alerts:", len(new), "credits left:", left,
               f"({mins_to_start:.0f}m to start)")
