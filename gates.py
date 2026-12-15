@@ -105,7 +105,7 @@ def evaluate(r, profile):
     if kq and kq.get("ask") is not None:
         if model_p is None:
             _add(checks, "kalshi", "Kalshi ask", "fail",
-                 f"{kq['ticker']} buy {kq['action']} at {kq['ask_cents']}¢ — no model probability")
+                 f"Kalshi buy {kq['action']} at {kq['ask_cents']}¢ — no model probability")
         else:
             stake = float(p.get("unit_dollars") or 10.0) * float(p.get("max_units") or 2.0)
             contracts = contracts_for_stake(stake, kq["ask"])
@@ -114,10 +114,11 @@ def evaluate(r, profile):
             ev = ev_pct(model_p, kq["ask"], contracts=contracts)
             ok = beats_ask(model_p, kq["ask"], contracts=contracts, margin=margin)
             thin = " · thin book" if kq.get("thin") else ""
-            depth = "depth unknown" if kq.get("depth") is None else f"depth {kq['depth']}"
+            depth = ("contracts available unknown" if kq.get("depth") is None
+                     else f"{int(kq['depth']):,} contracts available")
             margin_bit = f" · needs +{margin:.0%} margin" if margin else ""
             _add(checks, "kalshi", "Kalshi ask", "pass" if ok else "fail",
-                 f"{kq['ticker']} · buy {kq['action']} · {kq['ask_cents']}¢ ask · {depth}{thin} · "
+                 f"Buy {kq['action']} at {kq['ask_cents']}¢ per contract · {depth}{thin} · "
                  f"costs {cost:.0%} after fees at stake · model {model_p:.0%}{margin_bit}"
                  + (f" · {ev:+.1f}% EV" if ev is not None else ""))
     elif justin:

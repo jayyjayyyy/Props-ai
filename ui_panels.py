@@ -1,4 +1,6 @@
 """Pick-card checks, the stale-data banner, the CSV import, and the ROI panel."""
+import re
+
 import streamlit as st
 
 ICON = {"pass": "✅", "fail": "❌", "pending": "⏳", "na": "➖", "caution": "⚠️"}
@@ -21,14 +23,37 @@ def checks_html(r):
     if not checks:
         return ""
     chips = "".join(
-        f'<span class="ck {c.get("status")}">{MARK.get(c.get("status"), "•")} {_esc(c.get("label"))}</span>'
+        f'<span class="ck {c.get("status")}">{MARK.get(c.get("status"), "•")} {_esc(check_label(c.get("label")))}</span>'
         for c in checks)
     rows = "".join(
-        f'<div class="gw"><b>{ICON.get(c.get("status"), "•")} {_esc(c.get("label"))}</b> {_esc(c.get("detail"))}</div>'
+        f'<div class="gw"><b>{ICON.get(c.get("status"), "•")} {_esc(check_label(c.get("label")))}</b> {_esc(c.get("detail"))}</div>'
         for c in checks)
     return (f'<div class="ckrow">{chips}</div>'
             f'<details class="ckmore"><summary>Check details</summary>'
             f'<div class="profile-checks">{rows}</div></details>')
+
+
+_CHECK_LABELS = {"L5": "Last 5", "L10": "Last 10", "SZN": "Season",
+                 "H2H": "Head to head"}
+
+
+def check_label(label):
+    """Plain-English check name for the card (stored label untouched)."""
+    return _CHECK_LABELS.get(str(label or "").strip(), label)
+
+
+def recent_label(recent):
+    """'L20: 14/20' -> 'Last 20 games: hit 14 of 20' (display only).
+
+    core stores the compact form; the count is graded games at this line
+    (pushes excluded), pooled across both teams for a game total. Anything
+    that doesn't match the pattern passes through unchanged."""
+    m = re.match(r"^L(\d+): (\d+)/(\d+)(?: · avg ([\d.]+))?$", str(recent or "").strip())
+    if not m:
+        return recent or ""
+    n, hits, graded, avg = m.groups()
+    out = f"Last {n} games: hit {hits} of {graded}"
+    return out + (f" · averaged {avg} per game" if avg else "")
 
 
 def kalshi_quote(r):
@@ -45,9 +70,8 @@ def price_line(r):
     if not k:
         odds, book = r.get("best odds") or "", r.get("book") or ""
         return f"<b>{_esc(odds)}</b> at {_esc(book)}" if book else f"<b>{_esc(odds)}</b>"
-    action = (k.get("action") or "YES").upper()
     cents = int(k["ask_cents"])
-    return f"<b>{_esc(action)} {cents}¢</b> · {cents}% implied"
+    return f"<b>Kalshi</b> · {cents}% implied chance"
 
 
 def price_vs(r):
@@ -93,16 +117,49 @@ def edge_html(r):
     return f'<div class="edge" title="Edge"><i style="width:{width:.0f}%"></i></div>'
 
 
+_TOTAL_UNIT = {"NHL": "goals", "MLB": "runs", "NBA": "points",
+               "NCAAB": "points", "NFL": "points", "NCAAF": "points"}
+
+
+def kalshi_label(r):
+    """What the Kalshi contract is, in plain English — never the raw ticker.
+
+    The ticker stays available under the card's More → copy control for
+    finding the exact market on Kalshi."""
+    market = str(r.get("market") or "")
+    side = str(r.get("side") or "")
+    sel = str(r.get("selection") or r.get("player/team") or "")
+    point = r.get("point")
+    line = f"{float(point):g}" if isinstance(point, (int, float)) else ""
+    unit = _TOTAL_UNIT.get(str(r.get("sport") or "").upper(), "")
+    if market == "Game Total" and side and line:
+        what = f"{side} {line} {unit}".strip()
+    elif market == "Team Total" and sel and side and line:
+        what = f"{sel} {side.lower()} {line} {unit}".strip()
+    elif market == "Moneyline" and sel:
+        what = f"{sel} to win"
+    elif market == "Spread" and sel and line:
+        what = f"{sel} {float(point):+g}"
+    elif sel and market and side and line:
+        what = f"{sel} {market.lower()} {side.lower()} {line}"
+    elif sel and market:
+        what = f"{sel} {market.lower()}"
+    else:
+        what = market
+    return f"Kalshi · {what}" if what else "Kalshi"
+
+
 def kalshi_line(r):
     kq = r.get("kalshi") or None
     if not kq:
         return ""
     action = (kq.get("action") or "YES").upper()
     cls = "yes" if action == "YES" else "no"
-    depth = "depth ?" if kq.get("depth") is None else f"depth {kq['depth']}"
+    depth = ("contracts available unknown" if kq.get("depth") is None
+             else f"{int(kq['depth']):,} contracts available at this price")
     return (f'<div class="kx"><div class="kx-top"><span class="kx-badge {cls}">{_esc(action)}</span>'
-            f'<div class="kx-ask">{kq.get("ask_cents")}¢<small>ask · {depth}</small></div></div>'
-            f'<div class="kx-tick">{_esc(kq.get("ticker"))}</div></div>')
+            f'<div class="kx-ask">{kq.get("ask_cents")}¢<small>per contract</small></div></div>'
+            f'<div class="kx-label">{_esc(kalshi_label(r))} · {depth}</div></div>')
 
 
 def copy_text(r):
