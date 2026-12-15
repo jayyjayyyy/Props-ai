@@ -516,11 +516,6 @@ def test_nhl_and_nfl_counts_use_their_own_wider_curves():
     assert abs(p_nhl - expect) < 1e-9 and 0.4 < p_nhl < 0.55
 
 
-if __name__ == "__main__":
-    for k, f in list(globals().items()):
-        if k.startswith("test_"):
-            f()
-            print("ok", k)
 
 
 def _fake_event():
@@ -564,3 +559,86 @@ def test_app_imports_what_it_uses_for_saved_analyses():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")).read()
     assert "hashlib." in src
     assert "import hashlib" in [line.strip() for line in src.splitlines()]
+
+
+def test_a_changed_helper_file_is_reloaded_so_the_engine_never_runs_an_old_copy():
+    # Scan games crashed live on learn.book_weights: core.py was new but learn.py was an old copy.
+    import importlib
+    import tempfile
+    import time
+    import freshen
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "helper_mod_for_test.py")
+    with open(path, "w") as f:
+        f.write("def old():\n    return 1\n")
+    sys.path.insert(0, d)
+    try:
+        mod = importlib.import_module("helper_mod_for_test")
+        assert freshen.freshen(["helper_mod_for_test"])          # first sight: reloaded once
+        assert not freshen.freshen(["helper_mod_for_test"])      # unchanged: left alone
+        with open(path, "w") as f:
+            f.write("def old():\n    return 1\n\ndef book_weights(rows):\n    return {}, {}\n")
+        later = time.time() + 5
+        os.utime(path, (later, later))
+        assert freshen.freshen(["helper_mod_for_test", "not_loaded_at_all"])
+        assert mod.book_weights([]) == ({}, {})                  # same module object, new code
+    finally:
+        sys.path.remove(d)
+        sys.modules.pop("helper_mod_for_test", None)
+
+
+def test_app_refreshes_every_engine_helper_after_an_update():
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")).read()
+    core_src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "core.py")).read()
+    import re as _re
+    local = {f[:-3] for f in os.listdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) if f.endswith(".py")}
+    used = set(_re.findall(r"^import (\w+)", core_src, _re.M)) & local
+    listed = set(_re.findall(r'"(\w+)"', src[src.index("freshen.freshen(("):src.index("freshen.freshen((") + 200]))
+    assert used <= listed | {"logutil"}, used - listed
+
+
+def test_missing_optional_pick_columns_do_not_show_as_a_failure():
+    # A database without market_prob on props_picks answers 400; that read is retried without it
+    # and must not light the "data failed" banner.
+    import logutil
+    import requests
+
+    class R:
+        status_code = 400
+
+    calls = []
+
+    def fake_sb(method, table, params=None, **k):
+        calls.append(params["select"])
+        if "market_prob" in params["select"] and table == "props_picks":
+            raise requests.HTTPError("400", response=R())
+        if table == "props_picks":
+            return [{"pick_key": "a", "sport": "NBA", "result": "win"}]
+        return []
+
+    saved = (core.sb, core.SB_ON)
+    core.sb, core.SB_ON = fake_sb, True
+    before = len(logutil.FAILURES)
+    try:
+        rows = core.graded_rows("sport,result", optional=("market_prob",))
+    finally:
+        core.sb, core.SB_ON = saved
+    assert rows and rows[0]["pick_key"] == "a"
+    assert len(logutil.FAILURES) == before
+
+
+def test_a_generic_core_failure_names_the_function():
+    import logutil
+
+    def list_events():
+        logutil.log_fail("core", ValueError("x"))
+
+    list_events()
+    assert logutil.FAILURES[-1]["where"] == "core.list_events"
+
+
+if __name__ == "__main__":
+    for k, f in list(globals().items()):
+        if k.startswith("test_"):
+            f()
+            print("ok", k)

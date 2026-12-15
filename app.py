@@ -32,6 +32,11 @@ for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs,
             _mod._mt, _bsim_new = _mt, True
     except Exception:
         pass
+import freshen  # noqa: E402
+# The engine's own helpers come first; if any of them changed, reload the engine too, since
+# it copies names out of them (log_fail, devig, ...).
+if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client")):
+    _bsim_new = True
 if _bsim_new:  # the engine holds the simulator: reload it too so it sees the new version
     core.LOADED_AT = 0
 for _mod in (core, model, share):
@@ -40,6 +45,8 @@ for _mod in (core, model, share):
             importlib.reload(_mod)
     except Exception:
         pass
+# Files that build on the engine: refresh after it.
+freshen.freshen(("teams", "sim", "slip", "ui_auth", "ui_panels", "demo_board"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, parlay_math, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -2558,6 +2565,10 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         day, games = tonight_games(list_events(sport))
     except requests.HTTPError as e:
         st.error(f"Odds API error: {e}. Check your key.")
+        return []
+    except requests.RequestException as e:  # timeout or no connection: say so instead of crashing the page
+        core.log_fail("odds api", e)
+        st.error(f"Couldn't reach the Odds API just now ({type(e).__name__}). Try again in a minute.")
         return []
     if not games:
         st.markdown(ui_panels.empty_html(

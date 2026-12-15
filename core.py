@@ -1996,13 +1996,17 @@ BLEND_W = {}       # per sport: how much of the stats model to mix into the mark
 MIN_BLEND_N = 120  # graded bets a sport needs in the training slice before its mix can move
 
 
-def _paged(table, params, cap=20000):
+def _paged(table, params, cap=20000, quiet_400=False):
+    """Read every row, 1000 at a time. quiet_400: a 400 (a column this database doesn't have yet)
+    is expected, so it isn't logged as a failure; the caller tries again without that column."""
     out = []
     while len(out) < cap:
         try:
             got = sb("GET", table, params={**params, "limit": "1000", "offset": str(len(out))}) or []
         except Exception as _exc:
-            log_fail("core", _exc)
+            status = getattr(getattr(_exc, "response", None), "status_code", None)
+            if not (quiet_400 and status == 400):
+                log_fail(f"read {table}", _exc)
             break
         out += got
         if len(got) < 1000:
@@ -2022,7 +2026,7 @@ def graded_rows(select, extra=None, optional=()):
     params = {"select": full, "result": "in.(win,loss)", "order": "commence_time.desc", **(extra or {})}
     rows = _paged("props_outcomes", params)
     have = {r["pick_key"] for r in rows}
-    mine = _paged("props_picks", params)
+    mine = _paged("props_picks", params, quiet_400=bool(optional))
     if not mine and optional:
         mine = _paged("props_picks", {**params, "select": "pick_key," + select})
     rows += [r for r in mine if r["pick_key"] not in have]
