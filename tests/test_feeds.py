@@ -17,5 +17,5 @@ h={"time":["2026-12-15T00:00","2026-12-15T01:00"],"temperature_2m":[40,39],"prec
 "precipitation_probability":[10,60],"wind_speed_10m":[18,22],"wind_gusts_10m":[28,34]}
 w=feeds.weather_pick(h,datetime(2026,12,15,0,50,tzinfo=timezone.utc))
 assert w["wind_mph"]==22 and w["gust_mph"]==34
-assert len(feeds.NFL_STADIUMS)==32 and feeds.NFL_STADIUMS["MIN"][2] and not feeds.NFL_STADIUMS["GB"][2]
+assert len(feeds.NFL_STADIUMS)==32 and feeds.NFL_STADIUMS["MIN"][2]=="fixed" and feeds.NFL_STADIUMS["GB"][2]=="open" and feeds.NFL_STADIUMS["DAL"][2]=="retractable"
 print("test_feeds ok")

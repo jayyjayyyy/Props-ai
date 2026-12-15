@@ -93,7 +93,7 @@ def fitted_phi(vals, phi0=0.0, weights=None, k=K_SHRINK):
     to), or "player+prior"."""
     mu, var, n, n_eff = moments(vals, weights)
     phi_hat = phi_moment(vals, weights)
-    phi0 = min(max(float(phi0 or 0.0), 0.0), PHI_MAX)
+    phi0 = float(phi0 or 0.0); phi0 = min(max(phi0,0.0),PHI_MAX) if math.isfinite(phi0) else 0.0
     phi = shrink_phi(phi_hat, phi0, n_eff, k)
     w = n_eff / (n_eff + k) if n_eff > 0 else 0.0
     source = "prior" if n < 2 else ("player" if phi0 <= 0 else "player+prior")
@@ -177,7 +177,10 @@ def league_phi_from_logs(rows, player_key="player", value_key="value", min_games
             v = float(r[value_key])
         except (KeyError, TypeError, ValueError):
             continue
-        by.setdefault(r.get(player_key), []).append(v)
+        pk=r.get(player_key)
+        if pk in (None,""): continue
+        if not math.isfinite(v): continue
+        by.setdefault(pk, []).append(v)
     num = den = 0.0
     players = games = 0
     for vals in by.values():
@@ -190,15 +193,17 @@ def league_phi_from_logs(rows, player_key="player", value_key="value", min_games
         den += n * mu * mu
         players += 1
         games += n
-    if not players or den <= 0:
+    if players < 20 or den <= 0:
         return None
     return {"phi": min(max(num / den, 0.0), PHI_MAX), "players": players, "games": games}
 
 
 def set_league_phi(sport, market, phi, n=0):
     """Park a league aggregate (see league_phi_from_logs) as the prior phi0."""
-    if phi is not None:
-        _LEAGUE_PHI[(sport, market)] = {"phi": min(max(float(phi), 0.0), PHI_MAX),
+    try: phi=float(phi)
+    except (TypeError,ValueError): return
+    if math.isfinite(phi):
+        _LEAGUE_PHI[(sport, market)] = {"phi": min(max(phi, 0.0), PHI_MAX),
                                          "n": int(n or 0)}
 
 

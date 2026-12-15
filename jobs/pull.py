@@ -56,7 +56,7 @@ def known_keys(event_id):
         return {p["pick_key"] for p in core.sb("GET", "props_picks", params={
             "select": "pick_key", "event_id": f"eq.{event_id}"}) or []}
     except Exception:
-        return set()
+        return None  # unknown: suppress new alerts, do not re-send
 
 
 def _heartbeat_gap():
@@ -92,7 +92,7 @@ def main():
     left = None
     for sport in SPORTS:
         if sport not in core.SPORTS:
-            continue
+            failures.append(f"unknown PULL_SPORTS entry: {sport}"); continue
         key, espn, _ = core.SPORTS[sport]
         try:
             events = core.list_events(sport)
@@ -124,7 +124,7 @@ def main():
 
         # 2. Props boards when due.
         try:
-            boards = core.load_boards(sport, [e["id"] for e in soon])
+            boards = core.load_boards(sport, [e["id"] for e in soon], strict=True)
         except Exception as e:
             print(sport, "load boards failed:", e)
             failures.append(f"{sport} load boards: {e}")
@@ -162,7 +162,7 @@ def main():
             if g["id"] in tracked and mins_to_start <= PREGAME_MIN:
                 _closing_ids.add(g["id"])
             new = [r for r in gv["rows"] if r["verdict"] == "PLAY" or (ALERT_HIGH and r["verdict"] == "HIGH")]
-            new = [r for r in new if core.pk(r) not in before]
+            new = [r for r in new if before is not None and core.pk(r) not in before]
             print(sport, gv["game"]["away_team"], "@", gv["game"]["home_team"], "rows:", len(gv["rows"]),
                   "new alerts:", len(new), "credits left:", left)
             for r in sorted(new, key=lambda r: (r["verdict"] != "PLAY", -r["prob"]))[:6]:
@@ -212,11 +212,12 @@ def main():
         auto_backfill.run_from_pull(core)
     except Exception as e:
         print("auto-backfill failed (will retry next pull):", e)
-    try:
-        core.save_setting("pull_ok_at", datetime.now(timezone.utc).isoformat())
-    except Exception as e:
-        print("could not save pull heartbeat:", e)
-        failures.append(f"heartbeat: {e}")
+    if not failures:
+        try:
+            core.save_setting("pull_ok_at", datetime.now(timezone.utc).isoformat())
+        except Exception as e:
+            print("could not save pull heartbeat:", e)
+            failures.append(f"heartbeat: {e}")
     if failures:
         core.notify("Odds pull had failures", "\n".join(failures)[:1500], tags="warning")
         print("failures:", len(failures))
