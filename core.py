@@ -3511,7 +3511,7 @@ def grade_tickets():
     try:
         tix = sb("GET", "props_tickets", params={"select": "id,legs", "result": "is.null", "limit": "300"}) or []
     except Exception as _exc:
-        log_fail("core", _exc)
+        log_fail("core.grade_tickets", _exc, optional=True)
         return 0
     keys = sorted({l_["pick_key"] for t in tix for l_ in t["legs"] if l_.get("pick_key")})
     res = {}
@@ -3548,13 +3548,36 @@ def grade_tickets():
     return n
 
 
+TICKETS_ERROR = None  # last classified props_tickets read error, for the tickets section only
+
+
 def my_tickets():
+    """Saved tickets are optional: a blocked/missing props_tickets table
+    (RLS with an anon key, setup SQL not run) degrades to no tickets and a
+    note in the tickets section -- never the global stale-data banner."""
+    global TICKETS_ERROR
     if not SB_ON:
+        TICKETS_ERROR = None
         return []
     try:
-        return sb("GET", "props_tickets", params={"select": "*", "order": "created_at.desc", "limit": "500"}) or []
+        rows = sb("GET", "props_tickets",
+                  params={"select": "*", "order": "created_at.desc", "limit": "500"}) or []
+        TICKETS_ERROR = None
+        return rows
     except Exception as _exc:
-        log_fail("core", _exc)
+        status = getattr(_exc, "status_code", None)
+        if status == 400:
+            # Older table without created_at: retry unordered rather than
+            # losing every ticket to one missing column.
+            try:
+                rows = sb("GET", "props_tickets",
+                          params={"select": "*", "limit": "500"}) or []
+                TICKETS_ERROR = None
+                return rows
+            except Exception as _exc2:
+                _exc = _exc2
+        TICKETS_ERROR = classify_db_error(_exc, what="saved tickets", table="props_tickets")
+        log_fail("core.my_tickets", _exc, optional=True)
         return []
 
 
