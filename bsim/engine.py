@@ -228,10 +228,18 @@ def prop_checks(sport, rows, home_name, away_name, n=GAME_RUNS, deep=GAME_RUNS):
                 line = 0.5
             raw_over = over_prob(arr, float(line))
             p_over = dfs.calibrate(raw_over, k)
-            p = p_over if r["side"] in ("Over", "Yes") else 1 - p_over
-            raw_p = raw_over if r["side"] in ("Over", "Yes") else 1 - raw_over
+            over_side = r["side"] in ("Over", "Yes")
+            p = p_over if over_side else 1 - p_over
+            raw_side = raw_over if over_side else 1 - raw_over
+            # Stamp the true pre-CAL raw (side % + over-space 0-1) and the
+            # CAL bucket: prob_meta persists them so sim_cal can refit CAL
+            # directly in over-space. Without these the refit starves --
+            # it requires the saved bucket and never sees a usable row.
             r["rsim"] = {"prob": round(p * 100, 1), "median": round(median(arr), 1), "runs": int(len(arr)),
-                         "src": "full rosters", "raw_prob": round(raw_p, 4), "cal_bucket": k}
+                         "src": "full rosters",
+                         "raw_prob": round(raw_side * 100, 2),
+                         "raw_over_prob": round(float(raw_over), 4),
+                         "cal_bucket": k}
             priced.append(r)
         return priced
 

@@ -2244,6 +2244,10 @@ def learned_card_html(lines):
 def _cached_validation():
     try: rows = core.validation_rows()
     except Exception: rows = []
+    # Qualifying closes so Record backtest/signal CLV is real, not n=0
+    # (same attach jobs/backtest.py does; diagnostic only).
+    try: core.attach_closes(rows)
+    except Exception: pass
     import backtest as _bt, model as _m
     return rows, validation.walk_forward(rows), _bt.run(rows, base_weights=_m.BASE_W, gate_ev=2.5)
 

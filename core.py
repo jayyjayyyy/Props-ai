@@ -285,8 +285,12 @@ def prob_meta(r):
         "_meta_p_cal": _finite_prob(r.get("p_cal")),
         # Post-CAL sim prob (the refit learns a residual on this; see sim_cal.py).
         "_meta_raw_sim_prob": round(sim_p, 4) if sim_p is not None else None,
-        # True pre-CAL raw + dfs bucket, saved since the sim CAL refit shipped.
+        # True pre-CAL raw + dfs bucket (stamped by bsim.engine.prop_checks;
+        # before that stamp existed these were always None and the sim CAL
+        # refit had no usable rows). raw_true is this side's raw chance;
+        # raw_over is over-space, the space dfs.calibrate operates in.
         "_meta_sim_raw_true": _finite_prob(sim.get("raw_prob")),
+        "_meta_sim_raw_over": _finite_prob(sim.get("raw_over_prob")),
         "_meta_cal_bucket": sim.get("cal_bucket"),
         "_meta_cal_key": f"{r.get('sport') or ''}|{r.get('market') or ''}|{r.get('side') or ''}",
         # Market microstructure at log time (display/learning diagnostics;
@@ -2815,6 +2819,30 @@ def _close_value(h, commence=None, max_age_min=90):
 def closing_probs(rows, hist):
     """{pick_key: closing fair chance} for rows with a qualifying close."""
     return {k: v for k, (v, _age) in closing_info(rows, hist).items()}
+
+
+def attach_closes(rows):
+    """Stamp close_prob/close_age_min onto graded rows in place from line
+    history (most recent LINE_HIST_EVENTS games). Returns how many rows
+    got a qualifying close. Never raises: CLV is diagnostic, and a failed
+    history read must not take down Record/backtest."""
+    try:
+        starts = {}
+        for r in rows or []:
+            if r.get("event_id") and r.get("commence_time"):
+                starts[r["event_id"]] = r["commence_time"]
+        recent = sorted(starts.items(), key=lambda kv: kv[1])[-LINE_HIST_EVENTS:]
+        info = closing_info(rows, _line_history(tuple(recent)))
+        n = 0
+        for r in rows or []:
+            got = info.get(r.get("pick_key"))
+            if got:
+                r["close_prob"], r["close_age_min"] = got
+                n += 1
+        return n
+    except Exception as _exc:
+        log_fail("attach closes", _exc)
+        return 0
 
 
 def closing_info(rows, hist):

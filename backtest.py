@@ -26,6 +26,7 @@ import math
 from collections import defaultdict
 
 import learn as learn_mod
+import signals as signals_mod
 import sim_cal
 
 FOLDS = 4
@@ -139,7 +140,9 @@ def run(rows, base_weights=None, folds=FOLDS, gate_ev=None):
     candidate (skipped when None). gate_ev: EV threshold for gate candidate."""
     usable, stats = point_in_time(rows)
     gw = learn_mod.group_weights(usable)
-    report = {"point_in_time": stats, "folds": [], "pooled": {}}
+    report = {"point_in_time": stats, "folds": [], "pooled": {},
+              # Steam/stale vs results/CLV (display only, never a gate).
+              "signals": signals_mod.signal_slices(usable)}
     if len(usable) < 40:
         report["reason"] = f"{len(usable)} usable graded rows; need 40+ to backtest"
         return report
@@ -171,6 +174,29 @@ def run(rows, base_weights=None, folds=FOLDS, gate_ev=None):
             add("sim_cal", lambda r, a=alpha, b=beta: (
                 sim_cal._sigmoid(a + b * sim_cal._logit(_sim_p(r)))
                 if _sim_p(r) is not None else None))
+        # Direct over-space CAL candidate: per-bucket fit on training raw
+        # rows only, applied to test rows carrying a raw_over. Buckets
+        # without enough training raw rows simply don't score.
+        raw_train = {}
+        for b, _s, raw, y, _t, w, _e in sim_cal.over_samples(train):
+            if sim_cal.DIRECT_TAIL <= raw <= 1.0 - sim_cal.DIRECT_TAIL:
+                raw_train.setdefault(b, []).append((raw, y, w))
+        direct_cal = {}
+        for b, xs in raw_train.items():
+            if b in sim_cal.DEFAULT_CAL and \
+                    learn_mod.n_eff([x[2] for x in xs]) >= 100:
+                direct_cal[b] = sim_cal.fit_direct(xs, sim_cal.DEFAULT_CAL[b])
+        if direct_cal:
+            def direct_p(r, cal_by_bucket=direct_cal):
+                bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+                b = bp.get("_meta_cal_bucket")
+                raw_over = _prob(bp.get("_meta_sim_raw_over"))
+                if b not in cal_by_bucket or raw_over is None:
+                    return None
+                p_over = sim_cal._sigmoid(
+                    sim_cal._cal_z(cal_by_bucket[b], sim_cal._logit(raw_over)))
+                return p_over if r.get("side") in ("Over", "Yes") else 1.0 - p_over
+            add("sim_cal_direct", direct_p)
         if gate_ev is not None:
             def gated(r):
                 ev = r.get("ev")
@@ -221,4 +247,5 @@ def report_lines(report):
               if m.get("vs_baseline_ll") not in (None, 0) else "")
         lines.append(f"  {name}: n={m['n']} log-loss {m['log_loss']:.5f} "
                      f"Brier {m['brier']:.5f} ECE {m['ece']:.4f}{vs}{clv}")
+    lines.extend(signals_mod.signal_report_lines(report.get("signals") or {}))
     return lines
