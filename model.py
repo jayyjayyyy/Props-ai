@@ -52,7 +52,12 @@ CHECK_W = {}  # learned multipliers per check (core.learn fills this from graded
 # the number until graded results show they help (core.learn fills TRIAL_ON). Once on, each
 # one gets this share of the final number.
 TRIAL_SHARE = 0.12
-TRIAL_KEYS = ("permin", "oppadj", "fresh")
+TRIAL_KEYS = ("permin", "oppadj", "fresh", "stack")
+# Checks that each tweak his projection for one thing about tonight. In the blend each one is
+# averaged with everything else, so it moves the chance by only a slice of its size, and two that
+# agree don't add up. The "stack" trial applies them all to the projection at once.
+STACK_KEYS = {"blowout", "rest", "return", "mateback", "luck", "nhlrole", "targets", "defout",
+              "defense", "mates", "role", "weather", "starter"}
 # Fresh-form trial: older-season games and games for another team count this much as much as
 # this season's games with his current team.
 OLD_GAME_W = 0.5
@@ -297,19 +302,41 @@ def skew_market(market, sport=None):
     return is_continuous(market, sport) and market in SKEW_SHIFT
 
 
+def outcome_spread(vals, market, sport=None):
+    """(average, spread, overdispersion) for his next game from his recent games, newest first.
+
+    The average of a handful of games is itself a guess, so his next game can land further from
+    it than his past games sit from each other. With games weighted 0.9, 0.81, ..., twenty games
+    are worth about fifteen, and five games about four. The spread is widened by that:
+    the weighted sample spread is corrected for being measured around its own average, and the
+    average's own uncertainty is added on top. Count stats get the same widening through the
+    overdispersion of the negative binomial (0 means a plain Poisson)."""
+    w = [0.9 ** i for i in range(len(vals))]
+    tot = sum(w)
+    mu = sum(a * b for a, b in zip(w, vals)) / tot
+    n = tot * tot / sum(a * a for a in w)
+    phi = nb_phi(market, sport)
+    if is_continuous(market, sport):
+        var = sum(a * (v - mu) ** 2 for a, v in zip(w, vals)) / tot
+        if n > 1.5:
+            var = var / (1 - 1 / n) * (1 + 1 / n)
+        return mu, max(math.sqrt(var), 1.0), phi
+    if mu > 0 and n > 0:
+        phi = phi + (1 / mu + phi) / n
+    return mu, None, phi
+
+
 def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None):
     """Recency-weighted mean -> chance of the side. Returns (prob, projected mean).
 
     A whole-number line can push. A push is a refund, not a win for either side, so the
     chance is of winning given the bet doesn't push.
     shape: "normal" or "skew" to force a curve for a smooth stat; None uses the learned choice."""
-    w = [0.9 ** i for i in range(len(vals))]
-    mu = sum(a * b for a, b in zip(w, vals)) / sum(w)
+    mu, sd, phi = outcome_spread(vals, market, sport)
     line = float(line)
     whole = line.is_integer()
     if is_continuous(market, sport):
-        var = sum(a * (v - mu) ** 2 for a, v in zip(w, vals)) / sum(w)
-        sd = max(math.sqrt(var), 1.0) * scale
+        sd *= scale
         mu *= scale
         if shape is None:
             shape = "skew" if market in SKEW_ON and skew_market(market, sport) else "normal"
@@ -326,7 +353,6 @@ def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None):
             p_under = 1 - p_over
     else:
         mu *= scale
-        phi = nb_phi(market, sport)
         cdf = lambda k: nb_cdf(k, mu, phi)
         if whole:
             p_over = 1 - cdf(int(line))
@@ -810,7 +836,11 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         checks.append({"key": key, "label": label, "prob": p, "n": n, "detail": f"{detail} · hit {raw:.0%}",
                        "avg": sum(sub) / n, "hit": raw})
 
+    stack = []
+
     def scaled(key, label, scale, weight, detail, n=0):
+        if key in STACK_KEYS:
+            stack.append((label, scale))
         p_x, _ = model_prob(vals[:20], line, side, market, scale, sport=sport)
         blend.append((p_x, W(key, weight)))
         checks.append({"key": key, "label": label, "prob": p_x, "n": n, "detail": detail})
@@ -1066,6 +1096,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         dfn = defense_factor(espn_path, kind, str(opp_id), group_of(kind, pos), market)
         if dfn:
             scale = 1 + 0.6 * (dfn["factor"] - 1)
+            stack.append((f"{opp_abbr or 'Opponent'} defense", scale))
             p_def, _ = model_prob(vals[:20], line, side, market, scale, sport=sport)
             blend.append((p_def, W("defense", 0.18)))
             pct = (dfn["factor"] - 1) * 100
@@ -1156,6 +1187,8 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         if not x:
             continue
         if x.get("scale") is not None:
+            if key in STACK_KEYS:
+                stack.append((x["label"], x["scale"]))
             p_x, _ = model_prob(vals[:20], line, side, market, x["scale"], sport=sport)
             blend.append((p_x, W(key, x["weight"])))
             checks.append({"key": key, "label": x["label"], "prob": p_x, "n": x.get("n", 0), "detail": x["detail"]})
@@ -1164,6 +1197,16 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         if x.get("risk"):
             notes.append(x["detail"])
 
+    # All of tonight's tweaks applied together, as a trial until graded results back it.
+    moved = [(lab, sc) for lab, sc in stack if abs(sc - 1) >= 0.005]
+    if len(moved) >= 2:
+        tot_sc = 1.0
+        for _, sc in moved:
+            tot_sc *= sc
+        tot_sc = max(0.7, min(1.35, tot_sc))
+        trial("stack", "Adjustments together", tot_sc,
+              ", ".join(f"{lab} {(sc - 1) * 100:+.0f}%" for lab, sc in moved[:4])
+              + f" → {(tot_sc - 1) * 100:+.0f}% to projection together", len(moved))
     prob = sum(p * w for p, w in blend) / sum(w for _, w in blend)
     if trial_mix:
         prob = (1 - TRIAL_SHARE * len(trial_mix)) * prob + TRIAL_SHARE * sum(trial_mix)
@@ -1198,9 +1241,15 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     conf = "High" if len(rows) >= 25 and total_w > 0.85 else "Medium" if len(rows) >= 10 else "Low"
     w20 = [0.9 ** i for i in range(len(vals[:20]))]
     sd20 = math.sqrt(sum(a * (v - mu) ** 2 for a, v in zip(w20, vals[:20])) / sum(w20))
+    _, sd_pred, phi_pred = outcome_spread(vals[:20], market, sport)
+    if sd_pred:
+        sd20 = sd_pred
+    skew_sh = SKEW_SHIFT[market] if is_continuous(market, sport) and market in SKEW_ON \
+        and skew_market(market, sport) else None
     return {"prob": round(prob * 100, 1), "proj": round(mu, 1), "checks": checks, "notes": notes,
             "line": line, "side": side, "sd": round(max(sd20, 1.0), 2),
             "dist": "normal" if is_continuous(market, sport) else "poisson",
+            "phi": round(phi_pred, 4), "skew_shift": skew_sh,
             "starter": bool(kind != "nba" or (lambda m: m and sum(m) / len(m) >= 26)(
                 [g["nums"].get("minutes") for g in games[:10] if g["nums"].get("minutes") is not None])),
             "confidence": conf, "role_guard": bool(guard), "n": len(rows),

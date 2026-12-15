@@ -1829,6 +1829,7 @@ CHECK_NAMES = {
     "permin": "Per-minute rate", "permin_trial": "Per-minute rate (trial)",
     "oppadj": "Opponent-adjusted form", "oppadj_trial": "Opponent-adjusted form (trial)",
     "fresh": "This season's form", "fresh_trial": "This season's form (trial)",
+    "stack": "Adjustments together", "stack_trial": "Adjustments together (trial)",
     "skew_trial": "Lopsided curve (trial)", "bell": "Bell curve (comparison)",
 }
 
@@ -2477,8 +2478,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         cutoff = datetime.now(timezone.utc) + timedelta(hours=30)
         pool = [r for sp in SPORTS for gv in boards_cached(sp).values()
                 if ts(gv["game"]["commence_time"]) < cutoff for r in rejudge(gv, min_prob)["rows"]]
-    best = sorted([r for r in pool if r.get("verdict") in ("PLAY", "HIGH")],
-                  key=lambda r: (r["verdict"] != "PLAY", -r["prob"]))
+    best = core.rank_best(pool)
     if best:
         st.markdown(top_plays_html(best), unsafe_allow_html=True)
     if have:
