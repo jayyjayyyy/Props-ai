@@ -184,6 +184,13 @@ def main():
     except Exception as e:
         print("could not save pull heartbeat:", e)
         failures.append(f"heartbeat: {e}")
+    # 6. One-time 5-week stats backfill (auto_backfill.py): bounded chunks
+    # after all odds/grading work, progress in props_settings, never fatal.
+    try:
+        import auto_backfill
+        auto_backfill.run_from_pull(core)
+    except Exception as e:
+        print("auto-backfill failed (will retry next pull):", e)
     if failures:
         core.notify("Odds pull had failures", "\n".join(failures)[:1500], tags="warning")
         print("failures:", len(failures))
@@ -191,3 +198,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
