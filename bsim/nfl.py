@@ -112,14 +112,21 @@ def weather_fx(w, roof):
         return {"tot": 1, "pass": 1, "note": "Indoors: no weather effect" if roof in ("dome", "closed") else ""}
     tot = pss = 1.0
     n = []
-    if w.get("wind", 0) > 10:
-        tot *= 1 - 0.012 * (w["wind"] - 10); pss *= 1 - 0.015 * (w["wind"] - 10); n.append(f"{w['wind']} mph wind")
-    if w.get("precip") == "rain":
-        tot *= 0.96; pss *= 0.94; n.append("rain")
-    if w.get("precip") == "snow":
-        tot *= 0.93; pss *= 0.9; n.append("snow")
-    if w.get("temp", 60) < 25:
-        tot *= 0.97; pss *= 0.97; n.append(f"{w['temp']}°F")
+    wind = float(w.get("wind") or 0)
+    gust = float(w.get("gust") or w.get("gust_mph") or wind)
+    eff = max(wind, 0.7 * gust)
+    if eff > 10:
+        tot *= 1 - 0.012 * (eff - 10); pss *= 1 - 0.015 * (eff - 10)
+        n.append(f"{wind:g} mph wind, gusts {gust:g}")
+    rain_mm = float(w.get("rain_mm") or (3.0 if w.get("precip") == "rain" else 0.0))
+    snow_cm = float(w.get("snow_cm") or (1.0 if w.get("precip") == "snow" else 0.0))
+    if rain_mm:
+        f = min(1.0, rain_mm / 5.0); tot *= 1 - 0.04 * f; pss *= 1 - 0.06 * f; n.append("rain")
+    if snow_cm:
+        f = min(1.0, snow_cm / 2.0); tot *= 1 - 0.07 * f; pss *= 1 - 0.10 * f; n.append("snow")
+    temp = float(w.get("temp", 60))
+    if temp < 32:
+        f = min(1.0, (32 - temp) / 20.0); tot *= 1 - 0.03 * f; pss *= 1 - 0.03 * f; n.append(f"{temp:g}°F")
     note = (", ".join(n) + f": scoring ×{tot:.2f}, passing ×{pss:.2f}") if n else "Mild weather: no effect"
     return {"tot": tot, "pass": pss, "note": note}
 
@@ -135,9 +142,14 @@ def _cat(rng, W, mask):
     return idx, np.minimum(j, W.shape[1] - 1)
 
 
-def simulate(D, g, n=10000, seed=7, out=None, weather=None, marketWeight=0, **opts):
+def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, **opts):
     opts = {**opts, "out": out or {}}
+    if "qMix" not in opts:
+        opts["qMix"] = True
     N = n
+    if seed is None:
+        from .common import game_seed
+        seed = game_seed("NFL", g.get("id"), g.get("home"), g.get("away"), g.get("day"))
     rng = np.random.default_rng(seed)
     RW = opts.get("recentW", 0.4)
     TN = opts.get("teamNoise", 0.1)
@@ -241,7 +253,7 @@ def simulate(D, g, n=10000, seed=7, out=None, weather=None, marketWeight=0, **op
         s["ypcScale"] = 1.09 * c["ypc"] / team_ypc
         s["qb"] = c["qbs"][0] if c["qbs"] else None
         s["qbIdx"] = act.index(s["qb"]) if s["qb"] in act else -1
-        s["pp"] = np.array([1 if j == s["qbIdx"] else c["ppOf"](p) for j, p in enumerate(act)], dtype=float)
+        s["pp"] = np.array([c["ppOf"](p) for p in act], dtype=float)
 
     # ---- the games: drives and scores
     nd = np.maximum(7, np.floor(drives_exp + 0.9 * rng.standard_normal(N) + 0.5))
@@ -267,6 +279,8 @@ def simulate(D, g, n=10000, seed=7, out=None, weather=None, marketWeight=0, **op
     add = np.where(rng.random(N) < 0.55, 3, 6)
     sides[0]["score"] = sides[0]["score"] + np.where(decided & hw, add, 0)
     sides[1]["score"] = sides[1]["score"] + np.where(decided & ~hw, add, 0)
+    # OT touchdown (add==6) gets a scorer below, like regulation TDs.
+    ot_td = [decided & hw & (add == 6), decided & ~hw & (add == 6)]
     ties = int(np.count_nonzero(tie & ~decided))
     margin = (sides[0]["score"] - sides[1]["score"]).astype(np.int16)
     total = (sides[0]["score"] + sides[1]["score"]).astype(np.int16)
@@ -290,6 +304,14 @@ def simulate(D, g, n=10000, seed=7, out=None, weather=None, marketWeight=0, **op
         b_ = np.exp(UN * rng.standard_normal((P, N)))
         uT = np.where(on, s["tgtSh"][:, None] * a_, 0)
         uC = np.where(on, s["carSh"][:, None] * b_, 0)
+        # Starter sitting in blowouts: high-share players lose late usage
+        # when leading big (and, less, when trailing big late).
+        blow = np.clip((np.abs(lead) - 17) / 14.0, 0, 1)
+        if np.any(blow):
+            share = np.maximum(s["tgtSh"], s["carSh"])[:, None]
+            starter_w = np.clip(share / 0.18, 0, 1)
+            sit = 1 - 0.35 * blow[None, :] * starter_w * np.where(lead[None, :] > 0, 1.0, 0.5)
+            uT = uT * sit; uC = uC * sit
         exit_p = np.full((P, 1), EX)
         if s["qbIdx"] >= 0:
             exit_p[s["qbIdx"]] = EX * 0.7
@@ -333,7 +355,7 @@ def simulate(D, g, n=10000, seed=7, out=None, weather=None, marketWeight=0, **op
         pass_share = min(0.85, c["passTdShare"] * wx["pass"])
         ptdA = np.where(on, s["ptdW"][:, None], 0).T            # N x P
         rtdA = np.where(on, s["rtdW"][:, None], 0).T
-        td = tds[t]
+        td = tds[t] + ot_td[t].astype(int)
         for q in range(int(td.max())):
             has = td > q
             is_pass = rng.random(N) < pass_share

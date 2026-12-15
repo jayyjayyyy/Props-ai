@@ -168,9 +168,13 @@ def _espn_injuries(D, sport):
             if x:
                 p["inj"], p["out"], n = x[0], x[0].lower() == "out", n + 1
                 p["q"] = not p["out"]
+                # Questionable/day-to-day play probability for qMix.
+                low = x[0].lower()
+                p["pp"] = 0.55 if "doubtful" in low else 0.75 if ("questionable" in low or "day" in low) else 0.9
             else:
                 p["out"] = p["missed"] >= (3 if st is not None else 2)
                 p["q"] = False
+                p["pp"] = 1.0
     D["inj_msg"] = (f"Injury report: {n} players listed (ESPN)." if st is not None else
                     "Couldn't load the injury report, so players who missed their last 2 games are treated as out.")
 
@@ -215,7 +219,7 @@ def nfl_weather(g):
     if not c or days > 15 or days < 0:
         return dict(WX0)
     url = (f"https://api.open-meteo.com/v1/forecast?latitude={c[0]}&longitude={c[1]}&hourly=temperature_2m,"
-           f"wind_speed_10m,precipitation,snowfall&temperature_unit=fahrenheit&wind_speed_unit=mph"
+           f"wind_speed_10m,wind_gusts_10m,precipitation,snowfall&temperature_unit=fahrenheit&wind_speed_unit=mph"
            f"&timezone=America%2FNew_York&start_date={g['day']}&end_date={g['day']}")
     try:
         H = json.loads(_fetch(url, 3600))["hourly"]
@@ -224,7 +228,10 @@ def nfl_weather(g):
         avg = lambda a: sum((a[h] or 0) for h in hrs) / len(hrs)
         snow = sum((H["snowfall"][h] or 0) for h in hrs)
         rain = sum((H["precipitation"][h] or 0) for h in hrs)
-        return {"wind": round(avg(H["wind_speed_10m"])), "temp": round(avg(H["temperature_2m"])),
+        return {"wind": round(avg(H["wind_speed_10m"])),
+                "gust": round(avg(H.get("wind_gusts_10m") or H["wind_speed_10m"])),
+                "temp": round(avg(H["temperature_2m"])),
+                "rain_mm": round(rain, 2), "snow_cm": round(snow, 2),
                 "precip": "snow" if snow >= 0.5 else "rain" if rain >= 1.5 else "none", "src": "kickoff forecast"}
     except Exception:
         return dict(WX0)
