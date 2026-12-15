@@ -141,3 +141,27 @@ Its chance is shrunk halfway to the market's no-vig % to give the "true %" used 
 - **Minutes / role what-if** (Check a prop): set his expected minutes (NBA/NCAAB/NHL ice time) or a
   role change (other sports) and the model re-projects him.
 - Offline tests: `python3 tests/test_models.py`.
+
+
+## Watchlist price-target alerts + opening/closing capture
+Star any bet from an open game (⭐ Watchlist expander on Tonight) with a target
+price — American odds (alert at that price or better) or Kalshi cents (alert
+when the ask is at/under it). The scheduled 30-minute pull checks tracked
+games at least every 30 minutes and sends an ntfy push on a hit, with a
+12-hour cooldown per entry unless the price improves materially, so it
+doesn't spam. Uses the existing `NTFY_TOPIC` secret; no new secrets.
+
+One-time setup: run `supabase/watchlist.sql` in Supabase's SQL editor (creates
+`props_watchlist` and `props_tracked_games`). Until then the panel says the
+table isn't set up and the pull skips watchlist checks.
+
+Opening/closing lines: opening a game records it in `props_tracked_games`;
+the first board pull's snapshots are its opening line (use 📜 Add opening
+lines for the true historical opener — that costs credits, so it stays
+manual). The scheduled pull then forces a pre-game board refresh for
+clicked/watchlisted games inside `PREGAME_MIN`, so a closing snapshot is
+always captured for CLV without manual entry.
+
+Tonight digest: PLAY / HIGH % / pending counts, steam (line moving with a
+side) and possible stale-book flags, and remaining API credits at the top of
+Tonight. Flags are display-only; they don't change verdicts or probabilities.

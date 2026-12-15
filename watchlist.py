@@ -1,0 +1,233 @@
+"""Watchlist + price-target alerts, and clicked-game line tracking.
+
+Pure logic (matching, target hits, alert dedupe) has no Streamlit/Supabase
+imports so it can be unit-tested directly. Storage helpers take the app's
+existing Supabase REST callable (`core.sb`) as an argument, matching how the
+rest of the app talks to Supabase (props_picks, props_board, props_settings).
+
+Tables (see supabase/watchlist.sql — run it once in Supabase's SQL editor):
+  props_watchlist      one row per starred player/market/prop + target price
+  props_tracked_games  games Justin opened; opening snapshot time + closing
+                       capture time, so the scheduled pull forces a pre-game
+                       (closing) snapshot for clicked/watchlisted games.
+
+Target semantics:
+  target_type "american": alert when best odds >= target (e.g. target -110
+                          alerts at -110, -105, +120; not at -115).
+  target_type "cents":    alert when the Kalshi ask <= target cents (buying
+                          cheaper is better). Falls back to the implied cents
+                          of the best sportsbook price when no Kalshi quote.
+"""
+from datetime import datetime, timedelta, timezone
+
+COOLDOWN_HOURS = 12          # don't re-alert the same entry inside this window
+IMPROVE_AMERICAN = 10        # ...unless the price improved by this many points
+IMPROVE_CENTS = 3            # ...or this many cents
+
+
+def _num(x):
+    try:
+        return None if x is None else float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def row_key(r):
+    """Same identity core.pk() uses for a pick."""
+    return (r.get("event_id"), r.get("market"), r.get("selection"),
+            r.get("side"), _num(r.get("point")))
+
+
+def entry_key(e):
+    return (e.get("event_id"), e.get("market"), e.get("selection"),
+            e.get("side"), _num(e.get("point")))
+
+
+def implied_cents(american):
+    """American odds -> implied probability in cents (0-100), or None."""
+    a = _num(american)
+    if a is None or a == 0:
+        return None
+    p = (-a) / (-a + 100) if a < 0 else 100 / (a + 100)
+    return round(p * 100, 1)
+
+
+def current_price(entry, row):
+    """The price to compare against the entry's target, or None if unknown."""
+    if entry.get("target_type") == "cents":
+        kalshi = row.get("kalshi") or {}
+        if kalshi.get("ask_cents") is not None:
+            return float(kalshi["ask_cents"])
+        return implied_cents(row.get("price"))
+    return _num(row.get("price"))
+
+
+def target_hit(entry, row):
+    """True when row is the watched bet and its price meets the target."""
+    if entry_key(entry) != row_key(row):
+        return False
+    target, price = _num(entry.get("target_price")), current_price(entry, row)
+    if target is None or price is None:
+        return False
+    if entry.get("target_type") == "cents":
+        return price <= target
+    return price >= target
+
+
+def _parse_ts(raw):
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _improved(entry, price):
+    last = _num(entry.get("last_alert_price"))
+    if last is None or price is None:
+        return False
+    if entry.get("target_type") == "cents":
+        return price <= last - IMPROVE_CENTS
+    return price >= last + IMPROVE_AMERICAN
+
+
+def should_alert(entry, row, now=None, cooldown_hours=COOLDOWN_HOURS):
+    """Target hit + dedupe: first hit alerts; repeats wait out the cooldown
+    unless the price improved materially since the last alert."""
+    if not entry.get("active", True) or not target_hit(entry, row):
+        return False
+    now = now or datetime.now(timezone.utc)
+    last_at = _parse_ts(entry.get("last_alert_at"))
+    if last_at is None:
+        return True
+    if _improved(entry, current_price(entry, row)):
+        return True
+    return now - last_at >= timedelta(hours=cooldown_hours)
+
+
+def find_alerts(entries, rows, now=None):
+    """[(entry, row)] pairs that should alert now, one per entry (best row)."""
+    by_key = {}
+    for r in rows:
+        by_key.setdefault(row_key(r), []).append(r)
+    out = []
+    for e in entries or []:
+        for r in by_key.get(entry_key(e), []):
+            if should_alert(e, r, now=now):
+                out.append((e, r))
+                break
+    return out
+
+
+def entry_from_row(row, target_price, target_type="american"):
+    """Build a watchlist row (dict for Supabase) from a board row."""
+    return {
+        "sport": row.get("sport"), "event_id": row.get("event_id"),
+        "game": row.get("game"), "commence_time": row.get("commence"),
+        "market": row.get("market"), "selection": row.get("selection"),
+        "side": row.get("side"), "point": row.get("point"),
+        "target_type": target_type, "target_price": target_price,
+        "book": row.get("book"), "active": True,
+    }
+
+
+def label(entry):
+    pt = entry.get("point")
+    pick = f"{entry.get('side', '')} {'' if pt is None else pt:g}".strip() \
+        if isinstance(pt, (int, float)) else str(entry.get("side", ""))
+    tgt = entry.get("target_price")
+    tgt_s = f"{tgt:g}¢" if entry.get("target_type") == "cents" else \
+        (f"{tgt:+.0f}" if isinstance(tgt, (int, float)) else str(tgt))
+    return f"{entry.get('selection', '')} {pick} ({entry.get('market', '')}) @ {tgt_s}"
+
+
+# ---------- storage (Supabase REST via core.sb) ----------
+def list_entries(sb):
+    return sb("GET", "props_watchlist",
+              params={"select": "*", "active": "eq.true",
+                      "order": "created_at.desc"}) or []
+
+
+def add_entry(sb, entry):
+    return sb("POST", "props_watchlist", json=[entry],
+              prefer="return=representation")
+
+
+def remove_entry(sb, entry_id):
+    sb("DELETE", "props_watchlist", params={"id": f"eq.{entry_id}"},
+       prefer="return=minimal")
+
+
+def mark_alerted(sb, entry, row, now=None):
+    now = now or datetime.now(timezone.utc)
+    sb("PATCH", "props_watchlist", params={"id": f"eq.{entry['id']}"},
+       prefer="return=minimal",
+       json={"last_alert_at": now.isoformat(),
+             "last_alert_price": current_price(entry, row)})
+
+
+def tracked_event_ids(sb):
+    """Event ids that must get a closing snapshot: clicked + watchlisted."""
+    ids = set()
+    try:
+        for t in sb("GET", "props_tracked_games",
+                    params={"select": "event_id"}) or []:
+            ids.add(t["event_id"])
+    except Exception:
+        pass
+    try:
+        for e in list_entries(sb):
+            if e.get("event_id"):
+                ids.add(e["event_id"])
+    except Exception:
+        pass
+    return ids
+
+
+def track_game(sb, sport, game, opening_at=None):
+    """Record that Justin opened this game. The first board pull already saved
+    opening snapshots via core.line_moves; opening_at marks when that first
+    look happened. Upsert keeps the earliest opening time."""
+    now = datetime.now(timezone.utc).isoformat()
+    sb("POST", "props_tracked_games", params={"on_conflict": "event_id"},
+       prefer="resolution=ignore-duplicates,return=minimal",
+       json=[{"event_id": game["id"], "sport": sport,
+              "game": f"{game.get('away_team', '')} @ {game.get('home_team', '')}",
+              "commence_time": game.get("commence_time"),
+              "clicked_at": now, "opening_captured_at": opening_at or now}])
+
+
+def mark_closing(sb, event_id, when=None):
+    sb("PATCH", "props_tracked_games", params={"event_id": f"eq.{event_id}"},
+       prefer="return=minimal",
+       json={"closing_captured_at":
+             (when or datetime.now(timezone.utc)).isoformat()})
+
+
+def check_and_alert(sb, rows, notify, app_url="", now=None):
+    """Scheduled-pull hook: alert (ntfy via core.notify) on watchlist hits.
+    Returns the number of alerts sent. Never raises — a missing table (SQL
+    not run yet) just means no watchlist yet."""
+    try:
+        entries = list_entries(sb)
+    except Exception:
+        return 0
+    sent = 0
+    for entry, row in find_alerts(entries, rows, now=now):
+        price = current_price(entry, row)
+        price_s = f"{price:g}¢" if entry.get("target_type") == "cents" else \
+            (row.get("best odds") or f"{price:+.0f}")
+        ok = notify(f"⭐ Watchlist hit: {label(entry)}",
+                    f"Now {price_s} at {row.get('book', '')} · "
+                    f"{row.get('prob', '?')}% to hit\n"
+                    f"{row.get('game', entry.get('game', ''))} · {row.get('time', '')}",
+                    tags="star", click=app_url)
+        if ok:
+            sent += 1
+            try:
+                mark_alerted(sb, entry, row, now=now)
+            except Exception:
+                pass
+    return sent
