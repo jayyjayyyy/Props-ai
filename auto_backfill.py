@@ -36,7 +36,7 @@ def yesterday_et(today=None):
 def work_units():
     """Ordered units: NBA prior first (fast), then league-weeks newest
     first so the most useful recent data lands earliest."""
-    units = ["prior"]
+    units = ["prior", "prior_nhl", "prior_nfl", "prior_moneypuck"]
     for i in range(WEEKS):
         for league in LEAGUES:
             units.append(f"{league}:{i}")
@@ -110,9 +110,9 @@ def maybe_run(get_setting, save_setting, run_chunk, upsert_prior,
                     f"{len(next_units(marker))} chunk(s) left for next pull")
                 break
             try:
-                if unit == "prior":
-                    n = upsert_prior()
-                    log(f"auto-backfill: NBA prior upserted ({n} players)")
+                if unit.startswith("prior"):
+                    n = upsert_prior(unit)
+                    log(f"auto-backfill: {unit} upserted ({n} players)")
                 else:
                     league, idx = unit.split(":")
                     end = anchor - timedelta(days=7 * int(idx))
@@ -206,7 +206,14 @@ def run_from_pull(core, log=print):
         return backfill_5wk.run_backfill(leagues=[league], days=2, end=end,
                                          log=log)
 
-    def upsert_prior():
+    def upsert_prior(unit="prior"):
+        if unit == "prior_moneypuck":
+            import moneypuck
+            return moneypuck.upsert_all(save_setting=core.save_setting)
+        if unit in ("prior_nhl", "prior_nfl"):
+            import league_priors
+            return (league_priors.upsert_nhl() if unit == "prior_nhl"
+                    else league_priors.upsert_nfl())
         priors, _stats = nba_prior.load_prior_with_stats()
         return nba_prior.upsert_priors(priors)
 
