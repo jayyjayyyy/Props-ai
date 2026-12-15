@@ -27,6 +27,14 @@ LOADED_AT = _time.time()  # app.py reloads this file when it changes on disk
 # Big, smooth stats get a normal curve; small counts (threes, shots, TDs...) get Poisson.
 CONTINUOUS = {"Points", "Pts+Reb+Ast", "Pts+Reb", "Pts+Ast", "Pass Yds", "Rush Yds", "Rec Yds",
               "Rush+Rec Yds", "Completions", "Saves"}
+# Markets named like a smooth stat that are small counts in one sport (NHL points are 0, 1 or 2).
+COUNT_IN = {("NHL", "Points")}
+
+
+def is_continuous(market, sport=None):
+    return market in CONTINUOUS and (sport, market) not in COUNT_IN
+
+
 CHECK_MARKETS = {  # what the "Check any prop" tab offers per sport
     "NBA": ["Points", "Rebounds", "Assists", "3PM", "Pts+Reb+Ast", "Pts+Reb", "Pts+Ast", "Reb+Ast",
             "Steals", "Blocks", "Turnovers"],
@@ -167,6 +175,22 @@ def poisson_cdf(k, lam):
 # at and above the player's average. Markets without a fitted shape stay Poisson.
 NB_SHAPE = {"Rebounds": 11.5, "Assists": 11.6, "3PM": 8.6, "Steals": 4.3, "Blocks": 4.8, "Turnovers": 7.8}
 NB_SPORTS = {"NBA", "NCAAB"}
+# NHL and NFL shapes, picked on older seasons of public box scores and kept only where the newest
+# season's Brier beat a plain Poisson at lines below, at and above the player's average
+# (scripts/nb_shape_fit.py; NHL scored on 2025-26, NFL on 2025). NHL points used a normal curve
+# before, which scored worse than both.
+NB_SHAPE_SPORT = {
+    "NHL": {"Shots on Goal": 10.0, "Points": 3.0, "Goals": 0.75, "Assists": 1.5, "Blocked Shots": 4.0},
+    "NFL": {"Receptions": 15.0, "Anytime TD": 2.0},
+}
+
+
+def nb_phi(market, sport=None):
+    """Overdispersion for a count market: 0 means a plain Poisson."""
+    k = NB_SHAPE_SPORT.get(sport, {}).get(market)
+    if k is None and market in NB_SHAPE and (sport is None or sport in NB_SPORTS):
+        k = NB_SHAPE[market]
+    return 1 / k if k else 0.0
 # How hard a slice of games (last 5, home/away, vs opponent) is pulled toward the full projection.
 # Picked on 2024-25 and late 2025-26 NBA games: both lowered the Brier against raw hit rates.
 SUB_PRIOR = 8      # count stats: games' worth of the projected mean
@@ -202,7 +226,7 @@ def model_prob(vals, line, side, market, scale=1.0, sport=None):
     mu = sum(a * b for a, b in zip(w, vals)) / sum(w)
     line = float(line)
     whole = line.is_integer()
-    if market in CONTINUOUS:
+    if is_continuous(market, sport):
         var = sum(a * (v - mu) ** 2 for a, v in zip(w, vals)) / sum(w)
         sd = max(math.sqrt(var), 1.0) * scale
         mu *= scale
@@ -214,7 +238,7 @@ def model_prob(vals, line, side, market, scale=1.0, sport=None):
             p_under = 1 - p_over
     else:
         mu *= scale
-        phi = 1 / NB_SHAPE[market] if market in NB_SHAPE and (sport is None or sport in NB_SPORTS) else 0.0
+        phi = nb_phi(market, sport)
         cdf = lambda k: nb_cdf(k, mu, phi)
         if whole:
             p_over = 1 - cdf(int(line))
@@ -636,7 +660,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         if raw is None:
             return
         n = len(sub)
-        if market in CONTINUOUS:
+        if is_continuous(market, sport):
             p = (n * raw + SUB_PRIOR_HR * p_model) / (n + SUB_PRIOR_HR)
         else:
             m_sub = sum(sub) / n
@@ -965,7 +989,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     sd20 = math.sqrt(sum(a * (v - mu) ** 2 for a, v in zip(w20, vals[:20])) / sum(w20))
     return {"prob": round(prob * 100, 1), "proj": round(mu, 1), "checks": checks, "notes": notes,
             "line": line, "side": side, "sd": round(max(sd20, 1.0), 2),
-            "dist": "normal" if market in CONTINUOUS else "poisson",
+            "dist": "normal" if is_continuous(market, sport) else "poisson",
             "starter": bool(kind != "nba" or (lambda m: m and sum(m) / len(m) >= 26)(
                 [g["nums"].get("minutes") for g in games[:10] if g["nums"].get("minutes") is not None])),
             "confidence": conf, "role_guard": bool(guard), "n": len(rows),

@@ -727,6 +727,79 @@ st.markdown("<style>" + FONTS + """
   .kx-badge {box-shadow: 0 0 12px rgba(61,220,151,.35);}
   .hero {animation: heroIn .45s ease both;}
   @keyframes heroIn {from {opacity: 0; transform: translateY(6px);} to {opacity: 1; transform: none;}}
+  /* team color on each pick card: a glow behind the gauge and a lit line under the header */
+  .tk.tc .tk-head {box-shadow: inset 0 -2px 0 var(--tc);}
+  .tk.tc .tk-body {background: radial-gradient(55% 85% at 10% 50%, var(--tcg), transparent 72%);}
+  .tk.tc .sb.rg {box-shadow: 0 0 0 1px var(--tcg), 0 0 26px var(--tcg), inset 0 0 24px rgba(0,0,0,.35) !important;}
+  .tk.tc .lg {filter: drop-shadow(0 0 6px var(--tc));}
+
+  /* PLAY badge: gold-green shimmer with a glow; HIGH %: fire orange that flickers */
+  .tk.v-play .vd {background-image: linear-gradient(100deg, #F5C14A, #9CF5B8 35%, #2BD47D 55%, #F5C14A 80%) !important;
+      background-size: 260% 100% !important; color: #061209 !important;
+      animation: pulse 2.2s ease-in-out infinite, shimmer 3.4s linear infinite !important;}
+  .tk.v-high .vd {background-image: linear-gradient(100deg, #FF4E1F, #FFB020 38%, #FFE08A 52%, #FF6A3D 75%, #FF4E1F) !important;
+      background-size: 260% 100% !important; color: #1A0800 !important;
+      animation: flame 1.5s ease-in-out infinite, shimmer 2.6s linear infinite !important;}
+  @keyframes flame {0%, 100% {box-shadow: 0 0 10px rgba(255,106,61,.5), 0 0 2px #FFD27A;}
+                    45% {box-shadow: 0 0 22px rgba(255,140,40,.95), 0 -3px 12px rgba(255,210,120,.65);}
+                    70% {box-shadow: 0 0 14px rgba(255,90,40,.7);}}
+
+  /* tonight's top plays strip */
+  .tps {margin: 4px 0 14px;}
+  .tps-h {font-family: var(--display); font-weight: 900; font-size: 1.05rem; letter-spacing: .04em;
+      text-transform: uppercase; margin-bottom: 6px;
+      background: linear-gradient(90deg, #FFD27A, #FF6A3D, #FFD27A); background-size: 200% 100%;
+      -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 4s linear infinite;}
+  .tps-row {display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x mandatory; padding: 4px 2px 8px;
+      -webkit-overflow-scrolling: touch;}
+  .tp {flex: 0 0 132px; scroll-snap-align: start; text-align: center; padding: 8px 8px 10px; border-radius: 14px;
+      background: linear-gradient(160deg, rgba(36,60,92,.92), rgba(14,26,42,.96));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.12), inset 0 0 0 1px rgba(160,195,240,.16);
+      animation: rise .5s both;}
+  .tp.tc {background: radial-gradient(80% 55% at 50% 30%, var(--tcg), transparent 75%),
+      linear-gradient(160deg, rgba(36,60,92,.92), rgba(14,26,42,.96));}
+  .tp.v-play {box-shadow: inset 0 0 0 1.5px rgba(43,212,125,.75), 0 0 18px rgba(43,212,125,.28);}
+  .tp.v-high {box-shadow: inset 0 0 0 1.5px rgba(255,140,40,.75), 0 0 18px rgba(255,120,40,.25);}
+  .tp-r {display: flex; justify-content: center;}
+  .tp-n {font-weight: 800; font-size: .86rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;}
+  .tp-p {font-size: .76rem; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+  .tp-o {font-family: var(--display); font-weight: 900; font-size: 1rem; color: #F5C14A; margin-top: 2px;}
+
+  /* record: profit line, streak badge, win burst */
+  .pch {margin: 6px 0 12px; padding: 10px 12px 6px; border-radius: 14px;
+      background: linear-gradient(160deg, rgba(36,60,92,.7), rgba(14,26,42,.85));
+      box-shadow: inset 0 0 0 1px rgba(160,195,240,.14);}
+  .pch-h {display: flex; justify-content: space-between; align-items: baseline; font-size: .82rem; opacity: .9;}
+  .pch-h b {font-family: var(--display); font-size: 1.35rem; text-shadow: 0 0 14px currentColor;}
+  .pch-l {stroke-dasharray: 100 100; animation: draw 1.4s cubic-bezier(.2,.8,.25,1) both;
+      filter: drop-shadow(0 0 5px currentColor);}
+  .pch-d {animation: pop .45s 1.2s both; transform-box: fill-box; transform-origin: center;}
+  @keyframes draw {from {stroke-dashoffset: 100;} to {stroke-dashoffset: 0;}}
+  .stk {display: inline-block; margin: 4px 0 6px; padding: 5px 12px; border-radius: 999px; font-weight: 800;
+      font-size: .86rem; letter-spacing: .02em;}
+  .stk.hot {background: linear-gradient(90deg, rgba(255,78,31,.28), rgba(255,176,32,.28)); color: #FFD27A;
+      animation: flame 1.6s ease-in-out infinite;}
+  .stk.cold {background: linear-gradient(90deg, rgba(64,170,255,.22), rgba(185,166,255,.22)); color: #BFE3FF;
+      box-shadow: 0 0 14px rgba(64,170,255,.3);}
+  .burst {position: fixed; inset: 0; z-index: 999995; pointer-events: none; display: flex; align-items: center;
+      justify-content: center; animation: bfade 3.2s ease both;}
+  .bst {position: absolute; left: 50%; top: 50%;}
+  .bst i {position: absolute; width: 9px; height: 9px; border-radius: 2px; background: var(--c);
+      box-shadow: 0 0 10px var(--c); animation: spark 1.1s cubic-bezier(.15,.8,.3,1) both;}
+  @keyframes spark {from {transform: rotate(var(--a)) translateX(0) scale(1.3); opacity: 1;}
+                    to {transform: rotate(var(--a)) translateX(calc(var(--d) * 2.4)) scale(.4); opacity: 0;}}
+  .bw {font-family: var(--display); font-weight: 900; font-size: 2.6rem; letter-spacing: .08em; text-align: center;
+      color: #F5C14A; text-shadow: 0 0 24px rgba(245,193,74,.85), 0 0 4px #fff; animation: pop .6s both;}
+  .bw span {display: block; font-size: 1.4rem; color: #2BD47D; text-shadow: 0 0 18px rgba(43,212,125,.9);}
+  @keyframes bfade {0%, 70% {opacity: 1;} 100% {opacity: 0; visibility: hidden;}}
+
+  /* sticky parlay bar: legs and payout */
+  .slip {flex-wrap: wrap; justify-content: center; animation: slipIn .35s ease both;}
+  @keyframes slipIn {from {opacity: 0; transform: translate(-50%, 14px);} to {opacity: 1; transform: translate(-50%, 0);}}
+  .slip .pay {font-size: .84rem;} .slip .pay b {color: #0B8F4E; font-size: 1.15rem;}
+  .slip .chips {display: flex; gap: 4px; flex-wrap: wrap; max-width: 100%;}
+  .slip .chips i {font-style: normal; font-size: .7rem; font-weight: 800; padding: 2px 7px; border-radius: 999px;
+      background: rgba(11,21,34,.1); color: var(--night);}
   @media (max-width: 640px) {
     .tk-body {grid-template-columns: 108px minmax(0, 1fr) !important; align-items: start !important; gap: 10px !important;}
     .hero-stats, .tiles {grid-template-columns: repeat(2, minmax(0, 1fr)) !important;}
@@ -1240,6 +1313,116 @@ def stat_strip(r):
     return f'<div class="ps">{tiles_html}</div>' + (f'<div class="hr"{cols}>{chips_html}</div>' if chips else "")
 
 
+def team_vars(r):
+    """CSS variables for a row's team color from ESPN, lifted a little when it's too dark to glow."""
+    c = str(r.get("color") or "").lstrip("#")
+    if len(c) != 6:
+        return ""
+    try:
+        rgb = [int(c[i:i + 2], 16) for i in (0, 2, 4)]
+    except ValueError:
+        return ""
+    lift = max(0, 110 - max(rgb))
+    r_, g_, b_ = (min(255, v + lift) for v in rgb)
+    return f"--tc:rgb({r_},{g_},{b_});--tcg:rgba({r_},{g_},{b_},.38);"
+
+
+def top_plays_html(best, n=5):
+    """A swipeable strip of tonight's best few picks, each with its own animated gauge."""
+    items = []
+    for i, r in enumerate(best[:n]):
+        player = r["market"] not in TEAM_MARKETS
+        name = r["player/team"] if player else r["market"]
+        pick = r["pick"][len(r["player/team"]):].strip() if r["pick"].startswith(r["player/team"]) else r["pick"]
+        mk = f"{r['market']} " if player else ""
+        tv = team_vars(r)
+        v = (ui_panels.effective_verdict(r) or "no").lower()
+        items.append(f'<div class="tp v-{v}{" tc" if tv else ""}" style="{tv}animation-delay:{i * 90}ms">'
+                     f'<div class="tp-r">{ring(r["prob"], size=76)}</div>'
+                     f'<div class="tp-n">{_esc(name)}</div><div class="tp-p">{_esc(mk + pick)}</div>'
+                     f'<div class="tp-o">{_esc(str(r.get("best odds") or ""))}</div></div>')
+    if not items:
+        return ""
+    return H(f'<div class="tps"><div class="tps-h">🔥 Tonight\'s top plays</div>'
+             f'<div class="tps-row">{"".join(items)}</div></div>')
+
+
+def _esc(x):
+    return str(x).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def profit_chart_html(points, width=600, height=150):
+    """Running profit as a glowing line, green above zero and red below. points: [(label, profit)] oldest first."""
+    if len(points) < 2:
+        return ""
+    run, total = [], 0.0
+    for _, p in points:
+        total += p
+        run.append(total)
+    lo, hi = min(0.0, min(run)), max(0.0, max(run))
+    span = (hi - lo) or 1.0
+    pad = 10
+    xs = [pad + i * (width - 2 * pad) / (len(run) - 1) for i in range(len(run))]
+    y = lambda v: pad + (hi - v) * (height - 2 * pad) / span
+    line = " ".join(f"{x:.1f},{y(v):.1f}" for x, v in zip(xs, run))
+    area = f"{xs[0]:.1f},{y(0):.1f} {line} {xs[-1]:.1f},{y(0):.1f}"
+    col = "#2BD47D" if total >= 0 else "#FF5A5F"
+    GAUGE_N[0] += 1
+    gid = f"pc{GAUGE_N[0]}"
+    return H(f"""<div class="pch"><div class="pch-h"><span>Profit over time</span>
+      <b style="color:{col}">{'+' if total >= 0 else '−'}&#36;{abs(total):,.2f}</b></div>
+      <svg viewBox="0 0 {width} {height}" style="width:100%;height:auto;display:block">
+      <defs><linearGradient id="{gid}" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="{col}" stop-opacity=".35"/><stop offset="1" stop-color="{col}" stop-opacity="0"/></linearGradient></defs>
+      <line x1="0" x2="{width}" y1="{y(0):.1f}" y2="{y(0):.1f}" stroke="rgba(160,195,240,.25)" stroke-dasharray="4 4"/>
+      <polygon points="{area}" fill="url(#{gid})"/>
+      <polyline points="{line}" fill="none" stroke="{col}" stroke-width="2.5" stroke-linejoin="round"
+        stroke-linecap="round" class="pch-l" pathLength="100" style="color:{col}"/>
+      <circle cx="{xs[-1]:.1f}" cy="{y(run[-1]):.1f}" r="4.5" fill="{col}" class="pch-d"/></svg></div>""")
+
+
+def streak_badge(results):
+    """Hot or cold run from graded results, newest first: 'win' or 'loss'."""
+    if not results:
+        return ""
+    first, n = results[0], 0
+    for x in results:
+        if x != first:
+            break
+        n += 1
+    if n < 2:
+        return ""
+    if first == "win":
+        return H(f'<div class="stk hot">🔥 Hot streak · {n} straight wins</div>')
+    return H(f'<div class="stk cold">🧊 Cold streak · {n} straight losses</div>')
+
+
+def win_burst(tix):
+    """A one-time burst for each saved ticket that graded as a win in the last two days."""
+    since = datetime.now(timezone.utc) - timedelta(days=2)
+    fresh = [t for t in tix if t.get("result") == "win" and t.get("graded_at") and ts(t["graded_at"]) > since]
+    if not fresh:
+        return
+    raw = core.setting("celebrated_tickets")
+    try:
+        seen = set(json.loads(raw) if isinstance(raw, str) else (raw or []))
+    except (TypeError, ValueError):
+        seen = set()
+    new = [t for t in fresh if str(t.get("id")) not in seen]
+    if not new:
+        return
+    won = sum(float(t["stake"]) * (decimal(t["price"]) - 1) for t in new if t.get("stake") and t.get("price"))
+    sparks = "".join(f'<i style="--a:{a}deg;--d:{60 + (a * 7) % 50}px;--c:{c};animation-delay:{(a % 3) * 60}ms"></i>'
+                     for a, c in zip(range(0, 360, 20), ["#2BD47D", "#F5C14A", "#40AAFF", "#FF6A3D", "#B9A6FF", "#8CFFC4"] * 3))
+    label = (f"+&#36;{won:,.2f}" if won else f"{len(new)} ticket{'s' if len(new) > 1 else ''} cashed")
+    st.markdown(H(f'<div class="burst"><div class="bst">{sparks}</div><div class="bw">WINNER<span>{label}</span></div></div>'),
+                unsafe_allow_html=True)
+    try:
+        core.save_setting("celebrated_tickets", json.dumps(sorted(seen | {str(t["id"]) for t in new})[-200:]))
+    except Exception as _exc:
+        core.log_fail("win burst", _exc)
+
+
 def card(r, highlight, compact=False):
     pill = (verdict_pill(r) if highlight == "gate"
             else f'<span class="vd" style="background:#2BD47D">+{r["ev"]}% EV</span>' if highlight == "ev"
@@ -1257,7 +1440,8 @@ def card(r, highlight, compact=False):
     extra = "".join(f'<div class="xl">{x}</div>' for x in extra_lines(r))
     when = r["time"].split(" ", 1)[-1] if r.get("time") else ""
     mk = f"{r['market']} " if player else ""
-    return H(f"""<div class="tk v-{(r.get('verdict') or 'no').lower()}">
+    tv = team_vars(r)
+    return H(f"""<div class="tk v-{(r.get('verdict') or 'no').lower()}{' tc' if tv else ''}" style="{tv}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
     <div class="perf"></div>
     <div class="tk-body">
@@ -1603,8 +1787,12 @@ def slip_bar():
         return
     prob, book, dec, _ = parlay_math(legs, sims=15000)
     price = f" · {american(dec)} at {book}" if book else ""
+    pay = f'<span class="pay">&#36;10 pays <b>&#36;{10 * dec:,.2f}</b></span>' if dec and dec > 1 else ""
+    chips = "".join(f'<i>{_esc((l_.get("player/team") or l_.get("pick") or "").split(" ")[-1])}</i>' for l_ in legs[:6])
+    more = f"<i>+{len(legs) - 6}</i>" if len(legs) > 6 else ""
     st.markdown(H(f'<div class="slip"><span>🎰 <b>{len(legs)}</b> leg{"s" if len(legs) > 1 else ""}</span>'
-                  f'<span><b>{prob:.0%}</b> to hit{price}</span>'
+                  f'<span><b>{prob:.0%}</b> to hit{price}</span>{pay}'
+                  f'<span class="chips">{chips}{more}</span>'
                   f'<span class="go">Parlay tab ↑</span></div>'), unsafe_allow_html=True)
 
 
@@ -1709,6 +1897,12 @@ def tickets_section():
     c3.metric("Legs hit", f"{lw}/{len(legs_done)}" if legs_done else "—",
               f"{lw / len(legs_done):.0%}" if legs_done else None)
     c4.metric("Profit", f"${prof:+,.2f}" if staked else "—")
+    win_burst(tix)
+    st.markdown(streak_badge([t["result"] for t in done]), unsafe_allow_html=True)
+    pts = sorted(((t.get("graded_at") or t["created_at"],
+                   float(t["stake"]) * (decimal(t["price"]) - 1) if t["result"] == "win" else -float(t["stake"]))
+                  for t in staked if t.get("price") or t["result"] == "loss"), key=lambda x: x[0])
+    st.markdown(profit_chart_html(pts), unsafe_allow_html=True)
     for t in tix[:15]:
         lr = t.get("leg_results") or {}
         icon = {"win": "✅", "loss": "❌", "push": "↩️"}.get(t.get("result"), "⏳")
@@ -2253,6 +2447,8 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                 if ts(gv["game"]["commence_time"]) < cutoff for r in rejudge(gv, min_prob)["rows"]]
     best = sorted([r for r in pool if r.get("verdict") in ("PLAY", "HIGH")],
                   key=lambda r: (r["verdict"] != "PLAY", -r["prob"]))
+    if best:
+        st.markdown(top_plays_html(best), unsafe_allow_html=True)
     if have:
         newest = max(have.values(), key=lambda gv: gv["pulled"])["pulled"]
         st.caption(f"Across {len(have)} of {len(games)} games · latest pull {local_time(newest)}. "

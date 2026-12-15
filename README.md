@@ -63,8 +63,12 @@ Optional **Variables**: `PULL_SPORTS` (default `NBA,NHL,NFL,NCAAB,NCAAF`), `PROP
 - **Line matching** – books hanging different lines (265.5 vs 270.5) are converted to the same line, so every book counts.
 - **EV** – fair probability vs the best available sportsbook price.
 - **Alt lines** (toggle) – every line books hang feeds one market projection per player.
-- **Learning** – after 150 graded picks books are re-weighted by accuracy; after 300 the
-  probabilities are corrected by how they've actually hit.
+- **Learning** – books are re-weighted against the other books on the same bets, and the stats
+  model's share is picked per sport; both are kept only when the newest graded bets agree.
+  Probabilities are corrected by how they've actually hit.
+  To save the sim's chance with each of your picks, add three columns once in Supabase's SQL editor:
+  `alter table props_picks add column if not exists market_prob real, add column if not exists sim_prob real, add column if not exists sim_runs integer;`
+  Until then picks save without them.
 - **Matchup extras** – splits without injured teammates, defense vs position (box scores),
   pace (market total vs the teams' average).
 - **Parlays** – same-game legs are simulated together with estimated correlations.

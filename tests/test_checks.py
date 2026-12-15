@@ -429,6 +429,93 @@ def test_remember_me_token_is_signed_and_expires():
     assert "1234" not in tok
 
 
+def test_book_weights_are_paired_shrunk_and_checked_on_newer_bets():
+    import random
+    rnd = random.Random(4)
+    rows = []
+    for _ in range(1200):
+        true = rnd.uniform(0.3, 0.7)
+        y = "win" if rnd.random() < true else "loss"
+        noisy = lambda s: min(0.97, max(0.03, true + rnd.gauss(0, s)))
+        rows.append({"result": y, "book_probs": {"sharp": noisy(0.01), "a": noisy(0.12), "b": noisy(0.12),
+                                                 "c": noisy(0.12), "kalshi_ask_cents": 55}})
+    w, info = learn.book_weights(rows)
+    assert info["adopted"] and w["sharp"] > 1.1 and all(w[b] < 1 for b in "abc")
+    assert "kalshi_ask_cents" not in w
+    # Books that are equally good get no weights at all.
+    same = [{"result": r["result"], "book_probs": {b: r["book_probs"]["a"] for b in "abc"}} for r in rows]
+    w2, info2 = learn.book_weights(same)
+    assert w2 == {} and not info2["adopted"]
+    # Too few shared bets: nothing moves.
+    assert learn.book_weights(rows[:120])[0] == {}
+
+
+def test_model_mix_is_per_sport_and_only_where_held_out_bets_agree():
+    import random
+    rnd = random.Random(7)
+    rows = []
+    for i in range(900):
+        true = rnd.uniform(0.35, 0.65)
+        y = "win" if rnd.random() < true else "loss"
+        mkt = min(0.95, max(0.05, true + rnd.gauss(0, 0.08)))
+        rows.append({"sport": "NHL", "prob": mkt, "model_prob": true, "result": y, "book_probs": {}})  # model sharper
+        rows.append({"sport": "NBA", "prob": true, "model_prob": min(0.95, max(0.05, true + rnd.gauss(0, 0.15))),
+                     "result": y, "book_probs": {}})  # model only adds noise
+    saved = (core._graded_picks, core.learn_mod.fit, core._fit_market_blend, core.learn_mod.walk_forward,
+             core.load_user_weights)
+    core._graded_picks = lambda: list(reversed(rows))
+    core.learn_mod.fit = lambda rows: None
+    core._fit_market_blend = lambda rows: None
+    core.learn_mod.walk_forward = lambda rows, base: ({}, {})
+    core.load_user_weights = lambda: None
+    try:
+        core.learn()
+        mix = dict(core.BLEND_W)
+    finally:
+        (core._graded_picks, core.learn_mod.fit, core._fit_market_blend, core.learn_mod.walk_forward,
+         core.load_user_weights) = saved
+        core.BLEND_W.clear()
+    assert mix.get("NHL", 0) >= 0.3 and "NBA" not in mix
+
+
+def test_picks_save_the_sim_and_market_chance_and_older_tables_still_work():
+    import requests
+    calls = []
+
+    def fake_sb(method, table, **kw):
+        calls.append(kw["json"])
+        if len(calls) == 1:
+            resp = requests.Response()
+            resp.status_code = 400
+            raise requests.HTTPError("400 Client Error", response=resp)
+    row = {"sport": "NHL", "event_id": "e1", "game": "TOR @ BOS", "home": "BOS", "away": "TOR",
+           "commence": "2026-12-15T00:30:00Z", "market": "Shots on Goal", "selection": "Auston Matthews",
+           "side": "Over", "point": 3.5, "prob": 57.0, "price": -120, "book": "FanDuel", "ev": 1.5,
+           "market_prob": 54.0, "sim": {"prob": 59.0, "runs": 20000}}
+    old = core.sb, core.SB_ON
+    core.sb, core.SB_ON = fake_sb, True
+    try:
+        assert core.log_picks([row]) is None
+    finally:
+        core.sb, core.SB_ON = old
+    first, retry = calls[0][0], calls[1][0]
+    assert first["market_prob"] == 0.54 and first["sim_prob"] == 0.59 and first["sim_runs"] == 20000
+    assert "sim_prob" not in retry and retry["prob"] == 0.57
+
+
+def test_nhl_and_nfl_counts_use_their_own_wider_curves():
+    import model
+    assert model.nb_phi("Shots on Goal", "NHL") == 1 / 10 and model.nb_phi("Receptions", "NFL") == 1 / 15
+    assert model.nb_phi("Assists", "NHL") == 1 / 1.5 and model.nb_phi("Assists", "NBA") == 1 / 11.6
+    assert model.nb_phi("Pass TDs", "NFL") == 0.0 and model.nb_phi("Shots on Goal", "MLB") == 0.0
+    # NHL points are a small count, not a smooth stat: no normal curve with a 1-point floor.
+    assert model.is_continuous("Points", "NBA") and not model.is_continuous("Points", "NHL")
+    vals = [0, 1, 0, 2, 1, 0, 1, 0, 0, 1, 1, 0]
+    p_nhl, mu = model.model_prob(vals, 0.5, "Over", "Points", sport="NHL")
+    expect = 1 - model.nb_cdf(0, mu, 1 / 3)
+    assert abs(p_nhl - expect) < 1e-9 and 0.4 < p_nhl < 0.55
+
+
 if __name__ == "__main__":
     for k, f in list(globals().items()):
         if k.startswith("test_"):
