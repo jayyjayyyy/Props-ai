@@ -89,6 +89,7 @@ SUPABASE_URL = "https://<project>.supabase.co"
 SUPABASE_KEY = "..."          # the secret key, server-side only
 APP_PIN = "5299"               # passcode for the lock screen. Set a new one; the old one was in the app.
 # APP_PIN_HASH = "..."        # optional SHA-256 hex of the passcode, instead of APP_PIN
+# APP_SESSION_SECRET = "..."  # optional key for "Keep me signed in"; without it a random key is kept in Supabase
 NTFY_TOPIC = "..."            # optional phone alerts
 ```
 
@@ -96,6 +97,11 @@ The Odds API key and the Supabase key are read from the environment first, then 
 They are not hardcoded. The Supabase key is sent only as the REST `apikey` header (and `Authorization`
 when it is a JWT). Rotate `APP_PIN` and consider rotating the Supabase key, because both the old
 passcode and a built APK used to be in this repository. Git history still has them.
+
+**Keep me signed in** (on the lock screen, on by default) gives that device a signed cookie, so the app
+opens without the passcode for 90 days, counted again from each visit. The cookie holds an expiry and a
+signature, never the passcode. ⚙️ Settings → Sign in has **Sign out** (this device) and **Sign out on all
+devices**; changing the passcode also signs every device out.
 
 ## Vantic-style read
 Every pick now also shows a plain verdict (Strong play / Solid play / Lean / Wait on news / Pass),

@@ -3185,6 +3185,7 @@ def settings_tab():
             st.toast("Saved")
         except Exception as e:
             st.error(f"Couldn't save: {e}")
+    ui_auth.account_section()
 
 def weights_section():
     """Rithmm-style model builder: your own weight per check, tested on graded picks."""

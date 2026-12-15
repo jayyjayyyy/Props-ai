@@ -3,10 +3,17 @@
 The passcode lives in APP_PIN (or a SHA-256 hex digest in APP_PIN_HASH), in the
 environment or Streamlit secrets. It is not in source, not in the URL, and not
 written back to the URL. Five failures lock this client out for 15 minutes.
+
+Keep me signed in: after the passcode, this device gets a signed cookie that opens the app for
+REMEMBER_DAYS, and each visit pushes that out again. The cookie holds only an expiry time and a
+signature, never the passcode. It's signed with a random key kept in the props_settings table
+(or APP_SESSION_SECRET, if set) mixed with the passcode, so changing the passcode, or Sign out on all
+devices in Settings, ends every remembered sign-in.
 """
 import hashlib
 import hmac
 import os
+import secrets
 import time
 
 import streamlit as st
@@ -16,6 +23,9 @@ import core
 _FAILS = {}
 LOCK_AFTER = 5
 LOCK_SECS = 15 * 60
+COOKIE = "bba_remember"
+REMEMBER_DAYS = 90
+_KEY_SETTING = "remember_secret"
 
 
 def _configured_hash():
@@ -53,6 +63,87 @@ def pin_ok(code):
     return hmac.compare_digest(got, digest)
 
 
+def _base_secret(create=True):
+    env = (os.environ.get("APP_SESSION_SECRET") or core.secret("APP_SESSION_SECRET") or "").strip()
+    if env:
+        return env
+    if not core.SB_ON:
+        return ""
+    try:
+        base = core.setting(_KEY_SETTING) or ""
+        if not base and create:
+            base = secrets.token_hex(32)
+            core.save_setting(_KEY_SETTING, base)
+        return base
+    except Exception as exc:
+        core.log_fail("remember", exc)
+        return ""
+
+
+def _remember_key(create=True):
+    digest, base = _configured_hash(), _base_secret(create)
+    if not digest or not base:
+        return None
+    return hmac.new(base.encode(), digest.encode(), hashlib.sha256).digest()
+
+
+def make_token(key, now=None):
+    exp = int((now or time.time()) + REMEMBER_DAYS * 86400)
+    return f"{exp}.{hmac.new(key, f'v1|{exp}'.encode(), hashlib.sha256).hexdigest()}"
+
+
+def token_ok(token, key, now=None):
+    if not key or not token or "." not in token:
+        return False
+    exp, sig = token.split(".", 1)
+    if not exp.isdigit():
+        return False
+    now = now or time.time()
+    if not (now < int(exp) <= now + REMEMBER_DAYS * 86400 + 60):
+        return False
+    good = hmac.new(key, f"v1|{exp}".encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(good, sig)
+
+
+def _cookie():
+    try:
+        return (st.context.cookies or {}).get(COOKIE) or ""
+    except Exception:
+        return ""
+
+
+def _write_cookie():
+    """Set or clear the cookie on this device. Runs a one-line script in a hidden frame."""
+    op = st.session_state.pop("_cookie_op", None)
+    if not op:
+        return
+    import streamlit.components.v1 as components
+    if op[0] == "set":
+        js = f'document.cookie = "{COOKIE}={op[1]}; max-age={REMEMBER_DAYS * 86400}; path=/; secure; samesite=lax";'
+    else:
+        js = f'document.cookie = "{COOKIE}=; max-age=0; path=/; secure; samesite=lax";'
+    components.html(f"<script>{js}</script>", height=0)
+
+
+def sign_out(everywhere=False):
+    st.session_state.unlocked = False
+    st.session_state.signed_out = True   # this tab still carries the old cookie until it reloads
+    st.session_state["_cookie_op"] = ("clear",)
+    if everywhere and core.SB_ON:
+        core.clear_setting(_KEY_SETTING)   # a new key is made at the next sign-in
+
+
+def account_section():
+    st.subheader("🔒 Sign in")
+    st.caption(f"Keep me signed in remembers this device for {REMEMBER_DAYS} days, starting over each time you "
+               "open the app. Changing the passcode also signs out every device.")
+    a, b = st.columns(2)
+    a.button("Sign out", width="stretch", on_click=sign_out)
+    b.button("Sign out on all devices", width="stretch", on_click=sign_out, kwargs={"everywhere": True},
+             disabled=not core.SB_ON or bool(os.environ.get("APP_SESSION_SECRET") or core.secret("APP_SESSION_SECRET")),
+             help="Ends every remembered sign-in, including this one.")
+
+
 def gate():
     """Stop the page until the passcode is entered. A ?pin= query is discarded, not honored."""
     try:
@@ -61,11 +152,21 @@ def gate():
     except Exception:
         pass
     if st.session_state.get("unlocked"):
+        _write_cookie()
         return
+    tok = "" if st.session_state.get("signed_out") else _cookie()
+    if tok:
+        key = _remember_key(create=False)
+        if token_ok(tok, key):
+            st.session_state.unlocked = True
+            st.session_state["_cookie_op"] = ("set", make_token(key))   # push the expiry out again
+            _write_cookie()
+            return
     st.markdown(
         '<div class="lock-hero"><div class="mark">Better Bets <i>AI</i></div>'
         '<p>Locked. The passcode stays on this screen.</p></div>',
         unsafe_allow_html=True)
+    _write_cookie()   # a sign-out clears the cookie here
     if not _configured_hash():
         st.error("Set APP_PIN in the Streamlit secrets (or the server environment) to open this page. "
                  "The passcode is not stored in the app.")
@@ -77,10 +178,17 @@ def gate():
         st.error(f"Too many tries. Locked for {max(wait // 60, 1)} more minute(s).")
         st.stop()
     code = st.text_input("Passcode", type="password")
+    remember = st.checkbox("Keep me signed in on this device", value=True,
+                           help=f"Opens without the passcode for {REMEMBER_DAYS} days after each visit. "
+                                "Use Sign out in ⚙️ Settings to end it.")
     if st.button("Unlock", type="primary"):
         if pin_ok(code):
             st.session_state.unlocked = True
+            st.session_state.signed_out = False
             _FAILS.pop(key, None)
+            rk = _remember_key() if remember else None
+            if rk:
+                st.session_state["_cookie_op"] = ("set", make_token(rk))
             st.rerun()
         _FAILS.setdefault(key, []).append(time.time())
         if _wait(key):
