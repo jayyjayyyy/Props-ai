@@ -120,8 +120,8 @@ def _row(**extra):
         },
         "profile_checks": [
             {"status": "pass", "label": "Model", "detail": "71% beats a 48% ask after fees"},
-            {"status": "pass", "label": "L5", "detail": "4 of 5 over 27.5"},
-            {"status": "pass", "label": "L10", "detail": "7 of 10"},
+            {"status": "pass", "label": "Last 5", "detail": "4 of 5 over 27.5"},
+            {"status": "pass", "label": "Last 10", "detail": "7 of 10"},
             {"status": "pass", "label": "Season", "detail": "28 of 45"},
             {"status": "pass", "label": "Defense", "detail": "Knicks are not a top-10 defense vs forwards"},
         ],

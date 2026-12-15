@@ -31,3 +31,41 @@ assert logutil.recent(3600, include_optional=True)[0]["detail"]=="HTTP 403 42501
 logutil.log_fail("read props_picks", e)
 assert logutil.recent(3600)[-1]["detail"].startswith("HTTP 403")
 print("tickets optional ok")
+
+# --- Dec 15 card outline + cryptic labels (Panthers @ Bruins screenshot) ---
+# Even outline: no ticket-stub notches, dashed stub line, or inset accent.
+_app = open(os.path.join(os.path.dirname(__file__), "..", "app.py")).read()
+assert "circle 11px" not in _app, "perforation notch mask is back"
+assert 'class="perf"' not in _app and ".perf {" not in _app, "dashed stub line is back"
+assert "inset 3px 0 0" not in _app, "inset left accent is back"
+assert "inset 4px 0 0 var(--ca" not in _app, "game-card side edges are back"
+assert "even card outline" in _app and "border: 1.5px solid var(--edge) !important" in _app
+assert 'selectbox("Parlay legs"' in _app and 'label_visibility="collapsed")' not in _app.split('selectbox("Parlay legs"')[1][:400]
+
+# Human labels: stub streamlit so ui_panels imports offline.
+import types
+sys.modules.setdefault("streamlit", types.ModuleType("streamlit"))
+import ui_panels
+_row = {"sport": "NHL", "market": "Game Total", "side": "Over", "point": 5.5,
+        "selection": "Over", "kalshi": {"ticker": "KXNHLTOTAL-26DEC15FLABOS-6",
+        "action": "YES", "ask_cents": 58, "depth": 60010}}
+_kx = ui_panels.kalshi_line(_row)
+assert "KXNHLTOTAL" not in _kx, _kx  # raw ticker not in the price box
+assert "Kalshi · Over 5.5 goals" in _kx, _kx
+assert "60,010 contracts available at this price" in _kx, _kx
+assert "58¢" in _kx and "per contract" in _kx, _kx
+# ticker still reachable for finding the market (More -> copy control)
+assert "KXNHLTOTAL-26DEC15FLABOS-6" in ui_panels.copy_text(_row)
+# price line no longer repeats the cents shown in the box below it
+_pl = ui_panels.price_line(_row)
+assert "58¢" not in _pl and "58% implied chance" in _pl, _pl
+assert ui_panels.recent_label("L20: 14/20") == "Last 20 games: hit 14 of 20"
+assert ui_panels.recent_label("L10: 7/10 · avg 28.4") == \
+    "Last 10 games: hit 7 of 10 · averaged 28.4 per game"
+assert ui_panels.recent_label("W, W, L") == "W, W, L"
+assert ui_panels.check_label("L10") == "Last 10"
+assert ui_panels.kalshi_label({"market": "Moneyline", "selection": "Boston Bruins"}) == \
+    "Kalshi · Boston Bruins to win"
+_gates = open(os.path.join(os.path.dirname(__file__), "..", "gates.py")).read()
+assert "kq['ticker']" not in _gates, "raw ticker back in check details"
+print("card outline + labels ok")

@@ -10,28 +10,14 @@ from pricing import beats_ask, contracts_for_stake, cost_per_contract, ev_pct, i
 
 
 def canonical_prob(r):
-    """The one probability PLAY/Kelly/parlays should use, when available.
-    p_cal is the source; the mirrors follow. NaN/garbage falls through."""
-    import math
-    for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob"):
-        try:
-            v = float(r.get(k))
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(v) and 0 < v < 100:
-            return v / 100.0 if v > 1 else v
+    """The one probability PLAY/Kelly/parlays should use, when available."""
+    for k in ("p_canonical", "prob_canonical", "p_cal"):
+        if r.get(k) is not None:
+            v = float(r[k]); return v / 100.0 if v > 1 else v
+    if r.get("true_prob") is not None:
+        v = float(r["true_prob"]); return v / 100.0 if v > 1 else v
     m = (r.get("model") or {}).get("prob")
-    try:
-        m = float(m)
-    except (TypeError, ValueError):
-        m = None
-    if m is not None and math.isfinite(m) and 0 < m < 100:
-        return m / 100.0
-    try:
-        v = float(r.get("prob"))
-    except (TypeError, ValueError):
-        return None
-    return v / 100.0 if math.isfinite(v) and 0 < v < 100 else None
+    return None if m is None else float(m) / 100.0
 
 
 def _age_min(value, now=None):
@@ -105,7 +91,7 @@ def evaluate(r, profile):
     if kq and kq.get("ask") is not None:
         if model_p is None:
             _add(checks, "kalshi", "Kalshi ask", "fail",
-                 f"{kq['ticker']} buy {kq['action']} at {kq['ask_cents']}¢ — no model probability")
+                 f"Kalshi buy {kq['action']} at {kq['ask_cents']}¢ — no model probability")
         else:
             stake = float(p.get("unit_dollars") or 10.0) * float(p.get("max_units") or 2.0)
             contracts = contracts_for_stake(stake, kq["ask"])
@@ -114,10 +100,11 @@ def evaluate(r, profile):
             ev = ev_pct(model_p, kq["ask"], contracts=contracts)
             ok = beats_ask(model_p, kq["ask"], contracts=contracts, margin=margin)
             thin = " · thin book" if kq.get("thin") else ""
-            depth = "depth unknown" if kq.get("depth") is None else f"depth {kq['depth']}"
+            depth = ("contracts available unknown" if kq.get("depth") is None
+                     else f"{int(kq['depth']):,} contracts available")
             margin_bit = f" · needs +{margin:.0%} margin" if margin else ""
             _add(checks, "kalshi", "Kalshi ask", "pass" if ok else "fail",
-                 f"{kq['ticker']} · buy {kq['action']} · {kq['ask_cents']}¢ ask · {depth}{thin} · "
+                 f"Buy {kq['action']} at {kq['ask_cents']}¢ per contract · {depth}{thin} · "
                  f"costs {cost:.0%} after fees at stake · model {model_p:.0%}{margin_bit}"
                  + (f" · {ev:+.1f}% EV" if ev is not None else ""))
     elif justin:

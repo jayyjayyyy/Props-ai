@@ -166,16 +166,12 @@ st.markdown("<style>" + FONTS + """
   div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk),
   div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {
       background: linear-gradient(180deg, var(--rink2), var(--rink) 70px);
-      border: 0 !important; border-radius: 14px; padding: 16px !important;
-      -webkit-mask: radial-gradient(circle 11px at 0 64px, #0000 96%, #000) 0 0 / 51% 100% no-repeat,
-                    radial-gradient(circle 11px at 100% 64px, #0000 96%, #000) 100% 0 / 51% 100% no-repeat;
-              mask: radial-gradient(circle 11px at 0 64px, #0000 96%, #000) 0 0 / 51% 100% no-repeat,
-                    radial-gradient(circle 11px at 100% 64px, #0000 96%, #000) 100% 0 / 51% 100% no-repeat;
+      border: 1.5px solid var(--edge) !important; border-radius: 14px; padding: 16px !important;
+      box-sizing: border-box;
   }
   .tk-head {display: flex; justify-content: space-between; align-items: center; gap: 8px;
       height: 32px; font-size: .78rem; color: var(--fog);}
   .tk-head .gm {white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;}
-  .perf {border-top: 2px dashed rgba(138,155,176,.32); margin: 6px -4px 12px;}
   .tk-body {display: grid; grid-template-columns: 104px 1fr; gap: 14px; align-items: center;}
   .sb {text-align: center; padding: 6px 4px 8px; border-radius: 10px; background: #0A1522;
       border: 1px solid var(--line);}
@@ -390,7 +386,6 @@ st.markdown("<style>" + FONTS + """
   .vd {box-shadow: 0 0 18px rgba(255,255,255,.12);}
   .tk.v-play .vd {box-shadow: 0 0 20px rgba(43,212,125,.6);}
   .tk.v-high .vd {box-shadow: 0 0 20px rgba(255,176,32,.55);}
-  .perf {border-top-color: rgba(160,195,240,.28);}
   .p-hot {background: linear-gradient(90deg, rgba(255,90,95,.22), rgba(255,176,32,.22)); color: #FFD27A;
       box-shadow: 0 0 12px rgba(255,140,60,.25);}
 
@@ -474,7 +469,7 @@ st.markdown("<style>" + FONTS + """
       box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 0 18px rgba(255,255,255,.12);}
   .ch, .c-play, .c-hi {background-image: linear-gradient(180deg, rgba(255,255,255,.4), rgba(255,255,255,0) 55%);}
   .gt {box-shadow: inset 0 1px 0 rgba(255,255,255,.1);}
-  .tk-head, .perf {position: relative;}
+  .tk-head {position: relative;}
 
   /* sharper type */
   .tk-pick, .mu .tm .nm, .ghm .tm, .pn b, .sb .num, .tv, .sd .pc, .mast .wm {letter-spacing: -.005em;
@@ -539,8 +534,8 @@ st.markdown("<style>" + FONTS + """
   .lks {margin: 10px 0 14px;}
   .lks-t {font-weight: 700; color: var(--chalk); margin-bottom: 6px;}
   .lk {padding: 9px 12px; border-radius: 10px; margin-bottom: 8px; background: rgba(8,17,29,.6);
-      border: 1px solid rgba(160,195,240,.14); border-left: 4px solid;}
-  .lk-g {border-left-color: #2BD47D;} .lk-b {border-left-color: #FF5A5F;}
+      border: 1px solid rgba(160,195,240,.14);}
+  .lk-g {border-color: rgba(43,212,125,.55);} .lk-b {border-color: rgba(255,90,95,.55);}
   .lk-h {font-size: .78rem; font-weight: 700; color: var(--chalk);} .lk-h span {font-weight: 500; color: var(--fog);}
   .lk-p {font-size: .9rem; color: var(--chalk); margin: 2px 0;}
   .lk-w {font-size: .8rem; color: var(--fog); line-height: 1.4;}
@@ -577,8 +572,7 @@ st.markdown("<style>" + FONTS + """
   .mu {background: radial-gradient(50% 150% at 0% 50%, var(--ga, transparent), transparent 72%),
                    radial-gradient(50% 150% at 100% 50%, var(--gb, transparent), transparent 72%),
                    var(--gloss), linear-gradient(145deg, rgba(33,56,86,.78), rgba(15,28,46,.7)) !important;
-       box-shadow: inset 4px 0 0 var(--ca, transparent), inset -4px 0 0 var(--cb, transparent),
-                   inset 0 1px 0 rgba(255,255,255,.22), 0 12px 28px rgba(0,0,0,.32) !important;}
+       box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 12px 28px rgba(0,0,0,.32) !important;}
 
   /* wordmark: the AI shimmers */
   .mast .wm i {background: linear-gradient(90deg, #2BD47D, #8CFFC4, #40AAFF, #2BD47D); background-size: 300% 100%;
@@ -617,8 +611,7 @@ st.markdown("<style>" + FONTS + """
   .mu {background: radial-gradient(50% 150% at 0% 50%, var(--ga, transparent), transparent 72%),
                    radial-gradient(50% 150% at 100% 50%, var(--gb, transparent), transparent 72%),
                    rgba(16,28,44,.92) !important;
-       box-shadow: inset 4px 0 0 var(--ca, transparent), inset -4px 0 0 var(--cb, transparent),
-                   0 10px 26px rgba(8,0,20,.45) !important;}
+       box-shadow: 0 10px 26px rgba(8,0,20,.45) !important;}
   .sb, .sd {background: rgba(7,13,20,.72) !important; border-color: var(--edge) !important;}
   details.pl[open] {border-color: rgba(245,193,74,.55) !important;}
   div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) {
@@ -630,7 +623,6 @@ st.markdown("<style>" + FONTS + """
   div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-high) {
       background: var(--gloss) padding-box, linear-gradient(160deg, rgba(23,40,58,.97), rgba(12,22,34,.98)) padding-box,
                   linear-gradient(120deg, #F5C14A, #3DDC97) border-box !important;}
-  .perf {border-top-color: rgba(200,150,255,.25);}
 
   /* pill buttons, outlined dropdowns */
   .stButton button, [data-testid="stPopover"] button, .stDownloadButton button {
@@ -705,8 +697,8 @@ st.markdown("<style>" + FONTS + """
       letter-spacing: .06em; padding: 6px 10px; border-radius: 8px; color: #070D14;}
   .kx-badge.yes {background: var(--hit);}
   .kx-badge.no {background: var(--miss); color: #fff;}
-  .kx-tick {flex: 1 0 100%; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-weight: 700; font-size: .84rem; line-height: 1.3; color: var(--gold); overflow-wrap: anywhere;}
+  .kx-label {flex: 1 0 100%; font-weight: 600; font-size: .82rem; line-height: 1.35;
+      color: var(--fog); overflow-wrap: anywhere;}
   .kx-ask {font-family: var(--display); font-weight: 900; font-size: 1.55rem; color: var(--chalk); line-height: 1;}
   .kx-ask small {font-family: var(--body); font-weight: 600; font-size: .72rem; color: var(--fog); margin-left: 6px;}
   .ckmore {margin-top: 6px;}
@@ -766,13 +758,13 @@ st.markdown("<style>" + FONTS + """
       background: #070D14 !important;
       color: #F4F1E8;
   }
-  .tk.v-play {box-shadow: inset 3px 0 0 #3DDC97, 0 0 0 1px rgba(61,220,151,.35);}
+  .tk.v-play {box-shadow: none;}
   .kx {box-shadow: 0 0 18px rgba(245,193,74,.18);}
   .kx-badge {box-shadow: 0 0 12px rgba(61,220,151,.35);}
   .hero {animation: heroIn .45s ease both;}
   @keyframes heroIn {from {opacity: 0; transform: translateY(6px);} to {opacity: 1; transform: none;}}
   /* team color on each pick card: a glow behind the gauge and a lit line under the header */
-  .tk.tc .tk-head {box-shadow: inset 0 -2px 0 var(--tc);}
+  .tk.tc .tk-head {box-shadow: none;}
   .tk.tc .tk-body {background: radial-gradient(55% 85% at 10% 50%, var(--tcg), transparent 72%);}
   .tk.tc .sb.rg {box-shadow: 0 0 0 1px var(--tcg), 0 0 26px var(--tcg), inset 0 0 24px rgba(0,0,0,.35) !important;}
   .tk.tc .lg {filter: drop-shadow(0 0 6px var(--tc));}
@@ -861,6 +853,28 @@ st.markdown("<style>" + FONTS + """
       border-radius: 12px; background: rgba(255,255,255,.03); font-size: .92rem;}
   .status-strip b {font-family: var(--display); font-weight: 800; letter-spacing: .02em;}
   .status-strip .ss-dim {color: var(--fog);}
+
+  /* even card outline (Dec 15): one uniform border on all four sides.
+     No ticket-stub notches, no dashed stub line, no inset accent bar,
+     no rotating gradient edge — verdict shows as the border color. */
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk),
+  div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {
+      border: 1.5px solid var(--edge) !important; border-radius: 14px !important;
+      box-sizing: border-box; padding: 16px !important; overflow: hidden;
+      -webkit-mask: none !important; mask: none !important;
+      background: var(--gloss), linear-gradient(160deg, rgba(23,40,58,.96), rgba(12,22,34,.98) 60%, rgba(7,13,20,.99)) !important;
+      box-shadow: 0 10px 26px rgba(8,0,20,.45) !important; animation: none !important;}
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-play),
+  div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk.v-play) {
+      border-color: rgba(61,220,151,.8) !important;}
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-high),
+  div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk.v-high) {
+      border-color: rgba(245,193,74,.85) !important;}
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-play)::after,
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-high)::after {
+      content: none !important; animation: none !important;}
+  .tk {box-shadow: none !important; box-sizing: border-box;}
+  .tk.tc .tk-head {box-shadow: none !important;}
 </style>
 """, unsafe_allow_html=True)
 ui_auth.gate()
@@ -967,22 +981,22 @@ def factors(r):
             depth_bar, depth_txt = (25, "Thin") if thin else (40, "Unknown")
         else:
             depth_bar = 30 if thin else min(100, 40 + depth / 5)
-            depth_txt = f"{depth} at ask" if not thin else f"Thin · {depth}"
+            depth_txt = f"{int(depth):,} available" if not thin else f"Thin · {int(depth):,}"
         out = [
             ("Hit chance", r["prob"], f"{r['prob']:.0f}%"),
             ("Edge vs ask", clamp(50 + r["ev"] * 5), f"{r['ev']:+.1f}%"),
-            ("Ask depth", depth_bar, depth_txt),
+            ("Contracts available", depth_bar, depth_txt),
         ]
     else:
         out = [
             ("Hit chance", r["prob"], f"{r['prob']:.0f}%"),
             ("Edge vs fair", clamp(50 + r["ev"] * 5), f"{r['ev']:+.1f}%"),
             ("Book agreement", clamp(100 - r.get("spread_pp", 0) * 10), r["agreement"]),
-            ("Market depth", clamp(r["books"] * 10), f"{r['books']} books"),
+            ("Books offering it", clamp(r["books"] * 10), f"{r['books']} books"),
         ]
     if r.get("recent_n"):
         out.append(("Recent form", r["recent_rate"] * 100,
-                    f"{round(r['recent_rate'] * r['recent_n'])}/{r['recent_n']}"))
+                    f"hit {round(r['recent_rate'] * r['recent_n'])} of {r['recent_n']}"))
     mv = r.get("move_pp", 0) or 0
     out.append(("Line movement", clamp(50 + mv * 8), f"{mv:+.0f} pts" if mv else "Steady"))
     risks = [a for a in (r.get("alerts") or "").split(" · ") if a and "disagree" not in a]
@@ -1033,12 +1047,12 @@ def factor_why(lab, r):
         if k:
             action = (k.get("action") or "YES").upper()
             cents = int(k["ask_cents"])
-            depth = "unknown" if k.get("depth") is None else f"{k['depth']} contracts"
+            depth = "unknown" if k.get("depth") is None else f"{int(k['depth']):,} contracts"
             thin = " The book is thin, so the stake is capped." if k.get("thin") else ""
             return (f"<p>Buy <b>{action}</b> on Kalshi at <b>{cents}¢</b>, which is a <b>{cents}%</b> "
                     f"implied chance before the fee. The model has this at <b>{p:.0f}%</b>.</p>"
                     f"<p><b>{ev:+.1f}%</b> is the edge after the fee, against that ask. "
-                    f"Depth at the ask: {depth}.{thin}</p>")
+                    f"Contracts available at this price: {depth}.{thin}</p>")
         pays = f" pays like a <b>{imp:.0f}%</b> chance" if imp is not None else ""
         verdict = ("That's a real edge: the book is paying more than this bet is worth." if ev >= 2.5 else
                    "Slightly positive, but under the +2.5% needed to call it a play." if ev > 0 else
@@ -1055,14 +1069,14 @@ def factor_why(lab, r):
                    f"That's a wide gap: some books see {bet} very differently, so the {p:.0f}% is less trustworthy.")
         return (f"<p>The books' fair chances for <b>{bet}</b> are <b>{sp:.1f} points</b> apart "
                 f"(<b>{r['agreement']}</b>). {verdict}</p>")
-    if lab == "Ask depth":
+    if lab == "Contracts available":
         k = ui_panels.kalshi_quote(r) or {}
-        depth = "unknown" if k.get("depth") is None else f"{k['depth']} contracts"
+        depth = "unknown" if k.get("depth") is None else f"{int(k['depth']):,} contracts"
         if k.get("thin"):
             return (f"<p>Only <b>{depth}</b> are offered at this ask. That's a thin Kalshi book, "
                     f"so the stake takes at most a quarter of it.</p>")
         return f"<p><b>{depth}</b> are resting at this ask. That's enough size to take the price shown.</p>"
-    if lab == "Market depth":
+    if lab == "Books offering it":
         return (f"<p><b>{r['books']}</b> books are offering <b>{bet}</b>. "
                 + ("That's plenty, so the fair chance is built from a lot of prices and is reliable."
                    if r["books"] >= 5 else
@@ -1294,7 +1308,7 @@ def read_strip(r):
             worth = "Above the ask"
         bits.append(f'Worth <b>{worth}</b> <span class="vr-s">vs {ui_panels.price_vs(r)}</span>')
     stake = r.get("tier_units")
-    stake = f" · {stake:g}u" if stake and v == "PLAY" else ""
+    stake = f" · {stake:g} units" if stake and v == "PLAY" else ""
     return (f'<div class="vr"><div class="vr-top"><span class="vr-l" style="color:{col}">{lean}{stake}</span>'
             f'<span class="vr-c">Conviction <b>{c}</b>/10</span></div><div class="vr-d">{dots}</div>'
             f'<div class="vr-b">{" · ".join(bits)}</div></div>')
@@ -1305,7 +1319,7 @@ def verdict_pill(r):
     if v not in VERDICT:
         return ""
     lab, col = VERDICT[v]
-    units = f" · {r['units']:g}u" if v == "PLAY" and r.get("units") else ""
+    units = f" · {r['units']:g} units" if v == "PLAY" and r.get("units") else ""
     return f'<span class="vd" style="background:{col}">{lab}{units}</span>'
 
 
@@ -1369,7 +1383,7 @@ def extra_lines(r):
         out.append(f"📐 Market projects <b>{r['proj']:g}</b> ({diff:+.1f} vs line)")
     for w in f.get("without", []):
         tag = "is out" if w["kind"] == "out" else "is questionable"
-        out.append(f"👥 {w['name']} {tag} — without him: {w['hits']}/{w['n']}, avg {w['avg']:.1f}")
+        out.append(f"👥 {w['name']} {tag} — without him: hit {w['hits']} of {w['n']}, averaged {w['avg']:.1f} per game")
     if f.get("defense"):
         out.append(f"🛡️ {f.get('opp', 'Opponent')}: {f['defense']}")
     m = r.get("model")
@@ -1411,7 +1425,7 @@ def streak_pill(r):
         run = next((i for i, x in enumerate(reversed(m)) if not x), len(m))
         return f'<span class="pill p-hot">🔥 {run} straight</span>'
     if len(m) >= 10 and sum(m[-10:]) >= 8:
-        return f'<span class="pill p-hot">Hot {sum(m[-10:])}/10</span>'
+        return f'<span class="pill p-hot">Hot: hit {sum(m[-10:])} of last 10</span>'
     return ""
 
 
@@ -1448,18 +1462,18 @@ def stat_strip(r):
     marks = r.get("l10_marks") or []
     chips = []
     if len(marks) >= 5:
-        chips.append(("L5", sum(marks[-5:]) / 5 * 100, f"{sum(marks[-5:])}/5"))
+        chips.append(("Last 5", sum(marks[-5:]) / 5 * 100, f"{sum(marks[-5:])}/5"))
     if f.get("l10"):
-        chips.append(("L10", f["l10"][0] * 100, f"{f['l10'][1]}/{f['l10'][2]}"))
+        chips.append(("Last 10", f["l10"][0] * 100, f"{f['l10'][1]}/{f['l10'][2]}"))
     elif r.get("recent_n"):
         n = r["recent_n"]
-        chips.append((f"L{n}", r["recent_rate"] * 100, f"{round(r['recent_rate'] * n)}/{n}"))
+        chips.append((f"Last {n}", r["recent_rate"] * 100, f"{round(r['recent_rate'] * n)}/{n}"))
     if f.get("season") and f["season"][2]:
-        chips.append(("SZN", f["season"][0] * 100, f"{f['season'][1]}/{f['season'][2]}"))
+        chips.append(("Season", f["season"][0] * 100, f"{f['season'][1]}/{f['season'][2]}"))
     if f.get("h2h") and f["h2h"][2]:
-        chips.append(("H2H", f["h2h"][0] * 100, f"{f['h2h'][1]}/{f['h2h'][2]}"))
+        chips.append(("Vs opponent", f["h2h"][0] * 100, f"{f['h2h'][1]}/{f['h2h'][2]}"))
     elif f.get("venue") and f["venue"][2]:
-        chips.append((f.get("venue_lbl", "Venue")[:4].upper(), f["venue"][0] * 100, f"{f['venue'][1]}/{f['venue'][2]}"))
+        chips.append((f.get("venue_lbl", "Venue"), f["venue"][0] * 100, f"{f['venue'][1]}/{f['venue'][2]}"))
     chips_html = "".join(f'<div class="hc {"g" if v >= be else "r"}">{lab}: {v:.0f}%<small>{n}</small></div>'
                          for lab, v, n in chips[:4])
     cols = f' style="grid-template-columns:repeat({len(chips[:4])},minmax(0,1fr))"' if chips else ""
@@ -1584,7 +1598,7 @@ def card(r, highlight, compact=False):
     pick = r["pick"][len(r["player/team"]):].strip() if r["pick"].startswith(r["player/team"]) else r["pick"]
     name = r["player/team"] if player else r["market"]
     sub = " · ".join(x for x in (f"📈 {r['move']}" if r.get("move") else "",
-                                 f"{r['recent']}" if r.get("recent") else "") if x)
+                                 ui_panels.recent_label(r.get("recent"))) if x)
     good = '<span class="pill p-good">Market backing it</span>' if r.get("move_pp", 0) >= 3 else ""
     warns = "".join(f'<span class="pill p-warn">{a}</span>'
                     for a in (r.get("alerts") or "").split(" · ") if a)
@@ -1602,7 +1616,6 @@ def card(r, highlight, compact=False):
         detail_bits = stat_strip(r) + extra + why_html(r) + line_shop_html(r)
         return H(f"""<div class="tk tk-compact v-{(r.get('verdict') or 'no').lower()}{' tc' if tv else ''}" style="{tv}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
-    <div class="perf"></div>
     <div class="tk-body">
       <div class="sb rg">{ring(r['prob'], sub="to hit", size=72, big=True)}</div>
       <div>
@@ -1619,7 +1632,6 @@ def card(r, highlight, compact=False):
     <details class="bks"><summary>Why + stats</summary>{read_strip(r)}{detail_bits}</details></div></div>""")
     return H(f"""<div class="tk v-{(r.get('verdict') or 'no').lower()}{' tc' if tv else ''}" style="{tv}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
-    <div class="perf"></div>
     <div class="tk-body">
       <div class="sb rg">{ring(r['prob'], sub="to hit", size=112, big=True)}</div>
       <div>
@@ -1862,7 +1874,7 @@ def show(picks, highlight, tab, limit=8, compact=False):
                     share_button(r, f"{tab}_{k}", lazy=True)
                     clip = ui_panels.copy_text(r)
                     if clip:
-                        st.caption("📋 Copy Kalshi ticker")
+                        st.caption("📋 Kalshi code — copy it to find this exact market on Kalshi")
                         st.code(clip, language=None)
     if len(picks) > limit:
         st.caption(f"{len(picks) - limit} more:")
@@ -2956,7 +2968,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
             st.caption("🔄 " + rm[1])
     if best:
         n_legs = int(ui_prefs().get("parlay_legs") or 4)
-        c1, c2, c3 = st.columns([2, 2, 1])
+        c1, c2, c3 = st.columns([3, 3, 2], vertical_alignment="bottom")
         if c1.button(f"🎰 Best {n_legs} PLAYs → parlay", width="stretch", type="primary"):
             chosen, label = auto_parlay(pool, n_legs, "ev")
             st.toast(f"Built {len(chosen)}-leg slip: {label}")
@@ -2967,9 +2979,11 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
             st.toast(f"Built {len(chosen)}-leg slip: {label}")
             _open_parlay()
             st.rerun()
-        picked_n = c3.selectbox("Legs", [2, 3, 4, 5, 6], index=[2, 3, 4, 5, 6].index(n_legs)
+        picked_n = c3.selectbox("Parlay legs", [2, 3, 4, 5, 6],
+                                index=[2, 3, 4, 5, 6].index(n_legs)
                                 if n_legs in (2, 3, 4, 5, 6) else 2,
-                                key="parlay_legs_pick", label_visibility="collapsed")
+                                format_func=lambda n: f"{n} legs",
+                                key="parlay_legs_pick")
         if picked_n != n_legs:
             save_ui_prefs(parlay_legs=picked_n)
             st.rerun()
@@ -3679,7 +3693,7 @@ def check_tab(sport):
               "worth": american(100 / res["prob"]) if 0 < res["prob"] < 100 else ""}
     box = st.container(border=True)
     box.markdown(H(f"""<div class="tk"><div class="tk-head"><span class="gm">{game_line}</span>{edge_bit}</div>
-      <div class="perf"></div><div class="tk-body">
+      <div class="tk-body">
       <div class="sb rg">{ring(res['prob'], sub="model", size=112, big=True)}</div>
       <div><div class="tk-name">{prof['name'] or pick['name']}</div><div class="tk-pick">{mk} {side} {line:g}</div>
       <div class="tk-odds"><b>{model.fair_odds(res['prob'])}</b> fair odds · projects {res['proj']:g}</div>
@@ -3850,7 +3864,7 @@ def leg_card(r):
     return H(f"""<div class="tk v-{'play' if lean in ('Top play', 'Solid play') else 'no'}">
       <div class="tk-head"><span class="gm">{r.get('game', '')}</span>
         <span class="vd" style="background:{col}">{lean} · {c}/10</span></div>
-      <div class="perf"></div><div class="tk-body">
+      <div class="tk-body">
       <div class="sb rg">{ring(r.get('true_prob', r['prob']), sub="true %", size=104, big=True)}</div>
       <div><div class="tk-name">{r['player/team']}</div>
       <div class="tk-pick">{pick[len(r['player/team']):].strip() if pick.startswith(r['player/team']) else pick}</div>
@@ -3924,10 +3938,10 @@ def analyze_tab(sport):
         col = LEAN_COL.get(lean, "#64748b")
         st.markdown(H(f"""<div class="tk"><div class="tk-head"><span class="gm">{len(rows)}-leg parlay ·
           {american(dec)}</span><span class="vd" style="background:{col}">{lean} · {c}/10</span></div>
-          <div class="perf"></div><div class="tk-body"><div class="sb rg">{ring(prob * 100, sub="all hit", size=104, big=True)}</div>
+          <div class="tk-body"><div class="sb rg">{ring(prob * 100, sub="all hit", size=104, big=True)}</div>
           <div><div class="tk-name">Whole ticket</div>
           <div class="pc-sub">Implied {imp:.1%} · true {prob:.1%}{" (legs move together)" if abs(prob - indep) > .005 else ""}</div>
-          <div class="tk-odds">EV <b style="color:{"#2BD47D" if evu > 0 else "#FF5A5F"}">{evu:+.2f}u</b> per 1u</div>
+          <div class="tk-odds">EV <b style="color:{"#2BD47D" if evu > 0 else "#FF5A5F"}">{evu:+.2f} units</b> per 1 unit</div>
           <div class="pc-sub">Weakest leg: {min(rows, key=lambda r: r["conviction"])["player/team"]}</div></div></div></div>"""),
                     unsafe_allow_html=True)
     save_ticket_ui(ab, rows, legs)
