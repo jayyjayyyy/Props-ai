@@ -1,0 +1,252 @@
+"""Bankroll & exposure layer: pure logic, no Streamlit/Supabase imports.
+
+Settings live in the existing props_settings table (key "bankroll", JSON
+value) via core.setting()/core.save_setting() — no new table needed.
+
+Exposure model: a ticket's stake is counted ONCE in the total. For the
+by-game / by-player / by-market breakdowns the stake is split equally
+across the distinct games / selections / markets in that ticket, so the
+breakdowns always sum back to the total at risk instead of double-counting
+parlay legs.
+"""
+import json
+from collections import defaultdict
+from datetime import datetime, timezone
+
+DEFAULTS = {
+    "bankroll": 1000.0,       # dollars the sizing math is based on
+    "unit_dollars": 10.0,     # 1u in dollars (matches profiles.py default)
+    "max_bet_pct": 5.0,       # cap: % of bankroll on one bet/ticket
+    "max_day_pct": 15.0,      # cap: % of bankroll open at once
+    "max_game_pct": 10.0,     # warning threshold: % of bankroll on one game
+    "max_player_pct": 10.0,   # warning threshold: % of bankroll on one player
+}
+SETTING_KEY = "bankroll"
+
+
+def parse_config(raw):
+    """Settings JSON string / dict / None -> validated config dict."""
+    cfg = dict(DEFAULTS)
+    data = raw
+    if isinstance(raw, str):
+        try:
+            data = json.loads(raw)
+        except Exception:
+            data = None
+    if isinstance(data, dict):
+        for k in DEFAULTS:
+            try:
+                v = float(data[k])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if v > 0:
+                cfg[k] = v
+    return cfg
+
+
+def config_json(cfg):
+    return json.dumps({k: float(cfg[k]) for k in DEFAULTS})
+
+
+def _money(x):
+    return round(float(x) + 1e-9, 2)
+
+
+def stake_for_units(units, cfg, open_exposure=0.0):
+    """Kelly units -> dollars, clipped by the per-bet and per-day caps.
+
+    Returns (dollars, capped_by) where capped_by is None, "bet" or "day".
+    """
+    try:
+        units = float(units or 0)
+    except (TypeError, ValueError):
+        units = 0.0
+    if units <= 0:
+        return 0.0, None
+    dollars = units * cfg["unit_dollars"]
+    capped = None
+    bet_cap = cfg["bankroll"] * cfg["max_bet_pct"] / 100.0
+    if dollars > bet_cap:
+        dollars, capped = bet_cap, "bet"
+    day_left = cfg["bankroll"] * cfg["max_day_pct"] / 100.0 - float(open_exposure or 0)
+    if dollars > day_left:
+        dollars, capped = max(0.0, day_left), "day"
+    return _money(dollars), capped
+
+
+def decimal_odds(price):
+    try:
+        p = float(price)
+    except (TypeError, ValueError):
+        return None
+    if p == 0:
+        return None
+    return 1 + (p / 100.0 if p > 0 else 100.0 / -p)
+
+
+def profit_for(result, stake, price):
+    """Graded profit in dollars. Push/void/open -> 0."""
+    try:
+        stake = float(stake or 0)
+    except (TypeError, ValueError):
+        stake = 0.0
+    if result == "loss":
+        return -stake
+    if result == "win":
+        dec = decimal_odds(price)
+        return stake * (dec - 1) if dec else 0.0
+    return 0.0
+
+
+def _legs_of(item):
+    legs = item.get("legs")
+    if isinstance(legs, list) and legs:
+        return [l for l in legs if isinstance(l, dict)]
+    # single bet (props_bets row) or a board row
+    return [{"game": item.get("game"), "selection": item.get("selection")
+             or item.get("player/team"), "market": item.get("market"),
+             "event_id": item.get("event_id"), "sport": item.get("sport")}]
+
+
+def normalize(items, kind="ticket"):
+    """Tickets/bets -> exposure items. Only open (ungraded) with a stake count."""
+    out = []
+    for it in items or []:
+        if not isinstance(it, dict) or it.get("result") in ("win", "loss", "push", "void"):
+            continue
+        try:
+            stake = float(it.get("stake") or 0)
+        except (TypeError, ValueError):
+            stake = 0.0
+        if stake <= 0:
+            continue
+        legs = _legs_of(it)
+        out.append({"kind": kind, "stake": stake, "legs": legs,
+                    "created_at": it.get("created_at"),
+                    "first_start": it.get("first_start") or it.get("commence_time")})
+    return out
+
+
+def _split(stake, keys):
+    keys = [k for k in dict.fromkeys(keys) if k]
+    if not keys:
+        return {}
+    share = stake / len(keys)
+    return {k: share for k in keys}
+
+
+def exposure(items):
+    """Total at risk + by-game/by-player/by-market (equal-split allocation)."""
+    by_game, by_player, by_market = defaultdict(float), defaultdict(float), defaultdict(float)
+    total = 0.0
+    for it in items:
+        total += it["stake"]
+        for k, v in _split(it["stake"], [l.get("game") for l in it["legs"]]).items():
+            by_game[k] += v
+        for k, v in _split(it["stake"], [l.get("selection") for l in it["legs"]]).items():
+            by_player[k] += v
+        for k, v in _split(it["stake"], [l.get("market") for l in it["legs"]]).items():
+            by_market[k] += v
+    rank = lambda d: sorted(({"name": k, "dollars": _money(v)} for k, v in d.items()),
+                            key=lambda x: -x["dollars"])
+    return {"total": _money(total), "count": len(items),
+            "by_game": rank(by_game), "by_player": rank(by_player),
+            "by_market": rank(by_market)}
+
+
+def _pct(dollars, cfg):
+    return 100.0 * dollars / cfg["bankroll"] if cfg["bankroll"] else 0.0
+
+
+def overlap_warnings(items, cfg):
+    """Concentration warnings for the current open book. Strings, worst first."""
+    exp = exposure(items)
+    warns = []
+    day_cap = cfg["bankroll"] * cfg["max_day_pct"] / 100.0
+    if exp["total"] > day_cap:
+        warns.append(f"⚠️ Open exposure ${exp['total']:,.0f} is over your "
+                     f"{cfg['max_day_pct']:g}% day cap (${day_cap:,.0f}).")
+    for row in exp["by_game"]:
+        if _pct(row["dollars"], cfg) > cfg["max_game_pct"]:
+            warns.append(f"⚠️ ${row['dollars']:,.0f} ({_pct(row['dollars'], cfg):.0f}% of "
+                         f"bankroll) rides on one game: {row['name']}.")
+    for row in exp["by_player"]:
+        if _pct(row["dollars"], cfg) > cfg["max_player_pct"]:
+            warns.append(f"⚠️ ${row['dollars']:,.0f} ({_pct(row['dollars'], cfg):.0f}% of "
+                         f"bankroll) rides on one player: {row['name']}.")
+    # same player/game appearing in several separate tickets/bets
+    seen = defaultdict(int)
+    for it in items:
+        for name in {l.get("selection") for l in it["legs"] if l.get("selection")}:
+            seen[("player", name)] += 1
+        for name in {l.get("game") for l in it["legs"] if l.get("game")}:
+            seen[("game", name)] += 1
+    for (kind, name), n in sorted(seen.items(), key=lambda kv: -kv[1]):
+        if n >= 3:
+            warns.append(f"⚠️ {name} is in {n} open {'bets' if kind == 'player' else 'tickets/bets'} "
+                         f"— one bad {kind} sinks them all.")
+    # correlated legs inside a single ticket (same game, 2+ legs)
+    for it in items:
+        games = [l.get("game") for l in it["legs"] if l.get("game")]
+        dup = [g for g in set(games) if games.count(g) > 1]
+        for g in dup:
+            warns.append(f"⚠️ Correlated ticket: {games.count(g)} legs from {g} "
+                         f"on one ${it['stake']:,.0f} ticket.")
+    return warns
+
+
+def candidate_warnings(items, legs, stake, cfg):
+    """Warnings if a candidate ticket (legs + stake) were added to the open book."""
+    cand = {"kind": "candidate", "stake": float(stake or 0),
+            "legs": [{"game": l.get("game"), "selection": l.get("selection")
+                      or l.get("player/team"), "market": l.get("market")} for l in legs or []]}
+    before = set(overlap_warnings(items, cfg))
+    after = overlap_warnings(items + [cand], cfg) if cand["stake"] > 0 else \
+        overlap_warnings(items + [{**cand, "stake": 0.01}], cfg)
+    new = [w for w in after if w not in before]
+    bet_cap = cfg["bankroll"] * cfg["max_bet_pct"] / 100.0
+    if cand["stake"] > bet_cap:
+        new.insert(0, f"⚠️ ${cand['stake']:,.0f} is over your {cfg['max_bet_pct']:g}% "
+                      f"per-bet cap (${bet_cap:,.0f}).")
+    return new
+
+
+def _when(item):
+    return str(item.get("graded_at") or item.get("created_at") or "")
+
+
+def bankroll_curve(graded, cfg):
+    """Cumulative bankroll from graded tickets/bets (stake+price+result rows).
+
+    Returns points [(label, bankroll)], profit, roi, max drawdown $ and %.
+    Bankroll setting is the starting point; curve = start + cumulative profit.
+    """
+    rows = [g for g in graded or []
+            if g.get("result") in ("win", "loss", "push", "void") and float(g.get("stake") or 0) > 0]
+    rows.sort(key=_when)
+    start = cfg["bankroll"]
+    bal, peak, max_dd, staked, profit = start, start, 0.0, 0.0, 0.0
+    points = [("start", _money(start))]
+    for g in rows:
+        p = profit_for(g["result"], g["stake"], g.get("price"))
+        profit += p
+        staked += float(g["stake"])
+        bal += p
+        peak = max(peak, bal)
+        max_dd = max(max_dd, peak - bal)
+        label = _when(g)[:10] or f"bet {len(points)}"
+        points.append((label, _money(bal)))
+    return {"points": points, "start": _money(start), "current": _money(bal),
+            "profit": _money(profit), "staked": _money(staked),
+            "roi": (profit / staked if staked else None),
+            "max_drawdown": _money(max_dd),
+            "max_drawdown_pct": (100.0 * max_dd / peak if peak else 0.0),
+            "n": len(rows)}
+
+
+def summary(cfg, open_items, graded):
+    exp = exposure(open_items)
+    curve = bankroll_curve(graded, cfg)
+    return {"cfg": cfg, "exposure": exp, "curve": curve,
+            "open_pct": _pct(exp["total"], cfg),
+            "warnings": overlap_warnings(open_items, cfg)}
