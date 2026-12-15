@@ -46,7 +46,7 @@ for _mod in (core, model, share):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, parlay_math, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -58,6 +58,7 @@ import watchlist  # noqa: E402
 import ui_auth  # noqa: E402
 import ui_panels  # noqa: E402
 import validation  # noqa: E402
+import experience  # noqa: E402
 import demo_board  # noqa: E402
 for _mod in (ui_auth, ui_panels, demo_board):
     try:
@@ -405,6 +406,15 @@ st.markdown("<style>" + FONTS + """
   .hs {box-shadow: 0 0 0 2px rgba(160,195,240,.25), 0 0 16px rgba(64,170,255,.25);}
 
   /* record strip */
+  .ten {border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin: 2px 0 12px;
+      background: linear-gradient(135deg, rgba(245,193,74,.10), rgba(61,220,151,.06));}
+  .ten-t {font-family: var(--display); font-weight: 800; font-size: 1.05rem; margin-bottom: 8px;}
+  .ten-g {display: grid; grid-template-columns: 1fr 1fr; gap: 8px;}
+  .ten-c {background: rgba(255,255,255,.04); border-radius: 10px; padding: 8px 10px; min-width: 0;}
+  .ten-c small {display: block; color: var(--fog); font-size: .72rem; text-transform: uppercase; letter-spacing: .04em;}
+  .ten-c b {display: block; overflow-wrap: anywhere;}
+  .why {margin-top: 8px; font-size: .92rem;}
+  .why li {margin: 2px 0;}
   .rstrip {display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 14px; margin: 2px 0 12px;}
   .rstrip .rt {font-size: .72rem; color: var(--fog); flex: 0 0 auto;}
   .rs {flex: 1; display: flex; flex-direction: column; align-items: center; line-height: 1.15;}
@@ -1152,6 +1162,73 @@ def books_html(r):
             f'different line, adjusted to this one · fair = that book\'s chance with its cut removed</div></details>')
 
 
+
+def why_html(r):
+    """Why this pick: 3 plain reasons + 1 risk (experience.why_pick)."""
+    try:
+        w = experience.why_pick(r)
+    except Exception:
+        return ""
+    items = "".join(f"<li>{_esc(x)}</li>" for x in w["reasons"])
+    return (f'<details class="bks why"><summary>Why this pick</summary>'
+            f'<ul>{items}</ul><div class="gw"><b>⚠️ Risk:</b> {_esc(w["risk"])}</div></details>')
+
+
+def line_shop_html(r):
+    """Best price across books + your-book-worse warning."""
+    try:
+        shop = experience.line_shop(r, your_book=ui_prefs().get("your_book"))
+    except Exception:
+        return ""
+    if not shop["rows"]:
+        return ""
+    warn = f'<div class="gw">{_esc(shop["warning"])}</div>' if shop["warning"] else ""
+    return warn
+
+
+def tonight_10s(rows, games):
+    """Tonight in 10 seconds: best PLAY, safest, biggest edge, next game,
+    exposure -- one glance at the top of Tonight."""
+    try:
+        cfg = bankroll_cfg()
+        exp_total = bankroll.exposure(open_exposure_items())["total"] if SB_ON else 0.0
+        snap = experience.tonight_snapshot(rows, games=games, exposure_total=exp_total,
+                                           bankroll=cfg["bankroll"])
+    except Exception:
+        return
+    def cell(title, r, sub=""):
+        if not r:
+            return f'<div class="ten-c"><small>{title}</small><b>—</b><span>none yet</span></div>'
+        prob = r.get("prob")
+        prob_s = f"{prob:.0f}% to hit" if isinstance(prob, (int, float)) else ""
+        odds = r.get("best odds") or ""
+        detail = " · ".join(x for x in (prob_s, odds, sub) if x)
+        return (f'<div class="ten-c"><small>{title}</small>'
+                f'<b>{_esc(experience.pick_label(r))}</b><span>{_esc(detail)}</span></div>')
+    nxt = snap["next_game"]
+    nxt_s = ""
+    if nxt:
+        nxt_s = (f"{nxt.get('away_team', '')} @ {nxt.get('home_team', '')} · "
+                 f"{local_time(nxt.get('commence_time') or nxt.get('commence'))}")
+    exp_s = f"${snap['exposure']:,.0f} open"
+    if snap["exposure_pct"] is not None:
+        exp_s += f" ({snap['exposure_pct']:.0f}% of bankroll)"
+    edge_r = snap["biggest_edge"]
+    edge_sub = ""
+    if edge_r is not None:
+        e = edge_r.get("edge_pp", edge_r.get("ev"))
+        edge_sub = f"{e:+.1f} pts edge" if isinstance(e, (int, float)) else ""
+    st.markdown(H(
+        f'<section class="ten"><div class="ten-t">⚡ Tonight in 10 seconds · '
+        f'{snap["play_count"]} PLAY · {snap["high_count"]} HIGH</div><div class="ten-g">'
+        + cell("Best PLAY", snap["best_play"])
+        + cell("Safest", snap["safest"])
+        + cell("Biggest edge", edge_r, edge_sub)
+        + f'<div class="ten-c"><small>Next game</small><b>{_esc(nxt_s or "—")}</b>'
+          f'<span>{_esc(exp_s)}</span></div>'
+        + "</div></section>"), unsafe_allow_html=True)
+
+
 def read_strip(r):
     """Vantic-style read: tier + stake, 1-10 conviction, edge, EV per unit, what the bet is worth."""
     if r.get("conviction") is None:
@@ -1480,7 +1557,7 @@ def card(r, highlight, compact=False):
       </div>
     </div>
     {stat_strip(r)}
-    <div class="tk-foot">{read_strip(r)}{alt}{good}{warns}{extra}{gates_html(r)}</div>""" + ("" if compact else f"""
+    <div class="tk-foot">{read_strip(r)}{alt}{good}{warns}{extra}{why_html(r)}{line_shop_html(r)}{gates_html(r)}</div>""" + ("" if compact else f"""
     {bars_html(r)}
     {history_chart(r)}
     {model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))}
@@ -1759,6 +1836,12 @@ def parlay_tab(rows, n_games):
         for b in legs[i + 1:]:
             if conflict(a, b):
                 st.warning(f"{a['player/team']} {a['pick']} and {b['player/team']} {b['pick']} can't both win.")
+    try:
+        corr = experience.correlation_summary(legs, joint=prob, indep=indep)
+        if corr["warning"]:
+            st.warning(corr["warning"])
+    except Exception:
+        pass
     links_html(legs, prob, indep)
     if any(l.get("alerts") for l in legs):
         st.warning("At least one leg has an alert (injury, weather, rest or books disagreeing).")
@@ -1779,6 +1862,10 @@ def parlay_tab(rows, n_games):
                    unsafe_allow_html=True)
         b.button("✕", key=f"rm_{pk(l)}", on_click=toggle_leg, args=(pk(l), l))
     st.button("Clear parlay", on_click=lambda: st.session_state.update(parlay={}))
+    with st.expander("📋 Copy slip"):
+        st.caption("Tap the copy icon — legs, lines, odds and payout, ready to paste.")
+        st.code(experience.slip_text(legs, dec=dec, book=book, prob=prob, indep=indep),
+                language=None)
     place_bet_ui(legs, dec, book)
     price = f"{american(dec)} at {book}" if book else "no single book offers every leg"
     summary = (f"{len(legs)} legs; app's chance all hit {prob:.1%} ({indep:.1%} if unrelated); fair odds "
@@ -2090,6 +2177,21 @@ def track_record():
         show_b = bets[["game", "market", "selection", "side", "point", "price", "book", "stake", "result"]].copy()
         show_b["result"] = show_b["result"].fillna("open")
         st.dataframe(show_b, hide_index=True, width="stretch")
+    try:
+        tend = experience.tendencies(cached_bets(), cached_tickets())
+        if tend["n"]:
+            st.subheader("🧭 Your tendencies")
+            st.caption("From bets you actually placed — small samples are labeled, not judged.")
+            for title, rows_ in (("By sport", tend["by_sport"]), ("By market", tend["by_market"])):
+                if rows_:
+                    st.caption(title)
+                    st.dataframe(pd.DataFrame([{
+                        "": x["name"], "Record": f"{x['w']}-{x['n'] - x['w']}",
+                        "Hit %": f"{x['hit']:.0%}" if x["hit"] is not None else "—",
+                        "ROI": f"{x['roi']:+.0%}" if x["roi"] is not None else "—",
+                        "Read": x["read"]} for x in rows_]), hide_index=True, width="stretch")
+    except Exception:
+        pass
 
     try:
         data = record_picks()
@@ -2144,6 +2246,16 @@ def track_record():
             st.caption(f"Kalshi CLV: {kclv['avg']:+.1f}¢ on average "
                        f"({kclv['beat']:.0%} beat the closing ask, {kclv['n']} picks{cov}).")
 
+        try:
+            aut = experience.autopsy(done.to_dict("records"))
+            if aut["items"]:
+                st.subheader("🔎 Post-game autopsy")
+                st.caption("Why recent losses lost: " + " · ".join(
+                    f"{k} ×{v}" for k, v in sorted(aut["counts"].items(), key=lambda x: -x[1])))
+                for it in aut["items"][:8]:
+                    st.caption(f"❌ **{it['label']}** — {it['cause']}: {it['why']}")
+        except Exception:
+            pass
         st.subheader("Calibration")
         st.caption("If the probabilities are accurate, each bar pair should be about equal.")
         done["bucket"] = pd.cut(done["prob"], [0, .4, .5, .55, .6, .65, .7, .75, .8, 1.0])
@@ -2620,6 +2732,18 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         pool = [r for sp in SPORTS for gv in boards_cached(sp).values()
                 if ts(gv["game"]["commence_time"]) < cutoff for r in rejudge(gv, min_prob)["rows"]]
     best = core.rank_best(pool)
+    tonight_10s(pool, games)
+    books_seen = sorted({b.get("book") for r in pool for b in (r.get("book_lines") or [])
+                         if b.get("book")})
+    if books_seen:
+        cur = ui_prefs().get("your_book")
+        opts = ["(pick your book)"] + books_seen
+        picked_book = st.selectbox("Your book (for line-shop warnings)", opts,
+                                   index=opts.index(cur) if cur in opts else 0,
+                                   key="your_book_pick")
+        if picked_book != "(pick your book)" and picked_book != cur:
+            save_ui_prefs(your_book=picked_book)
+            st.rerun()
     if have:
         # Oldest board behind the picks, not newest: one fresh game must
         # not make a slate of stale boards read "board 4 min old".
