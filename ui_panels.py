@@ -114,16 +114,17 @@ def copy_text(r):
 
 
 def slate_html(counts):
-    """Games on the board, before a matchup is opened."""
-    cells = "".join(
-        f'<div><b>{n}</b><span>{_esc(sp)}</span></div>'
-        for sp, (n, _day) in (counts or {}).items() if n)
+    """Games on the board, before a matchup is opened: one slim strip.
+
+    Was a full hero block repeating the per-sport counts the sport pills
+    right below it already show; on a phone that pushed the first card
+    off screen. Same numbers, one line."""
+    cells = " · ".join(
+        f"{_esc(sp)} {n}" for sp, (n, _day) in (counts or {}).items() if n)
     total = sum(n for n, _d in (counts or {}).values())
-    if not cells:
-        cells = '<div><b>0</b><span>Games up</span></div>'
-    return (f'<section class="hero"><div class="hero-k">Today\'s plays</div>'
-            f'<div class="hero-t">{total} games on the board</div>'
-            f'<div class="hero-stats">{cells}</div></section>')
+    dim = f' <span class="ss-dim">{cells}</span>' if cells else ""
+    return (f'<div class="status-strip"><span>🏟️ <b>{total} games</b> '
+            f'on the board</span>{dim}</div>')
 
 
 def hero_html(rows, title="Tonight's plays"):

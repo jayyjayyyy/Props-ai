@@ -2587,6 +2587,13 @@ def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_status
         out += got
         if len(got) < 1000:
             break
+    if len(out) >= cap:
+        # A full last page at the cap means rows may have been left behind.
+        # That truncation must be visible, not silent: learning/grading on a
+        # quietly-clipped record is how stale samples pass as current ones.
+        log_fail(f"read {table} cap",
+                 RuntimeError(f"hit the {cap}-row cap ({len(out)} rows read); "
+                              "older rows may be truncated"))
     return out
 
 
@@ -2751,17 +2758,29 @@ def closing_info(rows, hist):
 
 def momentum_samples(hist, order):
     """(early move, later move) per line with 3+ looks before the game, in game order."""
+    return momentum_samples_grouped(hist, order)[0]
+
+
+def momentum_samples_grouped(hist, order):
+    """(samples, event groups, weights) for learn.fit_momentum.
+
+    Every line in one game moves on the same news, so the fit splits by
+    event (no game straddles train/holdout) and each game counts once
+    however many of its lines had 3+ looks."""
     by_game = defaultdict(list)
     for key, h in hist.items():
         vals = _hist_vals(h)
         if len(vals) >= 3:
             by_game[key[0]].append(vals)
-    out = []
+    samples, groups, weights = [], [], []
     for eid in order:
-        for h in by_game.get(eid, []):
+        lines = by_game.get(eid, [])
+        for h in lines:
             mid = h[len(h) // 2]
-            out.append((mid - h[0], h[-1] - mid))
-    return out
+            samples.append((mid - h[0], h[-1] - mid))
+            groups.append(eid)
+            weights.append(1.0 / len(lines))
+    return samples, groups, weights
 
 
 # Kinds of same-game link that graded board rows can be sorted into without knowing a
@@ -2775,6 +2794,16 @@ MAX_CORR_PAIRS = 20000  # newest pairs per kind that the fit reads (keeps learn(
 def corr_pairs(oldest):
     """{kind: [(p1, p2, starting rho, both won)]} from graded rows of the same game, oldest first.
     Two bets on the same market are skipped (alt lines and opposite sides are not parlay links)."""
+    return {kind: pairs for kind, (pairs, _g, _w) in corr_pairs_grouped(oldest).items()}
+
+
+def corr_pairs_grouped(oldest):
+    """{kind: (pairs, event groups, weights)} for learn.fit_corr_scale.
+
+    Pairs from one game share legs and outcomes: the fit splits by event
+    and each game counts once per kind, however many pairs it produced
+    (up to MAX_PAIRS_PER_GAME), instead of one busy game outweighing
+    hundreds of quiet ones."""
     by_game = defaultdict(list)
     order = []
     for p in oldest:
@@ -2796,9 +2825,17 @@ def corr_pairs(oldest):
                     continue
                 pa, pb = float(a["prob"]), float(b["prob"])
                 pa, pb = (pa / 100 if pa > 1 else pa), (pb / 100 if pb > 1 else pb)
-                out[kind].append((pa, pb, rho, 1.0 if a["result"] == b["result"] == "win" else 0.0))
+                out[kind].append(((pa, pb, rho, 1.0 if a["result"] == b["result"] == "win" else 0.0), eid))
                 n += 1
-    return out
+    grouped = {}
+    for kind, items in out.items():
+        per_game = defaultdict(int)
+        for _pair, eid in items:
+            per_game[eid] += 1
+        grouped[kind] = ([pair for pair, _eid in items],
+                         [eid for _pair, eid in items],
+                         [1.0 / per_game[eid] for _pair, eid in items])
+    return grouped
 
 
 LEARN_REPORT = {"close": {}, "corr": {}, "momentum": {}, "skew": {}, "trials": {}, "clv": {}, "sim_cal": {},
@@ -2859,9 +2896,10 @@ def _fit_market_blend(rows, close=None, force=False):
         pairs = pairs[::-1]  # graded_rows is newest first; the held-out slice must be the newest
         quads = [q for q, _ in pairs]
         gw = learn_mod.group_weights([r for _, r in pairs])  # one game's lines count once
-        w, info = learn_mod.pick_blend_close(quads, weights=gw)
+        groups = [r.get("event_id") or None for _, r in pairs]
+        w, info = learn_mod.pick_blend_close(quads, weights=gw, groups=groups)
         if w is None and "need" in (info.get("reason") or ""):
-            w, info = learn_mod.pick_blend([q[:3] for q in quads], weights=gw)
+            w, info = learn_mod.pick_blend([q[:3] for q in quads], weights=gw, groups=groups)
         n = info.get("n") or len(quads)
         if w is not None:
             bsim_engine.BLEND[key] = w
@@ -2928,15 +2966,22 @@ def _learn_impl():
         hist = {}
     close_info = closing_info(oldest, hist)
     close = {k: v for k, (v, _age) in close_info.items()}
-    lam, minfo = learn_mod.fit_momentum(momentum_samples(hist, [e for e, _ in recent]))
+    _ms, _mg, _mw = momentum_samples_grouped(hist, [e for e, _ in recent])
+    # Grouped weights are in game units (one game counts once), so the
+    # threshold/shrink are game counts too: 60 games to learn from.
+    lam, minfo = learn_mod.fit_momentum(_ms, min_n=60, weights=_mw, groups=_mg,
+                                        shrink_k=60)
     MOMENTUM["lambda"], MOMENTUM["info"] = (lam or 0.0), minfo
     LEARN_REPORT["momentum"] = minfo
     _fit_market_blend(oldest, close)
     # Same-game links: rescale each kind only when graded pairs say the starting guess is off.
     CORR_SCALE.clear()
     LEARN_REPORT["corr"] = {}
-    for kind, pairs in corr_pairs(oldest).items():
-        scale, cinfo = learn_mod.fit_corr_scale(pairs[-MAX_CORR_PAIRS:])
+    for kind, (pairs, groups, weights) in corr_pairs_grouped(oldest).items():
+        # Game-unit weights/threshold: 100 games in the training slice.
+        scale, cinfo = learn_mod.fit_corr_scale(
+            pairs[-MAX_CORR_PAIRS:], min_n=100,
+            weights=weights[-MAX_CORR_PAIRS:], groups=groups[-MAX_CORR_PAIRS:])
         LEARN_REPORT["corr"][kind] = cinfo
         if scale is not None:
             CORR_SCALE[kind] = scale
@@ -2976,13 +3021,22 @@ def _learn_impl():
         mod = float(p["model_prob"])
         mkt, mod = (mkt / 100 if mkt > 1 else mkt), (mod / 100 if mod > 1 else mod)
         by_sport[p.get("sport") or "?"].append(
-            (mkt, mod, 1.0 if p["result"] == "win" else 0.0, close.get(p.get("pick_key"))))
+            ((mkt, mod, 1.0 if p["result"] == "win" else 0.0, close.get(p.get("pick_key"))), p))
     LEARN_REPORT["close"] = {}
-    for sport, quads in by_sport.items():
+    for sport, items in by_sport.items():
+        quads = [q for q, _p in items]
+        # One player/market/game counts once (alt lines share the outcome)
+        # and no game straddles the train/holdout cut: without both, a
+        # single busy slate could adopt a blend weight by itself.
+        gw = learn_mod.group_weights([p for _q, p in items])
+        groups = [p.get("event_id") or None for _q, p in items]
         # The closing line first: far less noisy than win/loss, so it can decide sooner.
-        w_market, _info = learn_mod.pick_blend_close(quads, prior=1.0, min_n=MIN_BLEND_N // 2)
+        w_market, _info = learn_mod.pick_blend_close(
+            quads, prior=1.0, min_n=MIN_BLEND_N // 2, weights=gw, groups=groups)
         if w_market is None and "need" in (_info.get("reason") or ""):
-            w_market, _info = learn_mod.pick_blend([q[:3] for q in quads], prior=1.0, min_n=MIN_BLEND_N)
+            w_market, _info = learn_mod.pick_blend(
+                [q[:3] for q in quads], prior=1.0, min_n=MIN_BLEND_N,
+                weights=gw, groups=groups)
         LEARN_REPORT["close"][sport] = _info
         if w_market is not None and w_market < 1.0:
             BLEND_W[sport] = round(min(0.5, 1.0 - w_market), 2)

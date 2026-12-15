@@ -143,6 +143,30 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
     data = usable(rows)
     n = len(data)
     frozen_n = int(n * frozen_fraction) if n >= 40 else 0
+    if frozen_n:
+        # Snap the frozen cut to an event boundary: rows from one game
+        # share an outcome, so a game straddling body/frozen leaks into
+        # both and the "never used to choose anything" slice is not clean.
+        # Nearest boundary to the target size; ties take the larger frozen
+        # slice. Rows without an event id fall back to commence_time, then
+        # to their own row (no blocking).
+        def _grp(i, r):
+            return (r.get("event_id") or r.get("commence_time")
+                    or ("__row__", i))
+        keys = [_grp(i, r) for i, r in enumerate(data)]
+        target_cut = n - frozen_n
+        last_pos = {}
+        for i, k in enumerate(keys):
+            last_pos[k] = i
+        cuts, prefix_last = [], -1
+        for i in range(n):
+            # Cut before i is clean when no group seen so far reappears.
+            if 0 < i and prefix_last < i:
+                cuts.append(i)
+            prefix_last = max(prefix_last, last_pos[keys[i]])
+        if cuts:
+            cut = min(cuts, key=lambda i: (abs(i - target_cut), i))
+            frozen_n = n - cut
     frozen = data[n - frozen_n:] if frozen_n else []
     body = data[:n - frozen_n] if frozen_n else data
     fold_reports = []
@@ -211,6 +235,9 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
             "PLAY/HIGH; the rest are unhighlighted board outcomes."),
         "body_n": len(body),
         "frozen_n": len(frozen),
+        "frozen_events": len({str(r.get("event_id") or r.get("commence_time") or id(r))
+                              for r in frozen}),
+        "frozen_split": "event-blocked",
         "frozen": metrics([(r["_p"], r["_y"]) for r in frozen]),
         "overall": metrics([(r["_p"], r["_y"]) for r in scored]),
         "folds": fold_reports,

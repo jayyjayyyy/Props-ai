@@ -850,7 +850,17 @@ st.markdown("<style>" + FONTS + """
     .hero-stats b {font-size: 1.35rem;}
     .block-container {padding-left: .7rem !important; padding-right: .7rem !important;}
     .sb.rg, .sb.rg .ring {width: 96px !important; height: 96px !important;}
+    /* compact cards stay compact on phones (72px ring in a 76px column);
+       without this the 96px rule above wins at equal specificity */
+    .tk.tk-compact .tk-body {grid-template-columns: 76px minmax(0, 1fr) !important; gap: 10px !important;}
+    .tk.tk-compact .sb.rg, .tk.tk-compact .sb.rg .ring {width: 72px !important; height: 72px !important;}
   }
+  /* slim status strips (slate/digest/tonight-10s consolidated) */
+  .status-strip {display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline;
+      padding: 8px 12px; margin: 2px 0 10px; border: 1px solid var(--line);
+      border-radius: 12px; background: rgba(255,255,255,.03); font-size: .92rem;}
+  .status-strip b {font-family: var(--display); font-weight: 800; letter-spacing: .02em;}
+  .status-strip .ss-dim {color: var(--fog);}
 </style>
 """, unsafe_allow_html=True)
 ui_auth.gate()
@@ -1198,8 +1208,10 @@ def line_shop_html(r):
 
 
 def tonight_10s(rows, games):
-    """Tonight in 10 seconds: best PLAY, safest, biggest edge, next game,
-    exposure -- one glance at the top of Tonight."""
+    """Tonight in 10 seconds, phone-diet style: one status strip (best PLAY,
+    next game, exposure) so the first card is on screen fast; the full
+    safest/biggest-edge grid folds into an expander. PLAY/HIGH counts live
+    in tonight_digest's strip only -- they used to print in both places."""
     try:
         cfg = bankroll_cfg()
         exp_total = bankroll.exposure(open_exposure_items())["total"] if SB_ON else 0.0
@@ -1229,15 +1241,30 @@ def tonight_10s(rows, games):
     if edge_r is not None:
         e = edge_r.get("edge_pp", edge_r.get("ev"))
         edge_sub = f"{e:+.1f} pts edge" if isinstance(e, (int, float)) else ""
-    st.markdown(H(
-        f'<section class="ten"><div class="ten-t">⚡ Tonight in 10 seconds · '
-        f'{snap["play_count"]} PLAY · {snap["high_count"]} HIGH</div><div class="ten-g">'
-        + cell("Best PLAY", snap["best_play"])
-        + cell("Safest", snap["safest"])
-        + cell("Biggest edge", edge_r, edge_sub)
-        + f'<div class="ten-c"><small>Next game</small><b>{_esc(nxt_s or "—")}</b>'
-          f'<span>{_esc(exp_s)}</span></div>'
-        + "</div></section>"), unsafe_allow_html=True)
+    best = snap["best_play"]
+    if best:
+        prob = best.get("prob")
+        prob_s = f" · {prob:.0f}% to hit" if isinstance(prob, (int, float)) else ""
+        odds_s = f" · {best.get('best odds')}" if best.get("best odds") else ""
+        best_s = f"⚡ Best PLAY: <b>{_esc(experience.pick_label(best))}</b>{_esc(prob_s + odds_s)}"
+    else:
+        best_s = "⚡ <b>No PLAY yet</b> on the pulled board"
+    strip_bits = [f"<span>{best_s}</span>"]
+    if nxt_s:
+        strip_bits.append(f'<span class="ss-dim">Next: {_esc(nxt_s)}</span>')
+    if snap["exposure"]:
+        strip_bits.append(f'<span class="ss-dim">{_esc(exp_s)}</span>')
+    st.markdown(H(f'<div class="status-strip">{"".join(strip_bits)}</div>'),
+                unsafe_allow_html=True)
+    with st.expander("⚡ Tonight in 10 seconds — safest, biggest edge", expanded=False):
+        st.markdown(H(
+            '<section class="ten"><div class="ten-g">'
+            + cell("Best PLAY", snap["best_play"])
+            + cell("Safest", snap["safest"])
+            + cell("Biggest edge", edge_r, edge_sub)
+            + f'<div class="ten-c"><small>Next game</small><b>{_esc(nxt_s or "—")}</b>'
+              f'<span>{_esc(exp_s)}</span></div>'
+            + "</div></section>"), unsafe_allow_html=True)
 
 
 def read_strip(r):
@@ -1714,6 +1741,13 @@ def plain_db_error(e, what=None):
 def watch_button(r, key):
     """⭐ on the bet card: pre-filled price-target popover."""
     with st.popover("⭐ Watch", width="stretch"):
+        _watch_form(r, key)
+
+
+def _watch_form(r, key):
+    """The watch price-target form itself, so card actions can render it
+    inline inside the More popover instead of nesting popovers."""
+    if True:
         st.caption(f"{r['player/team']} — {r['pick']} ({r['market']}) · now {r.get('best odds', '')}")
         if not SB_ON:
             st.caption("Turn on Supabase in ⚙️ Settings to save a watchlist.")
@@ -1776,7 +1810,16 @@ def share_payload(r):
     }.items()))
 
 
-def share_button(r, key):
+def share_button(r, key, lazy=False):
+    """Share-card download. lazy=True renders no PNG until tapped: show()
+    used to PIL-render a share card for every pick on every rerun, for a
+    button almost never pressed."""
+    flag = f"sh_want_{key}"
+    if lazy and not st.session_state.get(flag):
+        if st.button("📤 Share card", key=f"sh_make_{key}", width="stretch"):
+            st.session_state[flag] = True
+            st.rerun()
+        return
     try:
         png = share_png(share_payload(r))
     except Exception:
@@ -1787,8 +1830,11 @@ def share_button(r, key):
 
 
 def show(picks, highlight, tab, limit=8, compact=False):
+    # Auto = compact: Justin is phone-only, so the default card is the
+    # small-ring one with why/stats folded; Full is the explicit opt-in
+    # for charts/books/history on every card.
     _density = ui_prefs().get("density") or "auto"
-    if _density == "compact":
+    if _density in ("compact", "auto"):
         compact = True
     elif _density == "full":
         compact = False
@@ -1799,20 +1845,24 @@ def show(picks, highlight, tab, limit=8, compact=False):
         k = pk(r)
         with st.container(border=True):
             st.markdown(card(r, highlight, compact), unsafe_allow_html=True)
-            clip = ui_panels.copy_text(r)
-            if clip:
-                with st.expander("📋 Copy Kalshi ticker", expanded=False):
-                    st.code(clip, language=None)
-            a, b, c, d = st.columns(4)
+            # Two primary actions on the card; Watch / Share / copy fold
+            # into More so each card is one row shorter on a phone.
+            a, b, c = st.columns(3)
             a.button("✓ Parlay" if k in legs else "➕ Parlay", key=f"{tab}_{k}",
                      on_click=toggle_leg, args=(k, r), type="primary" if k in legs else "secondary",
                      width="stretch")
             with b:
                 placed_it(r, f"{tab}_{k}")
             with c:
-                watch_button(r, f"{tab}_{k}")
-            with d:
-                share_button(r, f"{tab}_{k}")
+                with st.popover("⋯ More", width="stretch"):
+                    st.caption("⭐ Watch this price")
+                    _watch_form(r, f"{tab}_{k}")
+                    st.divider()
+                    share_button(r, f"{tab}_{k}", lazy=True)
+                    clip = ui_panels.copy_text(r)
+                    if clip:
+                        st.caption("📋 Copy Kalshi ticker")
+                        st.code(clip, language=None)
     if len(picks) > limit:
         st.caption(f"{len(picks) - limit} more:")
         st.dataframe([{k: r.get(k, "") for k in SHOW_COLS} for r in picks[limit:]],
@@ -2796,15 +2846,6 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
     tonight_10s(pool, pool_games)
     books_seen = sorted({b.get("book") for r in pool for b in (r.get("book_lines") or [])
                          if b.get("book")})
-    if books_seen:
-        cur = ui_prefs().get("your_book")
-        opts = ["(pick your book)"] + books_seen
-        picked_book = st.selectbox("Your book (for line-shop warnings)", opts,
-                                   index=opts.index(cur) if cur in opts else 0,
-                                   key="your_book_pick")
-        if picked_book != "(pick your book)" and picked_book != cur:
-            save_ui_prefs(your_book=picked_book)
-            st.rerun()
     if have:
         # Oldest board behind the picks, not newest: one fresh game must
         # not make a slate of stale boards read "board 4 min old".
@@ -2815,8 +2856,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         mins_to_start = min((ts(g["commence_time"]) - datetime.now(timezone.utc)).total_seconds() / 60
                             for g in games) if games else None
         far = mins_to_start is not None and mins_to_start > 180
-        st.caption(f"{len(have)} of {len(games)} games pulled · oldest board {age_words(age)} old"
-                   f"{credits}."
+        st.caption(f"Oldest board {age_words(age)} old{credits}."
                    + (" Saved board only — it refreshes closer to game time." if far else ""))
         if age is not None and age > 60 and not far:
             st.warning("⏳ Board is over an hour old — prices are too old for PLAY checks. "
@@ -2849,6 +2889,22 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         st.info("Preview board — PLAY checks run closer to game time when prices refresh."
                 if far_only else
                 "Nothing passes the checks in tonight's pulled games yet — no forced picks.")
+    if books_seen:
+        # Below the cards, collapsed: picking your book is a once-ever
+        # setting, not something between Justin and the first pick. The
+        # cards above already use the saved book for line-shop warnings;
+        # changing it reruns and repaints them.
+        cur = ui_prefs().get("your_book")
+        label = f"🏦 Your book: {cur} (line-shop warnings)" if cur else \
+            "🏦 Your book (for line-shop warnings)"
+        with st.expander(label, expanded=False):
+            opts = ["(pick your book)"] + books_seen
+            picked_book = st.selectbox("Your book (for line-shop warnings)", opts,
+                                       index=opts.index(cur) if cur in opts else 0,
+                                       key="your_book_pick")
+            if picked_book != "(pick your book)" and picked_book != cur:
+                save_ui_prefs(your_book=picked_book)
+                st.rerun()
     if missing:
         cost = credits_per_game(markets, sharp, exchanges, alts) * len(missing)
         if st.button(f"⚡ Pull {len(missing)} game{'s' if len(missing) > 1 else ''} without a board (~{cost} credits)",
@@ -3058,7 +3114,12 @@ def watchlist_panel(gv=None):
                 except Exception as exc:
                     st.error(plain_db_error(exc))
 def tonight_digest(boards, total_games=None, game_ids=None):
-    """Slim one-glance summary: PLAY / HIGH / Pending + pulled scope."""
+    """One status strip: PLAY / HIGH / Pending + pulled scope.
+
+    Was three big metric columns plus captions repeating what Tonight-10s
+    and best_tonight already said; the first card now comes sooner. Counts
+    still come from signals.digest_counts on the rejudged boards, so the
+    strip can never disagree with the cards (verdict logic untouched)."""
     # boards holds every upcoming board for the sport; the digest is about
     # tonight's slate only, or it reads "2 of 1 games pulled".
     if game_ids is not None:
@@ -3069,19 +3130,18 @@ def tonight_digest(boards, total_games=None, game_ids=None):
             st.caption(f"0 of {total_games} games pulled yet — pull below to see best bets.")
         return
     d = signals.digest_counts(rows)
-    cols = st.columns(3)
-    cols[0].metric("✅ PLAY", d["play"])
-    cols[1].metric("🔥 HIGH %", d["high"])
-    cols[2].metric("⏳ Pending news", d["pending"])
-    bits = []
-    if d.get("steam"):
-        bits.append(f"💨 {d['steam']} steam")
-    if d.get("stale"):
-        bits.append(f"⚠️ {d['stale']} possible stale book — verify price")
-    if bits:
-        st.caption(" · ".join(bits) + " (display only — verdicts unchanged)")
+    bits = [f"<span>✅ <b>{d['play']} PLAY</b></span>",
+            f"<span>🔥 <b>{d['high']} HIGH %</b></span>"]
+    if d["pending"]:
+        bits.append(f"<span>⏳ {d['pending']} pending news</span>")
     if total_games:
-        st.caption(f"From {len(boards)} of {total_games} games pulled.")
+        bits.append(f'<span class="ss-dim">{len(boards)} of {total_games} games pulled</span>')
+    if d.get("steam"):
+        bits.append(f"<span>💨 {d['steam']} steam</span>")
+    if d.get("stale"):
+        bits.append(f"<span>⚠️ {d['stale']} possible stale book — verify price</span>")
+    st.markdown(H(f'<div class="status-strip">{"".join(bits)}</div>'),
+                unsafe_allow_html=True)
 def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     sel = st.session_state.get("game")
     if sel and sel["sport"] == sport:
@@ -4969,9 +5029,10 @@ with st.sidebar:
     density = st.segmented_control(
         "Card density", _dens_opts,
         default=_prefs.get("density") if _prefs.get("density") in _dens_opts else "auto",
-        format_func=lambda k: {"auto": "Auto", "compact": "Compact", "full": "Full"}[k],
-        help="Compact folds why/stats into one tap and shrinks the ring; "
-             "failed checks and alerts stay visible either way.")
+        format_func=lambda k: {"auto": "Auto (compact)", "compact": "Compact", "full": "Full"}[k],
+        help="Auto is compact (phone-first): folds why/stats into one tap and "
+             "shrinks the ring. Full shows charts and every book on each card. "
+             "Failed checks and alerts stay visible either way.")
     st.toggle("Show Underdog Flex", value=False, key="show_flex",
               help="Off by default. Justin doesn't use Underdog Flex.")
     st.caption(f"≈ {credits_per_game(markets, sharp, exchanges, alts)} credits per game pulled")

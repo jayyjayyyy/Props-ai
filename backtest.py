@@ -163,7 +163,9 @@ def run(rows, base_weights=None, folds=FOLDS, gate_ev=None):
             add("weights" if weights else "weights_base", lambda r, m=mult: learn_mod.reconstruct_prob(
                 r.get("model_checks") or {}, base_weights, multipliers=m))
         # Sim CAL candidate: residual fit on training samples only.
-        train_xs = [(p, y, w) for _b, _s, p, y, _t, w in sim_cal.samples(train)]
+        # sim_cal.samples rows are 7-tuples (event_id last, for its own
+        # event-blocked gate); this candidate only needs (p, y, weight).
+        train_xs = [(p, y, w) for _b, _s, p, y, _t, w, _eid in sim_cal.samples(train)]
         alpha, beta, _info = sim_cal._gate(train_xs) if train_xs else (None, None, {})
         if alpha is not None:
             add("sim_cal", lambda r, a=alpha, b=beta: (
