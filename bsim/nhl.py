@@ -32,7 +32,16 @@ def _reg(r):
     return str(r.get("game_id", ""))[4:6] == "02"
 
 
-def build(csv, today=None, decay=0.97):
+DECAY = 0.97          # weight per two days back: recent games count more
+# Shots of league-average shooting a team's shooting % starts from. Team shooting % runs hot and
+# cold with luck, so it takes most of a season to mean much. Checked with tools/nhl_backtest.py on
+# the 2024-25 and 2025-26 seasons: 2000 called winners better than 400, 1000 or 4000.
+TEAM_SH_PRIOR = 2000
+
+
+def build(csv, today=None, decay=None, sh_prior=None):
+    decay = DECAY if decay is None else decay
+    sh_prior = TEAM_SH_PRIOR if sh_prior is None else sh_prior
     sk = [r for r in parse_csv(csv["skater"]) if _reg(r)]
     gl = [r for r in parse_csv(csv["goalie"]) if _reg(r)]
     tb = [r for r in parse_csv(csv["team"]) if _reg(r)]
@@ -82,7 +91,7 @@ def build(csv, today=None, decay=0.97):
     for t in gp:
         k = gp[t] / (gp[t] + 8)
         f = fin.get(t)
-        sh = (f[0] + 400 * lg["sh"]) / (f[1] + 400) if f and f[1] else lg["sh"]
+        sh = (f[0] + sh_prior * lg["sh"]) / (f[1] + sh_prior) if f and f[1] else lg["sh"]
         teams[t] = {"gp": gp[t], "sf": r2(1 + k * (so[t] - 1), 3), "sa": r2(1 + k * (sd[t] - 1), 3), "sh": r2(sh, 4)}
     pos_g, pos_s = {"F": 0.0, "D": 0.0}, {"F": 0.0, "D": 0.0}
     for r in sk:
