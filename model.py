@@ -72,7 +72,11 @@ TRIAL_ON = set()
 BASE_W = {"proj": 0.30, "l5": 0.12, "l10": 0.18, "season": 0.12, "venue": 0.16, "h2h": 0.12,
           "defense": 0.18, "env": 0.25, "volume": 0.25, "blowout": 0.15, "rest": 0.10, "return": 0.15,
           "mateback": 0.12, "luck": 0.15, "nhlrole": 0.12, "targets": 0.15, "defout": 0.12,
-          "role": 0.15, "weather": 0.12, "starter": 0.12, "mates": 0.12, "pace": 0.15}
+          "role": 0.15, "weather": 0.12, "starter": 0.12, "mates": 0.12, "pace": 0.15,
+          # The user's own minutes/role override: 0.9 in scaled(), and the
+          # same here so rebuilding the blend around the stack (below) does
+          # not dilute it to the 0.12 default.
+          "override": 0.9}
 CHECK_NAMES = {"proj": "Weighted projection", "l5": "Last 5 games", "l10": "Last 10 games",
                "season": "Season hit rate", "venue": "Home / away split", "h2h": "vs this opponent",
                "defense": "Defense vs position", "env": "Game environment (team total)",
@@ -81,6 +85,7 @@ CHECK_NAMES = {"proj": "Weighted projection", "l5": "Last 5 games", "l10": "Last
                "nhlrole": "NHL ice role", "targets": "NFL target share", "defout": "Opponent defenders out",
                "role": "Minutes / snaps trend", "weather": "Weather", "starter": "Goalie / pitcher matchup",
                "mates": "Teammates out", "sim": "Game simulation",
+               "override": "Your minutes / role change",
                "permin": "Per-minute rate × expected minutes", "oppadj": "Past games adjusted for opponent",
                "permin_trial": "Per-minute rate (trial)", "oppadj_trial": "Opponent-adjusted games (trial)",
                "skew_trial": "Lopsided curve (trial)", "bell": "Bell curve (for comparison)"}
@@ -868,6 +873,39 @@ def fresh_mean(rows):
     return mu_f, n_old, why
 
 
+_NBA_PRIORS = None
+
+
+def nba_prior_mu(sport, name, market, mu, current_games, has_prior_season):
+    """Narrow NBA prior hook: (blended_mu, detail) or (mu, None).
+
+    Only when the ESPN log is thin this season (<10 games) AND has no
+    prior-season games -- otherwise season_log already carries last season
+    and the CSV prior would double-count it. Blends at the mu level via
+    nba_prior.blend reading the repo CSV; any failure leaves mu untouched.
+    """
+    global _NBA_PRIORS
+    if sport != "NBA" or has_prior_season or not (0 < current_games < 10) or not mu:
+        return mu, None
+    try:
+        import nba_prior
+        if _NBA_PRIORS is None:
+            _NBA_PRIORS = nba_prior.load_prior()
+        prior = _NBA_PRIORS.get(pkey(name))
+        if not prior or market not in prior["per_game"]:
+            return mu, None
+        blended = nba_prior.blend(prior["per_game"][market], mu,
+                                  prior["games"], current_games)
+        if blended is None or blended <= 0 or abs(blended - mu) < 1e-9:
+            return mu, None
+        w = nba_prior.prior_weight(prior["games"], current_games)
+        return blended, (f"Thin log ({current_games} games, no prior season in ESPN log): "
+                         f"2025 prior {prior['per_game'][market]:.1f}/gm over "
+                         f"{prior['games']} games blended at {w:.0%} -> mu {mu:.1f} to {blended:.1f}")
+    except Exception:
+        return mu, None
+
+
 def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None, opp_id=None,
              opp_abbr="", status=None, mates_out=(), opp_out=(), weather=None, starters=None,
              team_key="", opp_key="", espn_event=None, book_line_mu=None, team_total=None, spread=None,
@@ -960,6 +998,29 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                        "detail": detail + ("" if on else " · not counted until your results back it")})
 
     p_model, mu = model_prob(vals[:20], line, side, market, sport=sport, **mp_kw)
+    # NBA prior, narrow hook only (see nba_prior_mu): current-season count
+    # is games before the first off-season gap; any games after it are a
+    # prior season already in the log, which disables the hook.
+    _cur, _has_prior, _prev_d, _dates_ok = 0, False, None, True
+    for g_, _v in rows:
+        try:
+            _d = datetime.fromisoformat(str(g_.get("date", "")).replace("Z", "+00:00"))
+        except ValueError:
+            _dates_ok = False
+            break
+        if _prev_d and (_prev_d - _d).days >= SEASON_GAP_DAYS:
+            _has_prior = True
+            break
+        _cur += 1
+        _prev_d = _d
+    if _dates_ok and mu:
+        _mu_new, _prior_detail = nba_prior_mu(sport, name, market, mu, _cur, _has_prior)
+        if _prior_detail:
+            p_model, _ = model_prob(vals[:20], line, side, market, _mu_new / mu,
+                                    sport=sport, **mp_kw)
+            mu = _mu_new
+            checks.append({"key": "nba_prior", "label": "2025 prior (thin log)",
+                           "prob": p_model, "n": _cur, "detail": _prior_detail})
     blend.append((p_model, W("proj", 0.30)))
     checks.append({"key": "proj", "label": "Weighted projection", "prob": p_model, "n": min(len(vals), 20),
                    "detail": f"Recency-weighted projection of {mu:.1f}", "avg": mu})

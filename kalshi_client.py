@@ -400,7 +400,9 @@ def match_quote(row, quotes, abbr=None):
                 continue
             action = "YES" if side == "Over" else "NO"
         elif kind == "team":
-            if q.get("team") and not _team_hit(q["team"], row.get("selection")):
+            # Team totals require team identity: an anonymous team contract
+            # could be either club's total.
+            if not q.get("team") or not _team_hit(q["team"], row.get("selection")):
                 continue
             if not _line_ok(q, point):
                 continue
@@ -429,12 +431,22 @@ def match_quote(row, quotes, abbr=None):
             continue
         ask = q["yes_ask"] if action == "YES" else q["no_ask"]
         depth = q["yes_depth"] if action == "YES" else q["no_depth"]
-        if ask is None or ask <= 0 or ask >= 1:
+        try:
+            ask = float(ask)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(ask) or ask <= 0 or ask >= 1:
             continue
         cand = _order(q, action, ask, depth)
-        # Prefer a two-sided book (a real ask under 99¢) and a deeper one.
-        if best is None or (cand["ask"] < best["ask"]):
+        # Exact player match beats a cheaper surname/initial lookalike;
+        # lowest ask only breaks ties inside the same tier.
+        tier = 0 if kind != "player" or _player_exact(q.get("player"),
+                                                      row.get("selection")) else 1
+        cand["_tier"] = tier
+        if best is None or (tier, cand["ask"]) < (best.get("_tier", 0), best["ask"]):
             best = cand
+    if best is not None:
+        best.pop("_tier", None)
     return best
 
 

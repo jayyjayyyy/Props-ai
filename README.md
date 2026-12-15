@@ -67,8 +67,8 @@ Optional **Variables**: `PULL_SPORTS` (default `NBA,NHL,NFL,NCAAB,NCAAF`), `PROP
   model's share is picked per sport; both are kept only when the newest graded bets agree.
   Probabilities are corrected by how they've actually hit.
   To save the sim's chance with each of your picks, add three columns once in Supabase's SQL editor:
-  `alter table props_picks add column if not exists market_prob real, add column if not exists sim_prob real, add column if not exists sim_runs integer;`
-  Until then picks save without them.
+  `alter table props_picks add column if not exists market_prob real, add column if not exists sim_prob real, add column if not exists sim_runs integer, add column if not exists p_canonical real, add column if not exists p_cal real, add column if not exists raw_sim_prob real, add column if not exists cal_key text;`
+  Until then picks still save: the same final/calibrated/raw-sim probabilities ride in `book_probs` under `_meta_` keys, so no setup is required.
 - **Matchup extras** – splits without injured teammates, defense vs position (box scores),
   pace (market total vs the teams' average).
 - **Parlays** – same-game legs are simulated together with estimated correlations.

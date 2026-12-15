@@ -204,17 +204,46 @@ def book_weight(book):
     return BOOK_WEIGHT.get(book, 1.0) * LEARNED_WEIGHT.get(book, 1.0)
 
 
+def _finite_prob(v):
+    """Probability (0-1) or None; NaN (pandas NULL) falls through."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v):
+        return None
+    v = v / 100.0 if v > 1 else v
+    return v if 0 < v < 1 else None
+
+
 def canonical_prob(r):
     """One probability for PLAY, Kelly, edge and parlays (0-1), or None."""
-    for k in ("p_canonical", "prob_canonical", "p_cal"):
-        if r.get(k) is not None:
-            v = float(r[k]); return v / 100.0 if v > 1 else v
-    if r.get("true_prob") is not None:
-        v = float(r["true_prob"]); return v / 100.0 if v > 1 else v
-    m = (r.get("model") or {}).get("prob")
+    bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+    for k in ("p_canonical", "prob_canonical", "p_cal", "true_prob"):
+        for src in (r, bp):
+            v = _finite_prob(src.get(k) if k in src else src.get("_meta_" + k))
+            if v is not None:
+                return v
+    m = _finite_prob((r.get("model") or {}).get("prob"))
     if m is not None:
-        return float(m) / 100.0
-    return float(r["prob"]) / 100.0 if r.get("prob") is not None else None
+        return m
+    return _finite_prob(r.get("prob"))
+
+
+def prob_meta(r):
+    """Saved-probability metadata for picks/outcomes: final canonical +
+    calibrated + raw sim + calibration bucket key. Stored in book_probs
+    under _meta_ keys (no schema change needed; learn._book_probs skips
+    them) and mirrored to optional columns when the DB has them."""
+    stamp_canonical(r)
+    sim_p = _finite_prob((r.get("sim") or {}).get("prob"))
+    meta = {
+        "_meta_p_canonical": _finite_prob(r.get("p_canonical")),
+        "_meta_p_cal": _finite_prob(r.get("p_cal")),
+        "_meta_raw_sim_prob": round(sim_p, 4) if sim_p is not None else None,
+        "_meta_cal_key": f"{r.get('sport') or ''}|{r.get('market') or ''}|{r.get('side') or ''}",
+    }
+    return {k: v for k, v in meta.items() if v is not None}
 
 
 def stamp_canonical(r):
@@ -1045,13 +1074,18 @@ def log_picks(picks):
             "market": r["market"], "selection": r["selection"], "side": r["side"],
             "point": r["point"], "prob": round(r["prob"] / 100, 4), "price": r["price"],
             "book": r["book"], "ev": r["ev"], "alerts": r.get("alerts", ""),
-            "book_probs": {**(r.get("book_probs") or {}),
+            "book_probs": {**(r.get("book_probs") or {}), **prob_meta(r),
                            **({"kalshi_ask_cents": r["kalshi"]["ask_cents"],
                                "kalshi_ticker": r["kalshi"]["ticker"]} if r.get("kalshi") else {})},
+            "p_canonical": _finite_prob(r.get("p_canonical")),
+            "p_cal": _finite_prob(r.get("p_cal")),
+            "raw_sim_prob": _finite_prob((r.get("sim") or {}).get("prob")),
+            "cal_key": f"{r.get('sport') or ''}|{r.get('market') or ''}|{r.get('side') or ''}",
             "verdict": r.get("verdict"),
-            "model_prob": round(r["model"]["prob"] / 100, 4) if r.get("model") else None,
-            "model_checks": {c["key"]: round(c["prob"], 4) for c in r["model"]["checks"]
-                             if c.get("key") and c.get("prob") is not None} if r.get("model") else None,
+            "model_prob": _num((r.get("model") or {}).get("prob"), 100),
+            "model_checks": {c["key"]: round(float(c["prob"]), 4) for c in r["model"]["checks"]
+                             if c.get("key") and _finite_prob(c.get("prob")) is not None}
+                            if r.get("model") else None,
             "units": r.get("units"), "team": r.get("team"),
             "market_prob": _num(r.get("market_prob", r.get("prob_market")), 100),
             "sim_prob": _num((r.get("sim") or {}).get("prob"), 100),
@@ -1062,7 +1096,8 @@ def log_picks(picks):
         return f"Couldn't save picks: {e}"
 
 
-PICK_SIM_COLS = ("market_prob", "sim_prob", "sim_runs")
+PICK_SIM_COLS = ("market_prob", "sim_prob", "sim_runs",
+                 "p_canonical", "p_cal", "raw_sim_prob", "cal_key")
 
 
 def _save_picks(payload):
@@ -1211,9 +1246,10 @@ def grade_one(p, espn, e, comp, boxes):
 
 def _num(x, scale=1.0):
     try:
-        return None if x is None else round(float(x) / scale, 4)
+        v = None if x is None else float(x) / scale
     except (TypeError, ValueError):
         return None
+    return round(v, 4) if v is not None and math.isfinite(v) else None
 
 
 def grade_boards(max_games=20):
@@ -1278,10 +1314,10 @@ def grade_boards(max_games=20):
                 "prob": _num(r.get("prob"), 100), "market_prob": _num(r.get("market_prob", r.get("prob_market")), 100),
                 "true_prob": _num(r.get("true_prob"), 100), "edge_pp": _num(r.get("edge_pp")),
                 "price": int(r["price"]) if r.get("price") is not None else None, "book": r.get("book"),
-                "book_probs": r.get("book_probs"),
+                "book_probs": {**(r.get("book_probs") or {}), **prob_meta(r)},
                 "model_prob": _num(m.get("prob"), 100) if m else None,
                 "model_checks": {c["key"]: round(float(c["prob"]), 4) for c in m.get("checks") or []
-                                 if c.get("key") and c.get("prob") is not None} if m else None,
+                                 if c.get("key") and _finite_prob(c.get("prob")) is not None} if m else None,
                 "sim_prob": _num(sm.get("prob"), 100), "sim_runs": sm.get("runs"),
                 "verdict": r.get("verdict"), "actual": actual, "result": res,
                 "board_pulled_at": b.get("pulled_at")})
@@ -1876,16 +1912,21 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         r["_goalies"] = len(c.get("probables") or {}) >= 2
     else:
         r["_goalies"] = None
-    raw = (r.get("model") or {}).get("prob")
+    raw = _finite_prob((r.get("model") or {}).get("prob"))
     # Pure market anchor: prob_market is set before any model blend and, for
     # Justin rows, excludes Kalshi. Never anchor to blended r["prob"].
-    anchor = r.get("prob_market", r.get("market_prob", r["prob"]))
+    anchor_p = _finite_prob(r.get("prob_market"))
+    if anchor_p is None:
+        anchor_p = _finite_prob(r.get("market_prob"))
+    if anchor_p is None:
+        anchor_p = _finite_prob(r.get("prob"))
+    anchor = round(anchor_p * 100, 1) if anchor_p is not None else r.get("prob")
     r["prob_market"] = anchor
     r["market_prob"] = anchor
-    r["p_cal"] = learn_mod.calibrated(raw / 100.0 if raw is not None else None, anchor / 100.0,
-                                      sport, r["market"], r.get("side")) if raw is not None else None
-    if r["p_cal"] is not None:  # few games: pull edge back toward pure market
-        mkt = anchor / 100.0
+    r["p_cal"] = learn_mod.calibrated(raw, anchor_p, sport, r["market"],
+                                      r.get("side")) if raw is not None else None
+    if r["p_cal"] is not None and anchor_p is not None:  # few games: pull toward market
+        mkt = anchor_p
         r["p_cal"] = round(mkt + (r["p_cal"] - mkt) * thin_factor((r.get("model") or {}).get("n")), 4)
     stamp_canonical(r)
     kq = r.get("kalshi")
@@ -3518,9 +3559,10 @@ def notify(title, body, tags="dart", click=""):
     if not NTFY_TOPIC:
         return False
     try:
-        requests.post("https://ntfy.sh/", timeout=15, json={
+        resp = requests.post("https://ntfy.sh/", timeout=15, json={
             "topic": NTFY_TOPIC, "title": title, "message": body, "tags": tags.split(","),
             "priority": 4, **({"click": click} if click else {})})
+        resp.raise_for_status()  # a failed push must not stamp last_alert_at
         return True
     except Exception as _exc:
         log_fail("core", _exc)

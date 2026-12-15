@@ -18,6 +18,7 @@ Target semantics:
                           cheaper is better). Falls back to the implied cents
                           of the best sportsbook price when no Kalshi quote.
 """
+import math
 from datetime import datetime, timedelta, timezone
 
 COOLDOWN_HOURS = 12          # don't re-alert the same entry inside this window
@@ -27,9 +28,10 @@ IMPROVE_CENTS = 3            # ...or this many cents
 
 def _num(x):
     try:
-        return None if x is None else float(x)
+        v = None if x is None else float(x)
     except (TypeError, ValueError):
         return None
+    return v if v is not None and math.isfinite(v) else None
 
 
 def row_key(r):
@@ -56,8 +58,8 @@ def current_price(entry, row):
     """The price to compare against the entry's target, or None if unknown."""
     if entry.get("target_type") == "cents":
         kalshi = row.get("kalshi") or {}
-        if kalshi.get("ask_cents") is not None:
-            return float(kalshi["ask_cents"])
+        if _num(kalshi.get("ask_cents")) is not None:
+            return _num(kalshi["ask_cents"])
         return implied_cents(row.get("price"))
     return _num(row.get("price"))
 
@@ -151,6 +153,14 @@ def list_entries(sb):
 
 
 def add_entry(sb, entry):
+    """Idempotent add: an existing active entry for the same
+    event/market/selection/side/point is returned, not duplicated."""
+    try:
+        for e in list_entries(sb):
+            if entry_key(e) == entry_key(entry):
+                return [e]
+    except Exception:
+        pass  # table missing etc.: let the insert surface the real error
     return sb("POST", "props_watchlist", json=[entry],
               prefer="return=representation")
 
@@ -170,20 +180,46 @@ def mark_alerted(sb, entry, row, now=None):
 
 def tracked_event_ids(sb):
     """Event ids that must get a closing snapshot: clicked + watchlisted."""
-    ids = set()
+    clicked, watched = tracked_event_id_sets(sb)
+    return clicked | watched
+
+
+def tracked_event_id_sets(sb):
+    """(clicked, watchlisted) event ids, kept separate: a game Justin merely
+    opened must not burn the 30-minute watchlist pull cadence -- clicked
+    games only force a refresh inside the pre-game closing window."""
+    clicked, watched = set(), set()
     try:
         for t in sb("GET", "props_tracked_games",
                     params={"select": "event_id"}) or []:
-            ids.add(t["event_id"])
+            if t.get("event_id"):
+                clicked.add(t["event_id"])
     except Exception:
         pass
     try:
         for e in list_entries(sb):
             if e.get("event_id"):
-                ids.add(e["event_id"])
+                watched.add(e["event_id"])
     except Exception:
         pass
-    return ids
+    return clicked, watched
+
+
+def pull_due(event_id, mins_to_start, age_min, clicked, watched,
+             pregame_min=75, every_min=240, closing_window_min=90):
+    """Whether a props board is due. Watchlisted: 30m cadence. Clicked-only:
+    only inside the closing window (<=90m to start, board >=25m old)."""
+    if age_min is None:
+        return mins_to_start <= 12 * 60
+    if mins_to_start <= pregame_min and age_min >= 30:
+        return True
+    if age_min >= every_min:
+        return True
+    if event_id in watched and age_min >= 30 and mins_to_start <= 12 * 60:
+        return True
+    if event_id in clicked and 0 < mins_to_start <= closing_window_min and age_min >= 25:
+        return True
+    return False
 
 
 def track_game(sb, sport, game, opening_at=None):

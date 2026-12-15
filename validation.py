@@ -18,11 +18,26 @@ PRICE_BUCKETS = ((0.0, 0.40), (0.40, 0.50), (0.50, 0.60), (0.60, 0.70),
                  (0.70, 0.80), (0.80, 1.01))
 
 
+def _finite_prob(v):
+    """Probability or None. Pandas turns SQL NULL into NaN, and NaN is not
+    None -- every saved-probability read must fall through past it."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v):
+        return None
+    v = v / 100.0 if v > 1 else v
+    return v if 0 < v < 1 else None
+
+
 def _p(row):
+    bp = row.get("book_probs") if isinstance(row.get("book_probs"), dict) else {}
     for k in ("p_canonical", "prob_canonical", "p_cal", "true_prob", "prob"):
-        if row.get(k) is not None:
-            v = float(row[k])
-            return v / 100.0 if v > 1 else v
+        for src in (row, bp):
+            v = _finite_prob(src.get(k) if k in src else src.get("_meta_" + k))
+            if v is not None:
+                return v
     return None
 
 
@@ -51,7 +66,8 @@ def usable(rows):
 
 def metrics(pairs):
     """pairs: [(p, y)]. Reliability/ECE/log-loss/Brier."""
-    pairs = [(min(0.995, max(0.005, float(p))), float(y)) for p, y in pairs]
+    pairs = [(min(0.995, max(0.005, float(p))), float(y)) for p, y in pairs
+             if _finite_prob(p) is not None and math.isfinite(float(y))]
     n = len(pairs)
     if not n:
         return {"n": 0, "ece": None, "log_loss": None, "brier": None, "reliability": []}
@@ -120,13 +136,15 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
                 fold_pairs = []
                 for r in test:
                     p = r["_p"]
-                    if r.get("model_prob") is not None and (
-                            r.get("market_prob") is not None or r.get("prob_market") is not None):
-                        mp = float(r["model_prob"]); mp = mp / 100.0 if mp > 1 else mp
-                        mk = r.get("market_prob", r.get("prob_market"))
-                        mk = float(mk); mk = mk / 100.0 if mk > 1 else mk
-                        p = learn_mod.calibrated(mp, mk, r.get("sport"), r.get("market"), r.get("side"))
-                        recalibrated += 1
+                    mp = _finite_prob(r.get("model_prob"))
+                    mk = _finite_prob(r.get("market_prob"))
+                    if mk is None:
+                        mk = _finite_prob(r.get("prob_market"))
+                    if mp is not None and mk is not None:
+                        cal = learn_mod.calibrated(mp, mk, r.get("sport"), r.get("market"), r.get("side"))
+                        if _finite_prob(cal) is not None:
+                            p = cal
+                            recalibrated += 1
                     rr = {**r, "_p": p}
                     scored.append(rr)
                     fold_pairs.append((p, r["_y"]))
