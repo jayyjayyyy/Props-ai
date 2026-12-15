@@ -32,6 +32,7 @@ def _rows(n=4000, true_alpha=0.0, true_beta=1.0, seed=7, market="Points",
             "board_pulled_at": (start - timedelta(hours=2)).isoformat(),
             "prob": p, "model_prob": p, "market_prob": 0.5, "price": -110,
             "book_probs": {"_meta_raw_sim_prob": round(p, 4),
+                           "_meta_cal_bucket": "pts",
                            "_meta_p_canonical": round(p, 4)},
             "model_checks": {"proj": p, "sim": p},
         })

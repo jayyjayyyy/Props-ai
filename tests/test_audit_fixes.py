@@ -56,9 +56,9 @@ def _harness(marker=None, fail=(), budget=100, step=0, refresh=False):
         return {league: {"games": 1, "player_rows": 1,
                          "failures": 1 if unit in fail else 0}}
 
-    def prior():
-        calls.append(("prior", None))
-        if "prior" in fail:
+    def prior(unit="prior"):
+        calls.append((unit, None))
+        if unit in fail:
             raise RuntimeError("boom")
         return 591
 
@@ -195,7 +195,7 @@ def test_model_override_weight_and_prior_hook():
 def test_core_prob_meta_and_notify_status():
     import core
     r = {"sport": "NBA", "market": "Points", "side": "Over", "prob": 60,
-         "p_cal": 0.62, "sim": {"prob": 58}}
+         "p_cal": 0.62, "sim": {"prob": 58, "src": "full rosters", "cal_bucket": "pts"}}
     meta = core.prob_meta(r)
     assert meta["_meta_p_canonical"] == 0.62
     assert meta["_meta_raw_sim_prob"] == 0.58

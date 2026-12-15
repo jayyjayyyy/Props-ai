@@ -37,12 +37,23 @@ _LEAGUE_PHI = {}   # (sport, market) -> {"phi": float, "n": int}; caller-populat
 
 
 def _clean(vals, weights):
-    vals = [float(v) for v in ([] if vals is None else vals) if v is not None]
-    if weights:
-        w = [float(x) for x in list(weights)[:len(vals)]]
-        w += [0.9 ** i for i in range(len(w), len(vals))]
-    else:
-        w = [1.0] * len(vals)
+    raw = list([] if vals is None else vals)
+    wraw = list(weights) if weights else []
+    vals, w = [], []
+    for i, v in enumerate(raw):
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(fv):
+            continue
+        try:
+            fw = float(wraw[i]) if i < len(wraw) else (0.9 ** i if wraw else 1.0)
+        except (TypeError, ValueError):
+            fw = 0.9 ** i
+        if not math.isfinite(fw) or fw < 0:
+            continue
+        vals.append(fv); w.append(fw)
     return vals, w
 
 

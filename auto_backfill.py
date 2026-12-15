@@ -133,7 +133,11 @@ def maybe_run(get_setting, save_setting, run_chunk, upsert_prior,
                 failed.append(unit)
                 continue
             marker["done"].append(unit)
-            save_setting(MARKER_KEY, json.dumps(marker))
+            try:
+                save_setting(MARKER_KEY, json.dumps(marker))
+            except Exception as e:
+                log(f"auto-backfill: marker save failed after {unit} ({e}); "
+                    "chunk is idempotent and will re-run next pull")
             completed.append(unit)
         if failed:
             log(f"auto-backfill: {len(failed)} chunk(s) failed this pull: "
@@ -161,8 +165,19 @@ def _rolling_refresh(get_setting, save_setting, run_refresh, yesterday,
             m = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
         except (ValueError, TypeError):
             m = {}
+        prev_date = m.get("date") if isinstance(m, dict) else None
         if not isinstance(m, dict) or m.get("date") != yesterday.isoformat():
             m = {"date": yesterday.isoformat(), "done": []}
+        # Gap catch-up: if pulls paused >2 days (or backfill took days),
+        # refresh enough days to cover the hole, capped at 14.
+        refresh_days = 2
+        try:
+            if prev_date:
+                gap = (yesterday - date.fromisoformat(str(prev_date))).days
+                refresh_days = max(2, min(14, gap + 1))
+        except ValueError:
+            pass
+        m["refresh_days"] = refresh_days
         for league in LEAGUES:
             if league in m["done"]:
                 continue
@@ -170,7 +185,10 @@ def _rolling_refresh(get_setting, save_setting, run_refresh, yesterday,
                 log("auto-refresh: budget spent, remaining leagues next pull")
                 break
             try:
-                summary = run_refresh(league, yesterday)
+                try:
+                    summary = run_refresh(league, yesterday, m.get("refresh_days", 2))
+                except TypeError:
+                    summary = run_refresh(league, yesterday)
                 stats = (summary or {}).get(league) or {}
                 if stats.get("failures"):
                     log(f"auto-refresh: {league} had {stats['failures']} "
@@ -203,8 +221,8 @@ def run_from_pull(core, log=print):
         return backfill_5wk.run_backfill(leagues=[league], weeks=1, end=end,
                                          log=log)
 
-    def run_refresh(league, end):
-        return backfill_5wk.run_backfill(leagues=[league], days=2, end=end,
+    def run_refresh(league, end, days=2):
+        return backfill_5wk.run_backfill(leagues=[league], days=days, end=end,
                                          log=log)
 
     def upsert_prior(unit="prior"):

@@ -196,6 +196,7 @@ class Game:
         self._period, self._form, self._passing, self._team = {}, {}, {}, {}
         self._pace, self._blow_z, self._script_z = None, {}, {}
         self._player_z, self._player_u, self._player_uq = {}, {}, {}
+        self._stat_cache = {}  # (player, market, mu, ...) -> draw; nested legs share it
 
     def _counts(self, gp, z_m, z_t):
         """Hockey and baseball: each team scores a whole number of goals or runs, from the same
@@ -309,6 +310,17 @@ class Game:
         return (self.stat(lp) - lp["point"]) * (1 if lp["side"] in ("Over", "Yes") else -1)
 
     def stat(self, lp):
+        # Cache per player+market+inputs: two legs on the same stat
+        # (Over 20.5 + Over 25.5) must read the SAME simulated stat, or
+        # joint pricing understates nested parlays.
+        key = (lp.get("player"), lp.get("market"), lp.get("mu"), lp.get("sd"),
+               lp.get("phi"), lp.get("dist"), lp.get("home"), lp.get("starter"),
+               lp.get("status"), lp.get("minutes_cv"), lp.get("skew_shift"))
+        if key not in self._stat_cache:
+            self._stat_cache[key] = self._stat_draw(lp)
+        return self._stat_cache[key]
+
+    def _stat_draw(self, lp):
         g, mk, sport = self.gp, lp["market"], self.gp["sport"]
         own, opp = (self.H, self.A) if lp["home"] else (self.A, self.H)
         own0 = max((g["total"] + (g["margin"] if lp["home"] else -g["margin"])) / 2, 0.5)

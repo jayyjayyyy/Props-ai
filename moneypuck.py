@@ -11,6 +11,7 @@ import json
 import os
 import sys
 from datetime import datetime, timezone
+from functools import lru_cache
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from backfill_5wk import pkey  # noqa: E402
@@ -32,12 +33,14 @@ def _read(name):
         return list(csv.DictReader(f))
 
 
+@lru_cache(maxsize=1)
 def teams():
     return {r["team"]: {**r, "xg_pct": _num(r["xGoalsPercentage"]),
                         "corsi_pct": _num(r["corsiPercentage"])}
             for r in _read("moneypuck_teams_2026.csv")}
 
 
+@lru_cache(maxsize=1)
 def skaters():
     out = {}
     for r in _read("moneypuck_skaters_2026.csv"):
@@ -55,6 +58,7 @@ def skaters():
     return out
 
 
+@lru_cache(maxsize=1)
 def goalies():
     out = {}
     for r in _read("moneypuck_goalies_2026.csv"):
@@ -68,6 +72,7 @@ def goalies():
     return out
 
 
+@lru_cache(maxsize=4)
 def lines(min_icetime=600):
     rows = []
     for r in _read("moneypuck_lines_2026.csv"):
