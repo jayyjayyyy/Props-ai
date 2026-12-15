@@ -3466,6 +3466,32 @@ def board_age_min(gv):
     return (datetime.now(timezone.utc) - ts(gv["pulled"])).total_seconds() / 60
 
 
+def refresh_due_games(games, boards, now=None):
+    """Tonight games whose saved board is stale enough to re-pull, nearest
+    first. Thresholds mirror auto-pull's near-start rules (<=90m out and
+    >=20m old; <=3h out and >45m old, the PLAY freshness cap) plus a
+    manual-refresh tier for later tonight (>60m old, within 12h) so one
+    tap can freshen a whole evening slate. Started games and games with
+    no board yet are excluded (missing boards have their own pull)."""
+    now = now or datetime.now(timezone.utc)
+    due = []
+    for g in games or []:
+        b = (boards or {}).get(g.get("id"))
+        if not b:
+            continue
+        try:
+            mins = (ts(g["commence_time"]) - now).total_seconds() / 60
+            age = (now - ts(b["pulled"])).total_seconds() / 60
+        except Exception:
+            continue
+        if mins <= 0:
+            continue
+        if ((mins <= 90 and age >= 20) or (90 < mins <= 180 and age > 45)
+                or (180 < mins <= 720 and age > 60)):
+            due.append(g)
+    return sorted(due, key=lambda g: g["commence_time"])
+
+
 def rejudge(gv, min_prob):
     """Re-apply the profile. Justin's checks are re-run when the board stored their inputs."""
     prof = active_profile()
