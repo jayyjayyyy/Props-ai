@@ -9,6 +9,8 @@ stop sets a warning instead of dropping the rest without saying so.
 """
 import math
 import re
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -106,6 +108,37 @@ def line_from_text(*parts):
     return None
 
 
+_MONTHS = {m: i + 1 for i, m in enumerate(
+    ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"))}
+
+
+def _event_date(ticker):
+    """Date encoded in a Kalshi event ticker (YYMONDD...), ISO string or None."""
+    parts = str(ticker or "").upper().split("-")
+    if len(parts) < 2:
+        return None
+    m = re.match(r"^(\d{2})([A-Z]{3})(\d{2})", parts[1])
+    if not m or m.group(2) not in _MONTHS:
+        return None
+    try:
+        return date(2000 + int(m.group(1)), _MONTHS[m.group(2)], int(m.group(3))).isoformat()
+    except ValueError:
+        return None
+
+
+def _row_date(row):
+    raw = row.get("commence") or row.get("commence_time") or row.get("start") or row.get("date")
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return str(raw)[:10] if len(str(raw)) >= 10 else None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(ZoneInfo("America/New_York")).date().isoformat()
+
+
 def parse_market(m, sport, market, kind):
     """One Kalshi market → a quote, or None when the text has no strike we can trust.
 
@@ -137,6 +170,9 @@ def parse_market(m, sport, market, kind):
         "yes_depth": yes_depth,
         "no_depth": no_depth,
         "text": " ".join(x for x in (sub, title) if x),
+        "event_date": _event_date(m.get("event_ticker") or m.get("ticker") or ""),
+        "close_time": m.get("close_time") or m.get("expiration_time") or m.get("latest_expiration_time"),
+        "fetched_at": m.get("_fetched_at"),
     }
     if kind == "ml":
         team = re.sub(r"\s+wins$", "", sub or title, flags=re.I).strip()
@@ -214,9 +250,12 @@ def load(sport, session=None):
         warnings += w
         if not raw:
             continue
+        fetched_at = datetime.now(timezone.utc).isoformat()
         for m in raw:
-            q = parse_market(m, sport, market, kind)
-            if q and q.get("yes_ask"):
+            q = parse_market({**m, "_fetched_at": fetched_at}, sport, market, kind)
+            # A NO-only book is still a usable ask for Under/No legs.
+            if q and (q.get("yes_ask") or q.get("no_ask")):
+                q["fetched_at"] = fetched_at
                 quotes.append(q)
     return quotes, warnings
 
@@ -234,11 +273,16 @@ def _team_hit(short, full):
     return a.split()[-1] == b.split()[-1]
 
 
+def _player_exact(a, b):
+    x, y = _norm(a), _norm(b)
+    return bool(x and y and (x == y or x in y or y in x))
+
+
 def _player_hit(a, b):
     x, y = _norm(a), _norm(b)
     if not x or not y:
         return False
-    if x == y or x in y or y in x:
+    if _player_exact(a, b):
         return True
     return x.split()[-1] == y.split()[-1] and x.split()[0][:1] == y.split()[0][:1]
 
@@ -282,6 +326,9 @@ def _same_game(q, row, abbr):
     A team, spread, moneyline, or player quote also matches when it names one of the clubs
     and the ticker agrees.
     """
+    qd, rd = q.get("event_date") or _event_date(q.get("event_ticker") or q.get("ticker")), _row_date(row)
+    if qd and rd and qd != rd:
+        return False
     home, away = row.get("home") or "", row.get("away") or ""
     blob = _event_blob(q)
     codes = set()
@@ -293,13 +340,15 @@ def _same_game(q, row, abbr):
         codes.add(_SHORT.get(c, c))
     parts = _split_codes(blob, codes) if blob and codes else []
     ch, ca = _code(home, abbr), _code(away, abbr)
-    ticker_ok = bool(ch and ca and ch in parts and ca in parts)
+    raw_h = ((abbr or {}).get(home) or "").upper()
+    raw_a = ((abbr or {}).get(away) or "").upper()
+    ticker_ok = bool(ch and ca and (ch in parts or raw_h in parts) and (ca in parts or raw_a in parts))
     named = bool(q.get("team")) and (_team_hit(q["team"], home) or _team_hit(q["team"], away))
     if q.get("kind") == "total":
         return ticker_ok
     if ticker_ok:
         return True
-    if named and (not parts or ch in parts or ca in parts or not (ch and ca)):
+    if named and (not parts or ch in parts or ca in parts or raw_h in parts or raw_a in parts or not (ch and ca)):
         return True
     # No abbreviation table: trust a player name, never a bare total.
     if not abbr and q.get("kind") == "player":
@@ -322,6 +371,17 @@ def match_quote(row, quotes, abbr=None):
     market = row.get("market")
     side = row.get("side") or ""
     point = row.get("point")
+    # Surname+initial is only a fallback when it identifies one distinct
+    # player in this market/game; otherwise J. Smith vs John Smith is a guess.
+    fuzzy_names = {
+        _norm(q.get("player")) for q in quotes
+        if q.get("market") == market and q.get("kind") == "player"
+        and _same_game(q, row, abbr) and _player_hit(q.get("player"), row.get("selection"))
+        and not _player_exact(q.get("player"), row.get("selection"))}
+    exact_exists = any(
+        q.get("market") == market and q.get("kind") == "player" and _same_game(q, row, abbr)
+        and _player_exact(q.get("player"), row.get("selection")) for q in quotes)
+    fuzzy_ambiguous = len(fuzzy_names) > 1 and not exact_exists
     best = None
     for q in quotes:
         if q.get("market") != market or not _same_game(q, row, abbr):
@@ -329,6 +389,8 @@ def match_quote(row, quotes, abbr=None):
         kind = q.get("kind")
         if kind == "player":
             if not _player_hit(q.get("player"), row.get("selection")):
+                continue
+            if fuzzy_ambiguous and not _player_exact(q.get("player"), row.get("selection")):
                 continue
             if not _line_ok(q, point):
                 continue
@@ -391,6 +453,11 @@ def _order(q, action, ask, depth):
         "fee": cost - ask,
         "market": q.get("market"),
         "line": q.get("line"),
+        "fetched_at": q.get("fetched_at"),
+        "event_date": q.get("event_date"),
+        "close_time": q.get("close_time"),
+        "player": q.get("player") or "",
+        "team": q.get("team") or "",
     }
 
 
@@ -403,9 +470,12 @@ def attach(rows, quotes, abbr=None):
         if not q:
             continue
         n += 1
-        model_p = r.get("p_cal")
+        model_p = r.get("p_canonical", r.get("prob_canonical", r.get("p_cal")))
+        if model_p is not None and float(model_p) > 1:
+            model_p = float(model_p) / 100.0
         if model_p is None and (r.get("model") or {}).get("prob") is not None:
             model_p = r["model"]["prob"] / 100.0
+        r["_kalshi_fetched_at"] = q.get("fetched_at")
         q["model_p"] = model_p
         q["beats"] = beats_ask(model_p, q["ask"]) if model_p is not None else False
         ev = ev_pct(model_p, q["ask"]) if model_p is not None else None

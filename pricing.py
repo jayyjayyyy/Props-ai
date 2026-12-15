@@ -62,30 +62,44 @@ def kalshi_fee(price, contracts=1.0, rate=FEE_RATE):
 def cost_per_contract(ask, contracts=1.0, rate=FEE_RATE):
     """Dollars paid per $1 of payout: the ask plus the fee. Also the break-even probability."""
     ask = float(ask)
-    return ask + kalshi_fee(ask, contracts, rate)
+    contracts = float(contracts or 1.0)
+    return ask + kalshi_fee(ask, contracts, rate) / max(contracts, 1e-9)
 
 
-def beats_ask(model_p, ask, rate=FEE_RATE):
-    """True when the model probability is strictly above the fee-adjusted ask."""
+def beats_ask(model_p, ask, rate=FEE_RATE, contracts=1.0, margin=0.0):
+    """True when model probability clears fee-adjusted ask by `margin` probability points.
+
+    Fee rounding is evaluated at the actual contract count when supplied; the
+    one-contract default preserves the historical conservative check.
+    """
     if model_p is None or ask is None:
         return False
     ask = float(ask)
     if ask <= 0 or ask >= 1:
         return False
-    return float(model_p) > cost_per_contract(ask, 1.0, rate)
+    return float(model_p) > cost_per_contract(ask, contracts, rate) + float(margin or 0.0)
 
 
-def ev_pct(model_p, ask, rate=FEE_RATE):
-    """Expected value in percent of the cost, using the fee-adjusted ask. None if it can't be priced."""
+def ev_pct(model_p, ask, rate=FEE_RATE, contracts=1.0):
+    """Expected value in percent of cost, with fee rounding at `contracts`."""
     if model_p is None or ask is None:
         return None
     ask = float(ask)
     if ask <= 0 or ask >= 1:
         return None
-    cost = cost_per_contract(ask, 1.0, rate)
+    cost = cost_per_contract(ask, contracts, rate)
     if cost <= 0:
         return None
     return (float(model_p) / cost - 1.0) * 100.0
+
+
+def contracts_for_stake(stake_dollars, ask):
+    """Approximate contracts bought by a dollar stake (at least one)."""
+    try:
+        ask = float(ask); stake = float(stake_dollars)
+    except (TypeError, ValueError):
+        return 1.0
+    return max(1.0, stake / ask) if ask > 0 and stake > 0 else 1.0
 
 
 def american_from_prob(p):
