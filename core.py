@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+import feeds
 import gates
 import gates as gate_rules  # apply_checks has a local dict named gates
 import grading
@@ -707,6 +708,28 @@ def weather(city, start_iso):
         log_fail("core", _exc)
         return None
 
+@cache(1800)
+def weather_at(lat, lon, start_iso):
+    """Kickoff-hour Open-Meteo forecast at exact stadium coords (free, no key)."""
+    try:
+        f, _ = get("https://api.open-meteo.com/v1/forecast", latitude=lat, longitude=lon,
+                   timezone="UTC", forecast_days=16,
+                   hourly="temperature_2m,precipitation,precipitation_probability,wind_speed_10m,wind_gusts_10m",
+                   temperature_unit="fahrenheit", wind_speed_unit="mph", precipitation_unit="inch")
+        return feeds.weather_pick(f.get("hourly") or {}, datetime.fromisoformat(start_iso))
+    except Exception as _exc:
+        log_fail("core", _exc); return None
+
+
+@cache(600)
+def lineup_summary(espn_path, espn_id):
+    """Confirmed starters/inactives from ESPN summary boxscore (posted near start)."""
+    try:
+        data, _ = get(f"{ESPN}/{espn_path}/summary", event=espn_id)
+        return feeds.parse_lineup_summary(data)
+    except Exception as _exc:
+        log_fail("core", _exc); return {}
+
 
 def game_context(sport, espn_path, games):
     """Venue, indoor/outdoor, records, probable pitchers, weather, back-to-backs, team ids."""
@@ -739,14 +762,38 @@ def game_context(sport, espn_path, games):
                     info["probables"][nm] = ath.get("displayName", "")
                     info.setdefault("probable_ids", {})[tkey(nm)] = {"id": str(ath.get("id", "")),
                                                                      "name": ath.get("displayName", "")}
+            info["probable_status"] = {tkey(k): v["status"]
+                                       for k, v in feeds.parse_probables(comp).items()}
+            info["feeds_at"] = datetime.now(timezone.utc).isoformat()
+            if sport in ("NBA", "NFL", "NHL") and info.get("espn_id"):
+                info["lineup"] = lineup_summary(espn_path, info["espn_id"])
             info["espn_weather"] = (e.get("weather") or {}).get("displayValue", "")
-            if sport in OUTDOOR_SPORTS and info["indoor"] is False and city:
+            if sport == "NFL":
+                home_abbr = next((a for t, a in (info.get("abbr") or {}).items()
+                                  if (info.get("home_away") or {}).get(t) == "home"), "")
+                stad = feeds.NFL_STADIUMS.get(home_abbr)
+                if stad and not stad[2] and info["indoor"] is not True:
+                    info["weather"] = weather_at(stad[0], stad[1], g["_start"].isoformat())
+                    info["weather_source"] = "stadium"
+                elif stad:
+                    info["weather_source"] = "dome"
+            elif sport in OUTDOOR_SPORTS and info["indoor"] is False and city:
                 info["weather"] = weather(city, g["_start"].isoformat())
         if sport in B2B_SPORTS:
-            prev = (g["_start"].astimezone(LOCAL_TZ) - timedelta(days=1)).strftime("%Y%m%d")
-            played = {tkey(c["team"]["displayName"]) for e2 in espn_day(espn_path, prev)
-                      for c in (e2.get("competitions") or [{}])[0].get("competitors", [])}
-            info["b2b"] = [t for t in (g["home_team"], g["away_team"]) if tkey(t) in played]
+            history = {tkey(g["home_team"]): [], tkey(g["away_team"]): []}
+            for back in range(1, 6):
+                day = (g["_start"].astimezone(LOCAL_TZ) - timedelta(days=back)).strftime("%Y%m%d")
+                for e2 in espn_day(espn_path, day):
+                    comp2 = (e2.get("competitions") or [{}])[0]
+                    city2 = ((comp2.get("venue") or {}).get("address") or {}).get("city", "")
+                    for c in comp2.get("competitors", []):
+                        tk2 = tkey(c["team"]["displayName"])
+                        if tk2 in history and e2.get("date"):
+                            history[tk2].append((ts(e2["date"]), city2))
+            info["rest"] = {tk2: feeds.rest_travel(g["_start"], hist, info.get("city", ""))
+                            for tk2, hist in history.items()}
+            info["b2b"] = [t for t in (g["home_team"], g["away_team"])
+                           if (info["rest"].get(tkey(t)) or {}).get("b2b")]
         ctx[g["id"]] = info
     return ctx
 
@@ -1640,7 +1687,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
 
         # 1. Lineup / injuries
         if team_mk:
-            if sport == "NHL" and len(c.get("probables") or {}) < 2:
+            if sport == "NHL" and sum(1 for v in (c.get("probable_status") or {}).values()
+                                      if v == "confirmed") < 2:
                 gates["Lineup"] = ("pending", "Starting goalies not confirmed yet")
             elif quest:
                 gates["Lineup"] = ("pending", "Questionable: " + ", ".join(
@@ -1654,8 +1702,12 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 gates["Lineup"] = ("fail", f"Listed {s_['status']}")
             elif kind == "pending":
                 gates["Lineup"] = ("pending", f"{s_['status']}: {s_['detail'] or 'waiting on news'}")
-            elif r["market"] == "Saves" and pkey(r["selection"]) not in {
-                    pkey(x) for x in (c.get("probables") or {}).values()}:
+            elif (c.get("lineup") or {}).get(r["selection"].lower(), {}).get("active") is False:
+                gates["Lineup"] = ("fail", "Inactive in confirmed lineup")
+            elif r["market"] == "Saves" and not any(
+                    pkey(x) == pkey(r["selection"]) and
+                    (c.get("probable_status") or {}).get(tk) == "confirmed"
+                    for tk, x in ((tkey(k), v) for k, v in (c.get("probables") or {}).items())):
                 gates["Lineup"] = ("pending", "Not confirmed as tonight's starting goalie")
             else:
                 gates["Lineup"] = ("pass", "Not on the injury report" if not s_ else f"Listed {s_['status']}")
@@ -1807,6 +1859,13 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             sit.append("Back-to-back")
             if "Back-to-back" not in (r.get("alerts") or ""):
                 r["alerts"] = " · ".join(x for x in (r.get("alerts"), "😴 Back-to-back") if x)
+        rest_info = (c.get("rest") or {}).get(tk) or {}
+        if rest_info.get("three_in_four") and bm != "Game Total":
+            sit.append("3 games in 4 nights")
+            r["alerts"] = " · ".join(x for x in (r.get("alerts"), "😴 3-in-4") if x)
+        if rest_info.get("travel_mi") and rest_info["travel_mi"] >= 1500 and rest_info.get("b2b"):
+            sit.append(f"{rest_info['travel_mi']:,}mi travel on back-to-back")
+        r["rest_days"] = rest_info.get("rest_days")
         sit += [a for a in (r.get("alerts") or "").split(" · ") if a[:1] in ("🌬", "🌧", "🥶")]
         gates["Situation"] = ("fail", ", ".join(sit)) if sit else ("pass", "Rested, no weather issues")
 

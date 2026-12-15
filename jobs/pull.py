@@ -186,6 +186,11 @@ def main():
     # 6. One-time 5-week stats backfill (auto_backfill.py): bounded chunks
     # after all odds/grading work, progress in props_settings, never fatal.
     try:
+        core.save_setting("feeds_snapshot", {"at": datetime.now(timezone.utc).isoformat(),
+                          "feeds": ["lineups/goalies", "rest/travel", "stadium weather"]})
+    except Exception as e:
+        print("feeds snapshot failed (non-fatal):", e)
+    try:
         import auto_backfill
         auto_backfill.run_from_pull(core)
     except Exception as e:
