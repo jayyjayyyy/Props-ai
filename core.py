@@ -359,6 +359,37 @@ def check_odds_key(key):
 
 
 # ---------- odds ----------
+# Props that books often list as "Yes" only. A one-sided price can't be de-vigged on its own, so
+# its markup is measured against books that post both sides of the same prop in this game.
+ONE_SIDED_OK = {"player_anytime_td"}
+ONE_SIDED_HOLD = 1.12   # assumed markup when no book posts both sides (leans toward "no bet")
+ONE_SIDED_W = 0.6       # a one-sided price counts for less than a two-sided one
+ONE_SIDED_REFS = 2      # shared props a book needs before its own markup replaces the assumed one
+
+
+def one_sided_quotes(one_sided, quotes):
+    """Fair 'Yes' chances from Yes-only prices. Each book's markup is its implied chance over the
+    two-sided consensus on the props both cover in this game (median, kept between 1.0 and 1.35);
+    without enough of those, ONE_SIDED_HOLD. Returns quote dicts with their quotes key in _key."""
+    ref = {}
+    for (mk, desc, side), qs in quotes.items():
+        if side == "Yes" and qs:
+            ref[(mk, desc)] = sum(q["p"] * q["w"] for q in qs) / sum(q["w"] for q in qs)
+    ratios = defaultdict(list)
+    for bk, mk, desc, o, _w, _alt in one_sided:
+        if (mk, desc) in ref and ref[(mk, desc)] > 0:
+            ratios[(bk["key"], mk)].append(implied(o["price"]) / ref[(mk, desc)])
+    out = []
+    for bk, mk, desc, o, w, alt in one_sided:
+        rs = sorted(ratios.get((bk["key"], mk), []))
+        hold = min(1.35, max(1.0, rs[len(rs) // 2])) if len(rs) >= ONE_SIDED_REFS else ONE_SIDED_HOLD
+        p = min(0.99, implied(o["price"]) / hold)
+        out.append({"_key": (mk, desc, "Yes"), "book": bk["key"], "title": bk["title"],
+                    "point": o.get("point"), "p": p, "price": o["price"], "w": w * ONE_SIDED_W,
+                    "alt": alt, "one_sided": True})
+    return out
+
+
 def analyze(event, sport, stale_min):
     """Fair probability for every side at every line, from a weighted no-vig consensus.
     Books quoting a slightly different line are converted to this line. Stale quotes
@@ -372,6 +403,7 @@ def analyze(event, sport, stale_min):
             fresh[m["key"]] = max(fresh.get(m["key"], t), t)
 
     quotes, stale = defaultdict(list), 0
+    one_sided = []  # Yes-only props (most books list just "Yes" for an anytime TD)
     for bk in books:
         w = book_weight(bk["key"])
         for m in bk["markets"]:
@@ -385,12 +417,17 @@ def analyze(event, sport, stale_min):
                 gpt = abs(pt) if (m["key"].startswith("spreads") and pt is not None) else pt
                 groups[(o.get("description", ""), gpt)].append(o)
             for (desc, _), outs in groups.items():
+                if len(outs) == 1 and outs[0].get("name") == "Yes" and mkey in ONE_SIDED_OK:
+                    one_sided.append((bk, mkey, desc, outs[0], w, mkey != m["key"]))
+                    continue
                 if len(outs) != 2:
                     continue
                 for o, p in zip(outs, devig([o["price"] for o in outs])):
                     quotes[(mkey, desc, o["name"])].append(
                         {"book": bk["key"], "title": bk["title"], "point": o.get("point"),
                          "p": p, "price": o["price"], "w": w, "alt": mkey != m["key"]})
+    for q in one_sided_quotes(one_sided, quotes):
+        quotes[q.pop("_key")].append(q)
 
     # Market projection: every book's over price at every line says where the market thinks
     # the stat lands (line + sigma * z). Averaging those gives one consistent number per player.
@@ -466,6 +503,7 @@ def analyze(event, sport, stale_min):
                 "alt": P != main_pt[(mk, desc, side)],
                 "book_probs": {b: round(v[0], 4) for b, v in per_book.items()},
                 "prices": prices, "spread_pp": round(spread * 100, 1), "move_pp": 0.0,
+                "one_sided": sum(1 for v in per_book.values() if v[3].get("one_sided")),
                 "book_lines": sorted(
                     [{"book": v[3]["title"], "line": v[3]["point"], "price": v[3]["price"],
                       "fair": round(v[0] * 100, 1), "converted": v[2] > 0,
@@ -826,6 +864,13 @@ def line_moves(rows):
         log_fail("core", _exc)
         hist = []
     num = lambda x: None if x is None else float(x)
+    lam = MOMENTUM.get("lambda") or 0.0
+    for r in rows:
+        # The pure market number, before any learned adjustment or model blend, so a re-run
+        # (refresh_moves) compares and saves the market, not our own opinion of it.
+        r.setdefault("_mkt0", r["prob"])
+        r.setdefault("_ev0", r["ev"])
+        r["move_adj"] = 0.0
     first_at, first_any = {}, {}
     for h in hist:
         k = (h["event_id"], h["market"], h["selection"], h["side"])
@@ -841,10 +886,14 @@ def line_moves(rows):
         if f:  # same line as before: did the fair probability move?
             if now - ts(f["taken_at"]) < timedelta(minutes=10):
                 continue
-            delta = r["prob"] - float(f["fair_prob"]) * 100
+            delta = r["_mkt0"] - float(f["fair_prob"]) * 100
             if abs(delta) >= 1:
-                r["move"] = f"Opened {float(f['fair_prob']) * 100:.0f}% → now {r['prob']:.0f}%"
+                r["move"] = f"Opened {float(f['fair_prob']) * 100:.0f}% → now {r['_mkt0']:.0f}%"
                 r["move_pp"] = round(delta, 1)
+            if lam:  # learned: part of an early move tends to keep going until the close
+                r["move_adj"] = round(max(-MOMENTUM_CAP_PP, min(MOMENTUM_CAP_PP, lam * delta)), 2)
+                if abs(r["move_adj"]) >= 0.1 and r.get("move"):
+                    r["move"] += f" (counted {r['move_adj']:+.1f} pts more: early moves tend to carry on)"
             continue
         f = first_any.get(k)
         fp = num(f["point"]) if f else None
@@ -859,7 +908,7 @@ def line_moves(rows):
             snap.append({
                 "sport": r["sport"], "event_id": r["event_id"], "market": r["market"],
                 "selection": r["selection"], "side": r["side"], "point": r["point"],
-                "fair_prob": round(r["prob"] / 100, 4), "best_price": r["price"],
+                "fair_prob": round(r["_mkt0"] / 100, 4), "best_price": r["price"],
                 "best_book": r["book"], "n_books": r["books"]})
             kq = r.get("kalshi")
             if kq and kq.get("ask"):
@@ -872,7 +921,25 @@ def line_moves(rows):
         sb("POST", "props_snapshots", json=snap, prefer="return=minimal")
     except Exception as _exc:
         log_fail("core", _exc)
-        pass
+    apply_momentum(rows)
+
+
+MOMENTUM = {"lambda": 0.0, "info": {"adopted": False, "reason": "not run"}}
+MOMENTUM_CAP_PP = 3.0  # most a learned line-move adjustment can shift a chance, in points
+
+
+def apply_momentum(rows):
+    """Put each row back on its market number plus the learned line-move adjustment. The model
+    blend (apply_checks) runs after this, so it is rebuilt from the adjusted market."""
+    for r in rows:
+        if "_mkt0" not in r:
+            continue
+        adj = r.get("move_adj") or 0.0
+        if not adj and r["prob"] == r["_mkt0"]:
+            continue
+        r["prob"] = round(min(99.0, max(1.0, r["_mkt0"] + adj)), 1)
+        r["ev"] = round(r["_ev0"] + (r["prob"] - r["_mkt0"]) / 100 * decimal(r["price"]) * 100, 1)
+        r.pop("prob_market", None)
 
 
 def log_picks(picks):
@@ -1318,6 +1385,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         bw = BLEND_W.get(r.get("sport"), 0.0)
         if r.get("model") and bw:  # learned from results: blend the two opinions
             r.setdefault("prob_market", r["prob"])
+            bw *= thin_factor(r["model"].get("n"))  # few games: lean on the market instead
             new = (1 - bw) * r["prob_market"] + bw * r["model"]["prob"]
             r["ev"] = round(r["ev"] + (new - r["prob"]) / 100 * decimal(r["price"]) * 100, 1)
             r["prob"] = round(new, 1)
@@ -1589,6 +1657,9 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             risks.append(f"Books disagree ({r['spread_pp']:.0f} pts apart)")
         if r["books"] < 4:
             risks.append(f"Only {r['books']} books price it")
+        if r.get("one_sided") and r["one_sided"] >= r["books"] - 1:
+            risks.append(f"{r['one_sided']} of {r['books']} books post only the Yes side, "
+                         "so their markup is estimated")
         if r["price"] <= -200:
             risks.append(f"Heavy juice ({r['best odds']}) — one loss erases two wins")
         dd = decimal(r["price"])
@@ -1609,6 +1680,20 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             gate_rules.justin_verdict(r)
     if active_profile()["id"] == "justin":
         learn_mod.size_rows(rows, active_profile())
+
+
+THIN_FULL, THIN_K = 20, 5  # 20+ games = full trust in the stats model's edge
+
+
+def thin_factor(n):
+    """How much of the stats model's edge to keep, from the games behind it: 1.0 at 20+ games,
+    about 0.83 at 10, 0.63 at 5, 0.46 at 3. Unknown n keeps it all (older saved boards)."""
+    if n is None:
+        return 1.0
+    n = max(0, int(n))
+    if n >= THIN_FULL:
+        return 1.0
+    return (n / (n + THIN_K)) / (THIN_FULL / (THIN_FULL + THIN_K))
 
 
 def _present(triple):
@@ -1661,6 +1746,9 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
     raw = (r.get("model") or {}).get("prob")
     r["p_cal"] = learn_mod.calibrated(raw / 100.0 if raw is not None else None, r["prob"] / 100.0,
                                       sport, r["market"]) if raw is not None else None
+    if r["p_cal"] is not None:  # few games behind the model: pull its edge back toward the market
+        mkt = r["prob"] / 100.0
+        r["p_cal"] = round(mkt + (r["p_cal"] - mkt) * thin_factor((r.get("model") or {}).get("n")), 4)
     kq = r.get("kalshi")
     if kq and kq.get("ask") is not None:
         kq["model_p"] = r["p_cal"]
@@ -2035,10 +2123,110 @@ def graded_rows(select, extra=None, optional=()):
 
 @cache(21600)
 def _graded_picks():
-    return graded_rows("sport,prob,result,book_probs,model_prob,model_checks", optional=("market_prob",))
+    return graded_rows("sport,prob,result,book_probs,model_prob,model_checks,"
+                       "event_id,commence_time,market,selection,side,point", optional=("market_prob",))
 
 
-def _fit_market_blend(rows):
+LINE_HIST_EVENTS = 400  # most recent graded games whose line history learning reads
+
+
+@cache(21600)
+def _line_history(events):
+    """{(event_id, market, selection, side, point): [fair chance, ...]} from the line snapshots
+    taken before each game started, oldest first. events: tuple of (event_id, commence_time).
+    Kalshi rows are left out (their fair_prob is an ask, not a consensus)."""
+    if not SB_ON or not events:
+        return {}
+    start = dict(events)
+    ids = sorted(start)
+    num = lambda x: None if x is None else float(x)
+    hist = defaultdict(list)
+    for i in range(0, len(ids), 40):
+        snaps = _paged("props_snapshots", {
+            "select": "event_id,market,selection,side,point,fair_prob,taken_at",
+            "event_id": f"in.({','.join(ids[i:i + 40])})", "order": "taken_at.asc"})
+        for s_ in snaps:
+            if (s_.get("selection") or "").startswith("Kalshi|") or s_.get("fair_prob") is None:
+                continue
+            c = start.get(s_["event_id"])
+            if c and ts(s_["taken_at"]) >= ts(c):
+                continue
+            hist[(s_["event_id"], s_["market"], s_["selection"], s_["side"], num(s_["point"]))].append(
+                float(s_["fair_prob"]))
+    return dict(hist)
+
+
+def _hist_key(p):
+    pt = p.get("point")
+    return (p.get("event_id"), p.get("market"), p.get("selection"), p.get("side"),
+            None if pt is None else float(pt))
+
+
+def closing_probs(rows, hist):
+    """{pick_key: last fair chance before the game} for rows whose line was seen at least twice."""
+    out = {}
+    for p in rows:
+        h = hist.get(_hist_key(p)) or []
+        if len(h) >= 2 and p.get("pick_key"):
+            out[p["pick_key"]] = h[-1]
+    return out
+
+
+def momentum_samples(hist, order):
+    """(early move, later move) per line with 3+ looks before the game, in game order."""
+    by_game = defaultdict(list)
+    for key, h in hist.items():
+        if len(h) >= 3:
+            by_game[key[0]].append(h)
+    out = []
+    for eid in order:
+        for h in by_game.get(eid, []):
+            mid = h[len(h) // 2]
+            out.append((mid - h[0], h[-1] - mid))
+    return out
+
+
+# Kinds of same-game link that graded board rows can be sorted into without knowing a
+# player's team (the board's graded rows don't store it).
+CORR_FIT_KINDS = ("team_sides", "team_totals", "total_and_side", "game_total_player",
+                  "player_related", "player_other")
+MAX_PAIRS_PER_GAME = 300
+MAX_CORR_PAIRS = 20000  # newest pairs per kind that the fit reads (keeps learn() quick)
+
+
+def corr_pairs(oldest):
+    """{kind: [(p1, p2, starting rho, both won)]} from graded rows of the same game, oldest first.
+    Two bets on the same market are skipped (alt lines and opposite sides are not parlay links)."""
+    by_game = defaultdict(list)
+    order = []
+    for p in oldest:
+        if p.get("result") not in ("win", "loss") or p.get("prob") is None or not p.get("event_id"):
+            continue
+        if p["event_id"] not in by_game:
+            order.append(p["event_id"])
+        by_game[p["event_id"]].append(p)
+    out = defaultdict(list)
+    for eid in order:
+        legs, n = by_game[eid], 0
+        for i in range(len(legs)):
+            for j in range(i + 1, len(legs)):
+                a, b = legs[i], legs[j]
+                if a["market"] == b["market"] or n >= MAX_PAIRS_PER_GAME:
+                    continue
+                rho, kind = leg_corr_kind(a, b)
+                if not rho or kind not in CORR_FIT_KINDS:
+                    continue
+                pa, pb = float(a["prob"]), float(b["prob"])
+                pa, pb = (pa / 100 if pa > 1 else pa), (pb / 100 if pb > 1 else pb)
+                out[kind].append((pa, pb, rho, 1.0 if a["result"] == b["result"] == "win" else 0.0))
+                n += 1
+    return out
+
+
+LEARN_REPORT = {"close": {}, "corr": {}, "momentum": {}}
+
+
+def _fit_market_blend(rows, close=None):
     """Replace the 0.8 line-weight only when a held-out slice of graded bets says so.
 
     Uses a separate read so a database without the sim columns cannot wipe the
@@ -2047,6 +2235,7 @@ def _fit_market_blend(rows):
     from bsim import engine as bsim_engine
     try:
         rows = graded_rows("sport,market,result", optional=("market_prob", "sim_prob"))
+        close = close or {}
     except Exception as exc:
         log_fail("market blend", exc)
         learn_mod.LAST_BLEND = {"ran": False, "adopted": [], "waiting": [], "kept": []}
@@ -2062,10 +2251,13 @@ def _fit_market_blend(rows):
         if sim_p > 1:
             sim_p /= 100.0
         hit = 1.0 if p["result"] in ("win", "hit") else 0.0
-        by[(p.get("sport") or "", p.get("market") or "*")].append((mkt, sim_p, hit))
+        by[(p.get("sport") or "", p.get("market") or "*")].append((mkt, sim_p, hit, close.get(p.get("pick_key"))))
     report = {"ran": True, "adopted": [], "waiting": [], "kept": []}
-    for key, pairs in by.items():
-        w, info = learn_mod.pick_blend(pairs)
+    for key, quads in by.items():
+        quads = quads[::-1]  # graded_rows is newest first; the held-out slice must be the newest
+        w, info = learn_mod.pick_blend_close(quads)
+        if w is None and "need" in (info.get("reason") or ""):
+            w, info = learn_mod.pick_blend([q[:3] for q in quads])
         n = info.get("n") or len(pairs)
         if w is not None:
             bsim_engine.BLEND[key] = w
@@ -2093,7 +2285,30 @@ def learn():
     model.CHECK_W.clear()
     BLEND_W.clear()
     learn_mod.fit(oldest)
-    _fit_market_blend(oldest)
+    # Line history: the closing line for each graded bet, and how early moves carried on.
+    starts = {}
+    for p in oldest:
+        if p.get("event_id") and p.get("commence_time"):
+            starts[p["event_id"]] = p["commence_time"]
+    recent = sorted(starts.items(), key=lambda kv: kv[1])[-LINE_HIST_EVENTS:]
+    try:
+        hist = _line_history(tuple(recent))
+    except Exception as exc:
+        log_fail("line history", exc)
+        hist = {}
+    close = closing_probs(oldest, hist)
+    lam, minfo = learn_mod.fit_momentum(momentum_samples(hist, [e for e, _ in recent]))
+    MOMENTUM["lambda"], MOMENTUM["info"] = (lam or 0.0), minfo
+    LEARN_REPORT["momentum"] = minfo
+    _fit_market_blend(oldest, close)
+    # Same-game links: rescale each kind only when graded pairs say the starting guess is off.
+    CORR_SCALE.clear()
+    LEARN_REPORT["corr"] = {}
+    for kind, pairs in corr_pairs(oldest).items():
+        scale, cinfo = learn_mod.fit_corr_scale(pairs[-MAX_CORR_PAIRS:])
+        LEARN_REPORT["corr"][kind] = cinfo
+        if scale is not None:
+            CORR_SCALE[kind] = scale
     weights, _report = learn_mod.walk_forward(oldest, model.BASE_W)
     if weights:
         model.CHECK_W.update(weights)
@@ -2107,9 +2322,15 @@ def learn():
         mkt = float(mkt if mkt is not None else p["prob"])
         mod = float(p["model_prob"])
         mkt, mod = (mkt / 100 if mkt > 1 else mkt), (mod / 100 if mod > 1 else mod)
-        by_sport[p.get("sport") or "?"].append((mkt, mod, 1.0 if p["result"] == "win" else 0.0))
-    for sport, pairs in by_sport.items():
-        w_market, _info = learn_mod.pick_blend(pairs, prior=1.0, min_n=MIN_BLEND_N)
+        by_sport[p.get("sport") or "?"].append(
+            (mkt, mod, 1.0 if p["result"] == "win" else 0.0, close.get(p.get("pick_key"))))
+    LEARN_REPORT["close"] = {}
+    for sport, quads in by_sport.items():
+        # The closing line first: far less noisy than win/loss, so it can decide sooner.
+        w_market, _info = learn_mod.pick_blend_close(quads, prior=1.0, min_n=MIN_BLEND_N // 2)
+        if w_market is None and "need" in (_info.get("reason") or ""):
+            w_market, _info = learn_mod.pick_blend([q[:3] for q in quads], prior=1.0, min_n=MIN_BLEND_N)
+        LEARN_REPORT["close"][sport] = _info
         if w_market is not None and w_market < 1.0:
             BLEND_W[sport] = round(min(0.5, 1.0 - w_market), 2)
     # Book weights: each book against the others on the same bets, checked on the newest ones.
@@ -2513,48 +2734,57 @@ def _dir(r):
     return -1 if r["side"] in ("Under", "No") else 1
 
 
-def leg_corr(a, b):
-    """Rough correlation between two legs winning (same game only). Positive = they tend to
-    win together. Built from how the stats are related, not fitted — a sensible default."""
+def leg_corr_kind(a, b):
+    """(starting correlation, kind) for two legs winning. Positive = they tend to win together.
+    Built from how the stats are related. learn() can rescale a kind from graded results."""
     if a["event_id"] != b["event_id"]:
-        return 0.0
+        return 0.0, None
     ta, tb = a["market"] in TEAM_MARKETS, b["market"] in TEAM_MARKETS
     if ta and tb:
         (pa, ba), (pb, bb) = split_market(a["market"]), split_market(b["market"])
         same_p = 1.0 if pa == pb else 0.6
         if {ba, bb} <= {"Moneyline", "Spread"}:
             same = tkey(a["side"]) == tkey(b["side"])
-            return (0.8 if same else -0.8) * same_p
+            return (0.8 if same else -0.8) * same_p, "team_sides"
         if ba in ("Game Total", "Team Total") and bb in ("Game Total", "Team Total"):
-            return (0.75 if ba == bb else 0.6) * same_p * _dir(a) * _dir(b)
+            return (0.75 if ba == bb else 0.6) * same_p * _dir(a) * _dir(b), "team_totals"
         if {ba, bb} & {"Team Total"} and {ba, bb} & {"Moneyline", "Spread"}:
             tt, sd_ = (a, b) if ba == "Team Total" else (b, a)
             mine = tkey(tt["selection"]) == tkey(sd_["side"])
-            return (0.35 if mine else -0.35) * same_p * _dir(tt)
-        return 0.0
+            return (0.35 if mine else -0.35) * same_p * _dir(tt), "total_and_side"
+        return 0.0, None
     if ta or tb:
         team, pl = (a, b) if ta else (b, a)
         if base_market(team["market"]) == "Team Total":
             mine = pl.get("team") and tkey(team["selection"]) == tkey(pl.get("team", ""))
             rho = (0.35 if mine else 0.05) if pl["market"] in SCORING else 0.05
-            return rho * _dir(team) * _dir(pl)
+            return rho * _dir(team) * _dir(pl), "team_total_player"
         if base_market(team["market"]) == "Game Total":
             rho = 0.3 if pl["market"] in SCORING else 0.1
-            return rho * _dir(team) * _dir(pl)
+            return rho * _dir(team) * _dir(pl), "game_total_player"
         mine = pl.get("team") and tkey(team["side"]) == tkey(pl.get("team", ""))
         rho = 0.15 if pl["market"] in SCORING else 0.05
-        return (rho if mine else -rho / 2) * _dir(pl)
+        return (rho if mine else -rho / 2) * _dir(pl), "side_player"
     if a["selection"] == b["selection"]:
         ma, mb = a["market"], b["market"]
-        rho = 0.75 if (ma in mb or mb in ma or "+" in ma + mb) else 0.35
-        return rho * _dir(a) * _dir(b)
+        related = ma in mb or mb in ma or "+" in ma + mb
+        return (0.75 if related else 0.35) * _dir(a) * _dir(b), ("player_related" if related else "player_other")
     same_team = a.get("team") and a.get("team") == b.get("team")
     if same_team and ((a["market"] in PASS_CATCH[0] and b["market"] in PASS_CATCH[1]) or
                       (b["market"] in PASS_CATCH[0] and a["market"] in PASS_CATCH[1])):
-        return 0.45 * _dir(a) * _dir(b)
+        return 0.45 * _dir(a) * _dir(b), "pass_catch"
     if same_team:
-        return (-0.08 if a["market"] == b["market"] else 0.03) * _dir(a) * _dir(b)
-    return 0.08 * _dir(a) * _dir(b)  # opponents: shared pace
+        return (-0.08 if a["market"] == b["market"] else 0.03) * _dir(a) * _dir(b), "teammates"
+    return 0.08 * _dir(a) * _dir(b), "opponents"  # opponents: shared pace
+
+
+CORR_SCALE = {}  # kind -> learned multiplier on the starting correlation (1 = unchanged)
+
+
+def leg_corr(a, b):
+    """Correlation between two legs winning (same game only), after any learned rescale."""
+    rho, kind = leg_corr_kind(a, b)
+    return max(-0.95, min(0.95, rho * CORR_SCALE.get(kind, 1.0))) if rho else 0.0
 
 
 def _leg_name(r):
@@ -2946,7 +3176,7 @@ def save_snapshots(rows, taken_at):
         return
     payload = [{"sport": r["sport"], "event_id": r["event_id"], "market": r["market"],
                 "selection": r["selection"], "side": r["side"], "point": r["point"],
-                "fair_prob": round(r["prob"] / 100, 4), "best_price": r["price"],
+                "fair_prob": round(r["_mkt0"] / 100, 4), "best_price": r["price"],
                 "best_book": r["book"], "n_books": r["books"], "taken_at": taken_at} for r in rows]
     for i in range(0, len(payload), 500):
         try:
@@ -2995,6 +3225,7 @@ def refresh_moves(gv, min_prob):
     for r in rows:
         r.pop("move", None)
         r.pop("move_pp", None)
+        r.pop("move_adj", None)
     line_moves([r for r in rows if not r.get("alt")])
     apply_checks(rows, gv["sport"], gv["ctx"], gv["inj"], min_prob)
     save_board(gv)

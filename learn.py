@@ -125,6 +125,134 @@ def pick_blend(pairs, prior=0.8, min_n=MIN_BLEND):
                   "reason": "held-out Brier did not beat the prior"}
 
 
+def pick_blend_close(rows, prior=0.8, min_n=60):
+    """Like pick_blend, but scored against the closing line instead of win/loss.
+
+    rows are (p_market, p_model, hit, p_close) in time order; p_close is the last fair price
+    before the game. The close is far less noisy than one result, so a weight shows up after
+    dozens of bets instead of hundreds. The chosen weight must beat the prior against the close
+    on the held-out slice AND be no worse than the prior on the actual results there.
+    Returns (weight on the market or None, report).
+    """
+    usable = [(float(m), float(s), float(h), float(c)) for m, s, h, c in rows
+              if None not in (m, s, h, c)]
+    split = int(len(usable) * 0.7)
+    if split < min_n or len(usable) - split < 25:
+        return None, {"adopted": False, "n": len(usable), "target": "close",
+                      "reason": f"need {min_n} with a closing line in the training slice"}
+
+    def brier(w, sample, k):
+        return sum((min(0.99, max(0.01, w * x[0] + (1 - w) * x[1])) - x[k]) ** 2
+                   for x in sample) / len(sample)
+
+    train, hold = usable[:split], usable[split:]
+    grid = [i / 10 for i in range(11)]
+    best = min(grid, key=lambda w: brier(w, train, 3))
+    base_c, new_c = brier(prior, hold, 3), brier(best, hold, 3)
+    base_y, new_y = brier(prior, hold, 2), brier(best, hold, 2)
+    info = {"w": best, "n": len(usable), "target": "close", "holdout": new_c, "prior": base_c,
+            "holdout_results": new_y, "prior_results": base_y}
+    if new_c < base_c - 0.0002 and new_y <= base_y + 0.002:
+        return best, {**info, "adopted": True}
+    return None, {**info, "adopted": False,
+                  "reason": "held-out slice did not beat the prior on the close without losing on results"}
+
+
+# ---------- same-game correlation ----------
+def _ncdf(x):
+    """Standard normal CDF for numpy arrays (Abramowitz-Stegun 7.1.26, error under 2e-7)."""
+    import numpy as np
+    z = np.abs(x) / math.sqrt(2)
+    t = 1 / (1 + 0.3275911 * z)
+    y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t
+             + 0.254829592) * t * np.exp(-z * z)
+    return 0.5 * (1 + np.sign(x) * y)
+
+
+def bvn_cdf(c1, c2, rho):
+    """P(Z1 < c1, Z2 < c2) for standard normals with correlation rho (arrays welcome)."""
+    import numpy as np
+    c1, c2, rho = np.broadcast_arrays(np.asarray(c1, float), np.asarray(c2, float),
+                                      np.clip(np.asarray(rho, float), -0.999, 0.999))
+    t, wts = np.polynomial.legendre.leggauss(48)
+    lo = -8.0
+    half = (c1 - lo) / 2
+    x = half[..., None] * t + (c1 + lo)[..., None] / 2          # nodes on [lo, c1]
+    inner = _ncdf((c2[..., None] - rho[..., None] * x) / np.sqrt(1 - rho[..., None] ** 2))
+    dens = np.exp(-x * x / 2) / math.sqrt(2 * math.pi)
+    return np.clip((dens * inner * wts).sum(-1) * half, 0.0, 1.0)
+
+
+CORR_GRID = [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5]
+MIN_CORR_PAIRS = 300
+
+
+def fit_corr_scale(pairs, min_n=MIN_CORR_PAIRS):
+    """Rescale one kind of same-game correlation from graded pairs.
+
+    pairs are (p1, p2, rho, both_hit) in time order: each leg's chance, the starting
+    correlation, and whether both legs won. The scale is chosen on the first 70% by
+    log-likelihood of 'both won' and kept only when the last 30% beats a scale of 1.
+    Returns (scale or None, report).
+    """
+    import numpy as np
+    from statistics import NormalDist
+    usable = [(float(a), float(b), float(r), float(y)) for a, b, r, y in pairs
+              if None not in (a, b, r, y) and r]
+    split = int(len(usable) * 0.7)
+    if split < min_n or len(usable) - split < 100:
+        return None, {"adopted": False, "n": len(usable), "reason": f"need {min_n} graded pairs"}
+    inv = NormalDist().inv_cdf
+    arr = np.array([(inv(min(max(a, 0.01), 0.99)), inv(min(max(b, 0.01), 0.99)), r, y)
+                    for a, b, r, y in usable])
+
+    def ll(s, sl):
+        p = np.clip(bvn_cdf(sl[:, 0], sl[:, 1], np.clip(sl[:, 2] * s, -0.95, 0.95)), 1e-4, 1 - 1e-4)
+        y = sl[:, 3]
+        return float((y * np.log(p) + (1 - y) * np.log(1 - p)).mean())
+
+    train, hold = arr[:split], arr[split:]
+    best = max(CORR_GRID, key=lambda s: ll(s, train))
+    base, new = ll(1.0, hold), ll(best, hold)
+    info = {"scale": best, "n": len(usable), "holdout": new, "prior": base}
+    if best != 1.0 and new > base + 0.0005:
+        return best, {**info, "adopted": True}
+    return None, {**info, "adopted": False, "reason": "held-out pairs did not beat the starting guess"}
+
+
+# ---------- line movement ----------
+MOMENTUM_MAX = 0.5   # never assume more than half of a move continues
+MIN_MOMENTUM = 150
+
+
+def fit_momentum(samples, min_n=MIN_MOMENTUM):
+    """How much of an early line move keeps going before the game.
+
+    samples are (earlier move, later move) in fair-probability points, in time order: the
+    move from the first look to a middle look, and the move from that middle look to the
+    close. lambda = least squares through zero on the first 70%, shrunk toward 0 with the
+    sample size, clipped to [0, MOMENTUM_MAX], and kept only when it cuts the error on the
+    last 30%. Returns (lambda or None, report).
+    """
+    usable = [(float(x), float(y)) for x, y in samples if x is not None and y is not None]
+    split = int(len(usable) * 0.7)
+    if split < min_n or len(usable) - split < 50:
+        return None, {"adopted": False, "n": len(usable), "reason": f"need {min_n} lines with 3+ looks"}
+    train, hold = usable[:split], usable[split:]
+    sxx = sum(x * x for x, _ in train)
+    if sxx <= 0:
+        return None, {"adopted": False, "n": len(usable), "reason": "no early moves to learn from"}
+    lam = sum(x * y for x, y in train) / sxx
+    lam *= len(train) / (len(train) + 200)
+    lam = min(MOMENTUM_MAX, max(0.0, lam))
+    base = sum(y * y for _, y in hold) / len(hold)
+    new = sum((y - lam * x) ** 2 for x, y in hold) / len(hold)
+    info = {"lambda": round(lam, 3), "n": len(usable), "holdout": new, "prior": base}
+    if lam > 0 and new < base * 0.995:
+        return lam, {**info, "adopted": True}
+    return None, {**info, "adopted": False, "reason": "held-out lines did not move the way early moves pointed"}
+
+
 MIN_BOOK_N = 150   # shared bets a book needs before its weight can move off 1
 BOOK_SHRINK = 300  # pulls a book's score toward 0 (no better or worse than the others)
 

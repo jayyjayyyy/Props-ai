@@ -465,7 +465,7 @@ def test_model_mix_is_per_sport_and_only_where_held_out_bets_agree():
              core.load_user_weights)
     core._graded_picks = lambda: list(reversed(rows))
     core.learn_mod.fit = lambda rows: None
-    core._fit_market_blend = lambda rows: None
+    core._fit_market_blend = lambda rows, close=None: None
     core.learn_mod.walk_forward = lambda rows, base: ({}, {})
     core.load_user_weights = lambda: None
     try:
@@ -635,6 +635,185 @@ def test_a_generic_core_failure_names_the_function():
 
     list_events()
     assert logutil.FAILURES[-1]["where"] == "core.list_events"
+
+
+# ---------- accuracy round 3 ----------
+def _td_event():
+    now = "2026-12-14T18:00:00Z"
+
+    def book(key, outs):
+        return {"key": key, "title": key.title(), "last_update": now,
+                "markets": [{"key": "player_anytime_td", "last_update": now, "outcomes": outs}]}
+    two = lambda who, y, n: [{"name": "Yes", "description": who, "price": y},
+                             {"name": "No", "description": who, "price": n}]
+    yes = lambda who, y: [{"name": "Yes", "description": who, "price": y}]
+    return {"bookmakers": [
+        book("betonlineag", two("Al Back", 150, -190) + two("Bo Wide", 120, -150)),
+        book("draftkings", yes("Al Back", 130) + yes("Bo Wide", 100) + yes("Cy Slot", 400)),
+        book("fanduel", yes("Al Back", 135) + yes("Bo Wide", 105) + yes("Cy Slot", 420)),
+        book("betmgm", yes("Al Back", 140) + yes("Bo Wide", 110) + yes("Cy Slot", 450)),
+    ]}
+
+
+def test_yes_only_anytime_td_prices_now_count():
+    rows, _ = core.analyze(_td_event(), "NFL", 60)
+    td = {r["selection"]: r for r in rows if r["market"] == "Anytime TD" and r["side"] == "Yes"}
+    # Before, only the one two-sided book priced these, so no row passed the 3-book minimum.
+    assert "Al Back" in td and td["Al Back"]["books"] == 4
+    assert td["Al Back"]["one_sided"] == 3
+    # Cy Slot has no two-sided book at all; three Yes-only books still price him.
+    assert "Cy Slot" in td and td["Cy Slot"]["books"] == 3
+    # The markup comes off: fair is below every Yes-only book's implied chance.
+    assert td["Cy Slot"]["prob"] / 100 < pricing.implied(450)
+
+
+def test_a_yes_only_books_markup_is_measured_against_two_sided_books():
+    ev = _td_event()
+    books = ev["bookmakers"]
+    quotes = {}
+    for who, (y, n) in {"Al Back": (150, -190), "Bo Wide": (120, -150)}.items():
+        p_yes, _ = pricing.devig([y, n])
+        quotes[("player_anytime_td", who, "Yes")] = [{"p": p_yes, "w": 1.0}]
+    one = [(books[1], "player_anytime_td", o["description"], o, 1.0, False)
+           for o in books[1]["markets"][0]["outcomes"]]
+    out = {q["_key"][1]: q for q in core.one_sided_quotes(one, quotes)}
+    ratio = pricing.implied(130) / quotes[("player_anytime_td", "Al Back", "Yes")][0]["p"]
+    assert 1.0 < ratio < 1.35
+    # Cy Slot uses the book's own measured markup (median of its two shared props), not the default.
+    assert abs(out["Cy Slot"]["p"] - pricing.implied(400) / core.ONE_SIDED_HOLD) > 1e-4
+    assert out["Cy Slot"]["w"] == core.ONE_SIDED_W
+
+
+def test_thin_data_pulls_the_model_edge_toward_the_market():
+    f = core.thin_factor
+    assert f(None) == 1.0 and f(20) == 1.0 and f(40) == 1.0
+    assert 0.8 < f(10) < 0.86 and 0.6 < f(5) < 0.66 and f(3) < f(5) < f(10)
+    assert f(0) == 0.0
+
+
+def test_closing_line_blend_learns_sooner_and_is_checked_on_results():
+    import random
+    rnd = random.Random(3)
+    rows = []
+    for _ in range(140):
+        close = rnd.uniform(0.3, 0.7)
+        model = close + rnd.gauss(0, 0.01)      # the model sees where the line goes
+        market = close + rnd.gauss(0, 0.06)     # the price at pick time does not
+        hit = 1.0 if rnd.random() < close else 0.0
+        rows.append((market, model, hit, close))
+    w, info = learn.pick_blend_close(rows, prior=1.0, min_n=60)
+    assert w is not None and w < 0.5, info
+    # Plain win/loss on the same 140 bets is too noisy to decide anything yet.
+    w2, _ = learn.pick_blend([r[:3] for r in rows], prior=1.0, min_n=120)
+    assert w2 is None
+    # A model that is just noise is never adopted.
+    noise = [(m, rnd.uniform(0.2, 0.8), h, c) for m, _, h, c in rows]
+    assert learn.pick_blend_close(noise, prior=1.0, min_n=60)[0] is None
+
+
+def test_bivariate_normal_matches_a_simulation():
+    import numpy as np
+    rng = np.random.default_rng(1)
+    z = rng.multivariate_normal([0, 0], [[1, -0.6], [-0.6, 1]], size=400000)
+    mc = float(((z[:, 0] < 0.4) & (z[:, 1] < -0.2)).mean())
+    assert abs(float(learn.bvn_cdf(0.4, -0.2, -0.6)) - mc) < 0.003
+
+
+def test_same_game_link_scale_is_learned_from_graded_pairs():
+    import numpy as np
+    from statistics import NormalDist
+    rng = np.random.default_rng(5)
+    start_rho, true_scale = 0.75, 0.5
+    pairs = []
+    for _ in range(1500):
+        p1, p2 = rng.uniform(0.3, 0.7, 2)
+        z = rng.multivariate_normal([0, 0], [[1, start_rho * true_scale], [start_rho * true_scale, 1]])
+        y = float(z[0] < NormalDist().inv_cdf(p1) and z[1] < NormalDist().inv_cdf(p2))
+        pairs.append((p1, p2, start_rho, y))
+    scale, info = learn.fit_corr_scale(pairs)
+    assert scale is not None and 0.25 <= scale <= 0.75, info
+    assert learn.fit_corr_scale(pairs[:200])[0] is None  # too few pairs: leave the guess alone
+
+
+def test_learned_link_scale_changes_parlay_math_but_not_other_kinds():
+    a = {"event_id": "g", "market": "Points", "selection": "Al Back", "side": "Over", "point": 20.5, "team": "X"}
+    b = {"event_id": "g", "market": "Rebounds", "selection": "Al Back", "side": "Over", "point": 6.5, "team": "X"}
+    c = {"event_id": "g", "market": "Points", "selection": "Bo Wide", "side": "Over", "point": 10.5, "team": "Y"}
+    base_ab, base_ac = core.leg_corr(a, b), core.leg_corr(a, c)
+    assert core.leg_corr_kind(a, b) == (0.35, "player_other")
+    try:
+        core.CORR_SCALE["player_other"] = 0.5
+        assert abs(core.leg_corr(a, b) - base_ab * 0.5) < 1e-9
+        assert core.leg_corr(a, c) == base_ac
+        core.CORR_SCALE["player_other"] = 10
+        assert core.leg_corr(a, b) == 0.95      # never past a valid correlation
+    finally:
+        core.CORR_SCALE.clear()
+
+
+def test_line_move_momentum_is_learned_and_capped():
+    import random
+    rnd = random.Random(9)
+    samples = []
+    for _ in range(400):
+        early = rnd.gauss(0, 0.03)
+        samples.append((early, 0.35 * early + rnd.gauss(0, 0.01)))
+    lam, info = learn.fit_momentum(samples)
+    assert lam is not None and 0.2 < lam <= 0.36, info
+    flat = [(rnd.gauss(0, 0.03), rnd.gauss(0, 0.02)) for _ in range(400)]
+    assert learn.fit_momentum(flat)[0] is None
+
+
+def test_line_moves_adds_the_learned_carry_and_saves_the_pure_market():
+    saved = core.sb, core.SB_ON
+    posted = []
+
+    def fake_sb(method, table, params=None, json=None, prefer=None):
+        if method == "GET":
+            return [{"event_id": "e", "market": "Points", "selection": "Al", "side": "Over",
+                     "point": 20.5, "fair_prob": 0.50, "taken_at": "2026-01-01T00:00:00Z"}]
+        posted.extend(json)
+        return None
+    core.sb, core.SB_ON = fake_sb, True
+    core.MOMENTUM["lambda"] = 0.3
+    row = {"sport": "NBA", "event_id": "e", "market": "Points", "selection": "Al", "side": "Over",
+           "point": 20.5, "prob": 56.0, "ev": 4.0, "price": -110, "book": "X", "books": 5}
+    try:
+        core.line_moves([row])
+        assert row["move_pp"] == 6.0 and abs(row["move_adj"] - 1.8) < 1e-9
+        assert row["prob"] == 57.8 and row["ev"] > 4.0
+        assert posted[0]["fair_prob"] == 0.56        # the snapshot keeps the market, not our tweak
+        first = dict(row)
+        row["prob_market"], row["prob"] = row["prob"], 60.0   # the model blend ran afterwards
+        core.line_moves([row])                                 # a refresh must not stack it
+        assert row["prob"] == first["prob"] and "prob_market" not in row
+        assert posted[-1]["fair_prob"] == 0.56
+    finally:
+        core.sb, core.SB_ON = saved
+        core.MOMENTUM["lambda"] = 0.0
+
+
+def test_closing_probs_and_momentum_samples_read_the_line_history():
+    hist = {("e", "Points", "Al", "Over", 20.5): [0.50, 0.53, 0.55],
+            ("e", "Points", "Bo", "Over", 9.5): [0.40]}
+    rows = [{"pick_key": "k1", "event_id": "e", "market": "Points", "selection": "Al", "side": "Over", "point": 20.5},
+            {"pick_key": "k2", "event_id": "e", "market": "Points", "selection": "Bo", "side": "Over", "point": 9.5}]
+    assert core.closing_probs(rows, hist) == {"k1": 0.55}   # one look is not a close
+    (x, y), = core.momentum_samples(hist, ["e"])
+    assert abs(x - 0.03) < 1e-9 and abs(y - 0.02) < 1e-9
+
+
+def test_same_game_pairs_skip_alt_lines_and_unknown_team_links():
+    rows = [
+        {"event_id": "g", "market": "Points", "selection": "Al", "side": "Over", "point": 20.5, "prob": 50, "result": "win"},
+        {"event_id": "g", "market": "Points", "selection": "Al", "side": "Over", "point": 22.5, "prob": 40, "result": "loss"},
+        {"event_id": "g", "market": "Rebounds", "selection": "Al", "side": "Over", "point": 6.5, "prob": 50, "result": "win"},
+        {"event_id": "g", "market": "Assists", "selection": "Bo", "side": "Over", "point": 4.5, "prob": 50, "result": "win"},
+    ]
+    pairs = core.corr_pairs(rows)
+    assert set(pairs) == {"player_other"}               # Bo's link needs his team, so it is skipped
+    assert len(pairs["player_other"]) == 2               # Points 20.5 and 22.5 each with Rebounds
+    assert (0.5, 0.5, 0.35, 1.0) in pairs["player_other"]
 
 
 if __name__ == "__main__":
