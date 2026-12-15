@@ -548,7 +548,7 @@ def _dvp_group(kind, pos):
     return group_of(kind, pos)
 
 
-def dvp_from_logs(rows, kind, grp, market, now=None):
+def dvp_from_logs(rows, kind, grp, market, now=None, pos_map=None):
     """Pure DvP table from props_player_game_logs rows, or None.
 
     Returns {"teams": {defending_id: {...factor/allowed/games...}},
@@ -574,6 +574,11 @@ def dvp_from_logs(rows, kind, grp, market, now=None):
             continue
         eligible += 1
         g = _dvp_group(kind, r.get("position"))
+        if g is None and kind == "nhl" and pos_map:
+            # Stored NHL logs may lack positions; Justin's uploaded NHL
+            # leaders CSV has Pos for every stat row -- use it as fallback
+            # only (never override a stored position).
+            g = _dvp_group(kind, pos_map.get(r.get("player_key") or pkey(r.get("player_name") or "")))
         if g is None:
             continue
         covered += 1
@@ -648,12 +653,19 @@ def _dvp_table(espn_path, kind, grp, market):
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     try:
         rows = core._paged("props_player_game_logs", {
-            "select": "espn_event_id,game_date,position,opponent_id,played,stats",
+            "select": "espn_event_id,game_date,position,opponent_id,played,stats,player_name,player_key",
             "league": f"eq.{league}", "game_date": f"gte.{since}",
             "played": "eq.true", "order": "game_date.desc"}, cap=60000)
     except Exception:
         return None
-    return dvp_from_logs(rows, kind, grp, market)
+    pos_map = None
+    if kind == "nhl":
+        try:
+            import league_priors
+            pos_map = league_priors.nhl_position_map()
+        except Exception:
+            pos_map = None
+    return dvp_from_logs(rows, kind, grp, market, pos_map=pos_map)
 
 
 @cache(21600)
@@ -1024,36 +1036,95 @@ def fresh_mean(rows):
 
 
 _NBA_PRIORS = None
+_LEAGUE_PRIORS = {}
 
 
-def nba_prior_mu(sport, name, market, mu, current_games, has_prior_season):
-    """Narrow NBA prior hook: (blended_mu, detail) or (mu, None).
+def _uploaded_prior(sport):
+    if sport not in _LEAGUE_PRIORS:
+        if sport == "NBA":
+            import nba_prior
+            _LEAGUE_PRIORS[sport] = nba_prior.load_prior()
+        else:
+            import league_priors
+            loader = league_priors.load_nhl if sport == "NHL" else league_priors.load_nfl
+            _LEAGUE_PRIORS[sport] = loader()[0]
+    return _LEAGUE_PRIORS[sport]
 
-    Only when the ESPN log is thin this season (<10 games) AND has no
-    prior-season games -- otherwise season_log already carries last season
-    and the CSV prior would double-count it. Blends at the mu level via
-    nba_prior.blend reading the repo CSV; any failure leaves mu untouched.
-    """
-    global _NBA_PRIORS
-    if sport != "NBA" or has_prior_season or not (0 < current_games < 10) or not mu:
+
+# Thin-log thresholds: current-season games below which an uploaded prior
+# may blend (and only with no prior-season games already in the ESPN log,
+# else it double-counts). NFL season is short, so the bar is lower; NFL
+# prior covers rush/rec only (upload had no passing stats).
+PRIOR_THIN = {"NBA": 10, "NHL": 10, "NFL": 6}
+PRIOR_LABEL = {"NBA": "2025 prior", "NHL": "2025 NHL prior",
+               "NFL": "2026 depth-chart prior"}
+
+
+def league_prior_mu(sport, name, market, mu, current_games, has_prior_season):
+    """Narrow uploaded-prior hook: (blended_mu, detail) or (mu, None)."""
+    if sport not in PRIOR_THIN or has_prior_season or not mu:
+        return mu, None
+    if not (0 < current_games < PRIOR_THIN[sport]):
         return mu, None
     try:
-        import nba_prior
-        if _NBA_PRIORS is None:
-            _NBA_PRIORS = nba_prior.load_prior()
-        prior = _NBA_PRIORS.get(pkey(name))
+        if sport == "NBA":
+            import nba_prior as mod
+        else:
+            import league_priors as mod
+        prior = _uploaded_prior(sport).get(pkey(name))
         if not prior or market not in prior["per_game"]:
             return mu, None
-        blended = nba_prior.blend(prior["per_game"][market], mu,
-                                  prior["games"], current_games)
+        blended = mod.blend(prior["per_game"][market], mu,
+                            prior["games"], current_games)
         if blended is None or blended <= 0 or abs(blended - mu) < 1e-9:
             return mu, None
-        w = nba_prior.prior_weight(prior["games"], current_games)
+        w = mod.prior_weight(prior["games"], current_games)
         return blended, (f"Thin log ({current_games} games, no prior season in ESPN log): "
-                         f"2025 prior {prior['per_game'][market]:.1f}/gm over "
+                         f"{PRIOR_LABEL[sport]} {prior['per_game'][market]:.1f}/gm over "
                          f"{prior['games']} games blended at {w:.0%} -> mu {mu:.1f} to {blended:.1f}")
     except Exception:
         return mu, None
+
+
+def nba_prior_mu(sport, name, market, mu, current_games, has_prior_season):
+    return league_prior_mu(sport, name, market, mu, current_games, has_prior_season)
+
+
+def nfl_depth_note(name, game_time=None):
+    """Dated depth/status context from the uploaded snapshot, or None.
+    Informational only: never moves the projection and never overrides
+    live ESPN injury status. Suppressed once the snapshot is >21 days old
+    relative to the game (stale depth charts mislead)."""
+    try:
+        import league_priors
+        prior = _uploaded_prior("NFL").get(pkey(name))
+        if not prior:
+            return None
+        t = prior["totals"]
+        snap = datetime.fromisoformat(league_priors.SNAPSHOT_DATE).replace(tzinfo=timezone.utc)
+        when = datetime.now(timezone.utc)
+        if game_time:
+            try:
+                when = datetime.fromisoformat(str(game_time).replace("Z", "+00:00"))
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=timezone.utc)
+            except ValueError:
+                pass
+        if (when - snap).days > 21 or (when - snap).days < -7:
+            return None
+        bits = []
+        if prior["position"]:
+            bits.append(prior["position"] + (f" #{int(t['depth_rank'])}" if t.get("depth_rank") else ""))
+        if t.get("status"):
+            bits.append(t["status"])
+        if t.get("injury"):
+            bits.append(f"injury: {t['injury']}" + (f" ({t['return_date']})" if t.get("return_date") else ""))
+        if not bits:
+            return None
+        return (f"Depth snapshot {league_priors.SNAPSHOT_DATE}: " + ", ".join(bits)
+                + " (context only; live status wins)")
+    except Exception:
+        return None
 
 
 def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None, opp_id=None,
@@ -1164,13 +1235,17 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         _cur += 1
         _prev_d = _d
     if _dates_ok and mu:
-        _mu_new, _prior_detail = nba_prior_mu(sport, name, market, mu, _cur, _has_prior)
+        _mu_new, _prior_detail = league_prior_mu(sport, name, market, mu, _cur, _has_prior)
         if _prior_detail:
             p_model, _ = model_prob(vals[:20], line, side, market, _mu_new / mu,
                                     sport=sport, **mp_kw)
             mu = _mu_new
-            checks.append({"key": "nba_prior", "label": "2025 prior (thin log)",
+            checks.append({"key": f"{sport.lower()}_prior", "label": f"{PRIOR_LABEL.get(sport, 'Prior')} (thin log)",
                            "prob": p_model, "n": _cur, "detail": _prior_detail})
+    if sport == "NFL":
+        _dn = nfl_depth_note(name, game_time)
+        if _dn:
+            notes.append(_dn)
     blend.append((p_model, W("proj", 0.30)))
     checks.append({"key": "proj", "label": "Weighted projection", "prob": p_model, "n": min(len(vals), 20),
                    "detail": f"Recency-weighted projection of {mu:.1f}", "avg": mu})
