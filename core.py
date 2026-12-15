@@ -857,9 +857,9 @@ def line_moves(rows):
         return
     ids = sorted({r["event_id"] for r in rows})
     try:
-        hist = sb("GET", "props_snapshots", params={
+        hist = _paged("props_snapshots", {
             "select": "event_id,market,selection,side,point,fair_prob,taken_at",
-            "event_id": f"in.({','.join(ids)})", "order": "taken_at.asc", "limit": "20000"})
+            "event_id": f"in.({','.join(ids)})", "order": SNAP_ORDER}, cap=50000, strict=True)
     except Exception as _exc:
         log_fail("core", _exc)
         hist = []
@@ -2092,14 +2092,24 @@ BLEND_W = {}       # per sport: how much of the stats model to mix into the mark
 MIN_BLEND_N = 120  # graded bets a sport needs in the training slice before its mix can move
 
 
-def _paged(table, params, cap=20000, quiet_400=False):
-    """Read every row, 1000 at a time. quiet_400: a 400 (a column this database doesn't have yet)
-    is expected, so it isn't logged as a failure; the caller tries again without that column."""
+# Snapshots saved in one batch share a taken_at, so paging needs a full tie-break or a page boundary
+# can skip or repeat rows.
+SNAP_ORDER = "taken_at.asc,event_id.asc,market.asc,selection.asc,side.asc,point.asc"
+
+
+def _paged(table, params, cap=20000, quiet_400=False, strict=False):
+    """Read every row, 1000 at a time. Supabase hands back at most 1000 rows per request whatever
+    limit is asked for, so a single read with a big limit silently loses the rest.
+    quiet_400: a 400 (a column this database doesn't have yet) is expected, so it isn't logged as a
+    failure; the caller tries again without that column. strict: raise on a failed page instead of
+    returning the rows read so far, for callers where half the rows would give a wrong answer."""
     out = []
     while len(out) < cap:
         try:
             got = sb("GET", table, params={**params, "limit": "1000", "offset": str(len(out))}) or []
         except Exception as _exc:
+            if strict:
+                raise
             status = getattr(getattr(_exc, "response", None), "status_code", None)
             if not (quiet_400 and status == 400):
                 log_fail(f"read {table}", _exc)
@@ -2153,7 +2163,7 @@ def _line_history(events):
     for i in range(0, len(ids), 40):
         snaps = _paged("props_snapshots", {
             "select": "event_id,market,selection,side,point,fair_prob,taken_at",
-            "event_id": f"in.({','.join(ids[i:i + 40])})", "order": "taken_at.asc"})
+            "event_id": f"in.({','.join(ids[i:i + 40])})", "order": SNAP_ORDER})
         for s_ in snaps:
             if (s_.get("selection") or "").startswith("Kalshi|") or s_.get("fair_prob") is None:
                 continue
@@ -2271,7 +2281,7 @@ def _fit_market_blend(rows, close=None):
         w, info = learn_mod.pick_blend_close(quads)
         if w is None and "need" in (info.get("reason") or ""):
             w, info = learn_mod.pick_blend([q[:3] for q in quads])
-        n = info.get("n") or len(pairs)
+        n = info.get("n") or len(quads)
         if w is not None:
             bsim_engine.BLEND[key] = w
             report["adopted"].append((key[0], key[1], w, n))
@@ -2370,6 +2380,46 @@ def learn():
     weights, _binfo = learn_mod.book_weights(oldest)
     LEARNED_WEIGHT.update(weights)
     return len(done)
+
+
+def learn_summary():
+    """Plain lines on what learn() switched on, for the Record screen. Call after learn()."""
+    import model
+    out = []
+    names = {"permin": "Per-minute rate", "oppadj": "Opponent-adjusted form"}
+    tr = LEARN_REPORT.get("trials") or {}
+    on = [names.get(k, k) for k, v in tr.items() if v.get("adopted")]
+    wait = [f"{names.get(k, k)} ({v.get('n', 0)} graded)" for k, v in tr.items()
+            if not v.get("adopted") and "need" in (v.get("reason") or "")]
+    if on:
+        out.append(("New checks in use", ", ".join(on) + ". They beat leaving them out on your graded bets."))
+    if wait:
+        out.append(("New checks still on trial", "; ".join(wait) + ". Each turns on once it has "
+                    "enough graded bets and helps."))
+    sk = LEARN_REPORT.get("skew") or {}
+    sk_on = sorted(k for k, v in sk.items() if v.get("adopted"))
+    out.append(("Lopsided curve", ("In use for " + ", ".join(sk_on) + ".") if sk_on else
+                "Not switched on yet for any yards or points market; the bell curve is still in use."))
+    rec = sorted({v.get("half_life") for v in (learn_mod.RECENCY or {}).values() if v.get("half_life")})
+    out.append(("Recent bets", (f"Count more in some markets (half-life {', '.join(f'{h} days' for h in rec)})."
+                                if rec else "All graded bets count the same so far.")))
+    bumps = sorted(((k, v) for k, v in (LEARN_REPORT.get("clv") or {}).items() if v.get("bump")),
+                   key=lambda kv: -kv[1]["bump"])
+    if bumps:
+        out.append(("Markets that lose to the closing line", "; ".join(
+            f"{k}: needs {v['bump']:.1f} more EV points (plays averaged {v['clv']:+.1f} pts vs the close)"
+            for k, v in bumps[:6]) + "."))
+    else:
+        n_clv = sum(v.get("n", 0) for v in (LEARN_REPORT.get("clv") or {}).values())
+        out.append(("Closing-line scorecard", f"No market has raised its bar ({n_clv} plays with a closing line so far)."))
+    mo = LEARN_REPORT.get("momentum") or {}
+    out.append(("Line moves", f"Early moves carry on: weight {mo['lambda']:.2f}." if mo.get("adopted")
+                else "Early line moves don't change the numbers yet."))
+    bw = {k: v for k, v in BLEND_W.items() if v}
+    if bw:
+        out.append(("Stats model vs the market", "; ".join(f"{k}: {round(v * 100)}% stats model"
+                                                            for k, v in sorted(bw.items())) + "."))
+    return out
 
 
 def load_user_weights():
@@ -3084,8 +3134,7 @@ def my_bets():
     if not SB_ON:
         return []
     try:
-        return sb("GET", "props_bets", params={"select": "*", "order": "created_at.desc",
-                                                "limit": "1000"}) or []
+        return _paged("props_bets", {"select": "*", "order": "created_at.desc,id.desc"}, strict=True)
     except Exception as _exc:
         log_fail("core", _exc)
         return []
@@ -3098,10 +3147,10 @@ def closing_line_value(done):
     snaps = []
     for i in range(0, len(ids), 40):
         try:
-            snaps += sb("GET", "props_snapshots", params={
+            snaps += _paged("props_snapshots", {
                 "select": "event_id,market,selection,side,point,fair_prob,taken_at",
-                "event_id": f"in.({','.join(ids[i:i + 40])})", "order": "taken_at.asc",
-                "limit": "20000"}) or []
+                "event_id": f"in.({','.join(ids[i:i + 40])})", "order": SNAP_ORDER},
+                cap=50000, strict=True)
         except Exception as _exc:
             log_fail("core", _exc)
             return None
@@ -3131,10 +3180,10 @@ def kalshi_clv(done):
     snaps = []
     for i in range(0, len(ids), 40):
         try:
-            snaps += sb("GET", "props_snapshots", params={
+            snaps += _paged("props_snapshots", {
                 "select": "event_id,market,selection,side,point,best_price,best_book,taken_at",
                 "event_id": f"in.({','.join(ids[i:i + 40])})", "best_book": "eq.Kalshi",
-                "order": "taken_at.asc", "limit": "20000"}) or []
+                "order": SNAP_ORDER}, cap=50000, strict=True)
         except Exception as exc:
             log_fail("kalshi clv", exc)
             return None
@@ -3399,8 +3448,8 @@ def backfilled_events(sport):
     if not SB_ON:
         return set()
     try:
-        rows = sb("GET", "props_picks", params={"select": "event_id", "sport": f"eq.{sport}",
-                                                 "verdict": "eq.HIST", "limit": "20000"}) or []
+        rows = _paged("props_picks", {"select": "event_id", "sport": f"eq.{sport}",
+                                      "verdict": "eq.HIST", "order": "pick_key.asc"}, cap=100000, strict=True)
     except Exception as _exc:
         log_fail("core", _exc)
         return set()

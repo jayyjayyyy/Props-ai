@@ -1054,6 +1054,76 @@ def test_opening_lines_save_rows_that_never_went_through_line_moves():
     assert posted[0]["fair_prob"] == 0.55
 
 
+def _fake_capped_table(rows):
+    """A stand-in for Supabase: at most 1000 rows a request, whatever limit is asked for."""
+    calls = []
+
+    def fake_sb(method, table, params=None, json=None, prefer=None):
+        calls.append(dict(params or {}))
+        off = int((params or {}).get("offset", 0))
+        lim = min(1000, int((params or {}).get("limit", 1000)))
+        return rows[off:off + lim]
+    return fake_sb, calls
+
+
+def test_reads_page_past_supabase_1000_row_cap():
+    rows = [{"i": i} for i in range(2500)]
+    fake, calls = _fake_capped_table(rows)
+    saved = core.sb
+    core.sb = fake
+    try:
+        got = core._paged("props_snapshots", {"select": "*"}, cap=50000)
+    finally:
+        core.sb = saved
+    assert len(got) == 2500 and len(calls) == 3
+
+    def boom(*a, **k):
+        raise RuntimeError("down")
+    core.sb = boom
+    try:
+        try:
+            core._paged("props_bets", {"select": "*"}, strict=True)
+            raise AssertionError("strict read should raise")
+        except RuntimeError:
+            pass
+    finally:
+        core.sb = saved
+
+
+def test_closing_line_uses_the_last_snapshot_even_past_1000_rows():
+    # 1500 looks at one line: the close is the 1500th. One capped read used to stop at 1000.
+    snaps = [{"event_id": "e1", "market": "Points", "selection": "Al", "side": "Over", "point": 20.5,
+              "fair_prob": 0.50 if i < 1499 else 0.60, "taken_at": f"2026-12-14T{10 + i // 600:02d}:{(i // 10) % 60:02d}:{i % 10:02d}Z"}
+             for i in range(1500)]
+    fake, _ = _fake_capped_table(snaps)
+    saved = core.sb
+    core.sb = fake
+    try:
+        res = core.closing_line_value([{"event_id": "e1", "market": "Points", "selection": "Al", "side": "Over",
+                                        "point": 20.5, "price": -110, "commence_time": "2026-12-14T18:00:00Z"}])
+    finally:
+        core.sb = saved
+    # -110 implies 52.4%; a 60% close is about +7.6 points.
+    assert res and abs(res["avg"] - (60 - 100 * 110 / 210)) < 0.01
+
+
+def test_learn_summary_reads_an_empty_report():
+    saved = {k: dict(v) for k, v in core.LEARN_REPORT.items()}
+    try:
+        for v in core.LEARN_REPORT.values():
+            v.clear()
+        lines = core.learn_summary()
+        assert lines and all(isinstance(a, str) and isinstance(b, str) for a, b in lines)
+        core.LEARN_REPORT["trials"]["permin"] = {"adopted": True, "n": 400}
+        core.LEARN_REPORT["clv"]["NBA Points"] = {"n": 60, "clv": -1.4, "se": 0.5, "bump": 2.8}
+        text = " ".join(b for _, b in core.learn_summary())
+        assert "Per-minute rate" in text and "2.8 more EV points" in text
+    finally:
+        for k, v in saved.items():
+            core.LEARN_REPORT[k].clear()
+            core.LEARN_REPORT[k].update(v)
+
+
 if __name__ == "__main__":
     for k, f in list(globals().items()):
         if k.startswith("test_"):

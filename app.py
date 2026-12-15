@@ -118,6 +118,15 @@ st.markdown("<style>" + FONTS + """
   [data-baseweb="tab-list"] {gap: 4px;}
   [data-baseweb="tab"] p {font-family: var(--display) !important; font-weight: 800; font-size: 1.08rem;}
   [data-baseweb="tab-highlight"] {background: var(--hit) !important; height: 3px !important;}
+  /* What it learned card */
+  .learned {border: 1px solid rgba(43,212,125,.35); border-radius: 14px; padding: 12px 14px; margin: 6px 0 12px;
+      background: linear-gradient(180deg, rgba(43,212,125,.10), rgba(9,19,32,.6)); box-shadow: 0 0 18px rgba(43,212,125,.15);}
+  .learned .lt {font-family: var(--display); font-weight: 800; font-size: 1.1rem; margin-bottom: 6px;}
+  .learned .lr {display: flex; flex-direction: column; padding: 6px 0; border-top: 1px solid rgba(255,255,255,.07);}
+  .learned .lr b {font-size: .92rem;} .learned .lr span {font-size: .9rem; opacity: .85;}
+  /* section picker (replaced the 8 top tabs so only the open section runs) */
+  .st-key-section_nav button {min-height: 44px;}
+  .st-key-section_nav button p {font-family: var(--display) !important; font-weight: 800; font-size: 1.02rem;}
 
   /* buttons */
   .stButton button, [data-testid="stPopover"] button {border-radius: 10px; font-weight: 600;
@@ -1523,7 +1532,9 @@ def odds_key_status(key):
 
 @st.cache_data(ttl=120, show_spinner=False)
 def record_picks():
-    return sb("GET", "props_picks", params={"select": "*", "order": "commence_time.desc", "limit": "5000"})
+    # Paged: Supabase returns at most 1000 rows a request, so one big read would count only the newest 1000.
+    return core._paged("props_picks", {"select": "*", "order": "commence_time.desc,pick_key.asc"},
+                       cap=50000, strict=True)
 
 
 @st.cache_data(ttl=120, show_spinner=False)
@@ -1803,7 +1814,7 @@ def slip_bar():
     st.markdown(H(f'<div class="slip"><span>🎰 <b>{len(legs)}</b> leg{"s" if len(legs) > 1 else ""}</span>'
                   f'<span><b>{prob:.0%}</b> to hit{price}</span>{pay}'
                   f'<span class="chips">{chips}{more}</span>'
-                  f'<span class="go">Parlay tab ↑</span></div>'), unsafe_allow_html=True)
+                  f'<span class="go">Open 🎰 Parlay ↑</span></div>'), unsafe_allow_html=True)
 
 
 CHECK_NAMES = {
@@ -1942,6 +1953,12 @@ def tickets_section():
                    "real results. Bet types under about 52% over 20+ legs are worth dropping from parlays.")
 
 
+def learned_card_html(lines):
+    """The 'What it learned' card: one row per thing learning switched on or is still testing."""
+    rows = "".join(f'<div class="lr"><b>{_esc(a)}</b><span>{_esc(b)}</span></div>' for a, b in lines)
+    return H(f'<div class="learned"><div class="lt">🧠 What it learned</div>{rows}</div>')
+
+
 def track_record():
     ui_panels.import_picks(core.save_imported_picks if core.SB_ON else None)
     if st.session_state.get("imported_picks") and not core.SB_ON:
@@ -2050,6 +2067,7 @@ def track_record():
 
         st.subheader("🧠 What the app has learned")
         n = core.learn()
+        st.markdown(learned_card_html(core.learn_summary()), unsafe_allow_html=True)
         st.caption(core.learn_mod.blend_line())
         wf = core.learn_mod.LAST_WF
         if n < 150:
@@ -2496,8 +2514,9 @@ def record_strip():
         return ""
     since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
     try:
-        done = sb("GET", "props_picks", params={"select": "verdict,result,price", "result": "in.(win,loss)",
-                                                 "commence_time": f"gt.{since}", "limit": "3000"}) or []
+        done = core._paged("props_picks", {"select": "verdict,result,price", "result": "in.(win,loss)",
+                                           "commence_time": f"gt.{since}", "order": "pick_key.asc"},
+                           strict=True)
     except Exception:
         return ""
     cells = []
@@ -4284,25 +4303,38 @@ if not core.odds_key():  # no key anywhere yet: go straight to the place to add 
 
 st.session_state.pull_cfg = {"markets": markets, "sharp": sharp, "exchanges": exchanges}
 auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
-tt, tsim, tab_, tck, tsc, tp, tr, tset = st.tabs(["🏟️ Tonight", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
-                                                  "🔍 Scan", "🎰 Parlay", "📈 Record", "⚙️ Settings"])
-with tt:
-    game_rows = tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
-with tsim:
+# One section at a time. st.tabs runs the code of all 8 tabs on every tap, even the hidden ones,
+# so each tap re-drew the whole app; a picker runs only the section that's open.
+SECTIONS = ["🏟️ Tonight", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
+            "🔍 Scan", "🎰 Parlay", "📈 Record", "⚙️ Settings"]
+if st.session_state.get("section") not in SECTIONS:
+    st.session_state.section = st.session_state.get("last_section") or SECTIONS[0]
+with st.container(key="section_nav"):
+    section = st.segmented_control("Section", SECTIONS, key="section", label_visibility="collapsed")
+if section is None:  # tapping the open section again un-picks it; keep showing it
+    section = st.session_state.get("last_section") or SECTIONS[0]
+st.session_state.last_section = section
+# The parlay builder uses the bets from Tonight's open game and the last scan, saved when those
+# sections were shown, since the hidden sections no longer run.
+pools = st.session_state.setdefault("parlay_pools", {})
+if section == SECTIONS[0]:
+    pools[(sport, "tonight")] = tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts) or []
+elif section == SECTIONS[1]:
     sim_tab(sport)
-with tab_:
+elif section == SECTIONS[2]:
     analyze_tab(sport)
-with tck:
+elif section == SECTIONS[3]:
     check_tab(sport)
-with tsc:
-    scan_rows = scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hide_flagged)
-with tp:
-    pool = {pk(r): r for r in (game_rows or []) + (scan_rows or [])}
+elif section == SECTIONS[4]:
+    pools[(sport, "scan")] = scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min,
+                                      hide_flagged) or []
+elif section == SECTIONS[5]:
+    pool = {pk(r): r for r in pools.get((sport, "tonight"), []) + pools.get((sport, "scan"), [])}
     n_games = len({r["event_id"] for r in pool.values()}) or 1
     parlay_tab(list(pool.values()), n_games)
-with tr:
+elif section == SECTIONS[6]:
     track_record()
-with tset:
+else:
     settings_tab()
     st.divider()
     weights_section()
