@@ -484,6 +484,8 @@ def test_picks_save_the_sim_and_market_chance_and_older_tables_still_work():
     calls = []
 
     def fake_sb(method, table, **kw):
+        if method == "GET":
+            return []  # no saved pick yet
         calls.append(kw["json"])
         if len(calls) == 1:
             resp = requests.Response()
@@ -501,7 +503,8 @@ def test_picks_save_the_sim_and_market_chance_and_older_tables_still_work():
         core.sb, core.SB_ON = old
     first, retry = calls[0][0], calls[1][0]
     assert first["market_prob"] == 0.54 and first["sim_prob"] == 0.59 and first["sim_runs"] == 20000
-    assert "sim_prob" not in retry and retry["prob"] == 0.57
+    assert first["board_pulled_at"]  # stamped, so leakage guards can see it
+    assert "sim_prob" not in retry and "board_pulled_at" not in retry and retry["prob"] == 0.57
 
 
 def test_nhl_and_nfl_counts_use_their_own_wider_curves():

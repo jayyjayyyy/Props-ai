@@ -1259,58 +1259,135 @@ def apply_momentum(rows):
         r.pop("prob_market", None)
 
 
-def log_picks(picks):
-    if not SB_ON or not picks:
+def _pick_payload(r, now_iso):
+    k = f"{r['event_id']}|{r['market']}|{r['selection']}|{r['side']}|{r['point']}"
+    return {
+        "pick_key": k, "sport": r["sport"], "event_id": r["event_id"], "game": r["game"],
+        "home_team": r["home"], "away_team": r["away"], "commence_time": r["commence"],
+        "market": r["market"], "selection": r["selection"], "side": r["side"],
+        "point": r["point"], "prob": round((canonical_prob(r) or r["prob"] / 100), 4), "price": r["price"],
+        "book": r["book"], "ev": r["ev"], "alerts": r.get("alerts", ""),
+        "book_probs": {**(r.get("book_probs") or {}), **prob_meta(r),
+                       **({"kalshi_ask_cents": r["kalshi"]["ask_cents"],
+                           "kalshi_ticker": r["kalshi"]["ticker"]} if r.get("kalshi") else {})},
+        "p_canonical": _finite_prob(r.get("p_canonical")),
+        "p_cal": _finite_prob(r.get("p_cal")),
+        "raw_sim_prob": _finite_prob((r.get("sim") or {}).get("prob")),
+        "cal_key": f"{r.get('sport') or ''}|{r.get('market') or ''}|{r.get('side') or ''}",
+        # When this read was pulled. Never written before, so the leakage
+        # guards in learn/validation/sim_cal/signals (board pulled at/after
+        # tip = exclude) could not see saved picks at all.
+        "board_pulled_at": r.get("_board_pulled_at") or r.get("board_pulled_at") or now_iso,
+        "verdict": r.get("verdict"),
+        "model_prob": _num((r.get("model") or {}).get("prob"), 100),
+        "model_checks": {c["key"]: round(float(c["prob"]), 4) for c in r["model"]["checks"]
+                         if c.get("key") and _finite_prob(c.get("prob")) is not None}
+                        if r.get("model") else None,
+        "units": r.get("units"), "team": r.get("team"),
+        "market_prob": _num(r.get("market_prob", r.get("prob_market")), 100),
+        "sim_prob": _num((r.get("sim") or {}).get("prob"), 100),
+        "sim_runs": (r.get("sim") or {}).get("runs")}
+
+
+def log_picks(picks, refresh=()):
+    """Save highlighted picks; refresh rows only update a pick that was
+    highlighted before (so a PLAY that downgrades to NO stops counting as
+    a PLAY in the record, without flooding props_picks with every board
+    row -- whole-board learning already lives in props_outcomes)."""
+    if not SB_ON or not (picks or refresh):
         return
-    seen, payload = set(), []
-    for r in picks:
-        k = f"{r['event_id']}|{r['market']}|{r['selection']}|{r['side']}|{r['point']}"
-        if k in seen:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    seen, payload, refresh_keys = set(), [], set()
+    for r in picks or []:
+        row = _pick_payload(r, now_iso)
+        if row["pick_key"] in seen:
             continue
-        seen.add(k)
-        payload.append({
-            "pick_key": k, "sport": r["sport"], "event_id": r["event_id"], "game": r["game"],
-            "home_team": r["home"], "away_team": r["away"], "commence_time": r["commence"],
-            "market": r["market"], "selection": r["selection"], "side": r["side"],
-            "point": r["point"], "prob": round((canonical_prob(r) or r["prob"] / 100), 4), "price": r["price"],
-            "book": r["book"], "ev": r["ev"], "alerts": r.get("alerts", ""),
-            "book_probs": {**(r.get("book_probs") or {}), **prob_meta(r),
-                           **({"kalshi_ask_cents": r["kalshi"]["ask_cents"],
-                               "kalshi_ticker": r["kalshi"]["ticker"]} if r.get("kalshi") else {})},
-            "p_canonical": _finite_prob(r.get("p_canonical")),
-            "p_cal": _finite_prob(r.get("p_cal")),
-            "raw_sim_prob": _finite_prob((r.get("sim") or {}).get("prob")),
-            "cal_key": f"{r.get('sport') or ''}|{r.get('market') or ''}|{r.get('side') or ''}",
-            "verdict": r.get("verdict"),
-            "model_prob": _num((r.get("model") or {}).get("prob"), 100),
-            "model_checks": {c["key"]: round(float(c["prob"]), 4) for c in r["model"]["checks"]
-                             if c.get("key") and _finite_prob(c.get("prob")) is not None}
-                            if r.get("model") else None,
-            "units": r.get("units"), "team": r.get("team"),
-            "market_prob": _num(r.get("market_prob", r.get("prob_market")), 100),
-            "sim_prob": _num((r.get("sim") or {}).get("prob"), 100),
-            "sim_runs": (r.get("sim") or {}).get("runs")})
+        seen.add(row["pick_key"])
+        payload.append(row)
+    for r in refresh or []:
+        row = _pick_payload(r, now_iso)
+        if row["pick_key"] in seen:
+            continue
+        seen.add(row["pick_key"])
+        refresh_keys.add(row["pick_key"])
+        payload.append(row)
     try:
-        _save_picks(payload)
+        _save_picks(payload, refresh_keys)
     except Exception as e:
         return f"Couldn't save picks: {e}"
 
 
 PICK_SIM_COLS = ("market_prob", "sim_prob", "sim_runs",
-                 "p_canonical", "p_cal", "raw_sim_prob", "cal_key")
+                 "p_canonical", "p_cal", "raw_sim_prob", "cal_key",
+                 "board_pulled_at")
 
 
-def _save_picks(payload):
-    """Insert picks. A database that doesn't have the sim columns yet still saves the rest."""
-    kw = dict(params={"on_conflict": "pick_key"}, prefer="resolution=ignore-duplicates,return=minimal")
+def _existing_picks(keys):
+    """{pick_key: row} for saved picks, or None if the lookup failed
+    (caller then falls back to insert-only, the old behavior)."""
+    out = {}
+    keys = sorted(keys)
+    for i in range(0, len(keys), 40):
+        chunk = ",".join('"' + k.replace('"', '') + '"' for k in keys[i:i + 40])
+        try:
+            for r in sb("GET", "props_picks", params={
+                    "select": "pick_key,result,verdict,commence_time",
+                    "pick_key": f"in.({chunk})"}) or []:
+                out[r["pick_key"]] = r
+        except Exception as _exc:
+            log_fail("core", _exc)
+            return None
+    return out
+
+
+def _save_picks(payload, refresh_keys=()):
+    """Save picks as the LATEST pre-game read, frozen at tip.
+
+    Insert-only (the old ignore-duplicates) froze each pick at first
+    sighting: a morning PLAY that downgraded by tip still counted as a
+    PLAY, a HIGH that upgraded never did, and upgrade alerts could never
+    fire. Now an ungraded pick whose game hasn't started is updated to
+    the newest read; graded rows, HIST/CSV training rows, and anything
+    already started are never touched. A brand-new pick is inserted even
+    after tip (a placed bet/ticket still needs grading) -- its
+    board_pulled_at stamp lets learning exclude it as post-tip.
+    A database without the sim columns yet still saves the rest."""
+    if not payload:
+        return
+    existing = _existing_picks([r["pick_key"] for r in payload])
+    if existing is None:
+        rows = [r for r in payload if r["pick_key"] not in refresh_keys]
+        prefer = "resolution=ignore-duplicates,return=minimal"
+    else:
+        now = datetime.now(timezone.utc)
+        rows = []
+        for r in payload:
+            old = existing.get(r["pick_key"])
+            if old is not None:
+                if old.get("result") is not None or old.get("verdict") == "HIST":
+                    continue  # graded / training row: history, never rewrite
+                try:
+                    if ts(old.get("commence_time") or r["commence_time"]) <= now:
+                        continue  # frozen at tip
+                except Exception:
+                    continue
+                if r["pick_key"] in refresh_keys and old.get("verdict") not in ("PLAY", "HIGH"):
+                    continue  # refresh only downgrades a former highlight
+            elif r["pick_key"] in refresh_keys:
+                continue  # refresh rows never create picks
+            rows.append(r)
+        prefer = "resolution=merge-duplicates,return=minimal"
+    if not rows:
+        return
+    kw = dict(params={"on_conflict": "pick_key"}, prefer=prefer)
     try:
-        sb("POST", "props_picks", json=payload, **kw)
+        sb("POST", "props_picks", json=rows, **kw)
     except Exception as e:
         status = getattr(getattr(e, "response", None), "status_code", None)
         if status != 400:  # an unknown column is a 400; anything else is a real failure
             raise
         sb("POST", "props_picks", json=[{k: v for k, v in row.items() if k not in PICK_SIM_COLS}
-                                        for row in payload], **kw)
+                                        for row in rows], **kw)
 
 
 def box_stats(espn_path, espn_event_id):
@@ -1352,13 +1429,16 @@ def grade_pending(limit=80):
     graded, boxes = 0, {}
     give_up = datetime.now(timezone.utc) - timedelta(days=3)
     for p in pend:
-        res = None
+        res, actual = None, None
         try:
             espn = SPORTS[p["sport"]][1]
             e, comp = espn_match(espn, ts(p["commence_time"]), p["home_team"], p["away_team"])
             status = ((comp or {}).get("status") or (e or {}).get("status") or {}).get("type", {})
             if comp and status.get("completed"):
-                res, _ = grade_one(p, espn, e, comp, boxes)
+                # Keep the actual stat: it was computed then thrown away,
+                # so props_picks.actual was always NULL and the Record
+                # autopsy's close-to-the-line read could never fire.
+                res, actual = grade_one(p, espn, e, comp, boxes)
         except Exception as ex:
             print("grade_pending failed:", p.get("id"), ex)
         if res is None:
@@ -1367,9 +1447,18 @@ def grade_pending(limit=80):
             if ts(p["commence_time"]) >= give_up:
                 continue
             res = "void"
+        body = {"result": res, "actual": actual,
+                "graded_at": datetime.now(timezone.utc).isoformat()}
         try:
-            sb("PATCH", "props_picks", params={"id": f"eq.{p['id']}"},
-               json={"result": res, "graded_at": datetime.now(timezone.utc).isoformat()})
+            try:
+                sb("PATCH", "props_picks", params={"id": f"eq.{p['id']}"}, json=body)
+            except Exception as e:
+                # Older DB without the actual column: grade without it
+                # rather than leaving the pick ungraded forever.
+                if getattr(getattr(e, "response", None), "status_code", None) != 400:
+                    raise
+                sb("PATCH", "props_picks", params={"id": f"eq.{p['id']}"},
+                   json={k: v for k, v in body.items() if k != "actual"})
             graded += 1
         except Exception as _exc:
             log_fail("core", _exc)
@@ -1521,6 +1610,7 @@ def grade_boards(max_games=20):
                                  if c.get("key") and _finite_prob(c.get("prob")) is not None} if m else None,
                 "sim_prob": _num(sm.get("prob"), 100), "sim_runs": sm.get("runs"),
                 "verdict": r.get("verdict"), "actual": actual, "result": res,
+                "graded_at": datetime.now(timezone.utc).isoformat(),
                 "board_pulled_at": b.get("pulled_at")})
         try:
             for i in range(0, len(out), 500):
@@ -1533,7 +1623,8 @@ def grade_boards(max_games=20):
                     if getattr(getattr(_e, "response", None), "status_code", None) != 400:
                         raise
                     sb("POST", "props_outcomes", params={"on_conflict": "pick_key"},
-                       json=[{k: v for k, v in row.items() if k != "ev"} for row in out[i:i + 500]],
+                       json=[{k: v for k, v in row.items() if k not in ("ev", "graded_at")}
+                             for row in out[i:i + 500]],
                        prefer="resolution=merge-duplicates,return=minimal")
             sb("PATCH", "props_board", params={"event_id": f"eq.{b['event_id']}"},
                json={"graded_at": datetime.now(timezone.utc).isoformat()})
@@ -3406,7 +3497,9 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
     add_flags(rows, inj, ctx)
     add_recent([r for r in rows if r["market"] in TEAM_MARKETS], sport, ctx)
     apply_checks(rows, sport, ctx, inj, min_prob)
-    log_picks([r for r in rows if r["verdict"] in ("PLAY", "HIGH")])
+    log_picks([r for r in rows if r["verdict"] in ("PLAY", "HIGH")],
+              refresh=[r for r in rows if r["verdict"] not in ("PLAY", "HIGH")
+                       and not r.get("alt")])
     pulled = datetime.now(timezone.utc)
     gv = {"id": g["id"], "sport": sport, "game": {k: v for k, v in g.items() if k != "_start"},
           "rows": rows, "ctx": ctx, "inj": inj, "credits": credits, "stale": stale,
