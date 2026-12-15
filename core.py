@@ -27,7 +27,7 @@ import kalshi_client
 import learn as learn_mod
 import pricing
 import profiles
-from logutil import log_fail
+from logutil import log_fail, db_error_info, classify_db_error
 from pricing import decimal, devig, fmt_odds, implied
 
 from bsim import engine as bsim_engine
@@ -364,7 +364,22 @@ def sb(method, table, params=None, json=None, prefer=None):
         h["Prefer"] = prefer
     r = requests.request(method, f"{SB_URL}/rest/v1/{table}", params=params, json=json,
                          headers=h, timeout=20)
-    r.raise_for_status()
+    if r.status_code >= 400:
+        # Attach PostgREST status/code/message (never the key) so callers
+        # can tell bad-key (401) from table-permission/RLS (403) from
+        # missing table/column (404/400) instead of guessing from str(e),
+        # which for HTTPError carries none of the response body.
+        err = requests.HTTPError(f"Supabase {method} {table} HTTP {r.status_code}", response=r)
+        err.status_code = r.status_code
+        err.db_table = table
+        try:
+            body = r.json()
+            if isinstance(body, dict):
+                err.db_code = body.get("code")
+                err.db_message = body.get("message") or body.get("hint") or body.get("details")
+        except Exception:
+            err.db_code = err.db_message = None
+        raise err
     return r.json() if r.text else None
 
 
@@ -2437,7 +2452,7 @@ MIN_BLEND_N = 120  # graded bets a sport needs in the training slice before its 
 SNAP_ORDER = "taken_at.asc,event_id.asc,market.asc,selection.asc,side.asc,point.asc"
 
 
-def _paged(table, params, cap=20000, quiet_400=False, strict=False):
+def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_statuses=()):
     """Read every row, 1000 at a time. Supabase hands back at most 1000 rows per request whatever
     limit is asked for, so a single read with a big limit silently loses the rest.
     quiet_400: a 400 (a column this database doesn't have yet) is expected, so it isn't logged as a
@@ -2451,7 +2466,7 @@ def _paged(table, params, cap=20000, quiet_400=False, strict=False):
             if strict:
                 raise
             status = getattr(getattr(_exc, "response", None), "status_code", None)
-            if not (quiet_400 and status == 400):
+            if not ((quiet_400 and status == 400) or status in quiet_statuses):
                 log_fail(f"read {table}", _exc)
             break
         out += got
@@ -2470,9 +2485,14 @@ def graded_rows(select, extra=None, optional=()):
         return []
     full = ",".join(["pick_key", select, *optional])
     params = {"select": full, "result": "in.(win,loss)", "order": "commence_time.desc,pick_key.asc", **(extra or {})}
-    rows = _paged("props_outcomes", params, quiet_400=bool(optional))
+    # props_outcomes is RLS-locked like the watchlist: with an anon key (or
+    # before its setup SQL) it 403/404s while props_picks reads fine. That
+    # must degrade to picks-only, not log a failure on every rerun.
+    rows = _paged("props_outcomes", params, quiet_400=bool(optional),
+                  quiet_statuses=(403, 404))
     if not rows and optional:
-        rows = _paged("props_outcomes", {**params, "select": "pick_key," + select})
+        rows = _paged("props_outcomes", {**params, "select": "pick_key," + select},
+                      quiet_statuses=(403, 404))
     have = {r["pick_key"] for r in rows}
     mine = _paged("props_picks", params, quiet_400=bool(optional))
     if not mine and optional:

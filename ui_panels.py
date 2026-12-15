@@ -173,7 +173,7 @@ def health_banner():
     fails = recent(3600)
     if fails:
         n = len(fails)
-        bits.append(f"{n} data call{'s' if n != 1 else ''} failed in the last hour (last: {fails[-1]['where']})")
+        bits.append(f"{n} data issue{'s' if n != 1 else ''} in the last hour (last: {fails[-1]['where']})")
     warns = list(getattr(core, "KALSHI_WARNINGS", []) or [])
     if warns:
         bits.append(str(warns[-1]))
