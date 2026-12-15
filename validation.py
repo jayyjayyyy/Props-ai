@@ -16,6 +16,7 @@ import math
 from collections import defaultdict
 
 import learn as learn_mod
+import signals as signals_mod
 
 FROZEN_FRACTION = 0.15
 PRICE_BUCKETS = ((0.0, 0.40), (0.40, 0.50), (0.50, 0.60), (0.60, 0.70),
@@ -245,6 +246,9 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
         "by_market": _group_metrics(scored, lambda r: r.get("market") or "?"),
         "by_price_bucket": _group_metrics(scored, lambda r: price_bucket(r["_p"])),
         "recalibrated_rows": recalibrated,
+        # Steam/stale slices on the whole graded record (display only;
+        # signals.signal_slices never feeds a verdict or probability).
+        "signals": signals_mod.signal_slices(data),
         "note": ("Expanding-window multi-fold scoring of final p_cal/canonical; "
                  "newest 15% frozen and scored separately. Rows without saved "
                  "model+market probabilities are scored as saved."),
@@ -270,6 +274,7 @@ def report_lines(report):
                 f"{v}: n={m['n']} · predicted {m['predicted']:.0%} · actual "
                 f"{m['actual']:.0%} (95% CI {ci[0]:.0%}-{ci[1]:.0%}) · "
                 f"ECE {m['ece']} · Brier {m['brier']}")
+    lines.extend(signals_mod.signal_report_lines(report.get("signals") or {}))
     worst = sorted(
         ((k, v) for k, v in report["by_market"].items() if v["n"] >= 20 and v["ece"] is not None),
         key=lambda kv: -kv[1]["ece"])[:3]
