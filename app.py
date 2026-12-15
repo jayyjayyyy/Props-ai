@@ -1815,6 +1815,9 @@ CHECK_NAMES = {
     "targets": "Target share", "defout": "Opponent missing defenders", "defense": "Opponent defense",
     "volume": "Volume model", "role": "Role change", "weather": "Weather", "starter": "Starting goalie/pitcher",
     "lineup": "Starting lineup", "mates": "Teammates out",
+    "permin": "Per-minute rate", "permin_trial": "Per-minute rate (trial)",
+    "oppadj": "Opponent-adjusted form", "oppadj_trial": "Opponent-adjusted form (trial)",
+    "skew_trial": "Lopsided curve (trial)", "bell": "Bell curve (comparison)",
 }
 
 
@@ -2166,7 +2169,7 @@ def model_table(m, who=None):
     """The stats model's checks, PropEdge-style."""
     if not m:
         return ""
-    scored = [c for c in m["checks"] if c["prob"] is not None]
+    scored = [c for c in m["checks"] if c["prob"] is not None and not c.get("trial")]
     rows = '<div class="gz">' + "".join(
         tap_gauge(ring(c["prob"] * 100, size=86), c["label"], check_why(c, m, who))
         for c in scored) + "</div>"
@@ -3040,7 +3043,7 @@ def read_leg(leg, sports):
         m = r.get("model")
         if m:
             imp = implied(r["price"])
-            top = sorted([c for c in m["checks"] if c["prob"] is not None], key=lambda c: -abs(c["prob"] - imp))[:3]
+            top = sorted([c for c in m["checks"] if c["prob"] is not None and not c.get("trial")], key=lambda c: -abs(c["prob"] - imp))[:3]
             factors_ += [f"📊 {c['label']}: {c['prob'] * 100:.0f}% — {c.get('detail', '')}".rstrip(" —") for c in top
                          if c["prob"] >= imp]
             risks += [f"📊 {c['label']}: only {c['prob'] * 100:.0f}%" for c in top if c["prob"] < imp]
@@ -3055,7 +3058,7 @@ def read_leg(leg, sports):
             evu_ = round(res["prob"] / 100 * decimal(price) - 1, 2)
             c = conviction(edge, confidence=res.get("confidence"), n_risks=len(res["notes"]),
                            gates={"Lineup": "pending" if prof.get("status") else "pass"}, ev_units=evu_)
-            top = sorted([x for x in res["checks"] if x["prob"] is not None], key=lambda x: -abs(x["prob"] - imp))[:4]
+            top = sorted([x for x in res["checks"] if x["prob"] is not None and not x.get("trial")], key=lambda x: -abs(x["prob"] - imp))[:4]
             pick = f"{leg['side']} {line_:g}"
             return {"source": "model", "player/team": hit["name"], "selection": hit["name"], "market": leg["market"],
                     "pick": f"{hit['name']} {pick}", "side": leg["side"], "point": leg["line"],

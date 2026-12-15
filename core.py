@@ -1232,12 +1232,13 @@ def status_kind(s):
     return "ok"
 
 
-def kalshi_max_cents(p):
+def kalshi_max_cents(p, ev_min=None):
     """Highest Kalshi ask (cents) that still clears the EV gate after the taker fee."""
     best = None
+    ev_min = EV_MIN if ev_min is None else ev_min
     for c in range(1, 100):
         cost = pricing.cost_per_contract(c / 100)
-        if cost > 0 and p / cost - 1 >= EV_MIN / 100:
+        if cost > 0 and p / cost - 1 >= ev_min / 100:
             best = c
     return best
 
@@ -1520,15 +1521,22 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
 
         # 2. Price
         p = r["prob"] / 100
-        r["price_needed"] = american((1 + EV_MIN / 100) / p) if p else ""
-        r["kalshi_max"] = kalshi_max_cents(p)
+        bump = EV_BUMP.get((r.get("sport") or "", r["market"]), 0.0)
+        ev_min = EV_MIN + bump
+        bar = ""
+        if bump:
+            sc = MARKET_CLV.get((r.get("sport") or "", r["market"])) or {}
+            bar = (f" · bar raised +{bump:g}%: your {r['market']} plays averaged {sc.get('clv', 0):+.1f} pts "
+                   f"vs the closing line over {sc.get('n', 0)}")
+        r["price_needed"] = american((1 + ev_min / 100) / p) if p else ""
+        r["kalshi_max"] = kalshi_max_cents(p, ev_min)
         if r.get("move_pp", 0) <= -3:
             gates["Price"] = ("fail", "Market moving against this side")
-        elif r["ev"] >= EV_MIN:
-            gates["Price"] = ("pass", f"{r['ev']:+.1f}% EV at {r['best odds']} ({r['book']})")
+        elif r["ev"] >= ev_min:
+            gates["Price"] = ("pass", f"{r['ev']:+.1f}% EV at {r['best odds']} ({r['book']})" + bar)
         else:
             gates["Price"] = ("fail", f"{r['ev']:+.1f}% EV — needs {r['price_needed']} or better"
-                              + (f" (Kalshi ≤ {r['kalshi_max']}¢)" if r["kalshi_max"] else ""))
+                              + (f" (Kalshi ≤ {r['kalshi_max']}¢)" if r["kalshi_max"] else "") + bar)
 
         # 3. Matchup / form
         be = implied(r["price"])
@@ -2124,7 +2132,8 @@ def graded_rows(select, extra=None, optional=()):
 @cache(21600)
 def _graded_picks():
     return graded_rows("sport,prob,result,book_probs,model_prob,model_checks,"
-                       "event_id,commence_time,market,selection,side,point", optional=("market_prob",))
+                       "event_id,commence_time,market,selection,side,point,price,verdict",
+                       optional=("market_prob",))
 
 
 LINE_HIST_EVENTS = 400  # most recent graded games whose line history learning reads
@@ -2223,7 +2232,11 @@ def corr_pairs(oldest):
     return out
 
 
-LEARN_REPORT = {"close": {}, "corr": {}, "momentum": {}}
+LEARN_REPORT = {"close": {}, "corr": {}, "momentum": {}, "skew": {}, "trials": {}, "clv": {}}
+# Per (sport, market): EV points added to the bar when that market's plays keep losing to the
+# closing line (learn.market_clv). Empty until a market has enough plays to show it.
+EV_BUMP = {}
+MARKET_CLV = {}
 
 
 def _fit_market_blend(rows, close=None):
@@ -2312,6 +2325,26 @@ def learn():
     weights, _report = learn_mod.walk_forward(oldest, model.BASE_W)
     if weights:
         model.CHECK_W.update(weights)
+    # Curve shape and the trial checks: each turns on only when graded picks say it helps.
+    model.SKEW_ON.clear()
+    skew_on, LEARN_REPORT["skew"] = learn_mod.fit_skew(oldest, set(model.SKEW_SHIFT))
+    model.SKEW_ON.update(skew_on)
+    model.TRIAL_ON.clear()
+    trial_on, LEARN_REPORT["trials"] = learn_mod.fit_trials(oldest, model.TRIAL_KEYS, model.TRIAL_SHARE)
+    model.TRIAL_ON.update(trial_on)
+    # Scorecard against the closing line: raise the bar in markets whose plays keep losing to it.
+    plays = []
+    for p in oldest:
+        if p.get("verdict") not in ("PLAY", "HIGH") or p.get("price") is None:
+            continue
+        cl = close.get(p.get("pick_key"))
+        if cl is not None:
+            plays.append((p.get("sport") or "", p.get("market") or "", cl, implied(p["price"])))
+    MARKET_CLV.clear()
+    MARKET_CLV.update(learn_mod.market_clv(plays))
+    EV_BUMP.clear()
+    EV_BUMP.update({k: v["bump"] for k, v in MARKET_CLV.items() if v["bump"]})
+    LEARN_REPORT["clv"] = {f"{s} {m}": v for (s, m), v in MARKET_CLV.items()}
     # How much should the stats model move the market number? Picked per sport on older
     # bets and kept only when the newest bets agree (learn.pick_blend, prior = market only).
     by_sport = defaultdict(list)

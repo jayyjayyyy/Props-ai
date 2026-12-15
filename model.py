@@ -48,6 +48,12 @@ KIND = {"NBA": "nba", "NCAAB": "nba", "NHL": "nhl", "NFL": "nfl", "NCAAF": "nfl"
 PASS_GAME = {"Pass Yds", "Pass TDs", "Completions", "Rec Yds", "Receptions"}
 RUSH_GAME = {"Rush Yds"}
 CHECK_W = {}  # learned multipliers per check (core.learn fills this from graded picks)
+# New checks start as trials: they are worked out and saved with each pick, but they don't move
+# the number until graded results show they help (core.learn fills TRIAL_ON). Once on, each
+# one gets this share of the final number.
+TRIAL_SHARE = 0.12
+TRIAL_KEYS = ("permin", "oppadj")
+TRIAL_ON = set()
 # Each check's default weight in the blend, and its name in Settings → Model weights.
 BASE_W = {"proj": 0.30, "l5": 0.12, "l10": 0.18, "season": 0.12, "venue": 0.16, "h2h": 0.12,
           "defense": 0.18, "env": 0.25, "volume": 0.25, "blowout": 0.15, "rest": 0.10, "return": 0.15,
@@ -60,7 +66,10 @@ CHECK_NAMES = {"proj": "Weighted projection", "l5": "Last 5 games", "l10": "Last
                "return": "Back from injury", "mateback": "Teammate returning", "luck": "Shooting luck",
                "nhlrole": "NHL ice role", "targets": "NFL target share", "defout": "Opponent defenders out",
                "role": "Minutes / snaps trend", "weather": "Weather", "starter": "Goalie / pitcher matchup",
-               "mates": "Teammates out", "sim": "Game simulation"}
+               "mates": "Teammates out", "sim": "Game simulation",
+               "permin": "Per-minute rate × expected minutes", "oppadj": "Past games adjusted for opponent",
+               "permin_trial": "Per-minute rate (trial)", "oppadj_trial": "Opponent-adjusted games (trial)",
+               "skew_trial": "Lopsided curve (trial)", "bell": "Bell curve (for comparison)"}
 ENV_MARKETS = {"Points", "Pts+Reb+Ast", "Pts+Reb", "Pts+Ast", "Assists", "3PM", "Pass Yds", "Pass TDs",
                "Completions", "Rush Yds", "Rec Yds", "Receptions", "Rush+Rec Yds", "Goals", "Shots on Goal",
                "PP Points", "Hits", "Total Bases"}
@@ -217,11 +226,75 @@ def normal_cdf(x, mu, sd):
     return 0.5 * (1 + math.erf((x - mu) / (sd * math.sqrt(2))))
 
 
-def model_prob(vals, line, side, market, scale=1.0, sport=None):
+# Yards and points are lopsided: a few big games, and a floor near zero. A shifted gamma curve
+# with the same average and spread as the bell curve has that long right tail. The shift is how
+# far below zero the stat can go (rush yards can be negative) plus some slack, which sets how
+# lopsided it is. These are starting values; the curve only replaces the bell curve for a market
+# once graded results show it does better there (core.learn fills SKEW_ON).
+SKEW_SHIFT = {"Pass Yds": 100.0, "Rush Yds": 15.0, "Rec Yds": 5.0, "Rush+Rec Yds": 10.0,
+              "Points": 5.0, "Pts+Reb+Ast": 8.0, "Pts+Reb": 6.0, "Pts+Ast": 6.0}
+SKEW_ON = set()
+
+
+def gamma_p(a, x):
+    """Regularized lower incomplete gamma P(a, x)."""
+    if x <= 0:
+        return 0.0
+    if a <= 0:
+        return 1.0
+    lg = math.lgamma(a)
+    if x < a + 1:  # series
+        term = total = 1.0 / a
+        ap = a
+        for _ in range(1000):
+            ap += 1
+            term *= x / ap
+            total += term
+            if abs(term) < abs(total) * 1e-12:
+                break
+        return min(1.0, total * math.exp(-x + a * math.log(x) - lg))
+    # continued fraction for the upper tail (Lentz)
+    tiny = 1e-300
+    b = x + 1 - a
+    c = 1 / tiny
+    d = 1 / b
+    h = d
+    for i in range(1, 1000):
+        an = -i * (i - a)
+        b += 2
+        d = an * d + b
+        d = tiny if abs(d) < tiny else d
+        c = b + an / c
+        c = tiny if abs(c) < tiny else c
+        d = 1 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1) < 1e-12:
+            break
+    return max(0.0, 1.0 - math.exp(-x + a * math.log(x) - lg) * h)
+
+
+def skew_cdf(x, mu, sd, shift):
+    """P(X <= x) for a gamma curve shifted down by `shift`, matched to mean mu and spread sd."""
+    m = mu + shift
+    if m <= 0 or sd <= 0:
+        return normal_cdf(x, mu, sd)
+    k = (m / sd) ** 2
+    if k > 5000:  # so symmetric that it is the bell curve
+        return normal_cdf(x, mu, sd)
+    return gamma_p(k, (x + shift) * m / (sd * sd))
+
+
+def skew_market(market, sport=None):
+    return is_continuous(market, sport) and market in SKEW_SHIFT
+
+
+def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None):
     """Recency-weighted mean -> chance of the side. Returns (prob, projected mean).
 
     A whole-number line can push. A push is a refund, not a win for either side, so the
-    chance is of winning given the bet doesn't push."""
+    chance is of winning given the bet doesn't push.
+    shape: "normal" or "skew" to force a curve for a smooth stat; None uses the learned choice."""
     w = [0.9 ** i for i in range(len(vals))]
     mu = sum(a * b for a, b in zip(w, vals)) / sum(w)
     line = float(line)
@@ -230,11 +303,18 @@ def model_prob(vals, line, side, market, scale=1.0, sport=None):
         var = sum(a * (v - mu) ** 2 for a, v in zip(w, vals)) / sum(w)
         sd = max(math.sqrt(var), 1.0) * scale
         mu *= scale
-        if whole:
-            p_over = 1 - normal_cdf(line + 0.5, mu, sd)
-            p_under = normal_cdf(line - 0.5, mu, sd)
+        if shape is None:
+            shape = "skew" if market in SKEW_ON and skew_market(market, sport) else "normal"
+        if shape == "skew" and market in SKEW_SHIFT:
+            sh = SKEW_SHIFT[market] * scale
+            cdf = lambda x: skew_cdf(x, mu, sd, sh)
         else:
-            p_over = 1 - normal_cdf(line, mu, sd)
+            cdf = lambda x: normal_cdf(x, mu, sd)
+        if whole:
+            p_over = 1 - cdf(line + 0.5)
+            p_under = cdf(line - 0.5)
+        else:
+            p_over = 1 - cdf(line)
             p_under = 1 - p_over
     else:
         mu *= scale
@@ -369,6 +449,26 @@ def _game_allowed(espn_path, kind, eid, grp, market):
         return {}
     (a, av), (b, bv) = produced.items()
     return {a: bv, b: av}
+
+
+@cache(21600)
+def league_allowed(espn_path, kind, grp, market):
+    """{team id: how much that defense allows to this position group vs the league average},
+    from the same recent league games the defense check reads. A team seen in one or two games
+    is pulled most of the way back to average."""
+    per = {}
+    for eid in league_events(espn_path, kind) or []:
+        for tid, a in _game_allowed(espn_path, kind, eid, grp, market).items():
+            per.setdefault(tid, []).append(a)
+    allv = [x for v in per.values() for x in v]
+    if len(per) < 6 or not allv or not sum(allv):
+        return {}
+    base = sum(allv) / len(allv)
+    return {t: max(0.75, min(1.3, 1 + (sum(v) / len(v) / base - 1) * len(v) / (len(v) + OPP_ADJ_K)))
+            for t, v in per.items()}
+
+
+OPP_ADJ_K = 3  # games' worth of league average each team's number is pulled toward
 
 
 def _defense_rank(espn_path, kind, opp_id, grp, market, league_ids):
@@ -676,10 +776,33 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         blend.append((p_x, W(key, weight)))
         checks.append({"key": key, "label": label, "prob": p_x, "n": n, "detail": detail})
 
+    trial_mix = []
+
+    def trial(key, label, scale, detail, n=0):
+        """A new check that only counts once graded results back it (TRIAL_ON). Until then its
+        number is saved with the pick, under key_trial, so learning can score it."""
+        p_x, _ = model_prob(vals[:20], line, side, market, scale, sport=sport)
+        on = key in TRIAL_ON
+        if on:
+            trial_mix.append(p_x)
+        checks.append({"key": key if on else f"{key}_trial", "label": label if on else f"{label} (trial)",
+                       "prob": p_x, "n": n, "trial": not on,
+                       "detail": detail + ("" if on else " · not counted until your results back it")})
+
     p_model, mu = model_prob(vals[:20], line, side, market, sport=sport)
     blend.append((p_model, W("proj", 0.30)))
     checks.append({"key": "proj", "label": "Weighted projection", "prob": p_model, "n": min(len(vals), 20),
                    "detail": f"Recency-weighted projection of {mu:.1f}", "avg": mu})
+    if skew_market(market, sport):
+        # The other curve's chance, saved so learning can tell which shape fits this market.
+        skew_on = market in SKEW_ON
+        p_alt, _ = model_prob(vals[:20], line, side, market, sport=sport, shape="normal" if skew_on else "skew")
+        checks.append({"key": "bell" if skew_on else "skew_trial", "trial": True, "prob": p_alt,
+                       "n": min(len(vals), 20),
+                       "label": "Bell curve (comparison)" if skew_on else "Lopsided curve (trial)",
+                       "detail": (f"{p_alt:.0%} on a symmetric bell curve; the lopsided curve is in use"
+                                  if skew_on else f"{p_alt:.0%} on a lopsided curve with a long right tail"
+                                  " · not counted until your results back it")})
     add("l5", "Last 5 games", vals[:5], 0.12, 2, "Short-term form")
     add("l10", "Last 10 games", vals[:10], 0.18, 3, "Recent form")
     add("season", "Season + last season", vals[:82], 0.12, 5, "Full sample hit rate")
@@ -913,6 +1036,39 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                            "detail": f"Allows {abs(pct):.0f}% {'more' if pct >= 0 else 'less'} "
                            f"than league average to this position ({dfn['allowed']:.1f} vs {dfn['baseline']:.1f}/gm)"
                            + rank_bit})
+    # Per-minute: his scoring rate per minute times the minutes he is likely to play. Games cut
+    # short (foul trouble, an injury exit, a blowout) count at their real rate instead of as a bad game.
+    if kind in ("nba", "nhl") and not minutes and market not in ("Saves",):
+        uk = USAGE_STAT[kind][0]
+        pm = [(v, g["nums"].get(uk)) for g, v in rows[:20] if (g["nums"].get(uk) or 0) > 0]
+        if len(pm) >= 8:
+            wp = [0.9 ** i for i in range(len(pm))]
+            mins_tot = sum(a * m_ for a, (_, m_) in zip(wp, pm))
+            rate = sum(a * v for a, (v, _) in zip(wp, pm)) / mins_tot if mins_tot else 0
+            recent_m = [m_ for _, m_ in pm[:10]]
+            med = sorted(recent_m)[len(recent_m) // 2]
+            keep = [m_ for m_ in recent_m if m_ >= 0.6 * med] or recent_m
+            wk = [0.9 ** i for i in range(len(keep))]
+            exp_m = sum(a * m_ for a, m_ in zip(wk, keep)) / sum(wk)
+            proj_pm = rate * exp_m
+            if mu and proj_pm > 0:
+                sc_ = max(0.8, min(1.25, proj_pm / mu))
+                per, unit = (36, "per 36 min") if kind == "nba" else (20, "per 20 min of ice time")
+                trial("permin", "Per-minute rate", sc_,
+                      f"{rate * per:.2f} {unit} × {exp_m:.1f} expected minutes → {proj_pm:.1f}", len(pm))
+    # Opponent-adjusted form: a big game against a weak defense counts for less, and a quiet
+    # one against a tough defense for more.
+    if opp_id and mu:
+        tbl = league_allowed(espn_path, kind, group_of(kind, pos), market)
+        if tbl:
+            seen = [(v, tbl.get(str(g.get("opp_id") or ""))) for g, v in rows[:20]]
+            known = sum(1 for _, f in seen if f)
+            if known >= 5:
+                wa = [0.9 ** i for i in range(len(seen))]
+                mu_adj = sum(a * (v / f if f else v) for a, (v, f) in zip(wa, seen)) / sum(wa)
+                sc_ = max(0.85, min(1.15, mu_adj / mu))
+                trial("oppadj", "Opponent-adjusted form", sc_,
+                      f"Adjusted for {known} past opponents' defense: {mu_adj:.1f} vs {mu:.1f} raw average", known)
     # Your what-if: expected minutes / role tonight (late scratches, minutes limits, promotions)
     if minutes or usage_pct:
         if minutes and kind in USAGE_STAT and kind != "mlb":
@@ -962,6 +1118,8 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             notes.append(x["detail"])
 
     prob = sum(p * w for p, w in blend) / sum(w for _, w in blend)
+    if trial_mix:
+        prob = (1 - TRIAL_SHARE * len(trial_mix)) * prob + TRIAL_SHARE * sum(trial_mix)
     s = (status or "").lower()
     if "doubtful" in s:
         prob *= 0.55

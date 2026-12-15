@@ -816,6 +816,214 @@ def test_same_game_pairs_skip_alt_lines_and_unknown_team_links():
     assert (0.5, 0.5, 0.35, 1.0) in pairs["player_other"]
 
 
+# ---------- round 4: curve shape, per-minute, opponent-adjusted, recency, closing-line scorecard ----------
+
+def _nba_games(n=20, pts=None, mins=None, opp=None):
+    out = []
+    for i in range(n):
+        out.append({"id": str(i), "date": f"2026-11-{(28 - i):02d}T00:00Z", "home": i % 2 == 0,
+                    "away": i % 2 == 1, "opp_id": (opp(i) if opp else "9"), "opp": "NYK",
+                    "stats": {"points": str(pts(i) if pts else 20 + (i % 5) * 2)},
+                    "nums": {"minutes": mins(i) if mins else 32.0}})
+    return out
+
+
+def test_incomplete_gamma_and_lopsided_curve():
+    import math
+    import model
+    for x in (0.3, 1.0, 4.0):
+        assert abs(model.gamma_p(1.0, x) - (1 - math.exp(-x))) < 1e-9
+    # a = 2: P = 1 - e^-x (1 + x)
+    assert abs(model.gamma_p(2.0, 3.0) - (1 - math.exp(-3) * 4)) < 1e-9
+    assert abs(model.gamma_p(40.0, 35.0) - 0.2236) < 0.01           # continued-fraction branch side
+    # Same average and spread as the bell curve, but the middle sits below the average.
+    assert model.skew_cdf(50, 50, 30, 5) > 0.55 > model.normal_cdf(50, 50, 30)
+    # Nearly symmetric when the spread is small next to the average.
+    assert abs(model.skew_cdf(250, 240, 20, 100) - model.normal_cdf(250, 240, 20)) < 0.01
+
+
+def test_lopsided_curve_is_a_trial_until_results_back_it():
+    import model
+    vals = [10, 95, 22, 61, 15, 40, 120, 33, 18, 70, 25, 48]
+    bell, _ = model.model_prob(vals, 39.5, "Under", "Rec Yds", sport="NFL")
+    skew, _ = model.model_prob(vals, 39.5, "Under", "Rec Yds", sport="NFL", shape="skew")
+    assert skew > bell                              # long right tail: more unders near the average
+    assert model.model_prob(vals, 39.5, "Under", "Rec Yds", sport="NFL", shape="normal")[0] == bell
+    # Counts and NHL points never get it.
+    assert not model.skew_market("Points", "NHL") and not model.skew_market("Receptions", "NFL")
+    games = [{"id": str(i), "date": f"2026-11-{(28 - i):02d}T00:00Z", "home": True, "away": False,
+              "opp_id": "9", "opp": "BUF", "stats": {"receivingYards": str(v)}, "nums": {}}
+             for i, v in enumerate(vals)]
+    saved = model.value
+    model.value = lambda market, st: float(st["receivingYards"]) if "receivingYards" in st else None
+    try:
+        off = model.evaluate("NFL", "1", "WR One", "WR", "Rec Yds", 39.5, "Under", games=games)
+        model.SKEW_ON.add("Rec Yds")
+        on = model.evaluate("NFL", "1", "WR One", "WR", "Rec Yds", 39.5, "Under", games=games)
+    finally:
+        model.SKEW_ON.clear()
+        model.value = saved
+    keys_off = {c["key"]: c for c in off["checks"]}
+    keys_on = {c["key"]: c for c in on["checks"]}
+    assert "skew_trial" in keys_off and keys_off["skew_trial"]["trial"]
+    assert abs(keys_off["skew_trial"]["prob"] - skew) < 1e-9 and abs(keys_off["proj"]["prob"] - bell) < 1e-9
+    assert "bell" in keys_on and abs(keys_on["proj"]["prob"] - skew) < 1e-9
+    assert on["prob"] > off["prob"]
+
+
+def test_per_minute_check_is_saved_but_only_counts_once_turned_on():
+    import model
+    # Two short nights (injury exit, foul trouble) with low points; his rate is steady.
+    mins = lambda i: 12.0 if i in (1, 4) else 34.0
+    pts = lambda i: 7 if i in (1, 4) else 21
+    games = _nba_games(pts=pts, mins=mins)
+    off = model.evaluate("NBA", "1", "P", "F", "Points", 19.5, "Over", games=games)
+    c = {x["key"]: x for x in off["checks"]}["permin_trial"]
+    assert c["trial"] and c["prob"] > {x["key"]: x for x in off["checks"]}["proj"]["prob"]
+    model.TRIAL_ON.add("permin")
+    try:
+        on = model.evaluate("NBA", "1", "P", "F", "Points", 19.5, "Over", games=games)
+    finally:
+        model.TRIAL_ON.clear()
+    assert "permin" in {x["key"] for x in on["checks"]} and on["prob"] > off["prob"]
+    # The minutes what-if replaces it.
+    what_if = model.evaluate("NBA", "1", "P", "F", "Points", 19.5, "Over", games=games, minutes=30)
+    assert not any(x["key"].startswith("permin") for x in what_if["checks"])
+
+
+def test_opponent_adjusted_form_discounts_big_games_against_soft_defenses():
+    import model
+    soft = {"1": 1.25, "2": 1.25, "3": 1.25, "4": 1.25, "5": 1.25, "6": 1.25, "9": 1.0}
+    saved = (model.league_allowed, model.defense_factor)
+    model.league_allowed = lambda *a: soft
+    model.defense_factor = lambda *a: None
+    try:
+        # His big games all came against soft defenses (opponents 1-6).
+        games = _nba_games(pts=lambda i: 30 if i < 6 else 20, opp=lambda i: str(i + 1) if i < 6 else "9")
+        out = model.evaluate("NBA", "1", "P", "F", "Points", 22.5, "Over", games=games, opp_id="9")
+    finally:
+        model.league_allowed, model.defense_factor = saved
+    c = {x["key"]: x for x in out["checks"]}
+    assert "oppadj_trial" in c and c["oppadj_trial"]["prob"] < c["proj"]["prob"]
+
+
+def test_league_allowed_pulls_thin_teams_toward_average():
+    import model
+    saved = (model.league_events, model._game_allowed)
+    games = {f"g{i}": {str(2 * i): 10.0, str(2 * i + 1): 10.0} for i in range(6)}
+    games["g0"] = {"0": 20.0, "1": 10.0}          # team 0 gave up twice the usual in its one game
+    model.league_events = lambda *a: list(games)
+    model._game_allowed = lambda path, kind, eid, grp, mk: games[eid]
+    try:
+        tbl = model.league_allowed.__wrapped__("x", "nba", "G", "Points")
+    finally:
+        model.league_events, model._game_allowed = saved
+    assert 1.0 < tbl["0"] < 1.3 and tbl["0"] < 20 / (130 / 12)   # shrunk: one game is mostly noise
+    assert tbl["1"] < 1.0
+
+
+def test_skew_and_trial_checks_turn_on_only_when_graded_picks_agree():
+    import random
+    rnd = random.Random(3)
+    rows = []
+    for _ in range(400):
+        true = rnd.uniform(0.3, 0.7)
+        y = "win" if rnd.random() < true else "loss"
+        noisy = min(0.95, max(0.05, true + rnd.gauss(0, 0.12)))
+        rows.append({"market": "Rec Yds", "result": y,
+                     "model_checks": {"proj": noisy, "skew_trial": true}})       # lopsided is sharper
+        rows.append({"market": "Pass Yds", "result": y,
+                     "model_checks": {"proj": true, "skew_trial": noisy}})       # bell is sharper
+    on, rep = learn.fit_skew(rows, {"Rec Yds", "Pass Yds"})
+    assert on == {"Rec Yds"} and rep["Pass Yds"]["adopted"] is False
+    assert learn.fit_skew(rows[:100], {"Rec Yds"})[0] == set()       # too few picks
+    # A pick logged with the lopsided curve already on still counts.
+    flipped = [{**r, "model_checks": {"proj": r["model_checks"]["skew_trial"], "bell": r["model_checks"]["proj"]}}
+               for r in rows if r["market"] == "Rec Yds"]
+    assert learn.fit_skew(flipped, {"Rec Yds"})[0] == {"Rec Yds"}
+
+    trows = []
+    for _ in range(1500):
+        true = rnd.uniform(0.15, 0.85)
+        y = "win" if rnd.random() < true else "loss"
+        base = min(0.95, max(0.05, true + rnd.gauss(0, 0.08)))
+        trows.append({"result": y, "model_prob": base,
+                      "model_checks": {"permin_trial": true, "oppadj_trial": min(0.95, max(0.05, rnd.uniform(0.2, 0.8)))}})
+    on, rep = learn.fit_trials(trows, ("permin", "oppadj"), 0.12)
+    assert on == {"permin"}, rep
+    # Logged while on: the base is worked back out, so it still scores as helping.
+    share = 0.12
+    on_rows = [{**r, "model_prob": (1 - share) * r["model_prob"] + share * r["model_checks"]["permin_trial"],
+                "model_checks": {"permin": r["model_checks"]["permin_trial"]}} for r in trows]
+    assert learn.fit_trials(on_rows, ("permin",), share)[0] == {"permin"}
+    assert learn.fit_trials(trows[:100], ("permin",), share)[0] == set()
+
+
+def test_recent_bets_count_more_only_when_the_newest_slice_agrees():
+    import random
+    rnd = random.Random(5)
+    t0 = 1.75e9
+    rows = []
+    for i in range(700):
+        p = rnd.uniform(0.3, 0.7)
+        # Older bets: the model ran 15 points cold. The last ~200 days: it is honest.
+        true = min(0.95, p + 0.15) if i < 400 else p
+        rows.append({"sport": "NBA", "market": "Points", "model_prob": p,
+                     "result": "win" if rnd.random() < true else "loss",
+                     "commence_time": __import__("datetime").datetime.fromtimestamp(
+                         t0 + i * 86400 * 0.6, __import__("datetime").timezone.utc).isoformat()})
+    models = learn.fit(rows)
+    spec = models[("NBA", "Points")]
+    assert spec.get("half_life") in (90, 180), learn.RECENCY
+    # Steady history: equal weights stay.
+    steady = [{**r, "result": "win" if rnd.random() < r["model_prob"] else "loss"} for r in rows]
+    assert "half_life" not in learn.fit(steady)[("NBA", "Points")]
+    learn.STATE["models"] = {}
+    # Weighted fitting matches the plain fit when every weight is 1.
+    ps = [r["model_prob"] for r in rows[:100]]
+    ys = [1.0 if r["result"] == "win" else 0.0 for r in rows[:100]]
+    assert learn.fit_platt(ps, ys) == learn.fit_platt(ps, ys, weights=[1.0] * 100)
+    assert learn.fit_isotonic(ps, ys)(0.5) == learn.fit_isotonic(ps, ys, [1.0] * 100)(0.5)
+
+
+def test_closing_line_scorecard_raises_the_bar_only_for_markets_that_keep_losing():
+    import random
+    rnd = random.Random(11)
+    plays = [("NBA", "Points", 0.50 + rnd.gauss(-0.02, 0.01), 0.50) for _ in range(60)]      # 2 pts behind
+    plays += [("NBA", "Rebounds", 0.50 + rnd.gauss(0.01, 0.01), 0.50) for _ in range(60)]    # ahead
+    plays += [("NHL", "Shots on Goal", 0.48, 0.50) for _ in range(20)]                      # too few
+    sc = learn.market_clv(plays)
+    assert 3.0 <= sc[("NBA", "Points")]["bump"] <= 5.0
+    assert sc[("NBA", "Rebounds")]["bump"] == 0 and sc[("NHL", "Shots on Goal")]["bump"] == 0
+    assert core.kalshi_max_cents(0.6, ev_min=6.0) < core.kalshi_max_cents(0.6)
+
+    # Wired through learning: plays (PLAY/HIGH) with a closing line seen twice.
+    rows, hist = [], {}
+    for i in range(50):
+        k = (f"e{i}", "Points", f"P{i}", "Over", 20.5)
+        hist[k] = [0.50, 0.48]
+        rows.append({"pick_key": f"k{i}", "sport": "NBA", "event_id": f"e{i}", "commence_time": f"2026-11-{i % 28 + 1:02d}T00:00:00Z",
+                     "market": "Points", "selection": f"P{i}", "side": "Over", "point": 20.5, "price": -110,
+                     "verdict": "PLAY", "result": "loss", "prob": 0.52, "book_probs": {}})
+    saved = (core._graded_picks, core._line_history, core.learn_mod.fit, core.learn_mod.walk_forward,
+             core.load_user_weights)
+    core._graded_picks = lambda: list(reversed(rows))
+    core._line_history = lambda events: hist
+    core.learn_mod.fit = lambda rows: None
+    core.learn_mod.walk_forward = lambda rows, base: ({}, {})
+    core.load_user_weights = lambda: None
+    try:
+        core.learn()
+        bump = dict(core.EV_BUMP)
+    finally:
+        (core._graded_picks, core._line_history, core.learn_mod.fit, core.learn_mod.walk_forward,
+         core.load_user_weights) = saved
+        core.EV_BUMP.clear()
+        core.MARKET_CLV.clear()
+    # -110 implies 52.4%; the close was 48%: about 4.4 points behind on every play.
+    assert bump == {("NBA", "Points"): 5.0}
+
+
 if __name__ == "__main__":
     for k, f in list(globals().items()):
         if k.startswith("test_"):
