@@ -1801,7 +1801,8 @@ def share_payload(r):
     lab, col = VERDICT.get(r.get("verdict", "NO"), ("", "#2BD47D"))
     return tuple(sorted({
         "title": (f"{r['player/team']} · {r.get('team', '')}".strip(" ·") if player else r["market"]),
-        "pick": f"{r['market']} {pick}" if player else pick, "prob": float(r["prob"]),
+        "pick": f"{r['market']} {pick}" if player else pick,
+        "prob": round((core.canonical_prob(r) or r["prob"] / 100) * 100, 1),
         "odds": r["best odds"], "book": r["book"], "game": r["game"], "when": r.get("time", ""),
         "verdict": lab if r.get("verdict") in ("PLAY", "HIGH") else "", "verdict_col": col,
         "head": r.get("head", ""), "l10": tuple(r.get("l10_marks") or ()),
@@ -3810,11 +3811,11 @@ def analyze_tab(sport):
                               f'Open that game in Tonight, then analyze again.</div></div></div>'), unsafe_allow_html=True)
     if len(legs) > 1 and len(rows) == len(legs):
         if all(r["source"] == "board" for r in rows):
-            prob, _, _, indep = parlay_math([{**r, "prob": r.get("true_prob", r["prob"])} for r in rows], sims=20000)
+            prob, _, _, indep = parlay_math(rows, sims=20000)  # canonical legs inside
         else:
             prob = indep = 1.0
             for r in rows:
-                prob *= r.get("true_prob", r["prob"]) / 100
+                prob *= (core.canonical_prob(r) or r["prob"] / 100)
             indep = prob
         dec = 1.0
         for r in rows:

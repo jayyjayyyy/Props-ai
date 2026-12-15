@@ -155,7 +155,8 @@ def test_grade_boards_saves_every_bet():
     assert games == 1 and patched == ["eq.ev1"] and calls["box"] == 1
     assert n == 4  # duplicate skipped, unknown player left out
     over = by[("Points", "Over")]
-    assert over["result"] == "win" and over["actual"] == 31.0 and over["prob"] == 0.52
+    # prob saved is the shipped canonical (true_prob 54), not the old blend (52)
+    assert over["result"] == "win" and over["actual"] == 31.0 and over["prob"] == 0.54
     assert over["model_prob"] == 0.56 and over["model_checks"] == {"l10": 0.58}
     assert over["sim_prob"] == 0.55 and over["sim_runs"] == 100000
     assert by[("Points", "Under")]["result"] == "loss"

@@ -22,15 +22,14 @@ def _num(x):
 
 
 def _prob_pct(r):
-    """Hit chance in percent, tolerating 0-1 or 0-100 storage."""
-    p = _num((r or {}).get("prob"))
-    if p is None:
-        p = _num((r or {}).get("p_canonical"))
-        if p is not None:
-            p *= 100
-    elif p <= 1:
-        p *= 100
-    return p
+    """The one shipped hit chance in percent: canonical (p_cal) first,
+    prob only as the fallback for rows that were never stamped."""
+    r = r or {}
+    for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob", "prob"):
+        p = _num(r.get(k))
+        if p is not None and 0 < p < 100:
+            return p * 100 if p <= 1 else p
+    return None
 
 
 def _edge(r):
