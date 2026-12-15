@@ -44,17 +44,18 @@ def _sigmoid(z):
     return ez / (1 + ez)
 
 
-def fit_platt(ps, ys, steps=30):
-    """logit(p_hat) = a + b · logit(p). Returns (a, b)."""
+def fit_platt(ps, ys, steps=30, weights=None):
+    """logit(p_hat) = a + b · logit(p). Returns (a, b). weights: optional weight per bet."""
     a, b = 0.0, 1.0
     xs = [_logit(p) for p in ps]
+    ws = weights or [1.0] * len(xs)
     for _ in range(steps):
         ga = gb = haa = hab = hbb = 0.0
-        for x, y in zip(xs, ys):
+        for x, y, c in zip(xs, ys, ws):
             pr = _sigmoid(a + b * x)
-            w = max(pr * (1 - pr), 1e-6)
-            ga += pr - y
-            gb += (pr - y) * x
+            w = max(pr * (1 - pr), 1e-6) * c
+            ga += (pr - y) * c
+            gb += (pr - y) * x * c
             haa += w
             hab += w * x
             hbb += w * x * x
@@ -67,12 +68,14 @@ def fit_platt(ps, ys, steps=30):
     return a, b
 
 
-def fit_isotonic(ps, ys):
-    """Pool-adjacent-violators on (probability, hit). Returns a function p → calibrated p."""
+def fit_isotonic(ps, ys, weights=None):
+    """Pool-adjacent-violators on (probability, hit). Returns a function p → calibrated p.
+    weights: optional weight per bet (the counts below become sums of weights)."""
     order = sorted(range(len(ps)), key=lambda i: float(ps[i]))
+    ws = weights or [1.0] * len(ps)
     blocks = []  # sum of hits, count, highest x in the block
     for i in order:
-        blocks.append([float(ys[i]), 1, float(ps[i])])
+        blocks.append([float(ys[i]) * ws[i], ws[i], float(ps[i])])
         while len(blocks) >= 2 and blocks[-2][0] / blocks[-2][1] > blocks[-1][0] / blocks[-1][1] + 1e-12:
             a, b = blocks[-2], blocks[-1]
             blocks[-2] = [a[0] + b[0], a[1] + b[1], b[2]]
@@ -354,6 +357,72 @@ def blend_line():
     return head
 
 
+# Recent bets can count for more when calibrating: each half-life (in days) is tried on the
+# older 70% of a bucket and kept only when it beats equal weights on the newest 30%.
+HALF_LIVES = (None, 180, 90)
+MIN_RECENCY = 60
+RECENCY = {}  # (sport, market) -> what the half-life check found, for the report
+
+
+def _ts(s):
+    if not s:
+        return None
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def age_weights(times, half_life, now=None):
+    """0.5 ** (age in days / half_life) per bet; all 1 without a half-life or a time."""
+    if not half_life:
+        return [1.0] * len(times)
+    known = [t for t in times if t is not None]
+    now = now if now is not None else (max(known) if known else 0)
+    return [0.5 ** (max(0.0, now - t) / 86400 / half_life) if t is not None else 1.0 for t in times]
+
+
+def _fit_cal(ps, ys, ws):
+    """A calibrator for one bucket. Weighted bets count by their effective sample size."""
+    tot = sum(ws) if ws else 0
+    n_eff = tot ** 2 / sum(w * w for w in ws) if tot else 0
+    if n_eff >= MIN_ISO:
+        return {"kind": "isotonic", "fn": fit_isotonic(ps, ys, ws)}
+    if n_eff >= MIN_PLATT:
+        a, b = fit_platt(ps, ys, weights=ws)
+        return {"kind": "platt", "a": a, "b": b}
+    return {"kind": "shrink"}
+
+
+def _apply_cal(spec, p):
+    if spec["kind"] == "isotonic":
+        return spec["fn"](p)
+    if spec["kind"] == "platt":
+        return _sigmoid(spec["a"] + spec["b"] * _logit(p))
+    return p
+
+
+def pick_half_life(xs, min_n=MIN_RECENCY):
+    """xs: (p, hit, time) oldest first. The half-life whose calibrator scores best on the newest
+    30% after fitting on the oldest 70%, or None when equal weights do as well."""
+    if len(xs) < min_n or sum(1 for x in xs if x[2] is not None) < 0.8 * len(xs):
+        return None, {"adopted": False, "n": len(xs), "reason": f"need {min_n} dated bets"}
+    split = int(len(xs) * 0.7)
+    train, hold = xs[:split], xs[split:]
+    now = max((t for _, _, t in train if t is not None), default=None)
+    scores = {}
+    for h in HALF_LIVES:
+        spec = _fit_cal([p for p, _, _ in train], [y for _, y, _ in train],
+                        age_weights([t for _, _, t in train], h, now))
+        scores[h] = sum((_apply_cal(spec, p) - y) ** 2 for p, y, _ in hold) / len(hold)
+    best = min(HALF_LIVES, key=lambda h: (scores[h], h is not None))
+    info = {"n": len(xs), "scores": {str(h): round(v, 5) for h, v in scores.items()}}
+    if best is not None and scores[best] < scores[None] - 0.0005:
+        return best, {**info, "adopted": True, "half_life": best}
+    return None, {**info, "adopted": False, "reason": "recent-weighted fit did not beat equal weights"}
+
+
 def fit(rows):
     """Learn one calibrator per (sport, market) from graded rows. `prob` is the model's probability."""
     buckets = defaultdict(list)
@@ -367,11 +436,12 @@ def fit(rows):
         if p > 1:
             p = p / 100.0
         buckets[(r.get("sport") or "", r.get("market") or "")].append(
-            (p, 1.0 if r["result"] in ("win", "hit") else 0.0, _market_p(r)))
+            (p, 1.0 if r["result"] in ("win", "hit") else 0.0, _market_p(r), _ts(r.get("commence_time"))))
     models = {}
+    RECENCY.clear()
     for key, xs in buckets.items():
-        ps = [a for a, _, _ in xs]
-        ys = [b for _, b, _ in xs]
+        ps = [a for a, _, _, _ in xs]
+        ys = [b for _, b, _, _ in xs]
         spec = {"n": len(xs), "kind": "shrink"}
         if len(xs) >= MIN_ISO:
             spec["kind"] = "isotonic"
@@ -379,13 +449,143 @@ def fit(rows):
         elif len(xs) >= MIN_PLATT:
             spec["kind"] = "platt"
             spec["a"], spec["b"] = fit_platt(ps, ys)
-        # Rows come oldest first. Let a held-out slice say how far to trust the model over the market.
-        mw, info = pick_blend([(m, p, y) for p, y, m in xs if m is not None], prior=1 - MAX_MODEL_W)
+        if len(xs) >= MIN_PLATT:
+            # Rows come oldest first. Refit with recent bets counting more only when that
+            # beat equal weights on the newest 30%.
+            hl, rinfo = pick_half_life([(p, y, t) for p, y, _, t in xs])
+            RECENCY[key] = rinfo
+            if hl:
+                spec.pop("fn", None)
+                spec.update(_fit_cal(ps, ys, age_weights([t for *_, t in xs], hl)))
+                spec["half_life"] = hl
+        # Let a held-out slice say how far to trust the model over the market.
+        mw, info = pick_blend([(m, p, y) for p, y, m, _ in xs if m is not None], prior=1 - MAX_MODEL_W)
         if mw is not None:
             spec["market_w"] = mw
         models[key] = spec
     STATE["models"] = models
     return models
+
+
+# ---------- curve shape and trial checks, scored on graded picks ----------
+MIN_SHAPE = 150
+MIN_TRIAL = 150
+SHAPE_MARGIN = 0.0005
+TRIAL_MARGIN = 0.0003
+
+
+def _y(r):
+    return 1.0 if r.get("result") in ("win", "hit") else 0.0
+
+
+def fit_skew(rows, skew_markets):
+    """Markets where the lopsided curve beat the bell curve on graded picks.
+
+    Each pick saved both curves' chance: the one in use as "proj", the other as "skew_trial"
+    (bell in use) or "bell" (lopsided in use). The lopsided curve is kept for a market only when
+    it scores better on all of its picks and on the newest 30%. Rows oldest first."""
+    per = defaultdict(list)
+    for r in rows or []:
+        if r.get("result") not in ("win", "loss", "hit") or r.get("market") not in skew_markets:
+            continue
+        c = r.get("model_checks") or {}
+        if c.get("proj") is None:
+            continue
+        if c.get("skew_trial") is not None:
+            bell, skew = float(c["proj"]), float(c["skew_trial"])
+        elif c.get("bell") is not None:
+            bell, skew = float(c["bell"]), float(c["proj"])
+        else:
+            continue
+        per[r["market"]].append((bell, skew, _y(r)))
+    on, report = set(), {}
+    for mk, xs in per.items():
+        if len(xs) < MIN_SHAPE:
+            report[mk] = {"adopted": False, "n": len(xs), "reason": f"need {MIN_SHAPE} graded picks"}
+            continue
+        hold = xs[int(len(xs) * 0.7):]
+        b_all = sum((b - y) ** 2 for b, _, y in xs) / len(xs)
+        s_all = sum((s - y) ** 2 for _, s, y in xs) / len(xs)
+        b_h = sum((b - y) ** 2 for b, _, y in hold) / len(hold)
+        s_h = sum((s - y) ** 2 for _, s, y in hold) / len(hold)
+        ok = s_all < b_all - SHAPE_MARGIN and s_h < b_h
+        report[mk] = {"adopted": ok, "n": len(xs), "bell": round(b_all, 5), "skew": round(s_all, 5)}
+        if ok:
+            on.add(mk)
+    return on, report
+
+
+def fit_trials(rows, keys, share):
+    """Trial checks that improve the final number. A pick logged while a check was off has it
+    as key_trial and its final number without it; one logged while it was on has it as key and
+    the number with it. The base number (no trial checks) is worked back out from the share, so
+    each check is scored as on vs off from the same base. Kept only when it helps on all picks
+    and on the newest 30%. Rows oldest first."""
+    per = defaultdict(list)
+    for r in rows or []:
+        if r.get("result") not in ("win", "loss", "hit") or r.get("model_prob") is None:
+            continue
+        c = r.get("model_checks") or {}
+        p = float(r["model_prob"])
+        p = p / 100 if p > 1 else p
+        on_q = [float(c[k]) for k in keys if c.get(k) is not None]
+        if len(on_q) * share >= 1:
+            continue
+        base = (p - share * sum(on_q)) / (1 - share * len(on_q))
+        base = min(0.99, max(0.01, base))
+        for k in keys:
+            q = c.get(k, c.get(f"{k}_trial"))
+            if q is None:
+                continue
+            with_ = min(0.99, max(0.01, (1 - share) * base + share * float(q)))
+            # Mixing in anything pulls an overconfident number toward 50%, which can score
+            # better by itself. So the check also has to beat the same pull toward 50%.
+            plain = (1 - share) * base + share * 0.5
+            per[k].append((base, with_, _y(r), plain))
+    on, report = set(), {}
+    for k in keys:
+        xs = per.get(k, [])
+        if len(xs) < MIN_TRIAL:
+            report[k] = {"adopted": False, "n": len(xs), "reason": f"need {MIN_TRIAL} graded picks"}
+            continue
+        hold = xs[int(len(xs) * 0.7):]
+        br = lambda sample, i: sum((x[i] - x[2]) ** 2 for x in sample) / len(sample)
+        off_a, on_a, flat_a = br(xs, 0), br(xs, 1), br(xs, 3)
+        off_h, on_h, flat_h = br(hold, 0), br(hold, 1), br(hold, 3)
+        ok = on_a < min(off_a, flat_a) - TRIAL_MARGIN and on_h < min(off_h, flat_h)
+        report[k] = {"adopted": ok, "n": len(xs), "off": round(off_a, 5), "on": round(on_a, 5),
+                     "pull_to_50": round(flat_a, 5)}
+        if ok:
+            on.add(k)
+    return on, report
+
+
+# ---------- per-market scorecard against the closing line ----------
+MIN_CLV_PLAYS = 40
+MAX_EV_BUMP = 5.0
+
+
+def market_clv(plays):
+    """plays: (sport, market, close fair chance, chance the price implied). Per market: the
+    average gap in percentage points, its standard error, and how much to raise the EV bar.
+    The bar only goes up for a market with MIN_CLV_PLAYS plays whose prices lost to the close
+    by more than one standard error."""
+    per = defaultdict(list)
+    for sport, mk, close, imp in plays:
+        if close is None or imp is None:
+            continue
+        per[(sport, mk)].append((float(close) - float(imp)) * 100)
+    out = {}
+    for key, xs in per.items():
+        n = len(xs)
+        mean = sum(xs) / n
+        se = (sum((x - mean) ** 2 for x in xs) / (n - 1)) ** 0.5 / n ** 0.5 if n > 1 else None
+        bump = 0.0
+        if n >= MIN_CLV_PLAYS and se is not None and mean + se < 0:
+            bump = round(min(MAX_EV_BUMP, max(1.0, -2 * mean)), 1)
+        out[key] = {"n": n, "clv": round(mean, 2), "se": round(se, 2) if se is not None else None,
+                    "bump": bump}
+    return out
 
 
 def _market_p(r):
@@ -410,12 +610,7 @@ def calibrated(model_p, market_p, sport, market):
     spec = STATE["models"].get((sport or "", market or ""))
     if not spec:
         return model_p
-    if spec["kind"] == "isotonic":
-        raw = spec["fn"](model_p)
-    elif spec["kind"] == "platt":
-        raw = _sigmoid(spec["a"] + spec["b"] * _logit(model_p))
-    else:
-        raw = model_p
+    raw = _apply_cal(spec, model_p)
     return min(0.99, max(0.01, _shrink(raw, market_p, spec["n"], market_w=spec.get("market_w"))))
 
 
