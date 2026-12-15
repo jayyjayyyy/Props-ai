@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 import gates
+import gates as gate_rules  # apply_checks has a local dict named gates
 import grading
 import kalshi_client
 import learn as learn_mod
@@ -1604,8 +1605,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         set_verdict(r, min_prob)
         prof = active_profile()
         if prof["id"] == "justin" and r.get("_profile_stamped"):
-            gates.evaluate(r, prof)
-            gates.justin_verdict(r)
+            gate_rules.evaluate(r, prof)
+            gate_rules.justin_verdict(r)
     if active_profile()["id"] == "justin":
         learn_mod.size_rows(rows, active_profile())
 

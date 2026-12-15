@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -76,9 +77,11 @@ st.markdown("<style>" + FONTS + """
       radial-gradient(90% 38% at 50% -6%, rgba(255,214,140,.10), transparent 70%),
       var(--night);
   }
-  [data-testid="stAppViewContainer"] :where(p, div, span, label, button, input, li, summary, a, td, th):not([data-testid="stIconMaterial"]):not(.material-symbols-rounded) {
+  [data-testid="stAppViewContainer"] :where(p, div, span, label, button, input, li, summary, a, td, th):not([data-testid="stIconMaterial"]):not([data-testid^="stExpanderIcon"]):not(.material-symbols-rounded) {
     font-family: var(--body);
   }
+  /* status box icons (the red error one) carry their own test id, so they need the icon font back */
+  [data-testid^="stExpanderIcon"] {font-family: "Material Symbols Rounded" !important;}
   h1, h2, h3, [data-testid="stHeading"] * {font-family: var(--display) !important; letter-spacing: .01em;}
   h2, h3 {font-weight: 800 !important;}
   .block-container {padding-top: 2.2rem; padding-bottom: 6.5rem; max-width: 760px;}
@@ -3574,6 +3577,10 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                 if isinstance(e, requests.HTTPError):
                     box.write(f"Odds API error: {e}")
                     break
+                # say why a game failed instead of failing quietly
+                core.log_fail(f"{sport} game pull", e)
+                if failed == 1:
+                    box.write(f"{g['away_team']} @ {g['home_team']} failed: {type(e).__name__}: {e}")
         bar.progress(1.0)
         box.update(label=f"{sport}: pulled {done} game{'s' if done != 1 else ''}"
                          + (f", {failed} failed" if failed else "") + " · injuries, lineups and matchups updated",

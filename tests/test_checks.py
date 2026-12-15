@@ -521,3 +521,46 @@ if __name__ == "__main__":
         if k.startswith("test_"):
             f()
             print("ok", k)
+
+
+def _fake_event():
+    def bk(key, adj):
+        t = "2026-12-15T00:10:00Z"
+        return {"key": key, "title": key, "last_update": t, "markets": [
+            {"key": "h2h", "last_update": t, "outcomes": [
+                {"name": "Boston Celtics", "price": -160 + adj}, {"name": "New York Knicks", "price": 135 - adj}]},
+            {"key": "totals", "last_update": t, "outcomes": [
+                {"name": "Over", "price": -110, "point": 224.5}, {"name": "Under", "price": -110, "point": 224.5}]},
+            {"key": "player_points", "last_update": t, "outcomes": [
+                {"name": "Over", "description": "Jalen Brunson", "price": -115 + adj, "point": 26.5},
+                {"name": "Under", "description": "Jalen Brunson", "price": -105 - adj, "point": 26.5}]},
+        ]}
+    g = {"id": "ev1", "sport_key": "basketball_nba", "commence_time": "2026-12-15T01:00:00Z",
+         "home_team": "Boston Celtics", "away_team": "New York Knicks"}
+    ev = {"id": "ev1", "bookmakers": [bk("fanduel", 0), bk("draftkings", 5), bk("pinnacle", -3), bk("betmgm", 2)]}
+    return g, ev
+
+
+def test_a_game_pull_runs_the_checks_without_crashing_on_your_profile():
+    # apply_checks keeps a local dict called `gates`; the profile step must still reach the gates module.
+    import requests
+
+    def offline(*a, **k):
+        raise requests.ConnectionError("offline in tests")
+
+    saved = (core.SB_ON, core.ACTIVE_PROFILE, requests.get, requests.post, requests.Session.request)
+    core.SB_ON, core.ACTIVE_PROFILE = False, "justin"
+    requests.get = requests.post = offline
+    requests.Session.request = offline
+    try:
+        g, ev = _fake_event()
+        gv = core.process_game("NBA", g, ev, "1000", ["player_points"], 60, 55, False, ev)
+        assert gv["rows"]
+    finally:
+        core.SB_ON, core.ACTIVE_PROFILE, requests.get, requests.post, requests.Session.request = saved
+
+
+def test_app_imports_what_it_uses_for_saved_analyses():
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")).read()
+    assert "hashlib." in src
+    assert "import hashlib" in [line.strip() for line in src.splitlines()]
