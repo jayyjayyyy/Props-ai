@@ -1479,6 +1479,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         m["prob_pre_sim"] = m["prob"]
         m["prob"] = round((1 - w) * m["prob"] + w * sm["prob"], 1)
 
+    order_ladders(rows)
     for r in rows:
         c = ctx.get(r["event_id"], {})
         ix = idx[r["event_id"]]
@@ -1799,6 +1800,57 @@ def rank_best(rows):
         if key not in picked or score > picked[key][0]:
             picked[key] = (score, r)
     return [r for _, r in sorted(picked.values(), key=lambda x: x[0], reverse=True)]
+
+
+def _pav(xs):
+    """The closest non-decreasing sequence to xs (pool adjacent values that are out of order)."""
+    blocks = []
+    for x in xs:
+        blocks.append([x, 1])
+        while len(blocks) > 1 and blocks[-2][0] > blocks[-1][0]:
+            v2, n2 = blocks.pop()
+            v1, n1 = blocks.pop()
+            blocks.append([(v1 * n1 + v2 * n2) / (n1 + n2), n1 + n2])
+    out = []
+    for v, n in blocks:
+        out += [v] * n
+    return out
+
+
+def order_ladders(rows):
+    """Keep each ladder of lines in order. The alt lines of one player's stat (or one team's
+    spread or total) are each priced alone, from their own market price and model number, so
+    they can come out of order: Over 18.5 at 66% beside Over 17.5 at 63%. The Over can only get
+    harder as the line goes up, and the Under and a spread side only easier. Out-of-order
+    neighbours are set to their average; lines already in order don't move."""
+    ladders = {}
+    for r in rows:
+        if r.get("point") is None or r.get("prob") is None:
+            continue
+        key = (r.get("event_id"), pkey(r.get("selection") or ""), r.get("market"), r.get("side"))
+        ladders.setdefault(key, []).append(r)
+    for (_, _, _, side), rs in ladders.items():
+        if len(rs) < 2:
+            continue
+        rs.sort(key=lambda r: float(r["point"]))
+        sign = -1 if side in ("Over", "Yes") else 1   # Over: chance falls as the line rises
+        for get, put in ((lambda r: r["prob"], "prob"),
+                         (lambda r: (r.get("model") or {}).get("prob"), "model")):
+            vals = [get(r) for r in rs]
+            if any(v is None for v in vals):
+                continue
+            fixed = [sign * v for v in _pav([sign * v for v in vals])]
+            for r, old, new in zip(rs, vals, fixed):
+                if abs(new - old) < 0.05:
+                    continue
+                new = round(new, 1)
+                if put == "prob":
+                    r["ev"] = round(r["ev"] + (new - r["prob"]) / 100 * decimal(r["price"]) * 100, 1) \
+                        if r.get("ev") is not None and r.get("price") is not None else r.get("ev")
+                    r["prob"] = new
+                    r["ladder"] = True
+                else:
+                    r["model"]["prob"] = new
 
 
 def set_verdict(r, min_prob):
