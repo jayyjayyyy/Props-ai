@@ -33,14 +33,36 @@ def flag_label(row):
     return ""
 
 
+def effective_verdict(r):
+    """A failed/pending blocking check overrides a PLAY stamp. Leaf-module
+    home so digest, rank_best, auto_parlay and cards all agree."""
+    v = r.get("verdict") or "NO"
+    if v == "OUT":
+        return "OUT"
+    checks = r.get("profile_checks") or []
+    if checks:
+        if any(c.get("status") == "fail" and c.get("blocks", True) for c in checks):
+            return "NO"
+        if any(c.get("status") == "pending" and c.get("blocks", True) for c in checks):
+            return "PENDING"
+        return v
+    for pair in (r.get("gates") or {}).values():
+        status = pair[0] if isinstance(pair, (list, tuple)) and pair else None
+        if status == "fail" and v == "PLAY":
+            return "NO"
+        if status == "pending" and v == "PLAY":
+            return "PENDING"
+    return v
+
+
 def digest_counts(rows):
     """Tonight digest numbers from board rows (pure, testable)."""
     rows = list(rows or [])
     return {
         "priced": len(rows),
-        "play": sum(r.get("verdict") == "PLAY" for r in rows),
-        "high": sum(r.get("verdict") == "HIGH" for r in rows),
-        "pending": sum(r.get("verdict") == "PENDING" for r in rows),
+        "play": sum(effective_verdict(r) == "PLAY" for r in rows),
+        "high": sum(effective_verdict(r) == "HIGH" for r in rows),
+        "pending": sum(effective_verdict(r) == "PENDING" for r in rows),
         "steam": sum(steam_flag(r) for r in rows),
         "stale": sum(stale_flag(r) for r in rows),
     }

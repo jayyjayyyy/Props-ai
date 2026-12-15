@@ -33,21 +33,24 @@ def log_fail(where, exc, level="warning", optional=False):
     # place; they must not trip the global "Data stale or failed" banner.
     # Dedupe repeats: the same failing read on every Streamlit rerun used
     # to fill the badge with "40 data calls failed" for ONE broken table.
-    key = (str(where), str(exc)[:240], bool(optional))
     status, code, _msg = db_error_info(exc)
+    table = getattr(exc, "db_table", None)
+    # Aggregate by root cause (table+class), not call site: one broken
+    # table read via 3 helpers is ONE issue in the banner.
+    key = (table or str(where), db_error_class(exc), bool(optional))
     detail = ""
     if status:
-        table = getattr(exc, "db_table", None)
         detail = f"HTTP {status}" + (f" {code}" if code else "") + (f" · {table}" if table else "")
     for f in FAILURES:
-        if (f["where"], f["error"], bool(f.get("optional"))) == key and time.time() - f["at"] < 3600:
+        if f.get("key") == key and time.time() - f["at"] < 3600:
             f["at"] = time.time()
             f["count"] = f.get("count", 1) + 1
             if detail:
                 f["detail"] = detail
             return
     FAILURES.append({"where": str(where), "error": str(exc)[:240], "at": time.time(),
-                     "count": 1, "optional": bool(optional), "detail": detail})
+                     "count": 1, "optional": bool(optional), "detail": detail,
+                     "key": key, "table": table})
     del FAILURES[:-40]
 
 
@@ -77,35 +80,71 @@ def db_error_info(exc):
     return status, (str(code) if code else None), (str(message)[:240] if message else str(exc)[:240])
 
 
-def classify_db_error(exc, what="watchlist", table=None):
-    """Accurate phone-readable Supabase diagnosis.
+def classify_db_error(exc, what=None, table=None, key_kind=None):
+    """Accurate phone-readable Supabase diagnosis, code-first.
 
-    Key distinction: 401/invalid-api-key means the key itself is wrong.
-    403 permission-denied / RLS on ONE table while other tables read fine
-    means the key authenticated but lacks table access -- typically an
-    anon/publishable key against a table with RLS on and no public policy
-    (props_watchlist/props_outcomes are set up that way on purpose), or a
-    missing GRANT. Telling the user to re-check an otherwise-working key
-    sends them in circles.
+    401 = key itself wrong. 403/42501 = this table blocked (RLS/grant);
+    remedy depends on key kind: publishable/anon -> swap to service_role
+    secret; already secret -> grant/policy, swapping keys loops the user.
+    No default table/what: a network error must not be labeled watchlist.
     """
     status, code, message = db_error_info(exc)
-    msg = (message or "").lower()
-    diag = f" [HTTP {status}" + (f" {code}" if code else "") + (f" · {table}" if table else "") + "]" if status else ""
-    if status == 400 or code in ("42703", "PGRST204") or "column" in msg and "does not exist" in msg:
-        return (f"The {what} table is missing a column this version expects — "
+    klass = db_error_class(exc)
+    table = table or getattr(exc, "db_table", None)
+    label = what or table or "data"
+    diag = (f" [HTTP {status}" + (f" {code}" if code else "")
+            + (f" \u00b7 {table}" if table else "") + "]") if status else ""
+    if klass == "missing_column":
+        return (f"The {label} table is missing a column this version expects \u2014 "
                 f"re-run its SQL setup in Supabase's SQL editor.{diag}")
-    if status == 404 or code in ("42P01", "PGRST205") or "does not exist" in msg \
-            or "could not find the table" in msg or "schema cache" in msg and "table" in msg:
-        return (f"The {what} table isn't in Supabase yet — run its SQL setup once "
+    if klass == "missing_table":
+        return (f"The {label} table isn't in Supabase yet \u2014 run its SQL setup once "
                 f"in Supabase's SQL editor, then reopen the app.{diag}")
-    if status == 403 or code in ("42501",) or "permission denied" in msg \
-            or "row-level security" in msg or "rls" in msg:
-        return (f"Supabase blocked the {what} table specifically (permission/RLS), "
+    if klass == "rls":
+        if key_kind in ("secret", "service_role"):
+            return (f"Supabase blocked the {label} table (permission/RLS) even with "
+                    f"the secret key \u2014 check the table's GRANTs/policies in "
+                    f"Supabase; swapping keys won't fix this.{diag}")
+        return (f"Supabase blocked the {label} table specifically (permission/RLS), "
                 f"while other tables may still work. This table needs the secret/service-role "
-                f"key server-side — if SUPABASE_KEY is the anon/publishable key, swap it for the "
+                f"key server-side \u2014 if SUPABASE_KEY is the anon/publishable key, swap it for the "
                 f"service_role secret in Streamlit secrets (and GitHub Actions secrets).{diag}")
-    if status == 401 or "invalid api key" in msg or "invalid jwt" in msg \
-            or "jwt expired" in msg or "no api key" in msg:
-        return (f"Supabase rejected the key itself — check SUPABASE_URL / SUPABASE_KEY "
+    if klass == "bad_key":
+        return (f"Supabase rejected the key itself \u2014 check SUPABASE_URL / SUPABASE_KEY "
                 f"in Settings / Streamlit secrets.{diag}")
-    return f"Couldn't reach the {what} just now — try again in a minute.{diag}"
+    if klass == "constraint":
+        return f"Supabase rejected a {label} value (constraint): {message}{diag}"
+    if klass == "duplicate":
+        return f"That {label} row already exists.{diag}"
+    if klass == "transient":
+        return f"Supabase is rate-limiting or unavailable for {label} \u2014 try again in a minute.{diag}"
+    return f"Couldn't reach the {label} just now \u2014 try again in a minute.{diag}"
+
+
+def note_success(table):
+    """A table that just answered clears its failure entries."""
+    if table:
+        FAILURES[:] = [f for f in FAILURES if f.get("table") != table]
+
+
+def db_error_class(exc):
+    """Root-cause class from PostgREST/PG code first, then status."""
+    status, code, message = db_error_info(exc)
+    msg = (message or "").lower()
+    if code in ("42501",) or status == 403:
+        return "rls"
+    if code in ("42P01", "PGRST205"):
+        return "missing_table"
+    if code in ("42703", "PGRST204"):
+        return "missing_column"
+    if code in ("23514", "23503", "22P02"):
+        return "constraint"
+    if code in ("23505",) or status == 409:
+        return "duplicate"
+    if status == 401 or "invalid api key" in msg or "invalid jwt" in msg:
+        return "bad_key"
+    if status == 404:
+        return "missing_table"
+    if status == 429 or (status and status >= 500):
+        return "transient"
+    return "unknown"

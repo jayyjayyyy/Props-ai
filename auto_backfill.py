@@ -51,7 +51,10 @@ def parse_marker(raw):
         m = {}
     if not isinstance(m, dict):
         m = {}
-    return {"anchor": m.get("anchor"), "done": list(m.get("done") or [])}
+    done = m.get("done")
+    if not isinstance(done, list):
+        done = []  # corrupt marker type must not wedge every pull
+    return {"anchor": m.get("anchor"), "done": [str(u) for u in done]}
 
 
 def next_units(marker):
@@ -147,17 +150,22 @@ def maybe_run(get_setting, save_setting, run_chunk, upsert_prior,
             if run_refresh is not None:
                 completed += _rolling_refresh(
                     get_setting, save_setting, run_refresh, yesterday,
-                    budget_s, start, clock, log)
+                    budget_s, start, clock, log, anchor=anchor)
     except Exception as e:
         log(f"auto-backfill: skipped ({e})")
     return completed
 
 
 def _rolling_refresh(get_setting, save_setting, run_refresh, yesterday,
-                     budget_s, start, clock, log):
-    """Daily: re-pull the last 2 days per league, one league per chunk.
-    Marker is per-yesterday, so each league refreshes once a day and a
-    failure retries on the next pull without blocking the others."""
+                     budget_s, start, clock, log, anchor=None):
+    """Daily rolling refresh with PER-LEAGUE through-dates.
+
+    Old design: one global date + done list; same-day retry recomputed
+    catch-up days from the advanced date and shrank the window (9 days
+    lost for remaining leagues), and a failing league's hole slid away
+    as others advanced the date. Now each league stores `through` =
+    last date fully refreshed; window covers through..yesterday in
+    <=14-day oldest-first segments, advancing only on success."""
     done_today = []
     try:
         raw = get_setting(REFRESH_KEY)
@@ -165,44 +173,53 @@ def _rolling_refresh(get_setting, save_setting, run_refresh, yesterday,
             m = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
         except (ValueError, TypeError):
             m = {}
-        prev_date = m.get("date") if isinstance(m, dict) else None
-        if not isinstance(m, dict) or m.get("date") != yesterday.isoformat():
-            m = {"date": yesterday.isoformat(), "done": []}
-        # Gap catch-up: if pulls paused >2 days (or backfill took days),
-        # refresh enough days to cover the hole, capped at 14.
-        refresh_days = 2
-        try:
-            if prev_date:
-                gap = (yesterday - date.fromisoformat(str(prev_date))).days
-                refresh_days = max(2, min(14, gap + 1))
-        except ValueError:
-            pass
-        m["refresh_days"] = refresh_days
+        if not isinstance(m, dict):
+            m = {}
+        through = m.get("through") if isinstance(m.get("through"), dict) else {}
+        # Migrate old {date, done} marker conservatively (idempotent upserts).
+        if not through and m.get("date"):
+            try:
+                old = date.fromisoformat(str(m["date"]))
+                done_old = m.get("done") if isinstance(m.get("done"), list) else []
+                for league in LEAGUES:
+                    through[league] = (old if league in done_old
+                                       else old - timedelta(days=2)).isoformat()
+            except ValueError:
+                through = {}
         for league in LEAGUES:
-            if league in m["done"]:
-                continue
             if clock() - start >= budget_s:
                 log("auto-refresh: budget spent, remaining leagues next pull")
                 break
+            raw_through = through.get(league) or (anchor.isoformat() if anchor else None)
             try:
-                try:
-                    summary = run_refresh(league, yesterday, m.get("refresh_days", 2))
-                except TypeError:
-                    summary = run_refresh(league, yesterday)
+                cur = date.fromisoformat(str(raw_through)) if raw_through else yesterday - timedelta(days=2)
+            except ValueError:
+                cur = yesterday - timedelta(days=2)
+            if cur >= yesterday:
+                continue
+            # Recheck last completed day for corrections; segment <=14d.
+            seg_end = min(yesterday, cur + timedelta(days=13))
+            days = max(2, (seg_end - cur).days + 1)
+            try:
+                summary = run_refresh(league, seg_end, days)
                 stats = (summary or {}).get(league) or {}
                 if stats.get("failures"):
                     log(f"auto-refresh: {league} had {stats['failures']} "
-                        "failure(s); will retry next pull")
+                        f"failure(s); will retry next pull")
                     continue
             except Exception as e:
                 log(f"auto-refresh: {league} failed ({e}); will retry next pull")
                 continue
-            m["done"].append(league)
-            save_setting(REFRESH_KEY, json.dumps(m))
+            through[league] = seg_end.isoformat()
+            try:
+                save_setting(REFRESH_KEY, json.dumps({"through": through}))
+            except Exception as e:
+                log(f"auto-refresh: marker save failed for {league} ({e}); "
+                    "idempotent, will re-run")
             done_today.append(f"refresh:{league}")
-            log(f"auto-refresh: {league} last-2-days refreshed "
+            log(f"auto-refresh: {league} refreshed through {seg_end} "
                 f"({stats.get('games', 0)} games)")
-        if len(m["done"]) >= len(LEAGUES):
+        if all((through.get(l) or "") >= yesterday.isoformat() for l in LEAGUES):
             log(f"auto-refresh: all leagues current through {yesterday}")
     except Exception as e:
         log(f"auto-refresh: skipped ({e})")
@@ -215,7 +232,13 @@ def run_from_pull(core, log=print):
     import backfill_5wk
     import nba_prior
 
-    budget = float(os.environ.get("AUTO_BACKFILL_BUDGET_MIN") or 8) * 60
+    try:
+        budget = float(os.environ.get("AUTO_BACKFILL_BUDGET_MIN") or 8) * 60
+        if budget <= 0:
+            raise ValueError
+    except ValueError:
+        log("auto-backfill: invalid AUTO_BACKFILL_BUDGET_MIN; using 8 min")
+        budget = 480.0
 
     def run_chunk(league, end):
         return backfill_5wk.run_backfill(leagues=[league], weeks=1, end=end,

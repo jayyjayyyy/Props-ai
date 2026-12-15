@@ -114,7 +114,7 @@ def samples(rows):
             continue  # leakage guard
         out.append((b, r.get("sport") or "", p,
                     1.0 if r["result"] in ("win", "hit") else 0.0,
-                    str(start or ""), gw))
+                    str(start or ""), gw, str(r.get("event_id") or "")))
     out.sort(key=lambda s: s[4])
     return out
 
@@ -162,8 +162,19 @@ def _gate(xs):
     """Fit on oldest 70%, judge on newest 30%. Returns (alpha, beta, info)
     with alpha/beta None when the gate does not pass."""
     n_eff = learn_mod.n_eff([x[2] for x in xs])
+    # Event-blocked split: same game's alt lines never straddle
+    # train/holdout (row-count split leaked correlated rows).
     split = int(len(xs) * 0.7)
-    train, hold = xs[:split], xs[split:]
+    if xs and len(xs[0]) > 3 and xs[0][3]:
+        seen, cut = set(), split
+        for i, x in enumerate(xs):
+            if i >= split and x[3] not in seen:
+                cut = i
+                break
+            seen.add(x[3])
+        split = cut
+    train = [(x[0], x[1], x[2]) for x in xs[:split]]
+    hold = [(x[0], x[1], x[2]) for x in xs[split:]]
     n_tr = learn_mod.n_eff([x[2] for x in train])
     n_ho = learn_mod.n_eff([x[2] for x in hold])
     info = {"n": len(xs), "n_eff": round(n_eff, 1), "train_eff": round(n_tr, 1),
@@ -206,15 +217,15 @@ def refit(rows, current_cal=None):
         current.update({k: list(v) for k, v in current_cal.items()})
     xs_all = samples(rows)
     by_bucket, by_sport = defaultdict(list), defaultdict(list)
-    for b, sport, p, y, _t, gw in xs_all:
-        by_bucket[b].append((p, y, gw))
-        by_sport[sport].append((p, y, gw))
+    for b, sport, p, y, _t, gw, _e in xs_all:
+        by_bucket[b].append((p, y, gw, _e))
+        by_sport[sport].append((p, y, gw, _e))
     sport_fit = {}
     for sport, xs in by_sport.items():
         sport_fit[sport] = _gate(xs)
-    global_fit = _gate([(p, y, gw) for _b, _s, p, y, _t, gw in xs_all])
+    global_fit = _gate([(p, y, gw, e) for _b, _s, p, y, _t, gw, e in xs_all])
     bucket_sport = {}
-    for b, sport, _p, _y, _t, _gw in xs_all:
+    for b, sport, _p, _y, _t, _gw, _e in xs_all:
         bucket_sport.setdefault(b, sport)
     adopted, report = {}, {"samples": len(xs_all), "buckets": {},
                            "sport": {s: i for s, (_a, _b, i) in sport_fit.items()},
@@ -223,10 +234,15 @@ def refit(rows, current_cal=None):
         alpha, beta, info = _gate(xs)
         source = "bucket"
         if alpha is None:
-            sa, sb, _si = sport_fit.get(bucket_sport.get(b, ""), (None, None, {}))
+            # No inheritance into a bucket whose own holdout worsened.
+            worsened = (info.get("holdout_logloss") is not None
+                        and info.get("base_logloss") is not None
+                        and info["holdout_logloss"] > info["base_logloss"])
+            sa, sb, _si = (None, None, {}) if worsened else \
+                sport_fit.get(bucket_sport.get(b, ""), (None, None, {}))
             if sa is not None:
                 alpha, beta, source = sa, sb, "sport"
-            elif global_fit[0] is not None:
+            elif global_fit[0] is not None and not worsened:
                 alpha, beta, source = global_fit[0], global_fit[1], "global"
         info = {**info, "source": source if alpha is not None else None}
         if alpha is not None and b in current:
@@ -244,13 +260,20 @@ def apply_to_dfs(adopted):
         from bsim import dfs
     except Exception:
         return False
-    dfs.CAL_OVERRIDE.clear()
+    clean = {}
     for k, v in (adopted or {}).items():
         if isinstance(v, (list, tuple)) and len(v) == 3:
             try:
-                dfs.CAL_OVERRIDE[k] = [float(x) for x in v]
+                a, bo, bu = (float(x) for x in v)
             except (TypeError, ValueError):
                 continue
+            if all(math.isfinite(x) for x in (a, bo, bu)) \
+                    and abs(a) <= 1.0 and 0.2 <= bo <= 1.6 and 0.2 <= bu <= 1.6:
+                clean[k] = [a, bo, bu]
+    if adopted and not clean:
+        return False  # corrupt saved CAL: keep last-known override
+    dfs.CAL_OVERRIDE.clear()
+    dfs.CAL_OVERRIDE.update(clean)
     return True
 
 
@@ -259,10 +282,13 @@ def load_from_setting(setting_fn):
     try:
         saved = setting_fn(SETTING_KEY)
     except Exception:
-        saved = None
-    if not isinstance(saved, dict):
-        apply_to_dfs({})  # clear any stale override in a long-lived process
+        # Transient read failure must not flip pricing to default.
+        return {"adopted_buckets": [], "reason": "saved sim CAL unreadable; keeping last-known"}
+    if saved is None:
+        apply_to_dfs({})
         return {"adopted_buckets": [], "reason": "no saved sim CAL refit yet"}
+    if not isinstance(saved, dict):
+        return {"adopted_buckets": [], "reason": "saved sim CAL corrupt; keeping last-known"}
     apply_to_dfs(saved.get("cal") or {})
     return saved.get("report") or {"adopted_buckets": sorted(saved.get("cal") or {})}
 
@@ -274,7 +300,17 @@ def refit_from_core(core):
         rows = core.graded_rows(
             "sport,market,side,result,book_probs,event_id,commence_time,selection,point",
             optional=("sim_prob", "board_pulled_at"))
-        adopted, report = refit(rows)
+        try:
+            prev = core.setting(SETTING_KEY)
+        except Exception:
+            prev = None
+        prev_cal = prev.get("cal") if isinstance(prev, dict) else None
+        adopted, report = refit(rows, current_cal=prev_cal)
+        if adopted and prev_cal:
+            # Merge per-bucket: buckets that merely fail today's margin
+            # keep their previously adopted curve instead of reverting.
+            adopted = {**prev_cal, **adopted}
+            report["adopted_buckets"] = sorted(adopted)
         if not adopted:
             # Never wipe a previously adopted CAL on a partial/truncated
             # read or a thin-sample refit: keep the saved curve.
