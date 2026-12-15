@@ -1030,7 +1030,7 @@ def absence(games, team_games_):
 
 
 # ---------- one prop ----------
-def fresh_mean(rows):
+def fresh_mean(rows, weights=None):
     """(recency-weighted mean with older games at OLD_GAME_W, how many were older, why), or None
     when there are fewer than 3 older games or fewer than 3 current ones. rows: (game, value),
     newest first. Older means before an off-season gap, or for a team other than his newest."""
@@ -1054,7 +1054,8 @@ def fresh_mean(rows):
     n_old = sum(old)
     if n_old < 3 or len(rows) - n_old < 3:
         return None
-    w = [0.9 ** i * (OLD_GAME_W if o else 1.0) for i, o in enumerate(old)]
+    base = list(weights) if weights and len(weights) >= len(rows) else [0.9 ** i for i in range(len(rows))]
+    w = [base[i] * (OLD_GAME_W if o else 1.0) for i, o in enumerate(old)]
     mu_f = sum(a * v for a, (_, v) in zip(w, rows)) / sum(w)
     why = "from last season or another team" if season_cut and traded else \
         "from another team" if traded else "from last season"
@@ -1086,7 +1087,7 @@ PRIOR_LABEL = {"NBA": "2025 prior", "NHL": "2025 NHL prior",
                "NFL": "2026 depth-chart prior"}
 
 
-def league_prior_mu(sport, name, market, mu, current_games, has_prior_season):
+def league_prior_mu(sport, name, market, mu, current_games, has_prior_season, game_time=None):
     """Narrow uploaded-prior hook: (blended_mu, detail) or (mu, None)."""
     if sport not in PRIOR_THIN or has_prior_season or not mu:
         return mu, None
@@ -1100,11 +1101,27 @@ def league_prior_mu(sport, name, market, mu, current_games, has_prior_season):
         prior = _uploaded_prior(sport).get(pkey(name))
         if not prior or market not in prior["per_game"]:
             return mu, None
+        prior_games = prior["games"]
+        if sport == "NFL":
+            # The NFL upload is a same-season snapshot (through 2026-12-15),
+            # not a prior season: its totals include games already in the
+            # ESPN log. Never apply before the snapshot (leakage), and cap
+            # its strength so it cannot double-count at full weight.
+            snap = datetime(2026, 12, 15, tzinfo=timezone.utc)
+            gt = game_time
+            if isinstance(gt, str):
+                try:
+                    gt = datetime.fromisoformat(gt.replace("Z", "+00:00"))
+                except ValueError:
+                    gt = None
+            if gt is None or gt < snap:
+                return mu, None
+            prior_games = min(prior_games, 4)
         blended = mod.blend(prior["per_game"][market], mu,
-                            prior["games"], current_games)
+                            prior_games, current_games)
         if blended is None or blended <= 0 or abs(blended - mu) < 1e-9:
             return mu, None
-        w = mod.prior_weight(prior["games"], current_games)
+        w = mod.prior_weight(prior_games, current_games)
         return blended, (f"Thin log ({current_games} games, no prior season in ESPN log): "
                          f"{PRIOR_LABEL[sport]} {prior['per_game'][market]:.1f}/gm over "
                          f"{prior['games']} games blended at {w:.0%} -> mu {mu:.1f} to {blended:.1f}")
@@ -1261,7 +1278,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         _cur += 1
         _prev_d = _d
     if _dates_ok and mu:
-        _mu_new, _prior_detail = league_prior_mu(sport, name, market, mu, _cur, _has_prior)
+        _mu_new, _prior_detail = league_prior_mu(sport, name, market, mu, _cur, _has_prior, game_time)
         if _prior_detail:
             p_model, _ = model_prob(vals[:20], line, side, market, _mu_new / mu,
                                     sport=sport, **mp_kw)
@@ -1584,13 +1601,13 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             seen = [(v, tbl.get(str(g.get("opp_id") or ""))) for g, v in rows[:20]]
             known = sum(1 for _, f in seen if f)
             if known >= 5:
-                wa = [0.9 ** i for i in range(len(seen))]
+                wa = rec_w[:len(seen)]
                 mu_adj = sum(a * (v / f if f else v) for a, (v, f) in zip(wa, seen)) / sum(wa)
                 sc_ = max(0.85, min(1.15, mu_adj / mu))
                 trial("oppadj", "Opponent-adjusted form", sc_,
                       f"Adjusted for {known} past opponents' defense: {mu_adj:.1f} vs {mu:.1f} raw average", known)
     # Fresh form: last season's games, and games for a team he has since left, count for less.
-    fr = fresh_mean(rows[:20])
+    fr = fresh_mean(rows[:20], rec_w[:20])
     if fr and mu:
         mu_f, n_old, why = fr
         sc_ = max(0.8, min(1.25, mu_f / mu))

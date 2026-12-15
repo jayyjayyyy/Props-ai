@@ -63,6 +63,9 @@ def usable(rows):
         p, y = _p(r), _y(r)
         if p is None or y is None or not 0 < p < 1:
             continue
+        pulled, start = r.get("board_pulled_at"), r.get("commence_time")
+        if pulled and start and str(pulled) >= str(start):
+            continue  # post-tip board: leakage, same guard as sim_cal/backtest
         out.append({**r, "_p": min(0.995, max(0.005, p)), "_y": y})
     out.sort(key=lambda r: (_when(r), str(r.get("pick_key") or "")))
     return out

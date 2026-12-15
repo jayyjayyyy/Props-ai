@@ -88,10 +88,9 @@ def bucket_of(row):
     """dfs CAL bucket for a graded row, or None if the sim doesn't price it."""
     bp = row.get("book_probs") if isinstance(row.get("book_probs"), dict) else {}
     b = bp.get("_meta_cal_bucket") or row.get("cal_bucket")
-    if b:
-        return str(b)
-    sport = row.get("sport") or ""
-    return MARKET_KEY.get(sport, {}).get(row.get("market") or "")
+    # Require the saved bucket: inferring from market would let light-sim
+    # rows (no bucket, different simulator) train the bsim curve.
+    return str(b) if b else None
 
 
 def samples(rows):
@@ -248,7 +247,10 @@ def apply_to_dfs(adopted):
     dfs.CAL_OVERRIDE.clear()
     for k, v in (adopted or {}).items():
         if isinstance(v, (list, tuple)) and len(v) == 3:
-            dfs.CAL_OVERRIDE[k] = [float(x) for x in v]
+            try:
+                dfs.CAL_OVERRIDE[k] = [float(x) for x in v]
+            except (TypeError, ValueError):
+                continue
     return True
 
 
@@ -259,6 +261,7 @@ def load_from_setting(setting_fn):
     except Exception:
         saved = None
     if not isinstance(saved, dict):
+        apply_to_dfs({})  # clear any stale override in a long-lived process
         return {"adopted_buckets": [], "reason": "no saved sim CAL refit yet"}
     apply_to_dfs(saved.get("cal") or {})
     return saved.get("report") or {"adopted_buckets": sorted(saved.get("cal") or {})}
@@ -269,9 +272,20 @@ def refit_from_core(core):
     report to props_settings, install locally. Never raises."""
     try:
         rows = core.graded_rows(
-            "sport,market,side,result,book_probs,event_id,commence_time",
+            "sport,market,side,result,book_probs,event_id,commence_time,selection,point",
             optional=("sim_prob", "board_pulled_at"))
         adopted, report = refit(rows)
+        if not adopted:
+            # Never wipe a previously adopted CAL on a partial/truncated
+            # read or a thin-sample refit: keep the saved curve.
+            try:
+                saved = core.setting(SETTING_KEY)
+            except Exception:
+                saved = None
+            if isinstance(saved, dict) and saved.get("cal"):
+                print("sim CAL refit: no new adoption; keeping saved CAL")
+                apply_to_dfs(saved["cal"])
+                return saved
         payload = {"cal": adopted, "report": report,
                    "at": datetime.now(timezone.utc).isoformat()}
         core.save_setting(SETTING_KEY, payload)

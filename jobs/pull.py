@@ -27,10 +27,15 @@ import watchlist  # noqa: E402
 
 env = lambda k, d: os.environ.get(k) or d
 SPORTS = [s.strip() for s in env("PULL_SPORTS", "NBA,NHL,NFL,NCAAB,NCAAF").split(",") if s.strip()]
-PROPS_EVERY_MIN = int(env("PROPS_EVERY_MIN", "240"))
-PREGAME_MIN = int(env("PREGAME_MIN", "75"))
-MIN_CREDITS = int(env("MIN_CREDITS", "1500"))
-MIN_PROB = int(env("MIN_PROB", "60"))
+def _env_int(k, d):
+    try:
+        return int(env(k, str(d)))
+    except ValueError:
+        return d
+PROPS_EVERY_MIN = _env_int("PROPS_EVERY_MIN", 240)
+PREGAME_MIN = _env_int("PREGAME_MIN", 75)
+MIN_CREDITS = _env_int("MIN_CREDITS", 1500)
+MIN_PROB = _env_int("MIN_PROB", 60)
 ALERT_HIGH = env("ALERT_HIGH", "1") == "1"
 SHARP = env("PULL_SHARP", "1") == "1"
 EXCH = env("PULL_EXCHANGES", "0") == "1"
@@ -69,14 +74,18 @@ def main():
     if not (core.odds_key() and core.SB_ON):
         print("Missing ODDS_API_KEY / SUPABASE_URL / SUPABASE_KEY secrets — nothing to do.")
         core.notify("Odds pull did not run", "Missing ODDS_API_KEY or Supabase secrets.", tags="warning")
-        return
+        return 1
     gap = _heartbeat_gap()
     if gap is not None and gap > 75:
         core.notify("Odds pull missed a run",
                     f"The last successful pull was {gap:.0f} minutes ago. The schedule is every 30 minutes.",
                     tags="warning")
     now = datetime.now(timezone.utc)
-    clicked, watched = watchlist.tracked_event_id_sets(core.sb)
+    try:
+        clicked, watched = watchlist.tracked_event_id_sets(core.sb)
+    except Exception as e:
+        print("tracked games lookup failed:", e)
+        clicked, watched = set(), set()
     tracked = clicked | watched  # closing capture; cadence differs below
     _watch_rows, _closing_ids = [], set()
     failures = []
@@ -114,7 +123,12 @@ def main():
                 failures.append(f"{sport} main lines: {e}")
 
         # 2. Props boards when due.
-        boards = core.load_boards(sport, [e["id"] for e in soon])
+        try:
+            boards = core.load_boards(sport, [e["id"] for e in soon])
+        except Exception as e:
+            print(sport, "load boards failed:", e)
+            failures.append(f"{sport} load boards: {e}")
+            continue
         # Follow the app's "Reuse a saved pull for" setting: no re-pulls before then,
         # except the one pre-game pull (lineups and late news).
         every = max(PROPS_EVERY_MIN, min(core.reuse_min(), 24 * 60))
@@ -173,16 +187,14 @@ def main():
         print("watchlist check failed:", e)
 
     # 4. Grading.
-    print("graded picks:", core.grade_pending(300), "graded bets:", core.grade_bets(),
-          "graded tickets:", core.grade_tickets())
-    # 5. Every finished game: grade every bet on its last pre-game board and save it for learning.
-    g, n = core.grade_boards()
-    print("graded boards:", g, "games,", n, "bets saved for learning")
     try:
-        core.save_setting("pull_ok_at", datetime.now(timezone.utc).isoformat())
+        print("graded picks:", core.grade_pending(300), "graded bets:", core.grade_bets(),
+              "graded tickets:", core.grade_tickets())
+        g, n = core.grade_boards()
+        print("graded boards:", g, "games,", n, "bets saved for learning")
     except Exception as e:
-        print("could not save pull heartbeat:", e)
-        failures.append(f"heartbeat: {e}")
+        print("grading failed:", e)
+        failures.append(f"grading: {e}")
     # 6. One-time 5-week stats backfill (auto_backfill.py): bounded chunks
     # after all odds/grading work, progress in props_settings, never fatal.
     try:
@@ -200,11 +212,18 @@ def main():
         auto_backfill.run_from_pull(core)
     except Exception as e:
         print("auto-backfill failed (will retry next pull):", e)
+    try:
+        core.save_setting("pull_ok_at", datetime.now(timezone.utc).isoformat())
+    except Exception as e:
+        print("could not save pull heartbeat:", e)
+        failures.append(f"heartbeat: {e}")
     if failures:
         core.notify("Odds pull had failures", "\n".join(failures)[:1500], tags="warning")
         print("failures:", len(failures))
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main() or 0)
 

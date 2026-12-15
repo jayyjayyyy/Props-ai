@@ -35,7 +35,7 @@ for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs,
 import freshen  # noqa: E402
 # The engine's own helpers come first; if any of them changed, reload the engine too, since
 # it copies names out of them (log_fail, devig, ...).
-if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client")):
+if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds")):
     _bsim_new = True
 if _bsim_new:  # the engine holds the simulator: reload it too so it sees the new version
     core.LOADED_AT = 0
@@ -46,7 +46,7 @@ for _mod in (core, model, share):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, parlay_math, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -1510,7 +1510,13 @@ def parse_odds(x):
 
 
 def placed_it(r, key):
-    with st.popover("💵 Placed", width="stretch"):
+    saved = st.session_state.setdefault("placed_keys", set())
+    label = "✓ Saved" if pk(r) in saved else "💵 Placed"
+    with st.popover(label, width="stretch"):
+        if pk(r) in saved:
+            st.success("Already saved in Props-ai — saving again would duplicate it.")
+            if not st.checkbox("Add another (same bet twice)", key=f"again_{key}"):
+                return
         st.caption(f"{r['player/team']} — {r['pick']} ({r['market']})")
         cfg = bankroll_cfg()
         sugg, capped = bankroll.stake_for_units(
@@ -1531,6 +1537,7 @@ def placed_it(r, key):
             else:
                 err = place_bet(r, stake, price, book)
                 if not err:
+                    st.session_state.setdefault("placed_keys", set()).add(pk(r))
                     refresh_record()
                 st.error(err) if err else st.success("Saved — it'll be graded after the game.")
 
@@ -2602,12 +2609,35 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         pool = [r for sp in SPORTS for gv in boards_cached(sp).values()
                 if ts(gv["game"]["commence_time"]) < cutoff for r in rejudge(gv, min_prob)["rows"]]
     best = core.rank_best(pool)
-    if best:
-        st.markdown(top_plays_html(best), unsafe_allow_html=True)
     if have:
         newest = max(have.values(), key=lambda gv: gv["pulled"])["pulled"]
-        st.caption(f"Across {len(have)} of {len(games)} games · latest pull {local_time(newest)}. "
-                   "Updates automatically every 30 minutes when the scheduled pull is on.")
+        age = board_age_min(max(have.values(), key=lambda gv: gv["pulled"]))
+        ok_, left_, _, _ = odds_key_status(core.odds_key())
+        credits = f" · {int(float(left_)):,} credits" if left_ not in (None, "") else ""
+        st.caption(f"{len(have)} of {len(games)} games pulled · board {age_words(age)} old"
+                   f"{credits} · updates every 30 min on the scheduled pull.")
+        if age is not None and age > 60:
+            st.warning("⏳ Board is over an hour old — prices are too old for PLAY checks. "
+                       "Refresh below or tap 🔄 in a game.")
+    if best:
+        n_legs = int(ui_prefs().get("parlay_legs") or 4)
+        c1, c2, c3 = st.columns([2, 2, 1])
+        if c1.button(f"🎰 Best {n_legs} PLAYs → parlay", width="stretch", type="primary"):
+            chosen, label = auto_parlay(pool, n_legs, "ev")
+            st.toast(f"Built {len(chosen)}-leg slip: {label}")
+            _open_parlay()
+            st.rerun()
+        if c2.button(f"🛡️ Safest {n_legs} → parlay", width="stretch"):
+            chosen, label = auto_parlay(pool, n_legs, "prob")
+            st.toast(f"Built {len(chosen)}-leg slip: {label}")
+            _open_parlay()
+            st.rerun()
+        picked_n = c3.selectbox("Legs", [2, 3, 4, 5, 6], index=[2, 3, 4, 5, 6].index(n_legs)
+                                if n_legs in (2, 3, 4, 5, 6) else 2,
+                                key="parlay_legs_pick", label_visibility="collapsed")
+        if picked_n != n_legs:
+            save_ui_prefs(parlay_legs=picked_n)
+            st.rerun()
     if best:
         show(best, "gate", "b", limit=6, compact=True)
         st.caption("Open the game for the full breakdown: charts, every book's price, every line.")
@@ -2942,18 +2972,29 @@ def toggle_leg(k, r):
 
 
 def auto_parlay(rows, n, by):
+    """Build a slip from PLAY legs first, HIGH only to fill, never NO/PENDING
+    silently. Returns (chosen, tier_label)."""
     chosen, games = [], set()
-    # Kalshi combos cannot include an NHL team total, so a suggested slip never does.
     pool = [r for r in rows if not r["alerts"] and (by == "prob" or r["ev"] > 0)
+            and r.get("verdict") in ("PLAY", "HIGH")
             and not (r.get("sport") == "NHL" and r.get("market") == "Team Total")]
-    for r in sorted(pool, key=lambda r: r[by], reverse=True):
-        if r["event_id"] in games:  # one leg per game keeps legs independent
-            continue
-        chosen.append(r)
-        games.add(r["event_id"])
+    for tier in ("PLAY", "HIGH"):
+        for r in sorted([r for r in pool if r.get("verdict") == tier],
+                        key=lambda r: r[by], reverse=True):
+            if r["event_id"] in games or pk(r) in {pk(c) for c in chosen}:
+                continue
+            chosen.append(r)
+            games.add(r["event_id"])
+            if len(chosen) == n:
+                break
         if len(chosen) == n:
             break
     st.session_state.parlay = {pk(r): r for r in chosen}
+    plays = sum(r.get("verdict") == "PLAY" for r in chosen)
+    label = (f"{plays} PLAY" if plays == len(chosen)
+             else f"{plays} PLAY + {len(chosen) - plays} HIGH — not all clean")
+    st.session_state.parlay_tier_label = label
+    return chosen, label
 
 
 
@@ -3895,6 +3936,32 @@ AUTO_FAR_H = 12         # games further out than this wait for the scheduled pul
 AUTO_FLOOR = 1000       # stop pulling when the key has fewer credits than this
 
 
+def ui_prefs():
+    """Justin's last sport/profile/pull config, persisted in props_settings
+    so a new phone session opens where he left off (and auto-pull spends
+    credits on HIS config, not sidebar defaults)."""
+    if "ui_prefs" not in st.session_state:
+        raw = core.setting("ui_prefs") if SB_ON else None
+        try:
+            prefs = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+        except (ValueError, TypeError):
+            prefs = {}
+        st.session_state.ui_prefs = prefs if isinstance(prefs, dict) else {}
+    return st.session_state.ui_prefs
+
+
+def save_ui_prefs(**kw):
+    prefs = {**ui_prefs(), **kw}
+    if prefs == ui_prefs():
+        return
+    st.session_state.ui_prefs = prefs
+    if SB_ON:
+        try:
+            core.save_setting("ui_prefs", json.dumps(prefs))
+        except Exception:
+            pass
+
+
 def auto_pull_on():
     v = core.setting("auto_pull")
     return v is None or str(v) not in ("0", "false", "False")
@@ -3925,7 +3992,12 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             continue
         if b is None:
             due.append((g, "new"))
-        elif (mins <= AUTO_NEAR_MIN and age >= AUTO_NEAR_AGE) or age >= core.reuse_min():
+        elif mins <= AUTO_NEAR_MIN and age >= AUTO_NEAR_AGE:
+            due.append((g, "refresh"))
+        elif age is not None and age > 45 and mins <= 180:
+            # PLAY freshness caps are 45-60m: a board older than that for a
+            # game within 3h is stale for PLAY purposes, refresh it. Older
+            # boards for far games stay saved/free (they'd stale again).
             due.append((g, "refresh"))
     if not due:
         st.session_state["auto_msg"] = (sport, f"All {len(games)} {sport} games already pulled and up to date.")
@@ -3939,12 +4011,25 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         st.session_state["auto_msg"] = (sport, f"⚠️ Skipped the automatic pull: only {left:,} API credits left "
                                                f"(it stops under {AUTO_FLOOR:,}).")
         return
+    est_each = credits_per_game(markets, sharp, exchanges, alts)
+    if left is not None and due and left - est_each * len(due) < AUTO_FLOOR:
+        # Budget: only pull what fits above the credit floor, nearest first.
+        due.sort(key=lambda gd: gd[0]["commence_time"])
+        fit = max(0, (left - AUTO_FLOOR) // max(est_each, 1))
+        if fit < len(due):
+            st.session_state["auto_msg"] = (sport, f"⚠️ Auto-pull limited to {fit} of {len(due)} games "
+                                                   f"to stay above {AUTO_FLOOR:,} credits ({left:,} left).")
+            due = due[:fit]
+            if not due:
+                return
     done, failed = 0, 0
     with st.status(f"Getting tonight's {sport} games ready: {len(due)} to pull…", expanded=False) as box:
         bar = st.progress(0.0)
         for i, (g, kind) in enumerate(due):
             bar.progress(i / len(due), f"{g['away_team']} @ {g['home_team']}: odds, injuries, lineups, matchups")
             try:
+                if kind == "refresh":
+                    core.get.clear()  # never stamp cached quotes as fresh
                 fn = load_game if kind == "new" else core.refresh_game
                 gv = fn(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=alts,
                         team_props=st.session_state.get("team_props", True))
@@ -3967,9 +4052,11 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                          + (f", {failed} failed" if failed else "") + " · injuries, lineups and matchups updated",
                    state="complete" if not failed else "error")
     boards_cached.clear()
+    odds_key_status.clear()
     st.session_state.pop("gv", None)
+    spent = f" · ~{est_each * done} credits" if done else ""
     st.session_state["auto_msg"] = (sport, f"Pulled {done} of {len(due)} {sport} games when you opened the app "
-                                           f"({datetime.now(LOCAL_TZ):%-I:%M %p}).")
+                                           f"({datetime.now(LOCAL_TZ):%-I:%M %p}){spent}.")
 
 
 # ---------- 🎲 Sim: Betting Sim's full-roster simulator, Flex picks, and totals & moneyline ----------
@@ -4562,8 +4649,11 @@ if DEMO:
 counts = {sp: games_tonight(sp) for sp in SPORTS}
 st.markdown(ui_panels.slate_html(counts), unsafe_allow_html=True)
 today = datetime.now(LOCAL_TZ).date()
-if "sport" not in st.session_state:  # open on the sport with the most games tonight
-    st.session_state.sport = max(SPORTS, key=lambda sp: (counts[sp][1] == today, counts[sp][0]))
+_prefs = ui_prefs()
+if "sport" not in st.session_state:
+    # Reopen on Justin's last sport; only fall back to most-games when unset.
+    st.session_state.sport = _prefs.get("sport") if _prefs.get("sport") in SPORTS else \
+        max(SPORTS, key=lambda sp: (counts[sp][1] == today, counts[sp][0]))
 
 
 def sport_chip(sp):
@@ -4577,6 +4667,7 @@ picked = st.pills("Sport", list(SPORTS), format_func=sport_chip, key="sport_pill
                   default=st.session_state.sport, label_visibility="collapsed")
 if picked and picked != st.session_state.sport:
     st.session_state.sport = picked
+    save_ui_prefs(sport=picked)
     st.session_state.pop("game", None)
     st.session_state.pop("gv", None)
 sport = st.session_state.sport
@@ -4584,11 +4675,12 @@ sport = st.session_state.sport
 with st.sidebar:
     st.header("Settings")
     profile_name = st.radio("Check profile", ["justin", "standard"],
+                            index=0 if _prefs.get("profile") != "standard" else 1,
                             format_func=lambda k: "Justin (default)" if k == "justin" else "Standard 5 gates",
                             horizontal=True, key="profile_name")
     core.ACTIVE_PROFILE = profile_name
     if profile_name == "justin":
-        core.H2H_MIN = st.slider("Head-to-head minimum", 0.40, 0.70, 0.55, 0.05,
+        core.H2H_MIN = st.slider("Head-to-head minimum", 0.40, 0.70, float(_prefs.get("h2h_min") or 0.55), 0.05,
                                  help="Hit rate vs this opponent, once there are 2+ games. "
                                       "55% means he has beaten them more often than not. "
                                       "The old bar was 34%, which a 1-for-3 clears.")
@@ -4597,7 +4689,7 @@ with st.sidebar:
                    "NHL player props off, NHL moneylines need starting goalies.")
     else:
         core.H2H_MIN = None
-    min_prob = st.slider("Highlight bets that hit at least (%)", 50, 85, 60,
+    min_prob = st.slider("Highlight bets that hit at least (%)", 50, 85, int(_prefs.get("min_prob") or 60),
                          help="🔥 HIGH % on the Standard profile. Justin's profile uses hard checks instead, "
                               "including a 70% model floor on player props.")
     _prop_opts = PROP_MARKETS[sport]
@@ -4607,17 +4699,20 @@ with st.sidebar:
         _prop_default = [m for m in _prop_opts[:DEFAULT_PROPS[sport]] if m != "player_threes"]
     else:
         _prop_default = _prop_opts[:DEFAULT_PROPS[sport]]
+    _saved_mk = (_prefs.get("markets") or {}).get(f"{sport}:{profile_name}")
+    if isinstance(_saved_mk, list):
+        _prop_default = [m for m in _saved_mk if m in _prop_opts]
     markets = st.multiselect("Props to pull per game", _prop_opts,
                              default=_prop_default,
                              format_func=lambda k: MARKET_NAMES.get(k, k), key=f"mk_{sport}_{profile_name}",
                              help="Each prop type costs API credits per game opened. "
                                   "NHL player props start off in Justin's profile.")
-    alts = st.toggle("Include alt lines", value=False,
+    alts = st.toggle("Include alt lines", value=bool(_prefs.get("alts")),
                      help="Every line books hang (e.g. 19.5 → 34.5 points). Sharpens the % and finds "
                           "mispriced lines. Roughly doubles credits per game.")
-    sharp = st.toggle("Include Pinnacle (sharpest odds)", value=True,
+    sharp = st.toggle("Include Pinnacle (sharpest odds)", value=_prefs.get("sharp", True) is not False,
                       help="Most accurate line in the market. +1x credits per pull.")
-    exchanges = st.toggle("Include exchanges (Kalshi, Novig…)", value=False,
+    exchanges = st.toggle("Include exchanges (Kalshi, Novig…)", value=bool(_prefs.get("exchanges")),
                           help="Exchanges are sharp and add accuracy. +1x credits per pull.")
     tp_saved = core.team_props_on()
     team_props = st.toggle("Include team props", value=tp_saved, key="team_props",
@@ -4633,7 +4728,7 @@ with st.sidebar:
     except Exception:
         pass
     st.caption(core.learn_mod.blend_line())
-    stale_min = st.slider("Drop prices older than (min)", 5, 120, 30,
+    stale_min = st.slider("Drop prices older than (min)", 5, 120, int(_prefs.get("stale_min") or 30),
                           help="A book that hasn't updated since news broke can show fake value")
     st.toggle("Show Underdog Flex", value=False, key="show_flex",
               help="Off by default. Justin doesn't use Underdog Flex.")
@@ -4650,7 +4745,10 @@ if not core.odds_key():  # no key anywhere yet: go straight to the place to add 
     st.stop()
 
 st.session_state.pull_cfg = {"markets": markets, "sharp": sharp, "exchanges": exchanges}
-auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
+save_ui_prefs(sport=sport, profile=profile_name, min_prob=min_prob,
+              h2h_min=core.H2H_MIN, alts=alts, sharp=sharp, exchanges=exchanges,
+              stale_min=stale_min,
+              markets={**(_prefs.get("markets") or {}), f"{sport}:{profile_name}": markets})
 # One section at a time. st.tabs runs the code of all 8 tabs on every tap, even the hidden ones,
 # so each tap re-drew the whole app; a picker runs only the section that's open.
 SECTIONS = ["🏟️ Tonight", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
@@ -4662,6 +4760,10 @@ with st.container(key="section_nav"):
 if section is None:  # tapping the open section again un-picks it; keep showing it
     section = st.session_state.get("last_section") or SECTIONS[0]
 st.session_state.last_section = section
+if section == SECTIONS[0]:
+    # Auto-load only on Tonight: opening Record/Settings/Sim must not
+    # block on (or spend credits for) a board pull.
+    auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
 # The parlay builder uses the bets from Tonight's open game and the last scan, saved when those
 # sections were shown, since the hidden sections no longer run.
 pools = st.session_state.setdefault("parlay_pools", {})
@@ -4678,6 +4780,9 @@ elif section == SECTIONS[4]:
                                       hide_flagged) or []
 elif section == SECTIONS[5]:
     pool = {pk(r): r for r in pools.get((sport, "tonight"), []) + pools.get((sport, "scan"), [])}
+    if not pool:  # direct entry in a new session: build from saved boards, free
+        pool = {pk(r): r for gv in boards_cached(sport).values()
+                for r in rejudge(gv, min_prob)["rows"]}
     n_games = len({r["event_id"] for r in pool.values()}) or 1
     parlay_tab(list(pool.values()), n_games)
 elif section == SECTIONS[6]:

@@ -23,7 +23,7 @@ NFL_STADIUMS = {
 }
 # Arena city coords (NBA/NHL) for travel distance; keyed by ESPN venue city.
 CITY_COORDS = {
- "Atlanta":(33.75,-84.39),"Boston":(42.36,-71.06),"Brooklyn":(40.68,-73.97),"Buffalo":(42.89,-78.88),
+ "Anaheim":(33.84,-117.91),"Atlanta":(33.75,-84.39),"Boston":(42.36,-71.06),"Brooklyn":(40.68,-73.97),"Buffalo":(42.89,-78.88),
  "Calgary":(51.04,-114.07),"Charlotte":(35.23,-80.84),"Chicago":(41.88,-87.63),"Cleveland":(41.50,-81.69),
  "Columbus":(39.97,-83.01),"Dallas":(32.79,-96.81),"Denver":(39.75,-104.99),"Detroit":(42.34,-83.05),
  "Edmonton":(53.55,-113.47),"Elmont":(40.71,-73.72),"Glendale":(33.53,-112.26),"Indianapolis":(39.76,-86.16),
@@ -51,7 +51,7 @@ def parse_probables(comp):
     out={}
     for c in (comp or {}).get("competitors",[]):
         nm=(c.get("team") or {}).get("displayName","")
-        for p in c.get("probables") or []:
+        for p in (c.get("probables") or [])[:1]:  # first probable = starter; keep name/status paired
             ath=p.get("athlete") or {}
             st=((p.get("status") or {}).get("type") or "").lower()
             out[nm]={"name":ath.get("displayName",""),"id":str(ath.get("id","")),
@@ -93,10 +93,13 @@ def weather_pick(hourly,target):
     if not times: return None
     parsed=[datetime.fromisoformat(t).replace(tzinfo=timezone.utc) for t in times]
     i=min(range(len(parsed)),key=lambda k:abs(parsed[k]-target))
+    if abs((parsed[i]-target).total_seconds())>3*3600: return None  # forecast doesn't reach kickoff
     def v(k):
         s=hourly.get(k) or []
         return s[i] if i<len(s) else None
     if v("wind_speed_10m") is None: return None
-    return {"temp_f":round(v("temperature_2m")),"rain_pct":v("precipitation_probability"),
+    temp=v("temperature_2m")
+    return {"temp_f":round(temp) if temp is not None else None,
+            "rain_pct":v("precipitation_probability"),
             "wind_mph":round(v("wind_speed_10m")),"gust_mph":round(v("wind_gusts_10m") or 0),
             "precip_in":v("precipitation")}

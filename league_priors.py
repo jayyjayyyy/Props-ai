@@ -19,6 +19,7 @@ import os
 import re
 import sys
 from datetime import datetime, timezone
+from functools import lru_cache
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from backfill_5wk import pkey  # noqa: E402
@@ -176,6 +177,7 @@ def load_nfl(path=None):
     return priors, stats
 
 
+@lru_cache(maxsize=2)
 def nhl_position_map(path=None):
     """{player_key: Pos} from the NHL seed -- helps DvP coverage when stored
     game logs have blank positions."""

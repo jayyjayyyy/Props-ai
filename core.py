@@ -238,6 +238,10 @@ def prob_meta(r):
     them) and mirrored to optional columns when the DB has them."""
     stamp_canonical(r)
     sim = r.get("sim") or {}
+    # Only full-roster (bsim) probs may train the bsim CAL refit; light-sim
+    # probs are a different simulator and would contaminate the curve.
+    if sim.get("src") != "full rosters":
+        sim = {}
     sim_p = _finite_prob(sim.get("prob"))
     meta = {
         "_meta_p_canonical": _finite_prob(r.get("p_canonical")),
@@ -2465,8 +2469,10 @@ def graded_rows(select, extra=None, optional=()):
     if not SB_ON:
         return []
     full = ",".join(["pick_key", select, *optional])
-    params = {"select": full, "result": "in.(win,loss)", "order": "commence_time.desc", **(extra or {})}
-    rows = _paged("props_outcomes", params)
+    params = {"select": full, "result": "in.(win,loss)", "order": "commence_time.desc,pick_key.asc", **(extra or {})}
+    rows = _paged("props_outcomes", params, quiet_400=bool(optional))
+    if not rows and optional:
+        rows = _paged("props_outcomes", {**params, "select": "pick_key," + select})
     have = {r["pick_key"] for r in rows}
     mine = _paged("props_picks", params, quiet_400=bool(optional))
     if not mine and optional:
@@ -2498,7 +2504,7 @@ def validation_rows():
     return graded_rows(
         "sport,market,side,prob,result,book_probs,model_prob,model_checks,verdict,"
         "event_id,commence_time,selection,point,price",
-        optional=("market_prob", "board_pulled_at"))
+        optional=("market_prob", "board_pulled_at", "ev", "sim_prob"))
 
 
 LINE_HIST_EVENTS = 400  # most recent graded games whose line history learning reads
