@@ -165,3 +165,15 @@ always captured for CLV without manual entry.
 Tonight digest: PLAY / HIGH % / pending counts, steam (line moving with a
 side) and possible stale-book flags, and remaining API credits at the top of
 Tonight. Flags are display-only; they don't change verdicts or probabilities.
+
+## Bankroll & exposure
+Set bankroll, unit dollars, and caps in ⚙️ Settings (saved in the existing
+`props_settings` table as JSON — no new table or migration). Kelly units
+convert to a suggested dollar stake, clipped by your max-bet % and
+max-open/day % caps. Tonight and Record show open exposure (total, by game,
+by player, by market — parlay stakes split equally across distinct
+games/players/markets so breakdowns sum to the total) with warnings when
+tickets stack the same game/player or a ticket has correlated same-game
+legs. Record adds a bankroll curve from graded tickets/bets with ROI and
+max drawdown. Logic is pure in `bankroll.py`; tests:
+`python tests/test_bankroll.py`.

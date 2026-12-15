@@ -46,12 +46,13 @@ for _mod in (core, model, share):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals"))
+freshen.freshen(("teams", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, parlay_math, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
                   grade_bets, closing_line_value)
 
+import bankroll  # noqa: E402
 import signals  # noqa: E402
 import watchlist  # noqa: E402
 import ui_auth  # noqa: E402
@@ -1510,7 +1511,16 @@ def parse_odds(x):
 def placed_it(r, key):
     with st.popover("💵 Placed", width="stretch"):
         st.caption(f"{r['player/team']} — {r['pick']} ({r['market']})")
-        stake = st.number_input("Stake ($)", min_value=1.0, value=10.0, step=5.0, key=f"stk_{key}")
+        cfg = bankroll_cfg()
+        sugg, capped = bankroll.stake_for_units(
+            r.get("units") or r.get("tier_units") or 1.0, cfg,
+            bankroll.exposure(open_exposure_items())["total"])
+        if r.get("units"):
+            st.caption(f"Kelly {r['units']:g}u = ${sugg:,.0f} at 1u = ${cfg['unit_dollars']:g}"
+                       + (f" (clipped by your {capped} cap)" if capped else ""))
+        exposure_candidate_warnings([r], sugg)
+        stake = st.number_input("Stake ($)", min_value=1.0, value=max(1.0, sugg or 10.0),
+                                step=5.0, key=f"stk_{key}")
         odds = st.text_input("Odds you got", value=r["best odds"], key=f"odd_{key}")
         book = st.text_input("Where", value=r["book"], key=f"bk_{key}")
         if st.button("Save bet", key=f"sv_{key}", type="primary", width="stretch"):
@@ -1732,6 +1742,7 @@ def place_bet_ui(legs, dec, book):
     if sig in placed:
         st.success(placed[sig])
         return
+    exposure_candidate_warnings(legs)
     with st.form(f"place_{zlib.crc32(sig.encode())}"):
         st.markdown("**📝 Place bet**: save these legs as a bet you're placing. They're checked against the "
                     "box scores after the games (by the next morning), the result shows in 📈 Record, and "
@@ -1977,6 +1988,7 @@ def track_record():
             st.toast(f"Graded {grade_pending(200)} picks, {grade_bets()} bets and {core.grade_tickets()} tickets, "
                      f"plus {n_:,} bets from {g_} finished game boards for learning")
             refresh_record()
+    bankroll_record_section()
     tickets_section()
 
     st.subheader("💵 My bets")
@@ -2542,6 +2554,86 @@ def age_words(m):
 
 
 
+
+def bankroll_cfg():
+    """Bankroll settings from props_settings (JSON), defaults if unset/offline."""
+    try:
+        return bankroll.parse_config(core.setting(bankroll.SETTING_KEY) if SB_ON else None)
+    except Exception:
+        return bankroll.parse_config(None)
+
+
+def open_exposure_items():
+    if not SB_ON:
+        return []
+    return (bankroll.normalize(cached_tickets(), "ticket")
+            + bankroll.normalize(cached_bets(), "bet"))
+
+
+def bankroll_panel(compact=False):
+    """Bankroll, open exposure and concentration warnings in one glance."""
+    if not SB_ON:
+        return
+    cfg = bankroll_cfg()
+    items = open_exposure_items()
+    exp = bankroll.exposure(items)
+    cols = st.columns(4)
+    cols[0].metric("💰 Bankroll", f"${cfg['bankroll']:,.0f}",
+                   f"1u = ${cfg['unit_dollars']:g}")
+    cols[1].metric("Open exposure", f"${exp['total']:,.0f}",
+                   f"{exp['count']} open · {100 * exp['total'] / cfg['bankroll']:.0f}% of bankroll")
+    cols[2].metric("Max bet", f"${cfg['bankroll'] * cfg['max_bet_pct'] / 100:,.0f}",
+                   f"{cfg['max_bet_pct']:g}% cap")
+    cols[3].metric("Day cap left",
+                   f"${max(0.0, cfg['bankroll'] * cfg['max_day_pct'] / 100 - exp['total']):,.0f}",
+                   f"{cfg['max_day_pct']:g}% cap")
+    for w in bankroll.overlap_warnings(items, cfg)[:4 if compact else 8]:
+        st.caption(w)
+    if not compact and exp["total"]:
+        for title, rows in (("By game", exp["by_game"]), ("By player", exp["by_player"]),
+                            ("By market", exp["by_market"])):
+            if rows:
+                st.caption(title + ": " + " · ".join(
+                    f"{r['name']} ${r['dollars']:,.0f}" for r in rows[:6]))
+
+
+def bankroll_record_section():
+    """Bankroll curve + drawdown/ROI from graded tickets and bets."""
+    if not SB_ON:
+        return
+    cfg = bankroll_cfg()
+    graded = [t for t in cached_tickets() if t.get("result")] + \
+             [b for b in cached_bets() if b.get("result")]
+    curve = bankroll.bankroll_curve(graded, cfg)
+    st.subheader("💰 Bankroll")
+    bankroll_panel()
+    if not curve["n"]:
+        st.caption("Set your bankroll in ⚙️ Settings. The curve starts once tickets/bets "
+                   "with a stake are graded.")
+        return
+    cols = st.columns(4)
+    cols[0].metric("Bankroll now", f"${curve['current']:,.0f}",
+                   f"{curve['profit']:+,.0f} from ${curve['start']:,.0f} start")
+    cols[1].metric("ROI on stakes", f"{curve['roi']:+.1%}" if curve["roi"] is not None else "—",
+                   f"${curve['staked']:,.0f} staked · {curve['n']} graded")
+    cols[2].metric("Max drawdown", f"${curve['max_drawdown']:,.0f}",
+                   f"{curve['max_drawdown_pct']:.1f}% from peak")
+    cols[3].metric("Open exposure",
+                   f"${bankroll.exposure(open_exposure_items())['total']:,.0f}")
+    st.markdown(profit_chart_html([(lab, val - curve["start"])
+                                    for lab, val in curve["points"][1:]]),
+                unsafe_allow_html=True)
+    st.caption("Curve = starting bankroll (⚙️ Settings) + graded ticket/bet profit. "
+               "Open stakes are exposure above, not subtracted until graded.")
+
+
+def exposure_candidate_warnings(legs, stake=0.0):
+    if not SB_ON or not legs:
+        return
+    for w in bankroll.candidate_warnings(open_exposure_items(), legs, stake, bankroll_cfg()):
+        st.caption(w)
+
+
 def watchlist_panel(gv=None):
     """Star a prop with a target price; the scheduled pull ntfy-alerts on a hit."""
     with st.expander("⭐ Watchlist — price-target alerts", expanded=False):
@@ -2682,6 +2774,7 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         return []
     boards = boards_cached(sport)
     tonight_digest(boards)
+    bankroll_panel(compact=True)
     watchlist_panel()
     strip = record_strip()
     if strip:
@@ -3313,6 +3406,7 @@ def save_ticket_ui(ab, rows, legs):
     if ab.get("saved"):
         st.success(ab["saved"])
         return
+    exposure_candidate_warnings(rows)
     with st.form(f"tk_{h or ab.get('text_hash')}"):
         st.markdown("**💾 Save this ticket**: it's graded automatically after the games (next morning at the "
                     "latest), and every leg feeds the learning for next week.")
@@ -3454,6 +3548,33 @@ def _reset_key():
 
 
 def settings_tab():
+    st.subheader("💰 Bankroll & exposure")
+    st.caption("Kelly units become dollars here. Caps clip suggested stakes and warn when "
+               "open tickets stack the same game or player. Saved in the app settings.")
+    cfg = bankroll_cfg()
+    a, b = st.columns(2)
+    br = a.number_input("Bankroll $", min_value=0.0, value=float(cfg["bankroll"]),
+                        step=50.0, key="bk_bankroll")
+    unit = b.number_input("Unit $ (1u)", min_value=0.0, value=float(cfg["unit_dollars"]),
+                          step=5.0, key="bk_unit")
+    c, d, e = st.columns(3)
+    max_bet = c.number_input("Max bet % of bankroll", min_value=0.0,
+                             value=float(cfg["max_bet_pct"]), step=0.5, key="bk_max_bet")
+    max_day = d.number_input("Max open/day %", min_value=0.0,
+                             value=float(cfg["max_day_pct"]), step=1.0, key="bk_max_day")
+    max_game = e.number_input("Warn over % on one game/player", min_value=0.0,
+                              value=float(cfg["max_game_pct"]), step=1.0, key="bk_max_game")
+    if st.button("Save bankroll settings", type="primary", disabled=not core.SB_ON):
+        try:
+            core.save_setting(bankroll.SETTING_KEY, bankroll.config_json({
+                "bankroll": br, "unit_dollars": unit, "max_bet_pct": max_bet,
+                "max_day_pct": max_day, "max_game_pct": max_game,
+                "max_player_pct": max_game}))
+            st.success("Saved. Suggested stakes and exposure warnings use these now.")
+        except Exception as exc:
+            st.error(f"Couldn't save: {exc}")
+    bankroll_panel()
+
     st.subheader("Odds API key")
     st.caption("The key from the-odds-api.com that pulls every sportsbook's prices. A key saved here "
                "replaces the one in the server settings for the app and the scheduled pulls.")
