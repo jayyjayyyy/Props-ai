@@ -414,6 +414,21 @@ def test_place_bet_saves_the_parlay_as_a_graded_ticket():
     assert t["legs"][0]["pick_key"] and t["legs"][1]["pick_key"] is None
 
 
+def test_remember_me_token_is_signed_and_expires():
+    import ui_auth
+    key, other = b"k" * 32, b"j" * 32
+    now = 1_800_000_000
+    tok = ui_auth.make_token(key, now)
+    exp, sig = tok.split(".")
+    assert int(exp) == now + ui_auth.REMEMBER_DAYS * 86400 and len(sig) == 64
+    assert ui_auth.token_ok(tok, key, now + 3600)
+    assert not ui_auth.token_ok(tok, other, now)                        # another key (new passcode or signed out everywhere)
+    assert not ui_auth.token_ok(tok, key, int(exp) + 1)                 # expired
+    assert not ui_auth.token_ok(f"{int(exp) + 86400 * 400}.{sig}", key, now)   # expiry edited
+    assert not ui_auth.token_ok("", key, now) and not ui_auth.token_ok(tok, None, now)
+    assert "1234" not in tok
+
+
 if __name__ == "__main__":
     for k, f in list(globals().items()):
         if k.startswith("test_"):

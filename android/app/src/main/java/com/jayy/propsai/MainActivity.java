@@ -222,6 +222,11 @@ public class MainActivity extends Activity {
         else showMenu(null);
     }
 
+    @Override protected void onPause() {
+        super.onPause();
+        CookieManager.getInstance().flush();  // keep the "stay signed in" cookie if Android closes the app
+    }
+
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         web.saveState(out);
