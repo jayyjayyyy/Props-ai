@@ -78,7 +78,9 @@ def test_one_book_edge():
     assert msg and "Only Bovada pays this" in msg and "FanDuel" in msg and "-125" in msg
     assert core.one_book_edge({**r, "second_price": 110}, 0.56, 2.5) is None  # +17.6% at FanDuel too
     assert core.one_book_edge({**r, "second_price": None}, 0.56, 2.5) is None  # one book only
-    assert core.one_book_edge(r, None, 2.5) is None
+    # No usable chance: the corroboration cannot be checked, so it
+    # fails closed instead of silently passing as corroborated.
+    assert "cannot be checked" in core.one_book_edge(r, None, 2.5)
 
 
 def test_schedule_sql_is_safe_and_complete():

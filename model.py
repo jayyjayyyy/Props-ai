@@ -12,6 +12,7 @@ When both agree, the bet is stronger.
 import csv
 import io
 import math
+import numbers
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -453,7 +454,7 @@ def outcome_spread(vals, market, sport=None, weights=None, minutes_cv=0.0):
     average's own uncertainty is added on top. Count stats get the same widening through the
     overdispersion of the negative binomial (0 means a plain Poisson)."""
     vals = [float(v) for v in vals or []
-            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)]
+            if isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(v)]
     if not vals:
         return 0.0, 1.0, nb_phi(market, sport)
     w = list(weights)[:len(vals)] if weights else [0.9 ** i for i in range(len(vals))]
@@ -536,7 +537,7 @@ def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None,
     chance is of winning given the bet doesn't push.
     shape: "normal" or "skew" to force a curve for a smooth stat; None uses the learned choice."""
     vals = [v for v in vals or []
-            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)]
+            if isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(v)]
     if not vals:
         return 0.5, 0.0
     mu, sd, phi = outcome_spread(vals, market, sport, weights=weights, minutes_cv=minutes_cv)
@@ -603,7 +604,7 @@ def hit_rate(vals, line, side):
     if not math.isfinite(line):
         return None
     graded = [v for v in vals or []
-              if isinstance(v, (int, float)) and not isinstance(v, bool)
+              if isinstance(v, numbers.Real) and not isinstance(v, bool)
               and math.isfinite(v) and v != line]
     return sum(hit(v, line, side) for v in graded) / len(graded) if graded else None
 
@@ -756,7 +757,10 @@ def dvp_from_logs(rows, kind, grp, market, now=None, pos_map=None):
     if now is not None and getattr(now, "tzinfo", None) is None:
         now = now.replace(tzinfo=timezone.utc)
     for r in rows or []:
-        if not isinstance(r, dict) or r.get("played") is False:
+        # played can arrive as the string "false" from a stored row;
+        # `is False` let a did-not-play ghost row into the table.
+        if not isinstance(r, dict) or r.get("played") is False \
+                or str(r.get("played")).strip().lower() in ("false", "0", "no"):
             continue
         stats = dict(r.get("stats") or {}) if isinstance(r.get("stats"), dict) else {}
         for k, v in list(stats.items()):
@@ -791,6 +795,14 @@ def dvp_from_logs(rows, kind, grp, market, now=None, pos_map=None):
             continue
         if gd.tzinfo is None:
             gd = gd.replace(tzinfo=timezone.utc)
+        if gd > now + timedelta(days=1):
+            # Future-dated logs are not history: they must not count
+            # toward coverage or defeat the freshness gate below
+            # (newest in the future made (now - newest).days negative).
+            # One day of grace for date-only stamps in another zone.
+            eligible -= 1
+            covered -= 1
+            continue
         dated.append(gd)
         entry = per_game.setdefault((defending, eid), [0.0, 0.0, gd])
         entry[0] += v

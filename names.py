@@ -61,15 +61,20 @@ def player_key(name):
         else:
             merged.append(words[i])
             i += 1
-    # A lone leading initial joins the next word: "D Angelo" must key
-    # like "D'Angelo" -> "dangelo" (the merge above kept it separate,
-    # so the join silently missed). "J Smith" -> "jsmith" stays
-    # distinct from "John Smith".
-    if len(merged) > 1 and (merged[0] in ("d", "de")
-                            or (len(merged[0]) == 1 and len(merged[1]) > 1)):
+    # Only the D'/De' prefixes join the next word: "D Angelo" must key
+    # like "D'Angelo" -> "dangelo" and "De Aaron" like "De'Aaron".
+    # A lone initial stays its own token ("j williams", "a star"):
+    # joining it ("jwilliams") broke surname+initial fuzzy matching
+    # (Kalshi "J. Williams") and every stored player_key written as
+    # "a star" style, so those joins silently missed.
+    if len(merged) > 1 and merged[0] in ("d", "de"):
         merged = [merged[0] + merged[1]] + merged[2:]
     if merged and merged[0] in _FIRST_ALIAS:
         merged[0] = _FIRST_ALIAS[merged[0]]
+    # Surname-specific nickname: "Mo" alone is ambiguous (Mo Wagner is
+    # Moritz), but Mo Bamba is Mohamed Bamba.
+    if merged[:2] == ["mo", "bamba"]:
+        merged[0] = "mohamed"
     return " ".join(merged)
 
 

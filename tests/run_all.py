@@ -4,6 +4,11 @@ Imports each tests/test_*.py and calls its test_* functions in file order,
 the same way the files' own __main__ blocks do (about half the files have
 none, so `python tests/test_x.py` alone runs nothing for them). New test
 files are picked up automatically. Exits non-zero if any test fails.
+
+It also byte-compiles every Python module in the repo (root, jobs/, bsim/,
+scripts/, tools/, tests/) itself, so the CI workflow's hand-maintained
+py_compile list can never go stale and silently skip a new module -- that
+list was already missing ui_guard.py, history_*.py and shadow_trainer.py.
 """
 import glob
 import importlib.util
@@ -16,12 +21,29 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 
+def compile_all():
+    """Syntax-check every module; returns a list of failure labels."""
+    failed = []
+    patterns = ("*.py", "jobs/*.py", "bsim/*.py", "scripts/*.py",
+                "tools/*.py", "tests/*.py")
+    for pat in patterns:
+        for path in sorted(glob.glob(os.path.join(ROOT, pat))):
+            try:
+                with open(path, "rb") as fh:
+                    compile(fh.read(), path, "exec")
+            except Exception:
+                failed.append(f"compile {os.path.relpath(path, ROOT)}")
+                traceback.print_exc()
+    return failed
+
+
 def main(argv=None):
     os.chdir(ROOT)
     for p in (ROOT, HERE):
         if p not in sys.path:
             sys.path.insert(0, p)
     only = set(argv or [])
+    compile_failed = compile_all()
     failed, ran = [], 0
     for path in sorted(glob.glob(os.path.join(HERE, "test_*.py"))):
         name = os.path.basename(path)[:-3]
@@ -33,6 +55,7 @@ def main(argv=None):
         try:
             spec.loader.exec_module(mod)
         except Exception:
+            ran += 1
             failed.append(f"{name} (import)")
             traceback.print_exc()
             continue
@@ -47,10 +70,10 @@ def main(argv=None):
                 failed.append(f"{name}::{n}")
                 print(f"FAIL {name}::{n}")
                 traceback.print_exc()
-    print(f"{ran - len(failed)} passed, {len(failed)} failed")
-    for f in failed:
+    print(f"{ran - len(failed)} passed, {len(failed) + len(compile_failed)} failed")
+    for f in compile_failed + failed:
         print("  FAILED", f)
-    return 1 if failed or not ran else 0
+    return 1 if failed or compile_failed or not ran else 0
 
 
 if __name__ == "__main__":

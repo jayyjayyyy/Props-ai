@@ -3220,7 +3220,12 @@ def _card_option(bucket):
         "prob": round(p * 100, 1) if p is not None else None,
         "hit_pct": round(p * (1.0 - q) * 100, 1) if p is not None else None,
         "push_pct": round(q * 100, 1) if q else 0.0,
-        "price": books[0]["price"] if books else None,
+        # A valid price with no book name (older saved rows, rank_best
+        # inputs) still prices the option; dropping it made edge_of
+        # return None and best-bets ranking fall back to raw chance.
+        # An invalid glitch price (-50) still clears to None.
+        "price": books[0]["price"] if books else
+                 (int(float(rep["price"])) if pricing.valid_american(rep.get("price")) else None),
         "book": books[0]["book"] if books else (rep.get("book") or ""),
         "books": books, "kalshi": kalshi, "ev": ev,
         "verdict": rep.get("verdict"), "alt": bool(rep.get("alt")),

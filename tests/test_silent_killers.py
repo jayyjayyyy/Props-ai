@@ -291,10 +291,15 @@ def _push_leg(q, event="e1", point=20):
 
 
 def test_parlay_push_correct_ev_acceptance():
-    # A p=.60 q=.20, B p=.60 q=0, both -110: EV +27.9%, fair dec 2.677.
+    # A p=.60 q=.20, B p=.60 q=0, both -110: EV +27.9%. Fair dec is
+    # the full payout D that zeroes EV when a push subset pays
+    # D / (pushed leg's dec): D = 1 / (.288 + .12/1.909) = 2.850.
     d = core.parlay_detail([_push_leg(0.20), _push_leg(0.0, "e2", 20.5)])
     assert abs(d["ev"] - 0.279) < 0.001, d
-    assert abs(d["fair_dec"] - 2.677) < 0.002, d
+    assert abs(d["fair_dec"] - 2.850) < 0.002, d
+    at_fair = core.parlay_detail([_push_leg(0.20), _push_leg(0.0, "e2", 20.5)],
+                                 dec=d["fair_dec"])
+    assert abs(at_fair["ev"]) < 1e-9, at_fair
     assert abs(d["prob"] - 0.288) < 1e-9 and abs(d["p_no_loss"] - 0.408) < 1e-9
     assert d["method"] == "indep" and not d["push_approx"]
     # Both q=.20: EV +24.6%.

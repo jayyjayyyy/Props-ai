@@ -92,6 +92,10 @@ def _clean_line(raw):
 _ODDS_TAIL = re.compile(r"\(?([+-]\d{3,6})\)?\s*$")
 _STAKE_RE = re.compile(r"(?:stake|bet|wager)\s*:?\s*\$?\s*([\d,]+(?:\.\d{1,2})?)", re.I)
 _TO_WIN_RE = re.compile(r"\$\s*([\d,]+(?:\.\d{1,2})?)\s*(?:to win|wins?|pays)\b", re.I)
+# "$25 to win $140": the first amount IS the stake (the second is the
+# payout). A lone "$20 to win" has no second amount and stays furniture.
+_STAKE_TO_WIN_RE = re.compile(
+    r"^\$\s*([\d,]+(?:\.\d{1,2})?)\s+to win\s+\$\s*[\d,]+(?:\.\d{1,2})?$", re.I)
 _TOTAL_ODDS_RE = re.compile(
     r"(?:total odds|parlay odds|combined odds|odds)\s*:?\s*([+-]\d{3,6})", re.I)
 _SKIP_RE = re.compile(
@@ -250,7 +254,7 @@ def parse_paste(text):
         if m and not _parse_leg(t):
             parlay_odds = parlay_odds or _odds(m.group(1))
             continue
-        m = _STAKE_RE.search(t)
+        m = _STAKE_RE.search(t) or _STAKE_TO_WIN_RE.match(t)
         if m and not _parse_leg(t):
             try:
                 amt = float(m.group(1).replace(",", ""))

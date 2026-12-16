@@ -396,7 +396,7 @@ def test_place_bet_saves_the_parlay_as_a_graded_ticket():
 
     def fake_sb(method, table, **kw):
         calls.append((method, table, kw.get("json")))
-        if table == "props_tickets" and kw["json"][0]["source"] == "parlay":
+        if table == "props_tickets" and kw.get("json") and kw["json"][0]["source"] == "parlay":
             raise RuntimeError('400 new row violates check constraint "props_tickets_source_check" (23514)')
         return None
     old = core.sb, core.SB_ON
@@ -406,7 +406,9 @@ def test_place_bet_saves_the_parlay_as_a_graded_ticket():
     finally:
         core.sb, core.SB_ON = old
     picks = [c for c in calls if c[1] == "props_picks" and c[0] == "POST"]  # GET = existence lookup
-    tix = [c for c in calls if c[1] == "props_tickets"]
+    # POSTs only: save_ticket also GETs recent tickets for its
+    # duplicate-save window, which is not a save.
+    tix = [c for c in calls if c[1] == "props_tickets" and c[0] == "POST"]
     # The board leg is saved as a pick, so it's graded and feeds the learning; the Underdog leg can't be.
     assert len(picks) == 1 and len(picks[0][2]) == 1 and picks[0][2][0]["selection"] == "Jalen Brunson"
     assert err and err.startswith("1 leg")

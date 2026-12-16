@@ -1,41 +1,47 @@
 # CI paste-in: run every test, compile every module
 
-`.github/workflows/tests.yml` runs only 3 of the test files
-(`test_models.py`, `test_checks.py`, `test_sim_fixes.py`) and byte-compiles
-only 13 source files, so a regression in the other test files merges green.
-On Dec 16 2026 the full suite had 3 failing tests that CI never saw.
+`.github/workflows/tests.yml` already runs `python tests/run_all.py`
+(every `tests/test_*.py`, picked up automatically), but its hand-written
+`py_compile` line is missing `history_backtest.py`,
+`history_warehouse.py`, `shadow_trainer.py` and `ui_guard.py`, so a
+syntax error in those files would merge green.
 
-`tests/run_all.py` runs every `tests/test_*.py` file (it picks up new files by
-itself, and also runs the files that have no `__main__` block, which
-`python tests/test_x.py` silently skips). It needs no extra packages.
+That gap is now covered in code: `tests/run_all.py` byte-compiles every
+Python module in the repo itself (root, `jobs/`, `bsim/`, `scripts/`,
+`tools/`, `tests/`) and fails the run if any file does not compile, so
+the workflow list can never go stale again. **No paste is required for
+CI to be correct.**
 
 GitHub returns **403** when the Claude GitHub App tries to edit workflow
-files, so if `tests.yml` still shows the old lines, paste this one edit in
-yourself (GitHub web or phone app: repo -> `.github/workflows/tests.yml` ->
-pencil/edit).
+files, so the one optional cleanup below is yours to paste if you want
+the workflow's own list complete too (GitHub web or phone app: repo ->
+`.github/workflows/tests.yml` -> pencil/edit). It can wait for a
+computer; nothing is degraded until then.
 
-## The exact edit
+## The exact edit (optional)
 
 In `tests.yml`, replace the last two lines:
 
 ```yaml
-      - run: python tests/test_models.py && python tests/test_checks.py && python tests/test_sim_fixes.py
-      - run: python -m py_compile app.py core.py model.py sim.py pricing.py gates.py grading.py kalshi_client.py learn.py profiles.py demo_board.py jobs/pull.py jobs/grade.py
+      - run: python tests/run_all.py
+      - run: python -m py_compile app.py appearance.py auto_backfill.py backfill_5wk.py backtest.py bankroll.py core.py demo_board.py ease.py experience.py feeds.py freshen.py gates.py grading.py kalshi_client.py league_priors.py learn.py logutil.py model.py moneypuck.py names.py nba_prior.py nfl_team_stats.py pricing.py profiles.py quickadd.py share.py signals.py sim.py sim_cal.py sim_dist.py slip.py teams.py ui_auth.py ui_panels.py usage_feeds.py validation.py watchlist.py jobs/*.py bsim/*.py scripts/*.py tests/*.py
 ```
 
-with this consolidated block (one line runs every test, one compiles every
-source module, the jobs, `bsim/`, `scripts/` and all tests):
+with this consolidated block (one line runs every test and compiles
+every module; the second line is the complete explicit list):
 
 ```yaml
       - run: python tests/run_all.py
-      - run: python -m py_compile app.py appearance.py auto_backfill.py backfill_5wk.py backtest.py bankroll.py core.py demo_board.py ease.py experience.py feeds.py freshen.py gates.py grading.py kalshi_client.py league_priors.py learn.py history_backtest.py history_warehouse.py logutil.py model.py shadow_trainer.py moneypuck.py names.py nba_prior.py nfl_team_stats.py pricing.py profiles.py quickadd.py share.py signals.py sim.py sim_cal.py sim_dist.py slip.py teams.py ui_auth.py ui_panels.py usage_feeds.py validation.py watchlist.py jobs/*.py bsim/*.py scripts/*.py tests/*.py
+      - run: python -m py_compile app.py appearance.py auto_backfill.py backfill_5wk.py backtest.py bankroll.py core.py demo_board.py ease.py experience.py feeds.py freshen.py gates.py grading.py history_backtest.py history_warehouse.py kalshi_client.py league_priors.py learn.py logutil.py model.py moneypuck.py names.py nba_prior.py nfl_team_stats.py pricing.py profiles.py quickadd.py shadow_trainer.py share.py signals.py sim.py sim_cal.py sim_dist.py slip.py teams.py ui_auth.py ui_guard.py ui_panels.py usage_feeds.py validation.py watchlist.py jobs/*.py bsim/*.py scripts/*.py tools/*.py tests/*.py
 ```
 
 Notes:
 
 - Keep the 6-space indent (`      - run:`) exactly as shown; YAML is
   indentation-sensitive and a misaligned line fails the whole workflow.
-- A failing test prints `FAIL file::test` and its traceback, and the summary
-  at the end lists every failure.
-- `tests/test_honest_adoption_phone.py` checks that this block and the
-  workflow (once pasted in) name `run_all.py` and compile every root module.
+- A failing test prints `FAIL file::test` and its traceback, and the
+  summary at the end lists every failure, including compile failures.
+- `tests/test_honest_adoption_phone.py` checks that this block names
+  `run_all.py` and compiles every root module, and that the workflow
+  either has the complete list or relies on `run_all.py` compiling
+  every module itself.
