@@ -1,7 +1,10 @@
 """Pick-card checks, the stale-data banner, the CSV import, and the ROI panel."""
 import re
 
-import streamlit as st
+try:
+    import streamlit as st
+except ImportError:  # pure helpers stay importable/testable without Streamlit;
+    st = None       # render functions are only called inside the app
 
 ICON = {"pass": "✅", "fail": "❌", "pending": "⏳", "na": "➖", "caution": "⚠️"}
 MARK = {"pass": "✓", "fail": "✕", "pending": "…", "na": "–", "caution": "!"}
