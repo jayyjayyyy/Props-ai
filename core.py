@@ -3321,6 +3321,17 @@ def _graded_picks():
                        optional=("market_prob", "board_pulled_at", "sim_prob"))
 
 
+@cache(3600)
+def accuracy_rows():
+    """Graded bets with the app's and the books' chances, for the nightly
+    accuracy check. Never raises: the check is a view, not a gate."""
+    try:
+        return graded_rows("sport,prob,result,event_id,commence_time", optional=("market_prob",))
+    except Exception as _exc:
+        log_fail("core", _exc)
+        return []
+
+
 def validation_rows():
     """Whole-board graded outcomes for validation: every graded board row
     (props_outcomes) plus saved picks not on a board, deduped by pick_key
