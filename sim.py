@@ -126,16 +126,64 @@ INJURY_MIX = {"probable": (0.10, 0.85), "pending": (0.20, 0.80),
               "game-time": (0.30, 0.70), "gtd": (0.30, 0.70),
               "doubtful": (0.45, 0.60)}
 QUESTIONABLE_P, QUESTIONABLE_CUT = INJURY_MIX["questionable"]
+# Discrete injury event (priors, not fitted): on top of the short-night
+# mixture, a tagged player has a small chance of a zero night in that run
+# (early exit / late scratch after pricing) instead of only a constant
+# expected-value deduction, which understates tail risk. The non-zero
+# branch is scaled up by 1/(1-p) so the mean stays the model's; only
+# the shape gains its atom at zero. Pregame sits void the prop -- this
+# prices the in-game/after-pricing tail the mixture cannot.
+INJURY_ZERO = {"probable": 0.005, "pending": 0.02, "questionable": 0.03,
+               "day-to-day": 0.03, "game-time": 0.03, "gtd": 0.03,
+               "doubtful": 0.04}
+# Parameter uncertainty: efficiency is sampled, not fixed. For rate
+# markets the per-player form factor is a Beta draw around the typical
+# rate (market: (rate, concentration kappa); priors, not fitted),
+# normalised to mean 1 and spent from the variance budget like the
+# lognormal form factor it replaces for these markets. Beta shape is
+# bounded and skewed the way a shooting/conversion rate is; kappa sets
+# how much estimation uncertainty the spread carries.
+BETA_EFF = {"3PM": (0.36, 250.0), "Goals": (0.10, 600.0),
+            "Receptions": (0.65, 150.0), "Points": (0.55, 300.0)}
+# Score-state tempo (basketball priors, not fitted): pace drops when a
+# team leads big (clock management / garbage time) and rises in a
+# dead-even script (late fouling). Shared by both teams, mean-1, loaded
+# like pace; blowout minutes remain the separate starter/bench effect.
+STATE_TEMPO = {"NBA": (15.0, 0.05, 0.02), "NCAAB": (17.0, 0.05, 0.02)}
+
+
+_STATUS_TAGS = ("doubtful", "questionable", "day-to-day", "game-time",
+                "gtd", "pending", "probable")
+
+
+def _status_tag(status):
+    s = str(status or "").lower()
+    return next((t for t in _STATUS_TAGS if t in s), None)
 
 
 def injury_mixture(status):
     """(p, cut) short-night mixture for an injury status, or None."""
-    s = str(status or "").lower()
-    for tag in ("doubtful", "questionable", "day-to-day", "game-time",
-                "gtd", "probable", "pending"):
-        if tag in s:
-            return INJURY_MIX[tag]
-    return None
+    tag = _status_tag(status)
+    return INJURY_MIX[tag] if tag else None
+
+
+def injury_zero_prob(status):
+    """Discrete zero-night probability for an injury status (prior)."""
+    tag = _status_tag(status)
+    return INJURY_ZERO[tag] if tag else 0.0
+
+
+def crosscheck_status(*statuses):
+    """Most severe injury tag across sources, plus a conflict flag.
+
+    Single-source injury data is unreliable: when the model and the row
+    disagree, price the more severe read and surface the disagreement
+    instead of silently taking whichever came first."""
+    tags = [t for t in (_status_tag(s) for s in statuses) if t]
+    if not tags:
+        return next((s for s in statuses if s), None), False
+    worst = max(tags, key=lambda t: INJURY_ZERO[t])
+    return worst, len(set(tags)) > 1
 # NFL script shock: one draw per team, pass and rush load with opposite signs,
 # so a pass-heavy script is a run-light script in the same runs.
 SCRIPT_SD = 0.10
@@ -328,7 +376,8 @@ def leg_params(r, gp, team_key=None):
             "dvp_scale": round(dvp, 4),
             "home": team_home, "starter": m.get("starter", True),
             "minutes_cv": min(float(m.get("minutes_cv") or 0.0), 0.35),
-            "status": m.get("status") or r.get("status"),
+            "status": crosscheck_status(m.get("status"), r.get("status"))[0],
+            "status_conflict": crosscheck_status(m.get("status"), r.get("status"))[1],
             "phi_source": m.get("phi_source"), "phi_n": m.get("phi_n"),
             "player": pkey(r["selection"]), "side": side, "point": float(r["point"]),
             "had_blowout": any(c.get("key") == "blowout" for c in m.get("checks", []))}
@@ -366,6 +415,7 @@ class Game:
         self._pace, self._blow_z, self._script_z = None, {}, {}
         self._pitch_z, self._shot_z, self._pass_z, self._ot_u = {}, {}, {}, None
         self._player_z, self._player_u, self._player_uq = {}, {}, {}
+        self._beta_cache, self._state_tempo = {}, None
         self._alloc_groups = {}   # (home, family) -> {player: share weight}
         self._alloc_cache = {}    # (home, family, player) -> factor array
         # Component coherence: one canonical draw per (player, market),
@@ -499,6 +549,43 @@ class Game:
             self._pace = np.exp(sd * z - sd ** 2 / 2)
         load = PACE_LOADING.get(market, 0.4)
         f = self._pace ** load
+        return f / max(float(np.mean(f)), 1e-9)
+
+    def _beta_factor(self, lp):
+        """Mean-1 Beta efficiency draw for rate markets, else None.
+
+        One draw per player (shared across his legs in that market):
+        his true rate tonight is uncertain, so the sim samples it
+        instead of fixing it at the prior mean."""
+        spec = BETA_EFF.get(lp.get("market"))
+        if not spec:
+            return None
+        # Basketball Points only: NHL Points is goals+assists derived.
+        if lp["market"] == "Points" and self.gp.get("sport") not in ("NBA", "NCAAB"):
+            return None
+        key = (lp.get("player"), lp["market"])
+        if key not in self._beta_cache:
+            rate, kappa = spec
+            draw = self._rng("beta-eff", *key).beta(rate * kappa,
+                                                     (1 - rate) * kappa,
+                                                     self.runs)
+            f = draw / rate
+            self._beta_cache[key] = f / max(float(np.mean(f)), 1e-9)
+        return self._beta_cache[key]
+
+    def _state_tempo_factor(self, market):
+        """Mean-1 score-state tempo multiplier (basketball), else 1."""
+        spec = STATE_TEMPO.get(self.gp.get("sport"))
+        if not spec:
+            return 1.0
+        if self._state_tempo is None:
+            at, drop, foul = spec
+            margin = np.abs(self.M)
+            tempo = (1.0 - drop / (1.0 + np.exp(-(margin - at) / 4.0))
+                     + foul * np.exp(-margin / 4.0))
+            self._state_tempo = tempo / max(float(np.mean(tempo)), 1e-9)
+        load = PACE_LOADING.get(market, 0.4)
+        f = self._state_tempo ** load
         return f / max(float(np.mean(f)), 1e-9)
 
     def _player_draws(self, player):
@@ -933,6 +1020,7 @@ class Game:
         mine = self.M if lp["home"] else -self.M
         # Shared pace: both teams' counting stats rise/fall with tempo.
         mult = mult * self._pace_factor(mk)
+        mult = mult * self._state_tempo_factor(mk)
         thr = BLOWOUT_AT.get(sport)
         if thr and not lp.get("had_blowout"):
             # Blowout minutes as a shared team scenario, not just a deterministic
@@ -1003,7 +1091,11 @@ class Game:
         # Sport coherence: MLB pitching night / NHL shot volume /
         # NFL QB-receiver link / basketball overtime (priors, mean-1).
         mult = mult * self._sport_factor(lp)
-        mult = mult * self._shared(self._form, lp["player"], 0.10, "form")
+        beta_f = self._beta_factor(lp)
+        if beta_f is not None:
+            mult = mult * beta_f
+        else:
+            mult = mult * self._shared(self._form, lp["player"], 0.10, "form")
         # Per-player minutes distribution, shared across his legs: lognormal
         # with his usage CV (capped in leg_params), mean 1. The model's
         # phi/sd is the TOTAL dispersion (per-game totals already include
@@ -1044,6 +1136,13 @@ class Game:
         mult = self._budget_scale(mult, lp)
         mult = mult * self._cap_mixture(mult, mix, lp)
         mult = mult * (intentional / max(float(np.mean(mult)), 1e-12))
+        # Discrete injury zero-event: applied after the mixture cap so
+        # the atom at zero survives (cap-scaling would lift it off zero).
+        # Non-zero runs scale up so the mean stays the model's.
+        pz = injury_zero_prob(lp.get("status"))
+        zero = puq < pz if pz > 0 else None
+        if zero is not None and bool(np.any(zero)):
+            mult = np.where(zero, 0.0, mult / (1.0 - pz))
         lam = lp["mu"] * mult
         rng = self._rng("resid", lp["player"], mk)
         if lp["dist"] == "poisson":
@@ -1058,7 +1157,8 @@ class Game:
                 lam = lam * rng.gamma(1 / phi_r, phi_r, self.runs)
             if record_key is not None:
                 self._draw_lam[record_key] = np.maximum(lam, 0.0)
-            return self._poisson_ppf(u, np.maximum(lam, 0.0))
+            out = self._poisson_ppf(u, np.maximum(lam, 0.0))
+            return np.where(zero, 0.0, out) if zero is not None else out
         extra = float(np.var(mult)) * lp["mu"] ** 2
         resid = math.sqrt(max(lp["sd"] ** 2 - extra, (0.05 * lp["sd"]) ** 2))
         sh = lp.get("skew_shift")
@@ -1074,6 +1174,8 @@ class Game:
             x = lam + resid * rng.standard_normal(self.runs)
         if mk in STAT_FLOOR:
             x = np.maximum(x, STAT_FLOOR[mk])
+        if zero is not None:
+            x = np.where(zero, 0.0, x)
         return x
 
     @staticmethod
