@@ -88,6 +88,27 @@ PACE_LOADING = {
 # across that player's legs. Mean-renormalised (his log already contains his
 # usual rate of short nights; this only adds the joint downside scenario).
 FOUL_P, FOUL_CUT = 0.08, 0.72
+# Bench rotation bimodality: a non-starter's night is often either his usual
+# run or a short/DNP-coach's-decision stint, not a smooth lognormal around
+# the mean. Mean-1 mixture shared across his legs, spent from the same
+# variance budget as every other multiplier.
+BENCH_P, BENCH_CUT = 0.10, 0.50
+# Teammate allocation: usage/targets/carries/rebounds/shots are a fixed-ish
+# pie on a given night. Each registered player's latent allocation draw is
+# centred on his team's mu-weighted average draw, so when the star's share
+# spikes his teammates' shares dip in the same runs (and bench players rise
+# together when the star sits). Mean-1 per player and spent from the model
+# variance budget, so marginals stay the model's; only the joint moves.
+# A lone registered player gets factor 1 exactly (his draw minus itself).
+ALLOC_SD = {"scoring": 0.16, "rebounds": 0.14, "assists": 0.10,
+            "targets": 0.18, "carries": 0.20, "shots": 0.14}
+ALLOC_FAMILY = {  # market -> (family, mu scale to a common share unit)
+    "Points": ("scoring", 1.0), "3PM": ("scoring", 3.0),
+    "Rebounds": ("rebounds", 1.0), "Assists": ("assists", 1.0),
+    "Rec Yds": ("targets", 1.0), "Receptions": ("targets", 12.0),
+    "Rush Yds": ("carries", 1.0),
+    "Shots on Goal": ("shots", 1.0), "Goals": ("shots", 8.0),
+}
 # Questionable tag: same idea, bigger mixture. The model already cut his mean
 # for the tag (TAG_SCALE), so this is variance/correlation only, mean 1.
 QUESTIONABLE_P, QUESTIONABLE_CUT = 0.30, 0.70
@@ -251,6 +272,8 @@ class Game:
         self._period, self._form, self._passing, self._team = {}, {}, {}, {}
         self._pace, self._blow_z, self._script_z = None, {}, {}
         self._player_z, self._player_u, self._player_uq = {}, {}, {}
+        self._alloc_groups = {}   # (home, family) -> {player: share weight}
+        self._alloc_cache = {}    # (home, family, player) -> factor array
         # Component coherence: one canonical draw per (player, market),
         # registered up front by run()/joint() so combo legs derive from
         # the actual component legs regardless of pricing order. Alt legs
@@ -281,6 +304,28 @@ class Game:
                 ordered = sorted(lst, key=lambda l: (l.get("mu") or 0, l.get("sd") or 0,
                                                      l.get("phi") or 0, l.get("point") or 0))
                 self._canon_lp[key] = ordered[len(ordered) // 2]
+        # Allocation groups from the canonical legs (combo legs register
+        # their components, so a PRA-only player still competes for share).
+        # Rebuilt from scratch each register() call: deterministic in the
+        # registered set, never in pricing order. A player with both Points
+        # and 3PM legs counts once, at his larger share weight.
+        groups = {}
+        def _add(home, player, market, mu):
+            fam = ALLOC_FAMILY.get(market)
+            if not fam or not player or not mu or mu <= 0:
+                return
+            g = groups.setdefault((home, fam[0]), {})
+            g[player] = max(g.get(player, 0.0), float(mu) * fam[1])
+        for (player, market), lp in self._canon_lp.items():
+            combo = self._combo_parts(lp)
+            if combo:
+                parts, shares = combo
+                for m, sh in zip(parts, shares):
+                    _add(lp.get("home"), player, m, float(lp.get("mu") or 0) * sh)
+            else:
+                _add(lp.get("home"), player, market, lp.get("mu"))
+        self._alloc_groups = groups
+        self._alloc_cache = {}
 
     def _counts(self, gp, z_m, z_t):
         """Hockey and baseball: each team scores a whole number of goals or runs, from the same
@@ -375,6 +420,32 @@ class Game:
         """Mean-1 two-point multiplier: cut with prob p, else the offset."""
         f = np.where(u < p, cut, 1.0)
         return f / max(float(np.mean(f)), 1e-9)
+
+    def _alloc_factor(self, lp):
+        """Mean-1 teammate-allocation multiplier for this leg (1.0 when the
+        player is alone in his family group or the market has no pie)."""
+        fam = ALLOC_FAMILY.get(lp.get("market"))
+        if not fam:
+            return 1.0
+        key = (lp.get("home"), fam[0])
+        group = self._alloc_groups.get(key) or {}
+        player = lp.get("player")
+        if len(group) < 2 or player not in group:
+            return 1.0
+        ckey = (key[0], key[1], player)
+        if ckey not in self._alloc_cache:
+            tot = sum(group.values()) or 1.0
+            wmean = None
+            draws = {}
+            for pl in sorted(group):
+                e = self._rng("alloc", key[0], key[1], pl).standard_normal(self.runs)
+                draws[pl] = e
+                wmean = group[pl] / tot * e if wmean is None else wmean + group[pl] / tot * e
+            for pl, e in draws.items():
+                d = ALLOC_SD[key[1]] * (e - wmean)
+                f = np.exp(d - 0.5 * float(np.var(d)))
+                self._alloc_cache[(key[0], key[1], pl)] = f / max(float(np.mean(f)), 1e-9)
+        return self._alloc_cache[ckey]
 
     def score(self, lp):
         """A number per run; the bet wins where it's above 0 (at the posted line)."""
@@ -693,6 +764,9 @@ class Game:
             mult = mult * (f / max(float(np.mean(f)), 1e-9))
         if mk in TEAM_SHOCK:
             mult = mult * self._shared(self._team, lp["home"], TEAM_SD, "team")
+        # Teammate allocation (usage/target/carry/rebound/shot share): the
+        # negative-correlation counterpart to the positive team shock above.
+        mult = mult * self._alloc_factor(lp)
         mult = mult * self._shared(self._form, lp["player"], 0.10, "form")
         # Per-player minutes distribution, shared across his legs: lognormal
         # with his usage CV (capped in leg_params), mean 1. The model's
@@ -705,11 +779,21 @@ class Game:
         if cv > 0:
             f = np.exp(cv * pz - cv ** 2 / 2)
             mult = mult * (f / max(float(np.mean(f)), 1e-9))
+        # Bimodal mixtures (foul trouble / bench short-stint / questionable)
+        # are kept OUT of the budget scaling below: log-scaling a two-point
+        # mixture turns it back into a smooth lognormal and the short-night
+        # scenario disappears (measured: bench P(<half mu) identical with
+        # and without). They are applied after, and the residual draw still
+        # subtracts the final multiplier variance, so total dispersion
+        # stays the model's -- only the shape gains its second mode.
+        mix = 1.0
         if sport in ("NBA", "NCAAB") and lp.get("starter", True):
-            mult = mult * self._mixture(pu, FOUL_P, FOUL_CUT)   # foul trouble / benching
+            mix = mix * self._mixture(pu, FOUL_P, FOUL_CUT)   # foul trouble / benching
+        elif sport in ("NBA", "NCAAB"):
+            mix = mix * self._mixture(pu, BENCH_P, BENCH_CUT)  # short-stint/DNP night
         status = str(lp.get("status") or "").lower()
         if any(t in status for t in ("questionable", "doubtful", "pending")):
-            mult = mult * self._mixture(puq, QUESTIONABLE_P, QUESTIONABLE_CUT)
+            mix = mix * self._mixture(puq, QUESTIONABLE_P, QUESTIONABLE_CUT)
         # Renormalise to the intentional mean: individually centred factors
         # still covary (opponent scoring vs NHL score state for a goalie),
         # and that covariance was dragging marginal means off the model's mu.
@@ -717,7 +801,8 @@ class Game:
         # Spend the stacked multipliers out of the model budget, not on top
         # of it: scale their combined log-variance to the capped share and
         # let the residual draw carry the rest of the model's dispersion.
-        mult = self._budget_scale(mult, lp)
+        mult = self._budget_scale(mult, lp) * mix
+        mult = mult * (intentional / max(float(np.mean(mult)), 1e-12))
         lam = lp["mu"] * mult
         rng = self._rng("resid", lp["player"], mk)
         if lp["dist"] == "poisson":
@@ -816,24 +901,38 @@ def run(sport, rows, team_of=lambda r: None):
 
 
 def _enforce_alt_monotone(rows):
-    """Alt ladders must be monotone in the line: a higher Over line cannot be
-    likelier than a lower one. Legs are priced off shared runs but solved to
-    their own model chance, so MC noise can invert neighbouring alts; fix the
-    ladder (same player/market/side) with a cumulative min/max in line order."""
+    """Alt ladders must be coherent in the line, across sides too: a higher
+    Over line cannot be likelier than a lower one, and an Under at a line
+    implies an Over chance at that same line (push-conditional, so
+    Over ~= 1 - Under). Legs are priced off shared runs but solved to their
+    own model chance, so MC noise can invert neighbouring alts -- and the
+    combined-card headline picks across books/lines, so cross-side
+    incoherence would surface as a 'most likely' leg that contradicts its
+    own ladder. Convert every leg to implied Over chance, average legs at
+    the same line, enforce decreasing in line order, convert back."""
     groups = {}
     for r in rows:
         lp = r.get("sim_leg") or {}
         if lp.get("kind") == "prop" and r.get("sim"):
-            groups.setdefault((lp["player"], lp["market"], lp["side"]), []).append(r)
+            groups.setdefault((lp["player"], lp["market"]), []).append(r)
     for rs in groups.values():
         if len(rs) < 2:
             continue
-        rs.sort(key=lambda r: r["sim_leg"]["point"])
-        probs = [r["sim"]["prob"] / 100 for r in rs]
-        fixed = sim_dist.enforce_monotone(probs, decreasing=rs[0]["sim_leg"]["side"] in ("Over", "Yes"))
-        for r, p in zip(rs, fixed):
-            r["sim"]["prob"] = round(p * 100, 1)
-
+        by_line = {}
+        for r in rs:
+            lp = r["sim_leg"]
+            p = r["sim"]["prob"] / 100
+            over = p if lp["side"] in ("Over", "Yes") else 1 - p
+            by_line.setdefault(lp["point"], []).append(over)
+        lines = sorted(by_line)
+        avg = [sum(by_line[l]) / len(by_line[l]) for l in lines]
+        fixed = sim_dist.enforce_monotone(avg, decreasing=True)
+        over_at = dict(zip(lines, fixed))
+        for r in rs:
+            lp = r["sim_leg"]
+            over = over_at[lp["point"]]
+            p = over if lp["side"] in ("Over", "Yes") else 1 - over
+            r["sim"]["prob"] = round(min(max(p, 0.0), 1.0) * 100, 1)
 
 def _price(r, g, gp, lp):
     if lp["kind"] == "prop":
@@ -882,7 +981,13 @@ def joint(legs, runs=RUNS):
         # materially from the component hit rate, threshold the same component
         # scores at the canonical quantile so calibration is not discarded.
         if abs(raw_p - p) > 0.01:   # >2 MC sd at 10k runs: calibration wins
-            ok &= sc > np.quantile(sc, 1 - p)
+            # Rank threshold, not a quantile cut: discrete scores (counts,
+            # whole-line pushes) make a quantile threshold land a whole
+            # probability step away from p. Ranking the same scores (jitter
+            # breaks ties) hits exactly p of runs, monotone in the score, so
+            # correlation structure and nested/opposite legs stay coherent.
+            order = np.argsort(np.argsort(sc))
+            ok &= order >= runs - int(round(p * runs))
         else:
             ok &= raw_hit
     return float(ok.mean())
