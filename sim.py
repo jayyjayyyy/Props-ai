@@ -1232,8 +1232,13 @@ class Game:
         resid = math.sqrt(max(lp["sd"] ** 2 - extra, (0.05 * lp["sd"]) ** 2))
         sh = lp.get("skew_shift")
         if sh:
-            # Lopsided curve: a shifted gamma with the same average and spread, long right tail.
-            k = ((lp["mu"] + sh) / resid) ** 2
+            # Lopsided curve: a shifted gamma with the same average and
+            # spread, long right tail. The shape k comes from the TOTAL
+            # sd (the model's curve), not the residual sd: the game
+            # multipliers already spent part of the variance, and
+            # k from resid alone shrank the skew, lifting P(over) near
+            # the mean ~3pp above the model's own chance.
+            k = ((lp["mu"] + sh) / lp["sd"]) ** 2
             if 0 < k < 5000:
                 z = (rng.gamma(k, 1.0, self.runs) - k) / math.sqrt(k)
                 x = lam + resid * z

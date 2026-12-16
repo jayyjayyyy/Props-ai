@@ -311,8 +311,18 @@ def test_ci_paste_in_covers_all_tests_and_modules():
     runner = _src(os.path.join("tests", "run_all.py"))
     assert 'glob.glob(os.path.join(HERE, "test_*.py"))' in runner
     wf = _src(os.path.join(".github", "workflows", "tests.yml"))
-    if "run_all.py" in wf:          # once the workflow has the paste-in
-        _ci_block_ok(wf, "tests.yml")
+    if "run_all.py" in wf:
+        # The workflow's py_compile list is hand-maintained and went
+        # stale (missing ui_guard/history/shadow modules). Coverage is
+        # guaranteed either by a complete list in the workflow or by
+        # run_all.py compiling every module itself -- require one.
+        try:
+            _ci_block_ok(wf, "tests.yml")
+        except AssertionError:
+            assert "def compile_all" in runner, "tests.yml list stale and run_all does not compile all"
+            for pat in ('"*.py"', '"jobs/*.py"', '"bsim/*.py"',
+                        '"scripts/*.py"', '"tools/*.py"', '"tests/*.py"'):
+                assert pat in runner, pat
 
 
 if __name__ == "__main__":
