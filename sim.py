@@ -282,7 +282,11 @@ def _solve_mu(dist, line, side, p, sd, phi=0.0, shift=None):
             return p_o / (p_o + p_u) if p_o + p_u > 0 else 0.5
         return 1 - model.nb_cdf(k - 1, mu, phi or 0.0)
     lo, hi = 0.01, max(4.0, line * 4 + 4)
-    for _ in range(40):
+    # Extreme line/probability/phi can put the root past the first bracket;
+    # bisection on a non-bracketing interval silently returns the cap.
+    while cond_over(hi) < p_over and hi < 1e7:
+        hi *= 2.0
+    for _ in range(60):
         mid = (lo + hi) / 2
         lo, hi = (mid, hi) if cond_over(mid) < p_over else (lo, mid)
     return (lo + hi) / 2
@@ -304,7 +308,9 @@ def leg_params(r, gp, team_key=None):
         return None
     team_home = team_key == tkey(r.get("home", ""))
     side = r["side"]
-    phi, shift = (m.get("phi") or 0.0), m.get("skew_shift")
+    phi, shift = max(float(m.get("phi") or 0.0), 0.0), m.get("skew_shift")
+    if not (math.isfinite(float(r["point"])) and math.isfinite(float(m.get("prob") or float("nan")))):
+        return None
     # DvP interaction (shape only): the model already moved his mean for
     # the matchup (dvp_scale in its stack), but a defense that allows a
     # lot to his position also lets his ceiling games happen, and a
@@ -314,7 +320,7 @@ def leg_params(r, gp, team_key=None):
     # joint behaviour move. Prior, not fitted.
     dvp = float(m.get("dvp_scale") or 1.0)
     var_scale = min(max(1.0 + 0.5 * (dvp - 1.0), 0.90), 1.10)
-    sd_adj = float(m.get("sd", 1.0) or 1.0) * math.sqrt(var_scale)
+    sd_adj = max(float(m.get("sd", 1.0) or 1.0), 0.01) * math.sqrt(var_scale)
     phi_adj = phi * var_scale
     mu = _solve_mu(m["dist"], float(r["point"]), side, m["prob"] / 100, sd_adj, phi_adj, shift)
     return {"kind": "prop", "market": r["market"], "dist": m["dist"], "mu": round(max(mu, 0.01), 3),
@@ -349,6 +355,11 @@ class Game:
         # A huge margin used to push one side below zero. Clip, then the other side keeps the points.
         self.H = np.maximum((self.T + self.M) / 2, 0)
         self.A = np.maximum((self.T - self.M) / 2, 0)
+        # Keep margin/total coherent with the clipped scores: otherwise an
+        # extreme-margin run has a negative implied team total on the
+        # Spread/Team Total/Game Total legs while elasticity reads the
+        # clipped H/A. Only the tail where a side would go below zero moves.
+        self.T, self.M = self.H + self.A, self.H - self.A
         if gp.get("sport") in ("NHL", "MLB"):
             self._counts(gp, z_m, z_t)
         self._period, self._form, self._passing, self._team = {}, {}, {}, {}
@@ -827,15 +838,52 @@ class Game:
             p_run = np.full(self.runs, p)
         return rng.binomial(sog, np.clip(p_run, 0.0, 1.0)).astype(float)
 
+    @staticmethod
+    def _var_budget(lp):
+        """Relative-variance budget the multipliers may spend in total.
+        Counts get a small floor: phi=0 (pure Poisson in the model) used
+        to zero the budget, which silently deleted every shared factor
+        and priced teammate/same-player count legs as independent. The
+        floor bounds marginal sd inflation to ~1-2% at typical mus."""
+        if lp.get("dist") == "poisson":
+            return max(float(lp.get("phi") or 0.0), 0.015)
+        mu = max(float(lp.get("mu") or 0.01), 0.01)
+        return (max(float(lp.get("sd") or 1.0), 1e-6) / mu) ** 2
+
+    def _cap_mixture(self, mult, mix, lp):
+        """Shrink the bimodal mixture toward 1 only as far as the total
+        variance budget requires. Mixtures sit outside _budget_scale to
+        keep their second mode, but uncapped they overshoot small
+        budgets on their own (tiny-sd leg: sim sd 2.07 vs model 1.0;
+        doubtful+bench rebounds: sd +5%). Scaling the deviation keeps
+        the short-night scenario, at a size the budget can afford."""
+        if not isinstance(mix, np.ndarray):
+            return mix
+        budget = self._var_budget(lp)
+        d = mix - 1.0
+        # var(mult * (1 + t d)) is quadratic in t; solve for the largest
+        # t in [0, 1] with relative variance <= budget.
+        a = mult * d
+        va, cov, vm = float(np.var(a)), float(np.cov(mult, a)[0, 1]), float(np.var(mult))
+        mean = float(np.mean(mult)) or 1.0
+        # Cap at 65% of budget, not 100%: at 100% the two-point shape
+        # alone can move P(at the line) far off the model's curve even
+        # with the right sd (tiny-sd leg priced 80% vs model 69%).
+        cap = 0.65 * budget * mean ** 2
+        if vm + 2 * cov + va <= cap:
+            return mix
+        if va <= 1e-18:
+            return np.ones_like(mix)
+        disc = max(cov * cov - va * (vm - cap), 0.0)
+        t = (-cov + math.sqrt(disc)) / va
+        t = min(max(t, 0.0), 1.0)
+        return 1.0 + t * d
+
     def _budget_scale(self, mult, lp):
         """Scale the stacked multiplier's log-variance into its share of
         the model's variance budget, preserving its mean exactly (the mean
         carries intentional conditional shifts: blowout minutes, etc.)."""
-        if lp.get("dist") == "poisson":
-            budget = float(lp.get("phi") or 0.0)
-        else:
-            mu = max(float(lp.get("mu") or 0.01), 0.01)
-            budget = (float(lp.get("sd") or 1.0) / mu) ** 2
+        budget = self._var_budget(lp)
         mbar = float(np.mean(mult)) or 1.0
         cap = MULT_BUDGET_SHARE * budget
         rel_var = float(np.var(mult)) / mbar ** 2
@@ -941,7 +989,13 @@ class Game:
                             np.where(np.abs(mine_c) == 2, 0.5 * np.sign(mine_c), 0.0))
             f = f * np.clip(1 + NHL_EMPTY_NET.get(mk, 0.0) * pull, 0.8, 1.3)
             mult = mult * (f / max(float(np.mean(f)), 1e-9))
-        if mk in TEAM_SHOCK:
+        # Team shock is the generic shared team-night factor. Where a
+        # sport link already supplies that same team draw (NFL passing
+        # link, NHL shot volume), stacking both double-counts one team
+        # night and the budget scale then shrinks every factor to fit.
+        sport_link = ((sport in ("NFL", "NCAAF") and mk in PASS_LINK)
+                      or (sport == "NHL" and mk in NHL_SHOT_LOAD))
+        if mk in TEAM_SHOCK and not sport_link:
             mult = mult * self._shared(self._team, lp["home"], TEAM_SD, "team")
         # Teammate allocation (usage/target/carry/rebound/shot share): the
         # negative-correlation counterpart to the positive team shock above.
@@ -987,7 +1041,8 @@ class Game:
         # Spend the stacked multipliers out of the model budget, not on top
         # of it: scale their combined log-variance to the capped share and
         # let the residual draw carry the rest of the model's dispersion.
-        mult = self._budget_scale(mult, lp) * mix
+        mult = self._budget_scale(mult, lp)
+        mult = mult * self._cap_mixture(mult, mix, lp)
         mult = mult * (intentional / max(float(np.mean(mult)), 1e-12))
         lam = lp["mu"] * mult
         rng = self._rng("resid", lp["player"], mk)
@@ -1029,6 +1084,40 @@ class Game:
         out = np.zeros(lam.shape, dtype=float)
         if not np.any(lam > 0):
             return out
+        if float(np.max(lam)) > 120.0:
+            # Recurrence pmf exp(-lam) underflows for lam > ~745 (every
+            # run returned kmax) and costs O(lam) vector passes well
+            # before that. At lam > 120 a continuity-corrected normal
+            # quantile (Acklam inverse CDF, vectorised) matches mean/sd
+            # and stays monotone in u and lam, which is what nesting
+            # needs. Extreme alt/synthetic rates only; posted count
+            # markets sit far below this.
+            a = [-3.969683028665376e+01, 2.209460984245205e+02,
+                 -2.759285104469687e+02, 1.383577518672690e+02,
+                 -3.066479806614716e+01, 2.506628277459239e+00]
+            b = [-5.447609879822406e+01, 1.615858368580409e+02,
+                 -1.556989798598866e+02, 6.680131188771972e+01,
+                 -1.328068155288572e+01]
+            c = [-7.784894002430293e-03, -3.223964580411365e-01,
+                 -2.400758277161838e+00, -2.549732539343734e+00,
+                 4.374664141464968e+00, 2.938163982698783e+00]
+            d = [7.784695709041462e-03, 3.224671290700398e-01,
+                 2.445134137142996e+00, 3.754408661907416e+00]
+            uu = np.clip(np.asarray(u, dtype=float), 1e-12, 1 - 1e-12)
+            z = np.empty(uu.shape)
+            lo, hi = uu < 0.02425, uu > 1 - 0.02425
+            mid = ~(lo | hi)
+            q = np.sqrt(-2 * np.log(uu[lo]))
+            z[lo] = (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / \
+                    ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1)
+            q = np.sqrt(-2 * np.log(1 - uu[hi]))
+            z[hi] = -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / \
+                     ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1)
+            q = uu[mid] - 0.5
+            r = q * q
+            z[mid] = (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / \
+                     (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1)
+            return np.maximum(np.round(lam + np.sqrt(np.maximum(lam, 0.0)) * z), 0.0)
         # pmf recurrence, vectorised over runs; k up to a generous tail.
         kmax = int(np.max(lam) + 12 * math.sqrt(np.max(lam)) + 30)
         pmf = np.exp(-lam)
