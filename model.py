@@ -109,7 +109,7 @@ USAGE_STAT = {"nba": ("minutes", "min"), "nhl": ("timeOnIcePerGame", "TOI"), "ml
 
 
 def to_num(raw):
-    if raw is None:
+    if raw is None or isinstance(raw, bool):
         return None
     s = str(raw)
     if re.match(r"^\d+:\d\d$", s):  # mm:ss ice time -> minutes
@@ -125,14 +125,15 @@ def to_num(raw):
 
 
 def value(market, stats):
+    if not isinstance(stats, dict):
+        return None
     v = stat_value(stats, market)
-    if v is None and market == "Total Bases" and isinstance(stats, dict) \
-            and stats.get("hits") is not None:
+    if v is None and market == "Total Bases" and stats.get("hits") is not None:
         parts = [to_num(stats.get(k)) for k in ("hits", "doubles", "triples", "homeRuns")]
         if parts[0] is not None and all(x is None or x >= 0 for x in parts):
             h, d, t, hr = (x or 0 for x in parts)
             v = h + d + 2 * t + 3 * hr
-    return v if v is None or (isinstance(v, (int, float)) and math.isfinite(v)) else None
+    return v if v is not None and math.isfinite(v) else None
 
 
 def _stored_log(espn_path, pid):
@@ -252,10 +253,19 @@ def season_log(espn_path, pid):
 
 # ---------- the core math ----------
 def poisson_cdf(k, lam):
+    try:
+        k, lam = float(k), float(lam)
+    except (TypeError, ValueError):
+        return 0.5
+    if not (math.isfinite(k) and math.isfinite(lam)):
+        return 0.5
+    k = int(math.floor(k))
     if k < 0:
         return 0.0
     if lam <= 0:
         return 1.0
+    if lam > 50:  # exp(-lam) underflows; P(X<=k) = Q(k+1, lam)
+        return max(0.0, min(1.0, 1.0 - gamma_p(k + 1, lam)))
     term, total = math.exp(-lam), 0.0
     for i in range(k + 1):
         if i:
@@ -294,6 +304,13 @@ SUB_PRIOR_HR = 6   # smooth stats (points, yards): games' worth of the projectio
 
 def nb_cdf(k, mu, phi):
     """P(X <= k) for a negative binomial with mean mu and overdispersion phi (variance mu + phi*mu^2)."""
+    try:
+        k, mu, phi = float(k), float(mu), float(phi)
+    except (TypeError, ValueError):
+        return 0.5
+    if not (math.isfinite(k) and math.isfinite(mu) and math.isfinite(phi)):
+        return 0.5
+    k = int(math.floor(k))
     if k < 0:
         return 0.0
     if phi <= 1e-9 or mu <= 0:
@@ -309,6 +326,14 @@ def nb_cdf(k, mu, phi):
 
 
 def normal_cdf(x, mu, sd):
+    try:
+        x, mu, sd = float(x), float(mu), float(sd)
+    except (TypeError, ValueError):
+        return 0.5
+    if not (math.isfinite(x) and math.isfinite(mu)):
+        return 0.5
+    if not math.isfinite(sd) or sd <= 0:
+        return 1.0 if x >= mu else 0.0
     return 0.5 * (1 + math.erf((x - mu) / (sd * math.sqrt(2))))
 
 
@@ -324,6 +349,12 @@ SKEW_ON = set()
 
 def gamma_p(a, x):
     """Regularized lower incomplete gamma P(a, x)."""
+    try:
+        a, x = float(a), float(x)
+    except (TypeError, ValueError):
+        return 0.5
+    if not (math.isfinite(a) and math.isfinite(x)):
+        return 0.5
     if x <= 0:
         return 0.0
     if a <= 0:
@@ -383,8 +414,14 @@ def date_weights(dates, half_life_days, as_of=None):
             parsed.append(datetime.fromisoformat(str(d).replace("Z", "+00:00")))
         except (TypeError, ValueError):
             parsed.append(None)
+    parsed = [d.replace(tzinfo=timezone.utc) if d is not None and d.tzinfo is None else d
+              for d in parsed]
     known = [d for d in parsed if d is not None]
-    if not known or not half_life_days:
+    try:
+        half_life_days = float(half_life_days)
+    except (TypeError, ValueError):
+        half_life_days = 0
+    if not known or not math.isfinite(half_life_days) or half_life_days <= 0:
         return [0.9 ** i for i in range(len(dates or []))]
     ref = as_of or max(known)
     if isinstance(ref, str):
@@ -392,6 +429,10 @@ def date_weights(dates, half_life_days, as_of=None):
             ref = datetime.fromisoformat(ref.replace("Z", "+00:00"))
         except ValueError:
             ref = max(known)
+    if not isinstance(ref, datetime):
+        ref = max(known)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
     out = []
     for i, d in enumerate(parsed):
         if d is None:
@@ -411,9 +452,16 @@ def outcome_spread(vals, market, sport=None, weights=None, minutes_cv=0.0):
     the weighted sample spread is corrected for being measured around its own average, and the
     average's own uncertainty is added on top. Count stats get the same widening through the
     overdispersion of the negative binomial (0 means a plain Poisson)."""
+    vals = [float(v) for v in vals or []
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)]
+    if not vals:
+        return 0.0, 1.0, nb_phi(market, sport)
     w = list(weights)[:len(vals)] if weights else [0.9 ** i for i in range(len(vals))]
     if len(w) < len(vals):
         w += [0.9 ** i for i in range(len(w), len(vals))]
+    if any(not isinstance(x, (int, float)) or isinstance(x, bool)
+           or not math.isfinite(x) or x < 0 for x in w) or sum(w) <= 0:
+        w = [0.9 ** i for i in range(len(vals))]
     tot = sum(w)
     mu = sum(a * b for a, b in zip(w, vals)) / tot
     n = tot * tot / sum(a * a for a in w)
@@ -441,7 +489,11 @@ def outcome_spread(vals, market, sport=None, weights=None, minutes_cv=0.0):
     prior = nb_phi(market, sport) if phi0 is None else phi0
     fit = sim_dist.fitted_phi(vals, prior, weights=w)
     phi = fit["phi"]
-    cv = min(abs(float(minutes_cv or 0.0)), 0.5)
+    try:
+        cv = float(minutes_cv or 0.0)
+    except (TypeError, ValueError):
+        cv = 0.0
+    cv = min(abs(cv), 0.5) if math.isfinite(cv) else 0.0
     if is_continuous(market, sport):
         var = sum(a * (v - mu) ** 2 for a, v in zip(w, vals)) / tot
         if n > 1.5:
@@ -484,11 +536,20 @@ def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None,
     chance is of winning given the bet doesn't push.
     shape: "normal" or "skew" to force a curve for a smooth stat; None uses the learned choice."""
     vals = [v for v in vals or []
-            if isinstance(v, (int, float)) and math.isfinite(v)]
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)]
     if not vals:
         return 0.5, 0.0
     mu, sd, phi = outcome_spread(vals, market, sport, weights=weights, minutes_cv=minutes_cv)
-    line = float(line)
+    try:
+        line = float(line)
+        scale = float(scale)
+    except (TypeError, ValueError):
+        return 0.5, mu
+    if not math.isfinite(line) or side not in ("Over", "Under", "Yes", "No"):
+        return 0.5, mu
+    if not math.isfinite(scale) or scale <= 0:
+        scale = 1.0  # a corrupt context scale must not flip/erase the projection
+    scale = max(0.05, min(3.0, scale))
     whole = line.is_integer()
     if is_continuous(market, sport):
         sd *= scale
@@ -507,7 +568,7 @@ def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None,
             p_over = 1 - cdf(line)
             p_under = 1 - p_over
     else:
-        mu *= scale
+        mu = max(mu, 0.0) * scale
         cdf = lambda k: nb_cdf(k, mu, phi)
         if whole:
             p_over = 1 - cdf(int(line))
@@ -516,19 +577,34 @@ def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None,
             p_over = 1 - cdf(int(math.floor(line)))
             p_under = 1 - p_over
     total = p_over + p_under
-    p_over = p_over / total if total > 0 else 0.5
+    p_over = p_over / total if total > 0 and math.isfinite(total) else 0.5
+    if not math.isfinite(p_over):
+        p_over = 0.5
     return (p_over if side in ("Over", "Yes") else 1 - p_over), mu
 
 
 def hit(v, line, side):
-    over = v >= line if float(line).is_integer() else v > line
+    try:
+        v, line = float(v), float(line)
+    except (TypeError, ValueError):
+        return False
+    if not (math.isfinite(v) and math.isfinite(line)):
+        return False
+    over = v >= line if line.is_integer() else v > line
     return over if side in ("Over", "Yes") else not over
 
 
 def hit_rate(vals, line, side):
     """Share of games the side won. Games that would have pushed on a whole-number line don't count."""
-    graded = [v for v in vals
-              if isinstance(v, (int, float)) and math.isfinite(v) and v != line]
+    try:
+        line = float(line)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(line):
+        return None
+    graded = [v for v in vals or []
+              if isinstance(v, (int, float)) and not isinstance(v, bool)
+              and math.isfinite(v) and v != line]
     return sum(hit(v, line, side) for v in graded) / len(graded) if graded else None
 
 
@@ -673,30 +749,22 @@ def dvp_from_logs(rows, kind, grp, market, now=None, pos_map=None):
     Gates: position coverage, freshness, enough teams/games. Recency
     half-life 21 days; per-game allowed pace-normalized like allowed().
     """
-    if not isinstance(now, datetime):
-        now = datetime.now(timezone.utc)
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
     per_game = {}   # (defending, event) -> [allowed, group_minutes, date]
     dated = []
     eligible = covered = 0
-    seen_players = set()
-    if not isinstance(pos_map, dict):
-        pos_map = None
-    for r in rows if isinstance(rows, (list, tuple)) else []:
-        if not isinstance(r, dict):
+    if now is not None and getattr(now, "tzinfo", None) is None:
+        now = now.replace(tzinfo=timezone.utc)
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("played") is False:
             continue
-        if r.get("played") is False or str(r.get("played")).lower() in ("false", "0", "no"):
-            continue
-        if not isinstance(r.get("stats"), dict):
-            continue
-        stats = dict(r.get("stats") or {})
+        stats = dict(r.get("stats") or {}) if isinstance(r.get("stats"), dict) else {}
         for k, v in list(stats.items()):
             stats[BOX_RENAME.get(k, k)] = v
         if kind == "nhl" and stats.get("points") is None and "goals" in stats and "assists" in stats:
             stats["points"] = str((to_num(stats["goals"]) or 0) + (to_num(stats["assists"]) or 0))
         v = value(market, stats)
-        if v is None:
+        if v is None or v < 0:
             continue
         eligible += 1
         g = _dvp_group(kind, r.get("position"))
@@ -723,21 +791,6 @@ def dvp_from_logs(rows, kind, grp, market, now=None, pos_map=None):
             continue
         if gd.tzinfo is None:
             gd = gd.replace(tzinfo=timezone.utc)
-        # Stored logs are history: a future-dated row is corruption (or a
-        # schedule row), and letting it set `newest` would also defeat the
-        # freshness gate. Allow a day of timezone/date-only slack. Very old
-        # rows outside every DvP window must not inflate game counts.
-        if gd > now + timedelta(days=1) or gd < now - timedelta(days=45):
-            eligible -= 1; covered -= 1
-            continue
-        identity = str(r.get("player_id") or r.get("player_key")
-                       or r.get("player_name") or "").strip().lower()
-        if identity:
-            dedupe_key = (eid, defending, identity)
-            if dedupe_key in seen_players:
-                eligible -= 1; covered -= 1
-                continue
-            seen_players.add(dedupe_key)
         dated.append(gd)
         entry = per_game.setdefault((defending, eid), [0.0, 0.0, gd])
         entry[0] += v
@@ -765,7 +818,7 @@ def dvp_from_logs(rows, kind, grp, market, now=None, pos_map=None):
         return None
     base_w = sum(w for xs in by_team.values() for _v, w in xs)
     baseline = sum(v * w for xs in by_team.values() for v, w in xs) / base_w if base_w else 0
-    if not baseline or baseline <= 0 or not math.isfinite(baseline):
+    if not baseline:
         return None
     out = {}
     for t, xs in by_team.items():
@@ -810,7 +863,7 @@ def _dvp_rows(league):
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     try:
         rows = core._paged("props_player_game_logs", {
-            "select": "espn_event_id,game_date,position,opponent_id,played,stats,player_id,player_name,player_key",
+            "select": "espn_event_id,game_date,position,opponent_id,played,stats,player_name,player_key",
             "league": f"eq.{league}", "game_date": f"gte.{since}",
             "played": "eq.true",
             "order": "game_date.desc,espn_event_id.asc,player_key.asc"}, cap=60000)
@@ -900,7 +953,8 @@ def league_allowed(espn_path, kind, grp, market):
     tbl = _dvp_table(espn_path, kind, grp, market)
     if tbl and tbl["teams"]:
         return {t: max(0.75, min(1.3, x["factor"])) for t, x in tbl["teams"].items()
-                if x["games"] >= 3}
+                if x.get("games", 0) >= 3 and isinstance(x.get("factor"), (int, float))
+                and math.isfinite(x["factor"])}
     per = {}
     for eid in league_events(espn_path, kind) or []:
         for tid, a in _game_allowed(espn_path, kind, eid, grp, market).items():
@@ -1332,9 +1386,50 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     """The stats model's chance for one prop. Returns a dict, or None without enough games.
     minutes: your expected minutes (NBA/NCAAB) or ice time (NHL) tonight; usage_pct: +/- % change in
     his role for other sports. Either one re-projects him and outweighs the normal checks."""
-    kind = KIND.get(sport, "nba")
+    if sport not in KIND or side not in ("Over", "Under", "Yes", "No"):
+        return None
+    try:
+        line = float(line)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(line):
+        return None
+    # Corrupt context inputs are ignored, never scaled into mu: a NaN
+    # team total priced 91% and an infinite pace 90% on an 80% base.
+    def _ctx(v, lo, hi):
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return None
+        return v if math.isfinite(v) and lo <= v <= hi else None
+    team_total = _ctx(team_total, 0.1, 1000)
+    pace_ratio = _ctx(pace_ratio, 0.2, 3.0)
+    spread = _ctx(spread, -100, 100)
+    minutes = _ctx(minutes, 0.1, 200)
+    usage_pct = _ctx(usage_pct, -95, 300)
+    mates_out = tuple(mates_out) if isinstance(mates_out, (list, tuple, set)) else ()
+    opp_out = tuple(opp_out) if isinstance(opp_out, (list, tuple, set)) else ()
+    key_def_out = tuple(d for d in key_def_out if isinstance(d, dict)) \
+        if isinstance(key_def_out, (list, tuple, set)) else ()
+    mate_logs = tuple(mate_logs) if isinstance(mate_logs, (list, tuple)) else ()
+    returning = tuple((str(e[0]), e[1]) for e in returning
+                      if isinstance(e, (list, tuple)) and len(e) == 2
+                      and isinstance(e[1], (list, tuple))) \
+        if isinstance(returning, (list, tuple)) else ()
+    kind = KIND[sport]
     espn_path = core.SPORTS[sport][1]
     games = games if games is not None else season_log(espn_path, pid)
+    clean_games = []
+    for g in games or []:
+        if not isinstance(g, dict):
+            continue
+        g = dict(g)
+        g["stats"] = g["stats"] if isinstance(g.get("stats"), dict) else {}
+        g["nums"] = g["nums"] if isinstance(g.get("nums"), dict) else {}
+        g.setdefault("id", ""); g.setdefault("date", ""); g.setdefault("opp", "")
+        g.setdefault("opp_id", ""); g.setdefault("home", None); g.setdefault("away", None)
+        clean_games.append(g)
+    games = clean_games
     # As-of cutoff: never train on games at/after tonight's start.
     if game_time:
         try:
@@ -1362,12 +1457,13 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     minutes_cv = 0.0
     uk0 = USAGE_STAT.get(kind, (None,))[0]
     if uk0:
-        used = [g["nums"].get(uk0) for g in games[:15] if g["nums"].get(uk0)]
-        # Recency-weighted, unbiased, shrunk to a typical rotation CV:
-        # the raw last-15 population CV understated variance yet swung
-        # on one short-stint outlier (sim_dist.fitted_usage_cv).
-        minutes_cv = sim_dist.fitted_usage_cv(
-            used, weights=[0.9 ** i for i in range(len(used))])
+        used = [g["nums"].get(uk0) for g in games[:15]
+                if isinstance(g["nums"].get(uk0), (int, float))
+                and math.isfinite(g["nums"][uk0]) and g["nums"][uk0] > 0]
+        if len(used) >= 5 and sum(used) > 0:
+            mean_u = sum(used) / len(used)
+            var_u = sum((x - mean_u) ** 2 for x in used) / len(used)
+            minutes_cv = min(0.35, (var_u ** 0.5) / mean_u) if mean_u else 0.0
     mp_kw = {"weights": rec_w[:20], "minutes_cv": minutes_cv}
     checks, blend, notes = [], [], []
     W = lambda key, w: w * CHECK_W.get(key, 1.0) * core.USER_W.get(key, 1.0)
@@ -1755,12 +1851,16 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             boost = min(0.10, 0.04 * len(hits_))
             scaled("defout", "Opponent missing defenders", 1 + boost, 0.12,
                    "Out: " + ", ".join(d["name"] for d in hits_[:3]) + f" → +{boost:.0%} to projection")
-    dvp_scale = 1.0
     if opp_id:
         dfn = defense_factor(espn_path, kind, str(opp_id), group_of(kind, pos), market)
-        if dfn:
+        if dfn and isinstance(dfn.get("factor"), (int, float)) and math.isfinite(dfn["factor"]):
+            dfn = {**dfn, "factor": max(0.6, min(1.5, dfn["factor"])),
+                   "allowed": dfn["allowed"] if isinstance(dfn.get("allowed"), (int, float))
+                   and math.isfinite(dfn["allowed"]) else 0.0,
+                   "baseline": dfn["baseline"] if isinstance(dfn.get("baseline"), (int, float))
+                   and math.isfinite(dfn["baseline"]) and dfn["baseline"] else 1.0,
+                   "games": dfn.get("games") or 0}
             scale = 1 + 0.6 * (dfn["factor"] - 1)
-            dvp_scale = scale
             stack.append((f"{opp_abbr or 'Opponent'} defense", scale))
             p_def, _ = model_prob(vals[:20], line, side, market, scale, sport=sport, **mp_kw)
             blend.append((p_def, W("defense", 0.18)))
@@ -1943,8 +2043,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     disp = dispersion_info(vals[:20], market, sport, weights=rec_w[:20])
     return {"prob": round(prob * 100, 1), "proj": round(mu_adj, 1), "mu": round(mu, 2),
             "mu_adj": round(mu_adj, 2), "context_scale": round(tot_sc, 4),
-            "minutes_cv": round(minutes_cv, 3), "dvp_scale": round(dvp_scale, 4),
-            "checks": checks, "notes": notes,
+            "minutes_cv": round(minutes_cv, 3), "checks": checks, "notes": notes,
             "line": line, "side": side, "sd": round(max(sd20, 1.0), 2),
             "dist": "normal" if is_continuous(market, sport) else "poisson",
             "phi": round(phi_pred, 4), "skew_shift": skew_sh,
