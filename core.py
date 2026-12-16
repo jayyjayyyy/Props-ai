@@ -808,6 +808,69 @@ def espn_match(espn_path, start, home, away):
     return (e, comp) if _gap((e, comp, _)) <= 6 * 3600 else (None, None)
 
 
+@cache(45)
+def _espn_scoreboard(espn_path, day):
+    """Raw ESPN scoreboard events for one sports day. Display-only and
+    fail-soft: short timeout, failures cached briefly and logged at debug
+    so a score outage never trips the data banner or blocks the board.
+    Deliberately NOT get(): that caches 5 minutes, too stale for a score."""
+    try:
+        r = requests.get(f"{ESPN}/{espn_path}/scoreboard",
+                         params={"dates": day, "limit": 500}, timeout=4)
+        r.raise_for_status()
+        return r.json().get("events", []) or []
+    except Exception as _exc:
+        log_fail("core.live_scores", _exc, level="debug")
+        return []
+
+
+def live_scores(sport, games, now=None):
+    """{game key: score info} for games that are live/final/postponed.
+
+    games: iterable of (key, home_team, away_team, commence_time_iso).
+    One ESPN fetch per league per sports day for the whole slate (45s
+    cache), never per card, and no fetch at all when every game is still
+    comfortably pregame. Pure display: nothing here touches pricing,
+    verdicts, or the odds API. Any failure returns {} and cards render
+    exactly as they did without scores."""
+    now = now or datetime.now(timezone.utc)
+    espn_path = (SPORTS.get(sport) or (None, None))[1]
+    if not espn_path:
+        return {}
+    want = []
+    for key, home, away, commence in games or []:
+        try:
+            start = ts(commence) if isinstance(commence, str) else commence
+        except Exception:
+            continue
+        if not home or not away or not start:
+            continue
+        # Pregame shows tip time as today; a game long over isn't tonight's.
+        if start > now + timedelta(minutes=10) or start < now - timedelta(hours=18):
+            continue
+        want.append((key, home, away, start))
+    if not want:
+        return {}
+    by_day = {}
+    for key, home, away, start in want:
+        et = start.astimezone(LOCAL_TZ)
+        # ESPN's sports day rolls over in the small hours: a 12:30am ET
+        # start still sits on the previous day's scoreboard.
+        day = (et - timedelta(days=1) if et.hour < 6 else et).strftime("%Y%m%d")
+        by_day.setdefault(day, []).append((key, home, away, start))
+    out = {}
+    for day, day_games in by_day.items():
+        entries = [feeds.parse_score_event(e)
+                   for e in _espn_scoreboard(espn_path, day)]
+        entries = [e for e in entries if e]
+        for key, home, away, start in day_games:
+            info = feeds.score_info(
+                feeds.match_score_event(entries, home, away, start), sport)
+            if info:
+                out[key] = info
+    return out
+
+
 @cache(1800)
 def weather(city, start_iso):
     """Kickoff-hour forecast from Open-Meteo (free, no key)."""
