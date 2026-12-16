@@ -51,6 +51,7 @@ re-run the same command -- upserts make it a resume, not a restart).
 """
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -93,10 +94,17 @@ def pkey(name):
 def window(weeks, end=None, days=None):
     """Inclusive [start, end] covering the last `weeks` * 7 days (or `days`
     days, for the rolling refresh) ending `end` (default: today ET)."""
-    n = days if days is not None else 7 * weeks
-    if n < 1:
-        raise ValueError("window must be at least 1 day")
+    raw_n = days if days is not None else (7 * weeks if isinstance(weeks, (int, float)) else None)
+    if isinstance(raw_n, bool) or not isinstance(raw_n, (int, float)) \
+            or not math.isfinite(raw_n) or not float(raw_n).is_integer() \
+            or not 1 <= raw_n <= 366:
+        raise ValueError("window must be 1..366 whole days")
+    n = int(raw_n)
+    if isinstance(end, datetime):
+        end = end.date()
     end = end or datetime.now(LOCAL_TZ).date()
+    if not isinstance(end, date):
+        raise ValueError("window end must be a date")
     return end - timedelta(days=n - 1), end
 
 
@@ -121,17 +129,29 @@ def _num(v):
     or {'value': 112.0, 'displayValue': '112'} depending on the endpoint."""
     if isinstance(v, dict):
         v = v.get("value", v.get("displayValue"))
+    if isinstance(v, bool) or v is None:
+        return None
     try:
-        return float(str(v).split("-")[0])
+        f = float(str(v).strip().split("-")[0])
     except (TypeError, ValueError):
         return None
+    return f if math.isfinite(f) else None
+
+
+def _bool(v):
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v) if math.isfinite(v) else False
+    return str(v or "").strip().lower() in ("true", "1", "yes")
 
 
 def _linescores(competitor):
     out = []
-    for x in competitor.get("linescores") or []:
+    rows = competitor.get("linescores") if isinstance(competitor, dict) else None
+    for x in rows if isinstance(rows, list) else []:
         v = _num(x)
-        if v is None:
+        if v is None or v < 0:
             return []
         out.append(v)
     return out
@@ -140,12 +160,16 @@ def _linescores(competitor):
 def _played(stats, did_not_play):
     """Mirror core.box_stats/grading: listed but DNP, 0:00, or an all-zero
     line is a void, not a real zero game."""
-    if did_not_play:
+    if _bool(did_not_play) or not isinstance(stats, dict):
         return False
-    if str(stats.get("minutes", "")) in ("0", "0:00"):
+    minutes = str(stats.get("minutes", "")).strip()
+    if minutes in ("0", "0.0", "0:00", "00:00", "0:00.0", "00:00:00"):
         return False
-    return any(str(v) not in ("0", "0.0", "0-0", "--", "", "0:00", "None")
-               for v in stats.values())
+    for v in stats.values():
+        n = _num(v)
+        if n is not None and n != 0:
+            return True
+    return False
 
 
 # ---------- ESPN payload -> rows ----------
@@ -153,68 +177,95 @@ def game_row(league, event, fetched_at=None):
     """One scoreboard event -> props_game_results row, or None if unusable.
     Unfinished games are kept (status/completed say so, scores may be null):
     the window doubles as the recent schedule, rest/back-to-back included."""
-    comp = (event.get("competitions") or [{}])[0]
-    competitors = comp.get("competitors") or []
-    if not event.get("id") or len(competitors) < 2:
+    if not isinstance(event, dict) or not event.get("id"):
+        return None
+    comps = event.get("competitions")
+    comp = comps[0] if isinstance(comps, list) and comps and isinstance(comps[0], dict) else {}
+    competitors = [c for c in comp.get("competitors") or [] if isinstance(c, dict)] \
+        if isinstance(comp.get("competitors"), list) else []
+    if len(competitors) < 2:
         return None
     home = next((c for c in competitors if c.get("homeAway") == "home"), competitors[0])
-    away = next((c for c in competitors if c is not home), competitors[1])
-    status = (comp.get("status") or event.get("status") or {}).get("type") or {}
-    season = event.get("season") or {}
+    away = next((c for c in competitors if c is not home and c.get("homeAway") == "away"),
+                next((c for c in competitors if c is not home), None))
+    if away is None:
+        return None
+    status_src = comp.get("status") if isinstance(comp.get("status"), dict) else \
+        event.get("status") if isinstance(event.get("status"), dict) else {}
+    status = status_src.get("type") if isinstance(status_src.get("type"), dict) else {}
+    season = event.get("season") if isinstance(event.get("season"), dict) else {}
 
     def side(c):
-        team = c.get("team") or {}
+        team = c.get("team") if isinstance(c.get("team"), dict) else {}
+        records = c.get("records") if isinstance(c.get("records"), list) else []
+        record = records[0] if records and isinstance(records[0], dict) else {}
+        score = _num(c.get("score"))
         return {
             "id": str(team.get("id") or ""),
-            "name": team.get("displayName") or team.get("name") or "",
-            "abbr": team.get("abbreviation") or "",
-            "score": _num(c.get("score")),
+            "name": str(team.get("displayName") or team.get("name") or ""),
+            "abbr": str(team.get("abbreviation") or ""),
+            "score": score if score is not None and score >= 0 else None,
             "linescores": _linescores(c),
-            "record": ((c.get("records") or [{}])[0] or {}).get("summary", ""),
+            "record": str(record.get("summary") or ""),
         }
 
     h, a = side(home), side(away)
-    venue = comp.get("venue") or {}
+    if h["id"] and h["id"] == a["id"]:
+        return None  # same team on both sides is a corrupt event, not a final
+    venue = comp.get("venue") if isinstance(comp.get("venue"), dict) else {}
+    year = _num(season.get("year"))
     return {
         "league": league,
         "espn_event_id": str(event["id"]),
-        "game_date": event.get("date") or comp.get("date") or "",
-        "season_year": season.get("year"),
-        "season_type": season.get("type"),
-        "status": status.get("name") or status.get("state") or "",
-        "completed": bool(status.get("completed")),
+        "game_date": str(event.get("date") or comp.get("date") or ""),
+        "season_year": int(year) if year is not None and 1900 <= year <= 2100 else None,
+        "season_type": season.get("type") if isinstance(season.get("type"), (int, str)) else None,
+        "status": str(status.get("name") or status.get("state") or ""),
+        "completed": _bool(status.get("completed")),
         "home_team_id": h["id"], "home_team": h["name"], "home_abbr": h["abbr"],
         "home_score": h["score"], "home_record": h["record"],
         "away_team_id": a["id"], "away_team": a["name"], "away_abbr": a["abbr"],
         "away_score": a["score"], "away_record": a["record"],
-        "neutral_site": bool(comp.get("neutralSite")),
-        "conference_game": bool(comp.get("conferenceCompetition")),
-        "venue": venue.get("fullName") or "",
+        "neutral_site": _bool(comp.get("neutralSite")),
+        "conference_game": _bool(comp.get("conferenceCompetition")),
+        "venue": str(venue.get("fullName") or ""),
         "linescores": {"home": h["linescores"], "away": a["linescores"]},
         "team_stats": {},
         "source": "espn_scoreboard",
         "fetched_at": fetched_at or datetime.now(timezone.utc).isoformat(),
     }
 
-
 def _team_stats(summary, game):
     """boxscore.teams[] -> {home: {stat: displayValue}, away: {...}} matched
     to the game row by team id (falling back to box-score order)."""
     out = {"home": {}, "away": {}}
-    teams = (summary.get("boxscore") or {}).get("teams") or []
-    for i, entry in enumerate(teams):
-        tid = str((entry.get("team") or {}).get("id") or "")
-        side = "home" if tid and tid == game["home_team_id"] else \
-            "away" if tid and tid == game["away_team_id"] else \
-            ("home" if i == 0 else "away")
+    box = summary.get("boxscore") if isinstance(summary, dict) else None
+    teams = box.get("teams") if isinstance(box, dict) else None
+    for i, entry in enumerate(teams if isinstance(teams, list) else []):
+        if not isinstance(entry, dict):
+            continue
+        team = entry.get("team") if isinstance(entry.get("team"), dict) else {}
+        tid = str(team.get("id") or "")
+        if tid and tid == game.get("home_team_id"):
+            side = "home"
+        elif tid and tid == game.get("away_team_id"):
+            side = "away"
+        elif tid and game.get("home_team_id") and game.get("away_team_id"):
+            continue  # a third team's stats must not overwrite either side
+        else:
+            side = "home" if i == 0 else "away"
         stats = {}
-        for s in entry.get("statistics") or []:
-            name = s.get("name") or s.get("label") or ""
-            if name:
-                stats[name] = s.get("displayValue", s.get("value", ""))
-        out[side] = stats
+        rows = entry.get("statistics") if isinstance(entry.get("statistics"), list) else []
+        for st in rows:
+            if not isinstance(st, dict):
+                continue
+            name = str(st.get("name") or st.get("label") or "")
+            val = st.get("displayValue", st.get("value", ""))
+            if name and isinstance(val, (str, int, float)) and not isinstance(val, bool):
+                stats[name] = val
+        if stats or not out[side]:
+            out[side] = stats
     return out
-
 
 def player_rows(league, game, summary, fetched_at=None):
     """One summary box score -> props_player_game_logs rows.
@@ -225,63 +276,98 @@ def player_rows(league, game, summary, fetched_at=None):
     several stat groups (NFL passing+rushing, MLB batting+pitching) is one
     merged row, matching the (league, event, player) natural key."""
     fetched_at = fetched_at or datetime.now(timezone.utc).isoformat()
+    if not isinstance(game, dict) or not isinstance(summary, dict):
+        return []
+    box = summary.get("boxscore") if isinstance(summary.get("boxscore"), dict) else {}
+    team_entries = box.get("players") if isinstance(box.get("players"), list) else []
     by_player = {}
-    for team_entry in (summary.get("boxscore") or {}).get("players") or []:
-        team = team_entry.get("team") or {}
+    for team_entry in team_entries:
+        if not isinstance(team_entry, dict):
+            continue
+        team = team_entry.get("team") if isinstance(team_entry.get("team"), dict) else {}
         team_id = str(team.get("id") or "")
-        is_home = team_id == game["home_team_id"]
-        opp = {"id": game["away_team_id"] if is_home else game["home_team_id"],
-               "name": game["away_team"] if is_home else game["home_team"],
-               "abbr": game["away_abbr"] if is_home else game["home_abbr"]}
-        for group in team_entry.get("statistics") or []:
+        team_name = str(team.get("displayName") or "")
+        if team_id and team_id == str(game.get("home_team_id") or ""):
+            is_home = True
+        elif team_id and team_id == str(game.get("away_team_id") or ""):
+            is_home = False
+        elif team_name and team_name == game.get("home_team"):
+            is_home = True
+        elif team_name and team_name == game.get("away_team"):
+            is_home = False
+        else:
+            continue  # unknown/third team: attributing it to away corrupts DvP
+        opp = {"id": game.get("away_team_id", "") if is_home else game.get("home_team_id", ""),
+               "name": game.get("away_team", "") if is_home else game.get("home_team", ""),
+               "abbr": game.get("away_abbr", "") if is_home else game.get("home_abbr", "")}
+        groups = team_entry.get("statistics") if isinstance(team_entry.get("statistics"), list) else []
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
             keys = group.get("keys") or group.get("names") or []
+            if not isinstance(keys, list):
+                continue
+            keys = [str(k) for k in keys if isinstance(k, (str, int))]
             pitching = "earnedRuns" in keys  # same test as core.box_stats
-            for entry in group.get("athletes") or []:
-                athlete = entry.get("athlete") or {}
-                name = athlete.get("displayName") or ""
+            athletes = group.get("athletes") if isinstance(group.get("athletes"), list) else []
+            for entry in athletes:
+                if not isinstance(entry, dict):
+                    continue
+                athlete = entry.get("athlete") if isinstance(entry.get("athlete"), dict) else {}
+                name = str(athlete.get("displayName") or "").strip()
                 if not name:
                     continue
                 player_id = str(athlete.get("id") or "") or f"name:{pkey(name)}"
                 row = by_player.get(player_id)
+                if row is not None and row["team_id"] != team_id:
+                    continue  # same id on both teams: keep first, batch key is unique
                 if row is None:
+                    pos = athlete.get("position") if isinstance(athlete.get("position"), dict) else {}
                     row = by_player[player_id] = {
                         "league": league,
-                        "espn_event_id": game["espn_event_id"],
-                        "game_date": game["game_date"],
+                        "espn_event_id": game.get("espn_event_id", ""),
+                        "game_date": game.get("game_date", ""),
                         "player_id": player_id,
                         "player_name": name,
                         "player_key": pkey(name),
-                        "position": (athlete.get("position") or {}).get("abbreviation", ""),
+                        "position": str(pos.get("abbreviation") or ""),
                         "team_id": team_id,
-                        "team": team.get("displayName") or (game["home_team"] if is_home
-                                                            else game["away_team"]),
-                        "team_abbr": team.get("abbreviation") or (game["home_abbr"] if is_home
-                                                                  else game["away_abbr"]),
+                        "team": team_name or (game.get("home_team", "") if is_home
+                                              else game.get("away_team", "")),
+                        "team_abbr": str(team.get("abbreviation") or
+                                         (game.get("home_abbr", "") if is_home
+                                          else game.get("away_abbr", ""))),
                         "opponent_id": opp["id"], "opponent": opp["name"],
                         "opponent_abbr": opp["abbr"],
                         "home_away": "home" if is_home else "away",
-                        "starter": bool(entry.get("starter")),
-                        "did_not_play": bool(entry.get("didNotPlay")),
+                        "starter": _bool(entry.get("starter")),
+                        "did_not_play": _bool(entry.get("didNotPlay")),
                         "played": False,
                         "stats": {},
                         "source": "espn_summary",
                         "fetched_at": fetched_at,
                     }
-                row["starter"] = row["starter"] or bool(entry.get("starter"))
-                row["did_not_play"] = row["did_not_play"] and bool(entry.get("didNotPlay")) \
-                    if row["stats"] else bool(entry.get("didNotPlay"))
-                for k, v in zip(keys, entry.get("stats") or []):
-                    row["stats"][("p_" + k) if pitching else k] = v
+                row["starter"] = row["starter"] or _bool(entry.get("starter"))
+                row["did_not_play"] = row["did_not_play"] and _bool(entry.get("didNotPlay")) \
+                    if row["stats"] else _bool(entry.get("didNotPlay"))
+                stats = entry.get("stats") if isinstance(entry.get("stats"), list) else []
+                for k, v in zip(keys, stats):
+                    if isinstance(v, (str, int, float)) and not isinstance(v, bool) \
+                            and (not isinstance(v, float) or math.isfinite(v)):
+                        row["stats"][("p_" + k) if pitching else k] = v
     for row in by_player.values():
         row["played"] = _played(row["stats"], row["did_not_play"])
     return list(by_player.values())
-
 
 # ---------- HTTP (stdlib only: the job runs anywhere, no pip install) ----------
 def http_get_json(url, params=None, timeout=30, retries=3, sleep=time.sleep):
     """GET JSON with bounded retry/backoff. 429/5xx and network errors retry
     (Retry-After honoured, capped); other 4xx fail fast."""
     full = url + ("?" + urllib.parse.urlencode(params) if params else "")
+    retries = int(retries) if isinstance(retries, (int, float)) and math.isfinite(retries) else 3
+    retries = max(0, min(retries, 5))
+    if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+        timeout = 30
     last = None
     for attempt in range(retries + 1):
         try:
@@ -294,13 +380,19 @@ def http_get_json(url, params=None, timeout=30, retries=3, sleep=time.sleep):
             last = e
             if e.code != 429 and e.code < 500:
                 raise
-            wait = min(float(e.headers.get("Retry-After") or 0) or 2 ** attempt, 30)
+            try:
+                retry_after = float(e.headers.get("Retry-After") or 0)
+            except (TypeError, ValueError):
+                retry_after = 0  # HTTP-date form: fall back to backoff
+            if not math.isfinite(retry_after) or retry_after < 0:
+                retry_after = 0
+            wait = min(retry_after or 2 ** attempt, 30)
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
             last = e
             wait = 2 ** attempt
         if attempt < retries:
             sleep(wait)
-    raise last
+    raise last or RuntimeError("request failed")
 
 
 def supabase_env(env=None):
@@ -353,6 +445,8 @@ def load_player_logs(league, player, weeks=5, limit=100, env=None):
     """Stored game logs for one player (name or player_key), newest first.
     Rows carry the same `stats` dict shape model.season_log produces."""
     start, _ = window(weeks)
+    limit = max(1, min(int(limit), 1000)) if isinstance(limit, (int, float)) \
+        and math.isfinite(limit) else 100
     # Rows written before the accent-folding key carry the legacy key;
     # match either so stored logs don't vanish during the transition.
     from names import legacy_player_key
@@ -370,6 +464,8 @@ def load_player_logs(league, player, weeks=5, limit=100, env=None):
 def load_team_results(league, team_id, weeks=5, limit=100, env=None):
     """Stored results involving one ESPN team id, newest first."""
     start, _ = window(weeks)
+    limit = max(1, min(int(limit), 1000)) if isinstance(limit, (int, float)) \
+        and math.isfinite(limit) else 100
     return supabase_get(GAMES_TABLE, {
         "select": "*", "league": f"eq.{league.upper()}",
         "or": f"(home_team_id.eq.{team_id},away_team_id.eq.{team_id})",
@@ -384,6 +480,10 @@ def stored_completed_ids(league, since, env=None):
     next sweep retries its box score. Any read failure returns an
     empty set (re-fetch; upserts are idempotent)."""
     try:
+        if isinstance(since, datetime):
+            since = since.date()
+        if isinstance(since, str):
+            since = date.fromisoformat(since[:10])
         start = (since - timedelta(days=1)).isoformat()
         games = supabase_get(GAMES_TABLE, {
             "select": "espn_event_id", "league": f"eq.{league.upper()}",
@@ -394,8 +494,10 @@ def stored_completed_ids(league, since, env=None):
         players = supabase_get(PLAYERS_TABLE, {
             "select": "espn_event_id", "league": f"eq.{league.upper()}",
             "game_date": f"gte.{start}", "limit": "50000"}, env=env)
-        with_players = {str(r.get("espn_event_id")) for r in players or []}
-        return {str(r.get("espn_event_id")) for r in games} & with_players
+        if not isinstance(games, list) or not isinstance(players, list):
+            return set()
+        with_players = {str(r.get("espn_event_id")) for r in players if isinstance(r, dict)}
+        return {str(r.get("espn_event_id")) for r in games if isinstance(r, dict)} & with_players
     except Exception:
         return set()
 
@@ -414,7 +516,8 @@ def _count_latest(url, key, table, league, completed_only=False, timeout=20):
         rows = json.loads(resp.read().decode("utf-8") or "[]")
         total = (resp.headers.get("Content-Range") or "").rsplit("/", 1)[-1]
     return (int(total) if total.isdigit() else None,
-            (rows[0].get("game_date") if rows else None))
+            (rows[0].get("game_date") if isinstance(rows, list) and rows
+             and isinstance(rows[0], dict) else None))
 
 
 def stored_counts(env=None):
@@ -460,8 +563,27 @@ def run_backfill(leagues=None, weeks=5, end=None, days=None, dry_run=False, incl
     fetch_json(url, params) -> dict and upsert(table, rows, on_conflict) are
     injectable for tests. In dry_run mode upsert is never called.
     Returns {league: {games, completed, player_rows, failures, ...}, ...}."""
-    leagues = parse_leagues(leagues) if isinstance(leagues, str) or leagues is None \
-        else [str(x).upper() for x in leagues]
+    if isinstance(leagues, str) or leagues is None:
+        leagues = parse_leagues(leagues)
+    else:
+        raw_leagues = leagues if isinstance(leagues, (list, tuple, set)) else []
+        leagues = []
+        for x in raw_leagues:
+            name = str(x).strip().upper()
+            if name not in LEAGUES:
+                raise ValueError(f"unknown league {name!r}")
+            if name not in leagues:
+                leagues.append(name)
+        if not leagues:
+            raise ValueError("no leagues selected")
+    batch_size = int(batch_size) if isinstance(batch_size, (int, float)) \
+        and math.isfinite(batch_size) else 500
+    batch_size = max(1, min(batch_size, 5000))
+    delay = float(delay) if isinstance(delay, (int, float)) and math.isfinite(delay) else 0
+    delay = max(0.0, min(delay, 5.0))
+    if max_games is not None:
+        max_games = max(0, int(max_games)) if isinstance(max_games, (int, float)) \
+            and math.isfinite(max_games) else None
     start, end = window(weeks, end, days=days)
     fetch_json = fetch_json or (lambda url, params=None: http_get_json(url, params))
     if not dry_run and upsert is None:
@@ -491,6 +613,9 @@ def run_backfill(leagues=None, weeks=5, end=None, days=None, dry_run=False, incl
         # a duplicate natural key inside one upsert batch would fail the whole batch
 
         def flush():
+            # Clear each list only after its upsert succeeds: a failed
+            # player batch must not discard games/players a retry in this
+            # same run (or the final flush) can still write idempotently.
             if dry_run:
                 pending_games.clear(); pending_games_bare.clear()
                 pending_players.clear(); return
@@ -503,9 +628,10 @@ def run_backfill(leagues=None, weeks=5, end=None, days=None, dry_run=False, incl
                         for g in pending_games_bare]
                 upsert(GAMES_TABLE, bare, GAMES_CONFLICT)
                 pending_games_bare.clear()
-            for i in range(0, len(pending_players), batch_size):
-                upsert(PLAYERS_TABLE, pending_players[i:i + batch_size], PLAYERS_CONFLICT)
-            pending_players.clear()
+            while pending_players:
+                batch = pending_players[:batch_size]
+                upsert(PLAYERS_TABLE, batch, PLAYERS_CONFLICT)
+                del pending_players[:len(batch)]
 
         day = start
         while day <= end:
@@ -519,10 +645,20 @@ def run_backfill(leagues=None, weeks=5, end=None, days=None, dry_run=False, incl
                 continue
             if delay:
                 sleep(delay)
-            events = board.get("events") or []
+            events = board.get("events") if isinstance(board, dict) else None
+            if not isinstance(events, list):
+                stats["failures"] += 1
+                log(f"  {league} {day} scoreboard malformed (no events list)")
+                day += timedelta(days=1)
+                continue
             day_games = 0
             for event in events:
-                game = game_row(league, event)
+                try:
+                    game = game_row(league, event)
+                except Exception as e:
+                    stats["failures"] += 1
+                    log(f"  {league} {day} event parse FAILED: {e}")
+                    continue
                 if game is None or game["espn_event_id"] in seen_events:
                     continue
                 seen_events.add(game["espn_event_id"])
@@ -573,9 +709,7 @@ def run_backfill(leagues=None, weeks=5, end=None, days=None, dry_run=False, incl
                         flush()
                     except Exception as e:
                         stats["failures"] += 1
-                        log(f"  {league} upsert FAILED (re-run to resume): {e}")
-                        pending_games.clear(); pending_games_bare.clear()
-                        pending_players.clear()
+                        log(f"  {league} upsert FAILED (kept pending; re-run to resume): {e}")
             log(f"  {league} {day}: {day_games} games "
                 f"(total {stats['games']}, completed {stats['completed']}, "
                 f"player rows {stats['player_rows']}, failures {stats['failures']})")

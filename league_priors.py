@@ -15,6 +15,7 @@ in totals jsonb. Seed CSVs in repo are source of truth; auto_backfill
 upserts them once via the scheduled pull.
 """
 import csv
+import math
 import os
 import re
 import sys
@@ -41,10 +42,18 @@ NFL_MARKETS = {"Rush Yds": ("rush_yds",), "Rec Yds": ("rec_yds",),
 
 
 def _num(v):
+    if isinstance(v, bool):
+        return None
     try:
-        return float(str(v).replace(",", "").strip())
+        f = float(str(v).replace(",", "").strip())
     except (TypeError, ValueError):
         return None
+    return f if math.isfinite(f) else None
+
+
+def _games(v, cap=200):
+    g = _num(v)
+    return int(g) if g is not None and 0 < g <= cap and float(g).is_integer() else None
 
 
 def _clean_header(h):
@@ -98,7 +107,8 @@ def _per_game(row, games, markets):
     out = {}
     for market, fields in markets.items():
         vals = [_num(row.get(f)) for f in fields]
-        if all(v is not None for v in vals):
+        # Counting stats cannot be negative; yardage totals can (rarely).
+        if all(v is not None and (v >= 0 or "Yds" in market) for v in vals):
             out[market] = round(sum(vals) / games, 4)
     return out
 
@@ -110,8 +120,8 @@ def load_nhl(path=None):
                          "duplicates_dropped": 0, "goalies": 0}
     for row in _rows(path or NHL_PATH, NHL_ALIASES):
         stats["rows"] += 1
-        games = _num(row.get("gp"))
-        if not row.get("name") or not games or games <= 0:
+        games = _games(row.get("gp"))
+        if not row.get("name") or not games:
             stats["skipped_no_stats"] += 1
             continue
         totals = {k: _num(v) for k, v in row.items()
@@ -119,7 +129,7 @@ def load_nhl(path=None):
         prior = {"league": "NHL", "season": 2025,
                  "player_name": row["name"], "player_key": pkey(row["name"]),
                  "team": row.get("team", ""), "position": row.get("pos", ""),
-                 "games": int(games),
+                 "games": games,
                  "per_game": _per_game(row, games, NHL_MARKETS),
                  "shooting": {}, "totals": totals,
                  "player_ranking": None, "rank_per_game": None,
@@ -142,8 +152,8 @@ def load_nfl(path=None):
                          "duplicates_dropped": 0, "with_injury": 0}
     for row in _rows(path or NFL_PATH, NFL_ALIASES):
         stats["rows"] += 1
-        games = _num(row.get("gp"))
-        if not row.get("name") or not games or games <= 0:
+        games = _games(row.get("gp"))
+        if not row.get("name") or not games:
             stats["skipped"] += 1
             continue
         totals = {k: _num(row.get(k)) for k in
@@ -159,7 +169,7 @@ def load_nfl(path=None):
         prior = {"league": "NFL", "season": 2026,
                  "player_name": row["name"], "player_key": pkey(row["name"]),
                  "team": row.get("team", ""), "position": row.get("pos", ""),
-                 "games": int(games),
+                 "games": games,
                  "per_game": _per_game(row, games, NFL_MARKETS),
                  "shooting": {}, "totals": totals,
                  "player_ranking": None, "rank_per_game": None,
@@ -186,16 +196,18 @@ def nhl_position_map(path=None):
 
 
 def prior_weight(prior_games, current_games, strength=PRIOR_STRENGTH):
-    if not prior_games or prior_games <= 0:
+    pg, cg, st = _num(prior_games), _num(current_games), _num(strength)
+    if not pg or pg <= 0 or st is None or st < 0:
         return 0.0
-    s = strength * min(1.0, prior_games / FULL_STRENGTH_GAMES)
-    return s / (s + max(0, current_games or 0))
+    s = st * min(1.0, pg / FULL_STRENGTH_GAMES)
+    return s / (s + max(0.0, cg or 0.0)) if s else 0.0
 
 
 def blend(prior_rate, current_rate, prior_games, current_games):
+    prior_rate, current_rate = _num(prior_rate), _num(current_rate)
     if prior_rate is None:
         return current_rate
-    if current_rate is None or not current_games:
+    if current_rate is None or not _num(current_games):
         return prior_rate
     w = prior_weight(prior_games, current_games)
     return w * prior_rate + (1 - w) * current_rate
@@ -203,7 +215,7 @@ def blend(prior_rate, current_rate, prior_games, current_games):
 
 def upsert(priors, upsert_fn=None):
     rows = [{**p, "fetched_at": datetime.now(timezone.utc).isoformat()}
-            for p in priors.values()]
+            for p in (priors or {}).values() if isinstance(p, dict)]
     if upsert_fn is None:
         from backfill_5wk import make_upsert, supabase_env
         url, key = supabase_env()

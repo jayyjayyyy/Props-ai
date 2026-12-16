@@ -30,6 +30,7 @@ tonight's finals, stored counts when available) that the app banner
 shows in plain English.
 """
 import json
+import math
 import time
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -76,12 +77,37 @@ def parse_marker(raw):
     done = m.get("done")
     if not isinstance(done, list):
         done = []  # corrupt marker type must not wedge every pull
-    return {"anchor": m.get("anchor"), "done": [str(u) for u in done]}
+    valid = set(work_units())
+    clean = []
+    for u in done:
+        u = str(u)
+        if u in valid and u not in clean:
+            clean.append(u)
+    anchor = m.get("anchor")
+    return {"anchor": anchor if isinstance(anchor, str) else None, "done": clean}
 
 
 def next_units(marker):
     done = set(marker.get("done") or [])
     return [u for u in work_units() if u not in done]
+
+
+def _failures(stats):
+    if not isinstance(stats, dict):
+        return 1
+    try:
+        n = float(stats.get("failures") or 0)
+    except (TypeError, ValueError):
+        return 1
+    return int(n) if math.isfinite(n) and n > 0 else 0
+
+
+def _count(v):
+    try:
+        n = float(v or 0)
+    except (TypeError, ValueError):
+        return 0
+    return int(n) if math.isfinite(n) and n > 0 else 0
 
 
 def _valid_anchor(marker, yesterday, log):
@@ -121,6 +147,9 @@ def maybe_run(get_setting, save_setting, run_chunk, upsert_prior,
     """
     completed = []
     try:
+        if not isinstance(budget_s, (int, float)) or not math.isfinite(budget_s) \
+                or budget_s < 0:
+            budget_s = 480
         yesterday = yesterday_et(today)
         marker = parse_marker(get_setting(MARKER_KEY))
         anchor, marker = _valid_anchor(marker, yesterday, log)
@@ -146,9 +175,10 @@ def maybe_run(get_setting, save_setting, run_chunk, upsert_prior,
                     league, idx = unit.split(":")
                     end = anchor - timedelta(days=7 * int(idx))
                     summary = run_chunk(league, end)
-                    stats = (summary or {}).get(league) or {}
-                    if stats.get("failures"):
-                        log(f"auto-backfill: {unit} had {stats['failures']} "
+                    stats = summary.get(league) if isinstance(summary, dict) else None
+                    stats = stats if isinstance(stats, dict) else {}
+                    if _failures(stats):
+                        log(f"auto-backfill: {unit} had {_failures(stats)} "
                             "failure(s); skipping it this pull, will retry")
                         failed.append(unit)
                         continue
@@ -200,6 +230,8 @@ def _today_sweep(run_today, today, log):
     saved or None on failure}. Never raises."""
     try:
         summary = run_today(today) or {}
+        if not isinstance(summary, dict):
+            summary = {}
     except Exception as e:
         log(f"finals sweep: failed ({e}); will retry next pull")
         return {}
@@ -208,12 +240,12 @@ def _today_sweep(run_today, today, log):
         stats = summary.get(league)
         if not isinstance(stats, dict):
             continue
-        if stats.get("failures"):
-            log(f"finals sweep: {league} had {stats['failures']} "
+        if _failures(stats):
+            log(f"finals sweep: {league} had {_failures(stats)} "
                 "failure(s); stored rows kept, retry next pull")
             out[league] = None
         else:
-            out[league] = int(stats.get("completed") or 0)
+            out[league] = _count(stats.get("completed"))
     saved = sum(n for n in out.values() if n)
     if saved:
         log(f"finals sweep: {saved} finished game(s) saved tonight")
@@ -274,7 +306,9 @@ def _rolling_refresh(get_setting, save_setting, run_refresh, yesterday,
             m = {}
         if not isinstance(m, dict):
             m = {}
-        through = m.get("through") if isinstance(m.get("through"), dict) else {}
+        raw_through = m.get("through") if isinstance(m.get("through"), dict) else {}
+        through = {lg: str(raw_through[lg]) for lg in LEAGUES
+                   if isinstance(raw_through.get(lg), str)}
         # Migrate old {date, done} marker conservatively (idempotent upserts).
         if not through and m.get("date"):
             try:
@@ -293,6 +327,11 @@ def _rolling_refresh(get_setting, save_setting, run_refresh, yesterday,
             try:
                 cur = date.fromisoformat(str(raw_through)) if raw_through else yesterday - timedelta(days=2)
             except ValueError:
+                cur = yesterday - timedelta(days=2)
+            if cur > yesterday:
+                # A future through-date is corruption; left alone it would
+                # freeze this league's finals capture until that date.
+                log(f"auto-refresh: {league} through {cur} is in the future; resetting")
                 cur = yesterday - timedelta(days=2)
             if cur >= yesterday:
                 continue
@@ -335,7 +374,7 @@ def run_from_pull(core, log=print):
 
     try:
         budget = float(os.environ.get("AUTO_BACKFILL_BUDGET_MIN") or 8) * 60
-        if budget <= 0:
+        if not math.isfinite(budget) or budget <= 0:
             raise ValueError
     except ValueError:
         log("auto-backfill: invalid AUTO_BACKFILL_BUDGET_MIN; using 8 min")
@@ -355,11 +394,18 @@ def run_from_pull(core, log=print):
         # scoreboard call per league plus genuinely new finals).
         out = {}
         for league in LEAGUES:
-            skip = backfill_5wk.stored_completed_ids(league, today)
-            summary = backfill_5wk.run_backfill(
-                leagues=[league], days=1, end=today, skip_events=skip,
-                log=log)
-            out.update(summary)
+            try:
+                skip = backfill_5wk.stored_completed_ids(league, today)
+                summary = backfill_5wk.run_backfill(
+                    leagues=[league], days=1, end=today, skip_events=skip,
+                    log=log)
+                if isinstance(summary, dict):
+                    out.update(summary)
+            except Exception as e:
+                # One league's failure must not freeze tonight's finals
+                # capture for the other five.
+                log(f"finals sweep: {league} failed ({e}); retry next pull")
+                out[league] = {"completed": 0, "failures": 1}
         return out
 
     def memory_counts():

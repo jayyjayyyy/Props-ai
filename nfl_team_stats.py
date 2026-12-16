@@ -17,6 +17,7 @@ Storage: props_settings JSON via the scheduled pull's auto-upload
 """
 import csv
 import json
+import math
 import os
 import re
 from datetime import datetime, timezone
@@ -49,10 +50,17 @@ ABBR = {
 
 
 def _num(v):
+    if isinstance(v, bool):
+        return None
     try:
-        return float(str(v).strip().rstrip("%"))
+        f = float(str(v).strip().rstrip("%"))
     except (TypeError, ValueError):
         return None
+    return f if math.isfinite(f) else None
+
+
+_RANGES = {"plays_per_game": (0, 120), "pass_pct": (0, 100),
+           "pts_per_game": (0, 100), "games": (0, 30), "gp": (0, 30)}
 
 
 def teams(path=None):
@@ -61,13 +69,16 @@ def teams(path=None):
     out = {}
     with open(path, newline="", encoding="utf-8-sig") as f:
         for r in csv.DictReader(f):
-            if not r.get("team"):
+            team = str(r.get("team") or "").strip()
+            if not team or team in out:
                 continue
-            row = {"team": r["team"]}
+            row = {"team": team}
             for k, v in r.items():
-                if k != "team":
-                    row[k] = _num(v)
-            out[r["team"]] = row
+                if k and k != "team":
+                    val = _num(v)
+                    lo, hi = _RANGES.get(k, (None, None))
+                    row[k] = val if val is None or lo is None or lo <= val <= hi else None
+            out[team] = row
     return out
 
 
@@ -77,8 +88,8 @@ def _norm(s):
 
 def lookup(key, table=None):
     """Find a team by abbreviation, full name, or nickname/last word."""
-    table = table if table is not None else teams()
-    if not key:
+    table = table if isinstance(table, dict) else teams()
+    if not key or not isinstance(key, (str, int)):
         return None
     k = str(key).strip()
     if k.upper() in ABBR:
@@ -91,10 +102,10 @@ def lookup(key, table=None):
 
 
 def league_averages(table=None):
-    table = table if table is not None else teams()
-    rows = list(table.values())
+    table = table if isinstance(table, dict) else teams()
+    rows = [r for r in table.values() if isinstance(r, dict)]
     def avg(field):
-        vals = [r[field] for r in rows if r.get(field) is not None]
+        vals = [v for r in rows if (v := _num(r.get(field))) is not None]
         return sum(vals) / len(vals) if vals else None
     return {"plays_per_game": avg("plays_per_game"),
             "pass_pct": avg("pass_pct"),
@@ -135,8 +146,9 @@ def context_notes(team_key="", opp_abbr="", market="", game_time=None,
     note = (f"NFL team snapshot {SNAPSHOT_DATE} vs {opp['team']}: "
             + ", ".join(bits) + " — pace/pass-rate context only; "
             "live team total wins")
-    if team_total is not None:
-        note += f" (book team total {float(team_total):.1f})"
+    total = _num(team_total)
+    if total is not None and 0 <= total <= 100:
+        note += f" (book team total {total:.1f})"
     return [note]
 
 
