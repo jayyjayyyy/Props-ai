@@ -1,5 +1,8 @@
 """Pick-card checks, the stale-data banner, the CSV import, and the ROI panel."""
+import math
 import re
+
+import ui_guard
 
 try:
     import streamlit as st
@@ -22,7 +25,8 @@ def empty_html(title, detail):
 
 def checks_html(r):
     """Compact pass/fail chips, then one line of detail per check."""
-    checks = r.get("profile_checks") or []
+    checks = [c for c in (r.get("profile_checks") or [])
+              if isinstance(c, dict)] if isinstance(r, dict) else []
     if not checks:
         return ""
     chips = "".join(
@@ -61,10 +65,13 @@ def recent_label(recent):
 
 def kalshi_quote(r):
     """The Kalshi contract on this row, or None when the price is a sportsbook."""
-    k = r.get("kalshi")
-    if not isinstance(k, dict) or k.get("ask_cents") is None:
+    k = r.get("kalshi") if isinstance(r, dict) else None
+    if not isinstance(k, dict):
         return None
-    return k
+    cents = ui_guard.finite(k.get("ask_cents"), None)
+    if cents is None or not 0 < cents < 100:
+        return None
+    return {**k, "ask_cents": int(round(cents))}
 
 
 def books_pct(r):
@@ -72,8 +79,9 @@ def books_pct(r):
     it as prob_market (older rows: market_prob); either may be a 0-1 share."""
     for k in ("prob_market", "market_prob"):
         v = r.get(k)
-        if isinstance(v, (int, float)) and v == v:
-            return float(v) * 100 if 0 < v <= 1 else float(v)
+        v = ui_guard.finite(v, None)
+        if v is not None and 0 <= v <= 100:
+            return round(v * 100, 10) if 0 < v <= 1 else v
     return None
 
 
@@ -83,9 +91,9 @@ def vs_books_html(r):
     b = books_pct(r)
     if b is None:
         return ""
-    p = r.get("prob")
+    p = ui_guard.finite(r.get("prob"), None) if isinstance(r, dict) else None
     gap = ""
-    if isinstance(p, (int, float)):
+    if p is not None:
         d = p - b
         gap = (" · same as the app" if abs(d) < 0.5
                else f' · app <b style="color:{"#2BD47D" if d > 0 else "#FF5A5F"}">{d:+.0f} pts</b>')
@@ -119,12 +127,13 @@ def _option_label(r, o):
 def _option_price(o):
     """Best price at this line, plainly: 'Pinnacle −160', or the Kalshi
     ask when no sportsbook price survived."""
-    if o.get("price") is not None and o.get("book"):
-        p = int(o["price"])
+    price = ui_guard.finite(o.get("price"), None)
+    if price is not None and abs(price) >= 100 and o.get("book"):
+        p = int(price)
         return f"{o['book']} {'+' if p > 0 else ''}{p}"
-    kq = o.get("kalshi") or {}
-    if kq.get("ask_cents") is not None:
-        return f"Kalshi {int(kq['ask_cents'])}¢"
+    kq = kalshi_quote(o)
+    if kq:
+        return f"Kalshi {kq['ask_cents']}¢"
     return ""
 
 
@@ -143,28 +152,34 @@ def options_html(r, limit=3):
     shown = opts if limit is None else opts[:limit]
     lines = []
     for i, o in enumerate(shown):
-        chance = (f"{o['hit_pct']:.0f}% chance" if o.get("hit_pct") is not None
-                  else "")
-        push = (f" · {o['push_pct']:.0f}% push (refunds)"
-                if (o.get("push_pct") or 0) >= 1 else "")
+        hit = ui_guard.finite(o.get("hit_pct"), None)
+        push_pct = ui_guard.finite(o.get("push_pct"), 0)
+        chance = f"{hit:.0f}% chance" if hit is not None else ""
+        push = (f" · {push_pct:.0f}% push (refunds)"
+                if push_pct >= 1 else "")
         price = _option_price(o)
         head = (f"Most likely to hit: <b>{_esc(_option_label(r, o))}</b>"
                 if i == 0 else f"<b>{_esc(_option_label(r, o))}</b>")
         bits = " · ".join(x for x in (price, chance) if x)
         line = f'<div class="opt{" opt-head" if i == 0 else ""}">{head}' \
                + (f" — {_esc(bits)}" if bits else "") + _esc(push)
-        others = [b for b in (o.get("books") or [])[1:]]
+        others = [b for b in (o.get("books") or [])[1:]
+                  if isinstance(b, dict) and b.get("book")
+                  and ui_guard.finite(b.get("price"), None) is not None
+                  and abs(ui_guard.finite(b.get("price"))) >= 100][:12]
         if others:
             line += ('<span class="opt-books"> · also '
                      + " · ".join(f"{_esc(b['book'])} "
-                                  f"{'+' if int(b['price']) > 0 else ''}{int(b['price'])}"
+                                  f"{'+' if int(float(b['price'])) > 0 else ''}"
+                                  f"{int(float(b['price']))}"
                                   for b in others) + "</span>")
-        kq = o.get("kalshi") or {}
-        if kq.get("ask_cents") is not None and o.get("price") is not None:
-            depth = (f", {int(kq['depth']):,} contracts"
-                     if isinstance(kq.get("depth"), (int, float)) else "")
+        kq = kalshi_quote(o)
+        if kq and o.get("price") is not None:
+            depth_n = ui_guard.finite(kq.get("depth"), None)
+            depth = (f", {int(depth_n):,} contracts"
+                     if depth_n is not None else "")
             line += (f'<span class="opt-books"> · Kalshi '
-                     f"{int(kq['ask_cents'])}¢{_esc(depth)}</span>")
+                     f"{kq['ask_cents']}¢{_esc(depth)}</span>")
         if o.get("alt_only"):
             line += '<span class="opt-books"> · alt line</span>'
         if o.get("stale"):
@@ -172,13 +187,14 @@ def options_html(r, limit=3):
         elif o.get("steam"):
             line += '<span class="opt-flag"> 💨 steam</span>'
         lines.append(line + "</div>")
-    bv = r.get("best_value") or {}
+    bv = r.get("best_value") if isinstance(r.get("best_value"), dict) else {}
     if bv:
-        chance = (f"{bv['hit_pct']:.0f}% chance" if bv.get("hit_pct") is not None
-                  else "")
+        hit = ui_guard.finite(bv.get("hit_pct"), None)
+        ev_best = ui_guard.finite(bv.get("ev_best"), None)
+        chance = f"{hit:.0f}% chance" if hit is not None else ""
         bits = " · ".join(x for x in (_option_price(bv), chance,
-                                      f"EV {bv['ev_best']:+.1f}%"
-                                      if bv.get("ev_best") is not None else "")
+                                      f"EV {ev_best:+.1f}%"
+                                      if ev_best is not None else "")
                           if x)
         lines.append(f'<div class="opt opt-val">Best value: '
                      f"<b>{_esc(_option_label(r, bv))}</b>"
@@ -193,7 +209,7 @@ def price_vs(r):
     k = kalshi_quote(r)
     if not k:
         return r.get("best odds") or ""
-    return f"{(k.get('action') or 'YES').upper()} {int(k['ask_cents'])}¢"
+    return f"{str(k.get('action') or 'YES').upper()} {k['ask_cents']}¢"
 
 
 from signals import effective_verdict  # noqa: F401  (leaf home; cards/digest/rank agree)
@@ -201,10 +217,11 @@ from signals import effective_verdict  # noqa: F401  (leaf home; cards/digest/ra
 
 def tags_html(r):
     bits = []
-    kq = r.get("kalshi") or {}
+    kq = kalshi_quote(r) or {}
     if kq.get("thin"):
         bits.append('<span class="tag thin">Thin book</span>')
-    goalie = next((c for c in (r.get("profile_checks") or []) if c.get("key") == "goalies"
+    goalie = next((c for c in (r.get("profile_checks") or [])
+                   if isinstance(c, dict) and c.get("key") == "goalies"
                    and c.get("status") == "pending"), None)
     if goalie:
         bits.append('<span class="tag goalie">Goalies pending</span>')
@@ -215,9 +232,10 @@ def tags_html(r):
 
 def spark_html(marks):
     """Hit/miss bars for the last games, oldest on the left."""
-    if not marks:
+    if not isinstance(marks, (list, tuple)) or not marks:
         return ""
-    bars = "".join(f'<i class="{"h" if m else "m"}" style="height:{14 if m else 7}px"></i>' for m in marks)
+    bars = "".join(f'<i class="{"h" if m else "m"}" style="height:{14 if m else 7}px"></i>'
+                   for m in marks[-30:])
     return f'<span class="spark" title="Recent hits">{bars}</span>'
 
 
@@ -228,10 +246,7 @@ def edge_html(r, label=True):
     label=False keeps just the bar for full-density cards, where the
     read strip below already prints edge + EV (no number twice)."""
     def num(key):
-        try:
-            return float(r[key]) if r.get(key) is not None else None
-        except (TypeError, ValueError):
-            return None
+        return ui_guard.finite(r.get(key), None)
     edge, evu, ev = num("edge_pp"), num("ev_units"), num("ev")
     if edge is None and evu is None and ev is None:
         return ""
@@ -267,7 +282,8 @@ def kalshi_label(r):
     side = str(r.get("side") or "")
     sel = str(r.get("selection") or r.get("player/team") or "")
     point = r.get("point")
-    line = f"{float(point):g}" if isinstance(point, (int, float)) else ""
+    point_n = ui_guard.finite(point, None)
+    line = f"{point_n:g}" if point_n is not None else ""
     unit = _TOTAL_UNIT.get(str(r.get("sport") or "").upper(), "")
     if market == "Game Total" and side and line:
         what = f"{side} {line} {unit}".strip()
@@ -276,7 +292,7 @@ def kalshi_label(r):
     elif market == "Moneyline" and sel:
         what = f"{sel} to win"
     elif market == "Spread" and sel and line:
-        what = f"{sel} {float(point):+g}"
+        what = f"{sel} {point_n:+g}"
     elif sel and market and side and line:
         what = f"{sel} {market.lower()} {side.lower()} {line}"
     elif sel and market:
@@ -287,13 +303,14 @@ def kalshi_label(r):
 
 
 def kalshi_line(r):
-    kq = r.get("kalshi") or None
+    kq = kalshi_quote(r)
     if not kq:
         return ""
-    action = (kq.get("action") or "YES").upper()
+    action = str(kq.get("action") or "YES").upper()
     cls = "yes" if action == "YES" else "no"
-    depth = ("contracts available unknown" if kq.get("depth") is None
-             else f"{int(kq['depth']):,} contracts available at this price")
+    depth_n = ui_guard.finite(kq.get("depth"), None)
+    depth = ("contracts available unknown" if depth_n is None
+             else f"{int(depth_n):,} contracts available at this price")
     return (f'<div class="kx"><div class="kx-top"><span class="kx-badge {cls}">{_esc(action)}</span>'
             f'<div class="kx-ask">{kq.get("ask_cents")}¢<small>per contract</small></div></div>'
             f'<div class="kx-label">{_esc(kalshi_label(r))} · {depth}</div></div>')
@@ -301,10 +318,10 @@ def kalshi_line(r):
 
 def copy_text(r):
     """Ticker, side, and ask, for the one-tap copy control."""
-    kq = r.get("kalshi") or None
-    if not kq:
+    kq = kalshi_quote(r)
+    if not kq or not kq.get("ticker"):
         return ""
-    return f"{kq.get('ticker')} {kq.get('action')} @ {kq.get('ask_cents')}c"
+    return f"{kq.get('ticker')} {kq.get('action') or 'YES'} @ {kq['ask_cents']}c"
 
 
 def slate_html(counts):
@@ -313,9 +330,15 @@ def slate_html(counts):
     Was a full hero block repeating the per-sport counts the sport pills
     right below it already show; on a phone that pushed the first card
     off screen. Same numbers, one line."""
-    cells = " · ".join(
-        f"{_esc(sp)} {n}" for sp, (n, _day) in (counts or {}).items() if n)
-    total = sum(n for n, _d in (counts or {}).values())
+    clean = {}
+    if isinstance(counts, dict):
+        for sp, v in counts.items():
+            n = ui_guard.finite(v[0] if isinstance(v, (list, tuple)) and v
+                                else v, None)
+            if n is not None and n > 0:
+                clean[sp] = int(n)
+    cells = " · ".join(f"{_esc(sp)} {n}" for sp, n in clean.items())
+    total = sum(clean.values())
     dim = f' <span class="ss-dim">{cells}</span>' if cells else ""
     return (f'<div class="status-strip"><span>🏟️ <b>{total} games</b> '
             f'on the board</span>{dim}</div>')
@@ -323,10 +346,14 @@ def slate_html(counts):
 
 def hero_html(rows, title="Tonight's plays"):
     """Counts and the best edge from the rows already on screen."""
-    plays = [r for r in rows or [] if effective_verdict(r) == "PLAY"]
-    pending = sum(1 for r in rows or [] if effective_verdict(r) == "PENDING")
-    best = max((r.get("ev") or r.get("edge_pp") or 0) for r in plays) if plays else None
-    thin = sum(1 for r in plays if (r.get("kalshi") or {}).get("thin"))
+    rows = ui_guard.dict_rows(rows)
+    plays = [r for r in rows if effective_verdict(r) == "PLAY"]
+    pending = sum(1 for r in rows if effective_verdict(r) == "PENDING")
+    vals = [v for r in plays
+            if (v := ui_guard.finite(r.get("ev", r.get("edge_pp")), None))
+            is not None]
+    best = max(vals) if vals else None
+    thin = sum(1 for r in plays if (kalshi_quote(r) or {}).get("thin"))
     best_s = "—" if best is None else f"{best:+.1f}%"
     return (f'<section class="hero"><div class="hero-k">Board</div>'
             f'<div class="hero-t">{_esc(title)}</div><div class="hero-stats">'
@@ -341,14 +368,14 @@ def health_banner():
     import core
     from logutil import recent
     bits = []
-    fails = recent(3600)
+    fails = [f for f in (recent(3600) or []) if isinstance(f, dict)]
     if fails:
         n = len(fails)
-        last = max(fails, key=lambda f: f["at"])
+        last = max(fails, key=lambda f: str(f.get("at") or ""))
         detail = f" — {last['detail']}" if last.get("detail") else ""
         cnt = f" ×{last['count']}" if last.get("count", 1) > 1 else ""
         bits.append(f"{n} data issue{'s' if n != 1 else ''} in the last hour "
-                    f"(last: {last['where']}{detail}{cnt})")
+                    f"(last: {last.get('where') or 'data call'}{detail}{cnt})")
     warns = list(getattr(core, "KALSHI_WARNINGS", []) or [])
     if warns:
         bits.append(str(warns[-1]))
@@ -412,19 +439,21 @@ def health_banner():
 
 def roi_bars(table):
     """Horizontal bars for ROI. The zero line sits in the middle of the track."""
-    shown = [r for r in table if r.get("roi") is not None and r.get("sport") != "All"][:12]
+    shown = [r for r in ui_guard.dict_rows(table)
+             if ui_guard.finite(r.get("roi"), None) is not None
+             and r.get("sport") != "All"][:12]
     if not shown:
         return ""
-    span = max(0.05, max(abs(r["roi"]) for r in shown))
+    span = max(0.05, max(abs(float(r["roi"])) for r in shown))
     bits = []
     for r in shown:
-        roi = r["roi"]
+        roi = float(r["roi"])
         half = 50 * abs(roi) / span
         if roi >= 0:
             style = f"left:50%;width:{half:.1f}%;background:#3DDC97"
         else:
             style = f"right:50%;width:{half:.1f}%;background:#FF5C6C"
-        bits.append(f'<div class="roi-row"><div class="nm">{_esc(r["sport"])} {_esc(r["market"])}</div>'
+        bits.append(f'<div class="roi-row"><div class="nm">{_esc(r.get("sport"))} {_esc(r.get("market"))}</div>'
                     f'<div class="roi-track"><i style="{style}"></i></div>'
                     f'<div>{"+" if roi >= 0 else ""}{roi:.0%}</div></div>')
     return f'<div class="roi-bars">{"".join(bits)}</div>'
@@ -432,8 +461,15 @@ def roi_bars(table):
 
 def calibration_svg(labels, predicted, actual):
     """Calibration curve in a fixed panel. Predicted is the x-axis, actual hits the y-axis."""
-    if not labels:
+    pairs = []
+    for p, a in zip(predicted or [], actual or []):
+        pn, an = ui_guard.finite(p, None), ui_guard.finite(a, None)
+        if pn is not None and an is not None:
+            pairs.append((max(0.0, min(1.0, pn)), max(0.0, min(1.0, an))))
+    if not labels or not pairs:
         return ""
+    predicted = [p for p, _a in pairs]
+    actual = [a for _p, a in pairs]
     w, h, pad_l, pad_r, pad_t, pad_b = 480, 220, 36, 16, 16, 32
     def xy(px, py):
         return pad_l + px * (w - pad_l - pad_r), h - pad_b - py * (h - pad_t - pad_b)
@@ -467,9 +503,13 @@ def roi_block(rows, title="Sport and market ROI"):
     st.caption("One unit staked at the logged American odds. Voids are left out. "
                "Hit and win both count as a win.")
     st.markdown(roi_bars(table), unsafe_allow_html=True)
-    df = pd.DataFrame(table)
-    df["hit"] = df["hit"].map(lambda x: None if x is None else round(100 * x, 1))
-    df["roi"] = df["roi"].map(lambda x: None if x is None else round(100 * x, 1))
+    df = pd.DataFrame(ui_guard.dict_rows(table, cap=ui_guard.MAX_TABLE_ROWS))
+    for col in ("hit", "roi"):
+        if col not in df:
+            df[col] = None
+        df[col] = df[col].map(
+            lambda x: None if ui_guard.finite(x, None) is None
+            else round(100 * float(x), 1))
     st.dataframe(df, hide_index=True, width="stretch", column_config={
         "hit": st.column_config.NumberColumn("Hit %", format="%.1f%%"),
         "roi": st.column_config.NumberColumn("ROI %", format="%+.1f%%"),
@@ -498,7 +538,8 @@ def import_picks(sb_insert):
 
 def slip_warning(legs):
     import gates
-    flags = gates.slip_flags(legs)
+    flags = [f for f in (gates.slip_flags(ui_guard.dict_rows(legs)) or [])
+             if isinstance(f, dict) and f.get("detail")]
     for f in flags:
-        st.warning(f["detail"])
+        st.warning(str(f["detail"]))
     return flags

@@ -46,7 +46,7 @@ for _mod in (core, model, share):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "quickadd", "appearance", "usage_feeds"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "quickadd", "appearance", "usage_feeds"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, parlay_math, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -57,6 +57,7 @@ import feeds  # noqa: E402
 import signals  # noqa: E402
 import watchlist  # noqa: E402
 import ui_auth  # noqa: E402
+import ui_guard  # noqa: E402
 import ui_panels  # noqa: E402
 import validation  # noqa: E402
 import experience  # noqa: E402
@@ -1074,18 +1075,23 @@ def describe(c):
     bits = []
     if c.get("venue"):
         bits.append(f"🏟️ {c['venue']}" + (" (indoor)" if c.get("indoor") else ""))
-    if c.get("records"):
-        bits.append("📊 " + " · ".join(f"{k.split()[-1]} {v}" for k, v in c["records"].items()))
-    if c.get("probables"):
-        bits.append("🧤 Probable starters: " + " vs ".join(c["probables"].values()))
-    w = c.get("weather")
-    if w:
+    c = c if isinstance(c, dict) else {}
+    if isinstance(c.get("records"), dict) and c["records"]:
+        bits.append("📊 " + " · ".join(
+            f"{str(k).split()[-1]} {v}" for k, v in c["records"].items()
+            if str(k).split()))
+    if isinstance(c.get("probables"), dict) and c["probables"]:
+        bits.append("🧤 Probable starters: " + " vs ".join(
+            str(v) for v in c["probables"].values() if v))
+    w = c.get("weather") if isinstance(c.get("weather"), dict) else None
+    if w and all(ui_guard.finite(w.get(k), None) is not None
+                 for k in ("temp_f", "wind_mph", "gust_mph", "rain_pct")):
         bits.append(f"🌤️ {w['temp_f']}°F · wind {w['wind_mph']} mph (gusts {w['gust_mph']}) · "
                     f"rain {w['rain_pct']}%")
     elif c.get("espn_weather"):
         bits.append(f"🌤️ {c['espn_weather']}")
-    if c.get("b2b"):
-        bits.append("😴 Back-to-back: " + ", ".join(c["b2b"]))
+    if isinstance(c.get("b2b"), (list, tuple)) and c["b2b"]:
+        bits.append("😴 Back-to-back: " + ", ".join(str(x) for x in c["b2b"]))
     try:
         import usage_feeds as _uf
         crew = _uf.officials_text(c.get("officials"))
@@ -1114,7 +1120,7 @@ def ring(pct, value=None, sub="", size=104, color=None, big=False):
     import math
     GAUGE_N[0] += 1
     gid = f"rg{GAUGE_N[0]}"
-    p = max(0.0, min(100.0, float(pct)))
+    p = ui_guard.clamp(pct, 0.0, 100.0, 0.0)
     col = color or level_color(p)
     value = f"{p:.0f}%" if value is None else str(value)
     head, _, tail = value.partition(" ")
@@ -1160,7 +1166,9 @@ def gauge(pct, width=118, sub="to hit", big=False):
 
 def factors(r):
     """(label, 0-100 bar, value text) for every signal behind a pick."""
-    clamp = lambda x: max(0.0, min(100.0, x))
+    clamp = lambda x: ui_guard.clamp(x, 0.0, 100.0, 0.0)
+    r = ui_guard.render_row(r) or {"prob": 0.0, "ev": 0.0, "books": 0,
+                                   "agreement": ""}
     k = ui_panels.kalshi_quote(r)
     if k:
         depth = k.get("depth")
@@ -1168,8 +1176,13 @@ def factors(r):
         if depth is None:
             depth_bar, depth_txt = (25, "Thin") if thin else (40, "Unknown")
         else:
-            depth_bar = 30 if thin else min(100, 40 + depth / 5)
-            depth_txt = f"{int(depth):,} available" if not thin else f"Thin · {int(depth):,}"
+            depth_n = ui_guard.finite(depth, None)
+            if depth_n is None:
+                depth_bar, depth_txt = (25, "Thin") if thin else (40, "Unknown")
+            else:
+                depth_bar = 30 if thin else min(100, 40 + depth_n / 5)
+                depth_txt = (f"{int(depth_n):,} available" if not thin
+                             else f"Thin · {int(depth_n):,}")
         out = [
             ("Hit chance", r["prob"], f"{r['prob']:.0f}%"),
             ("Edge vs ask", clamp(50 + r["ev"] * 5), f"{r['ev']:+.1f}%"),
@@ -1207,12 +1220,13 @@ def money(ev):
 
 def who_of(r):
     """(name, short name, the bet in words, is a player) for the card a gauge sits on."""
-    name = r.get("selection") or r.get("player/team") or "This pick"
+    r = r if isinstance(r, dict) else {}
+    name = ui_guard.text(r.get("selection") or r.get("player/team")) or "This pick"
     player = r.get("market") not in TEAM_MARKETS
     short = name.split()[-1] if player and " " in name else name
-    mk = r.get("market", "")
+    mk = ui_guard.text(r.get("market"))
     if player:
-        pk = r.get("pick", "")
+        pk = ui_guard.text(r.get("pick"))
         bet = (f"{name} {mk}" if pk.startswith("Yes") else f"{name} no {mk}" if pk.startswith("No")
                else f"{name} {pk} {mk}").strip()
     elif core.base_market(mk) == "Moneyline":
@@ -1225,6 +1239,8 @@ def who_of(r):
 def factor_why(lab, r):
     """Plain-words meaning of each factor gauge, about this card's player and bet."""
     name, short, bet, player = who_of(r)
+    r = ui_guard.render_row(r) or {"prob": 0.0, "ev": 0.0, "best odds": "",
+                                   "book": "", "price": None}
     p, ev, odds = r["prob"], r["ev"], r["best odds"]
     try:
         imp = implied(r["price"]) * 100
@@ -1234,8 +1250,10 @@ def factor_why(lab, r):
         k = ui_panels.kalshi_quote(r)
         if k:
             action = (k.get("action") or "YES").upper()
-            cents = int(k["ask_cents"])
-            depth = "unknown" if k.get("depth") is None else f"{int(k['depth']):,} contracts"
+            cents = k["ask_cents"]
+            depth_n = ui_guard.finite(k.get("depth"), None)
+            depth = ("unknown" if depth_n is None
+                     else f"{int(depth_n):,} contracts")
             thin = " The book is thin, so the stake is capped." if k.get("thin") else ""
             return (f"<p>Buy <b>{action}</b> on Kalshi at <b>{cents}¢</b>, which is a <b>{cents}%</b> "
                     f"implied chance before the fee. The model has this at <b>{p:.0f}%</b>.</p>"
@@ -1549,8 +1567,11 @@ def gates_html(r, detail=True):
                       for c in (r.get("profile_checks") or [])
                       if c.get("status") in ("fail", "pending"))
         return bad
-    chips = "".join(f'<span class="gt g-{r["gates"][g][0]}">{GATE_ICON[r["gates"][g][0]]} {g}</span>'
-                    for g in GATES)
+    gates = (ui_guard.render_row(r) or {}).get("gates") or {}
+    chips = "".join(
+        f'<span class="gt g-{gates.get(g, ("na", ""))[0]}">'
+        f'{GATE_ICON.get(gates.get(g, ("na", ""))[0], "➖")} {g}</span>'
+        for g in GATES)
     if not detail:
         # Compact: chips only, but failed/pending profile checks stay
         # visible — compact must never hide why a bet is not a play.
@@ -1559,9 +1580,11 @@ def gates_html(r, detail=True):
                       for c in (r.get("profile_checks") or [])
                       if c.get("status") in ("fail", "pending"))
         return f'<div class="gates">{chips}</div>{bad}'
-    why = "".join(f'<div class="gw"><b>{GATE_ICON[r["gates"][g][0]]} {g}</b> {r["gates"][g][1]}</div>'
-                  for g in GATES)
-    risks = "".join(f"<li>{x}</li>" for x in r.get("risks", []))
+    why = "".join(
+        f'<div class="gw"><b>{GATE_ICON.get(gates.get(g, ("na", ""))[0], "➖")} {g}</b> '
+        f'{_esc(gates.get(g, ("na", ""))[1])}</div>' for g in GATES)
+    risks = "".join(f"<li>{_esc(x)}</li>" for x in r.get("risks", [])
+                    if isinstance(x, str))
     risks = f'<div class="gw"><b>😈 Devil\'s advocate</b><ul>{risks}</ul></div>' if risks else ""
     return (f'<div class="gates">{chips}</div><details class="bks"><summary>Why — every check</summary>'
             f'{why}{risks}</details>' + ui_panels.checks_html(r))
@@ -1572,9 +1595,12 @@ def gates_why_html(r):
     (the card already shows them): the full card's More section."""
     if "gates" not in r:
         return ui_panels.checks_html(r)
-    why = "".join(f'<div class="gw"><b>{GATE_ICON[r["gates"][g][0]]} {g}</b> {r["gates"][g][1]}</div>'
-                  for g in GATES)
-    risks = "".join(f"<li>{x}</li>" for x in r.get("risks", []))
+    gates = (ui_guard.render_row(r) or {}).get("gates") or {}
+    why = "".join(
+        f'<div class="gw"><b>{GATE_ICON.get(gates.get(g, ("na", ""))[0], "➖")} {g}</b> '
+        f'{_esc(gates.get(g, ("na", ""))[1])}</div>' for g in GATES)
+    risks = "".join(f"<li>{_esc(x)}</li>" for x in r.get("risks", [])
+                    if isinstance(x, str))
     risks = f'<div class="gw"><b>😈 Devil\'s advocate</b><ul>{risks}</ul></div>' if risks else ""
     return f'<div class="more-sec"><div class="more-h">Every check</div>{why}{risks}</div>' + ui_panels.checks_html(r)
 
@@ -1601,40 +1627,55 @@ def local_time(iso):
 
 def extra_lines(r):
     """Projection, teammates-out splits and defense-vs-position, in plain words."""
+    r = ui_guard.render_row(r) or {}
     f = r.get("form") or {}
     out = []
-    if r.get("proj") is not None and r["market"] not in TEAM_MARKETS and r.get("point") is not None:
-        diff = r["proj"] - r["point"]
-        out.append(f"📐 Market projects <b>{r['proj']:g}</b> ({diff:+.1f} vs line)")
-    for w in f.get("without", []):
-        tag = "is out" if w["kind"] == "out" else "is questionable"
-        out.append(f"👥 {w['name']} {tag} — without him: hit {w['hits']} of {w['n']}, averaged {w['avg']:.1f} per game")
+    proj, point = ui_guard.finite(r.get("proj"), None), ui_guard.finite(r.get("point"), None)
+    if proj is not None and r.get("market") not in TEAM_MARKETS and point is not None:
+        diff = proj - point
+        out.append(f"📐 Market projects <b>{proj:g}</b> ({diff:+.1f} vs line)")
+    for w in f.get("without", []) if isinstance(f.get("without"), (list, tuple)) else []:
+        if not isinstance(w, dict) or ui_guard.finite(w.get("avg"), None) is None:
+            continue
+        tag = "is out" if w.get("kind") == "out" else "is questionable"
+        out.append(f"👥 {_esc(w.get('name'))} {tag} — without him: hit {w.get('hits')} of {w.get('n')}, averaged {float(w['avg']):.1f} per game")
     if f.get("defense"):
         out.append(f"🛡️ {f.get('opp', 'Opponent')}: {f['defense']}")
-    m = r.get("model")
-    for c in (m or {}).get("checks", []):
+    m = r.get("model") if isinstance(r.get("model"), dict) else None
+    for c in (m or {}).get("checks", []) if isinstance((m or {}).get("checks"), (list, tuple)) else []:
+        if not isinstance(c, dict):
+            continue
         icons = {"env": "🎯", "volume": "📦", "rest": "🧳", "defout": "🚑", "return": "🩹", "mateback": "👥",
                  "luck": "🎲", "nhlrole": "🏒", "targets": "📡"}
         if c.get("key") in icons:
             icon = icons[c["key"]]
             out.append(f"{icon} {c['label']}: {c['detail']}")
-    if m and r["market"] not in TEAM_MARKETS:
-        be = implied(r["price"]) * 100
-        word = "agrees" if m["prob"] >= be else "disagrees"
-        out.append(f"🧮 Stats model <b>{m['prob']:.0f}%</b> (projects {m['proj']:g}, {m['confidence'].lower()} "
-                   f"confidence) — {word}")
-    sm = r.get("sim")
-    if sm:
-        med = f", median {sm['median']:g}" if sm.get("median") is not None else ""
+    if m and r.get("market") not in TEAM_MARKETS \
+            and ui_guard.finite(m.get("prob"), None) is not None \
+            and ui_guard.finite(m.get("proj"), None) is not None:
+        try:
+            be = implied(r["price"]) * 100
+        except Exception:
+            be = 50.0
+        word = "agrees" if float(m["prob"]) >= be else "disagrees"
+        out.append(f"🧮 Stats model <b>{float(m['prob']):.0f}%</b> (projects {float(m['proj']):g}, "
+                   f"{ui_guard.text(m.get('confidence')).lower() or 'unknown'} confidence) — {word}")
+    sm = r.get("sim") if isinstance(r.get("sim"), dict) else None
+    if sm and ui_guard.finite(sm.get("prob"), None) is not None:
+        med_n = ui_guard.finite(sm.get("median"), None)
+        med = f", median {med_n:g}" if med_n is not None else ""
         src = ("full-roster sim with tonight's lineups, calibrated" if sm.get("src") == "full rosters"
-               else f"from the {sm['src']}")
-        out.append(f"🎲 Game simulation: hits in <b>{sm['prob']:.0f}%</b> of {sm['runs']:,} runs{med} ({src})")
-    if f.get("pace"):
-        pc = (f["pace"] - 1) * 100
+               else f"from the {ui_guard.text(sm.get('src')) or 'simulation'}")
+        runs = int(ui_guard.clamp(sm.get("runs"), 0, 10 ** 9, 0))
+        out.append(f"🎲 Game simulation: hits in <b>{float(sm['prob']):.0f}%</b> of {runs:,} runs{med} ({src})")
+    pace = ui_guard.finite(f.get("pace"), None)
+    if pace:
+        pc = (pace - 1) * 100
         if abs(pc) >= 2:
             out.append(f"⏱️ Total is {abs(pc):.0f}% {'higher' if pc > 0 else 'lower'} than these teams' average game")
-    if r.get("prob_market") is not None:
-        out.append(f"🎯 Calibrated from {r['prob_market']:.0f}% using your track record")
+    pm = ui_guard.finite(r.get("prob_market"), None)
+    if pm is not None:
+        out.append(f"🎯 Calibrated from {pm:.0f}% using your track record")
     return out
 
 
@@ -1683,6 +1724,7 @@ def stat_strip(r):
         tiles.append(("Edge", f"{e:+.1f}" if e is not None else "–", "up" if (e or 0) > 0 else "dn" if e else ""))
     tiles_html = "".join(f'<div class="pt"><span>{lab}</span><b class="{cls}">{val}</b></div>' for lab, val, cls in tiles)
 
+    r = ui_guard.render_row(r) or {"prob": 0.0, "market": "Bet"}
     f = r.get("form") or {}
     marks = r.get("l10_marks") or []
     chips = []
@@ -1722,7 +1764,7 @@ def team_vars(r):
 def top_plays_html(best, n=5):
     """A swipeable strip of tonight's best few picks, each with its own animated gauge."""
     items = []
-    for i, r in enumerate(best[:n]):
+    for i, r in enumerate(ui_guard.render_rows(best)[:n]):
         player = r["market"] not in TEAM_MARKETS
         name = r["player/team"] if player else r["market"]
         pick = r["pick"][len(r["player/team"]):].strip() if r["pick"].startswith(r["player/team"]) else r["pick"]
@@ -1745,10 +1787,16 @@ def _esc(x):
 
 def profit_chart_html(points, width=600, height=150):
     """Running profit as a glowing line, green above zero and red below. points: [(label, profit)] oldest first."""
-    if len(points) < 2:
+    clean = []
+    for item in points or []:
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            v = ui_guard.finite(item[1], None)
+            if v is not None:
+                clean.append(v)
+    if len(clean) < 2:
         return ""
     run, total = [], 0.0
-    for _, p in points:
+    for p in clean:
         total += p
         run.append(total)
     lo, hi = min(0.0, min(run)), max(0.0, max(run))
@@ -1775,6 +1823,7 @@ def profit_chart_html(points, width=600, height=150):
 
 def streak_badge(results):
     """Hot or cold run from graded results, newest first: 'win' or 'loss'."""
+    results = [x for x in (results or []) if x in ("win", "loss")]
     if not results:
         return ""
     first, n = results[0], 0
@@ -1792,7 +1841,15 @@ def streak_badge(results):
 def win_burst(tix):
     """A one-time burst for each saved ticket that graded as a win in the last two days."""
     since = datetime.now(timezone.utc) - timedelta(days=2)
-    fresh = [t for t in tix if t.get("result") == "win" and t.get("graded_at") and ts(t["graded_at"]) > since]
+    fresh = []
+    for t in ui_guard.dict_rows(tix):
+        if t.get("result") != "win" or not t.get("graded_at"):
+            continue
+        try:
+            if ts(t["graded_at"]) > since:
+                fresh.append(t)
+        except Exception:
+            continue
     if not fresh:
         return
     raw = core.setting("celebrated_tickets")
@@ -1803,7 +1860,14 @@ def win_burst(tix):
     new = [t for t in fresh if str(t.get("id")) not in seen]
     if not new:
         return
-    won = sum(float(t["stake"]) * (decimal(t["price"]) - 1) for t in new if t.get("stake") and t.get("price"))
+    won = 0.0
+    for t in new:
+        stake = ui_guard.finite(t.get("stake"), None)
+        try:
+            if stake and t.get("price"):
+                won += stake * (decimal(t["price"]) - 1)
+        except Exception:
+            continue
     sparks = "".join(f'<i style="--a:{a}deg;--d:{60 + (a * 7) % 50}px;--c:{c};animation-delay:{(a % 3) * 60}ms"></i>'
                      for a, c in zip(range(0, 360, 20), ["#2BD47D", "#F5C14A", "#40AAFF", "#FF6A3D", "#B9A6FF", "#8CFFC4"] * 3))
     label = (f"+&#36;{won:,.2f}" if won else f"{len(new)} ticket{'s' if len(new) > 1 else ''} cashed")
@@ -1818,17 +1882,18 @@ def win_burst(tix):
 def score_strip_html(info):
     """Compact live/final score pill for a card; '' pregame or unmatched,
     so the card renders exactly as it did without scores."""
-    if not info:
+    if not isinstance(info, dict) or not info.get("text"):
         return ""
     text = str(info["text"]).replace("🔴 ", "", 1)
-    return f'<div><span class="lv lv-{info["state"]}">{_esc(text)}</span></div>'
+    state = ui_guard.text(info.get("state"), 30) or "live"
+    return f'<div><span class="lv lv-{_esc(state)}">{_esc(text)}</span></div>'
 
 
 def scores_for_rows(rows):
     """{(sport, event_id): score info} for a slate of bet rows — one ESPN
     fetch per league (45s cache in core), never per card. Fail-soft."""
     by_sport = {}
-    for r in rows or []:
+    for r in ui_guard.dict_rows(rows):
         if r.get("sport") and r.get("event_id") and r.get("home") and r.get("away"):
             by_sport.setdefault(r["sport"], {})[r["event_id"]] = (
                 r["event_id"], r["home"], r["away"], r.get("commence"))
@@ -1846,12 +1911,19 @@ def scores_for_games(sport, games):
     """{game id: score info} for tonight's game list. Fail-soft."""
     try:
         return core.live_scores(sport, [(g["id"], g["home_team"], g["away_team"],
-                                         g["commence_time"]) for g in games or []])
+                                         g["commence_time"])
+                                        for g in ui_guard.dict_rows(games)
+                                        if g.get("id") and g.get("home_team")
+                                        and g.get("away_team")
+                                        and g.get("commence_time")])
     except Exception:
         return {}
 
 
 def card(r, highlight, compact=False, score=None):
+    r = ui_guard.render_row(r)
+    if r is None:
+        return ""
     pill = (verdict_pill(r) if highlight == "gate"
             else f'<span class="vd" style="background:#2BD47D">+{r["ev"]}% EV</span>' if highlight == "ev"
             else f'<span class="vd" style="background:#F2EFE6">{r["agreement"]} agreement</span>')
@@ -1949,7 +2021,11 @@ def parse_odds(x):
 
 
 def placed_it(r, key):
-    saved = st.session_state.setdefault("placed_keys", set())
+    r = ui_guard.render_row(r)
+    if r is None:
+        return
+    saved = ui_guard.key_set(st.session_state.get("placed_keys"))
+    st.session_state["placed_keys"] = saved
     label = "✓ Saved" if pk(r) in saved else "💵 Placed"
     with st.popover(label, width="stretch"):
         if pk(r) in saved:
@@ -1964,8 +2040,10 @@ def placed_it(r, key):
         if r.get("units"):
             st.caption(f"Kelly {r['units']:g}u = ${sugg:,.0f} at 1u = ${cfg['unit_dollars']:g}"
                        + (f" (clipped by your {capped} cap)" if capped else ""))
-        stake = st.number_input("Stake ($)", min_value=1.0, value=max(1.0, sugg or 10.0),
-                                step=5.0, key=f"stk_{key}")
+        stake = st.number_input(
+            "Stake ($)", min_value=1.0,
+            value=ui_guard.clamp(sugg, 1.0, 10 ** 9, 10.0),
+            step=5.0, key=f"stk_{key}")
         exposure_candidate_warnings([r], stake)
         st.caption(f"App saw {r['best odds']} at {r['book']}. If your book "
                    "moved, fix the odds/book below — your ROI uses what "
@@ -1979,7 +2057,9 @@ def placed_it(r, key):
             else:
                 err = place_bet(r, stake, price, book, seen_price=parse_odds(r["best odds"]), seen_book=r["book"])
                 if not err:
-                    st.session_state.setdefault("placed_keys", set()).add(pk(r))
+                    ui_guard.key_set(st.session_state.get("placed_keys")).add(pk(r))
+                    st.session_state["placed_keys"] = ui_guard.key_set(
+                        st.session_state.get("placed_keys")) | {pk(r)}
                     refresh_record()
                 st.error(err) if err else st.success("Saved — it'll be graded after the game.")
 
@@ -1997,18 +2077,25 @@ def placed_it(r, key):
 # unchanged: board pull times are labeled on screen, and every save /
 # grade / pull path calls the same .clear()s as before.
 def _session_memo(key, ttl, fetch):
-    memo = st.session_state.setdefault("_memo", {})
+    memo = st.session_state.get("_memo")
+    if not isinstance(memo, dict):
+        memo = st.session_state["_memo"] = {}
     hit = memo.get(key)
     now = datetime.now(timezone.utc).timestamp()
-    if hit and now - hit[0] <= ttl:
-        return hit[1]
+    if isinstance(hit, (list, tuple)) and len(hit) == 2:
+        at = ui_guard.finite(hit[0], None)
+        if at is not None and now - at <= ttl:
+            return hit[1]
     value = fetch()
     memo[key] = (now, value)
     return value
 
 
 def _memo_clear(*keys):
-    memo = st.session_state.get("_memo") or {}
+    memo = st.session_state.get("_memo")
+    if not isinstance(memo, dict):
+        st.session_state["_memo"] = {}
+        return
     for k in list(memo):
         if not keys or k in keys or (isinstance(k, tuple) and k and k[0] in keys):
             memo.pop(k, None)
@@ -2110,6 +2197,10 @@ def watch_button(r, key):
 def _watch_form(r, key):
     """The watch price-target form itself, so card actions can render it
     inline inside the More popover instead of nesting popovers."""
+    r = ui_guard.render_row(r)
+    if r is None:
+        st.caption("This bet can't be watched — its saved row is incomplete.")
+        return
     if True:
         st.caption(f"{r['player/team']} — {r['pick']} ({r['market']}) · now {r.get('best odds', '')}")
         if not SB_ON:
@@ -2118,9 +2209,11 @@ def _watch_form(r, key):
         label = st.selectbox("Alert me when", ["Odds at least", "Kalshi cents at most"],
                              key=f"wb_type_{key}")
         ttype = "american" if label == "Odds at least" else "cents"
-        kq = r.get("kalshi") or {}
-        default = float(r["price"]) if ttype == "american" and r.get("price") is not None else \
-            float(kq.get("ask_cents") or watchlist.implied_cents(r.get("price")) or 55)
+        kq = ui_panels.kalshi_quote(r) or {}
+        price_n = ui_guard.finite(r.get("price"), None)
+        default = price_n if ttype == "american" and price_n is not None else \
+            float(kq.get("ask_cents") or watchlist.implied_cents(price_n) or 55)
+        default = ui_guard.clamp(default, -100000, 100000, 55.0)
         target = st.number_input(label, value=default, step=1.0,
                                  key=f"wb_target_{key}_{ttype}")
         if st.button("⭐ Watch this price", key=f"wb_add_{key}", type="primary", width="stretch"):
@@ -2148,7 +2241,8 @@ def cached_clv(rows):
     # dicts (book_probs JSON included) on every Record rerun just to
     # find the cached answer. Snapshot rows themselves are memoized
     # in core._clv_snapshots; refresh_record() clears this too.
-    fp = (len(rows), hash(tuple(r.get("pick_key") for r in rows)))
+    rows = ui_guard.dict_rows(rows)
+    fp = (len(rows), hash(tuple(str(r.get("pick_key")) for r in rows)))
     return _session_memo(("cached_clv", fp), 300,
                          lambda: closing_line_value(rows))
 
@@ -2171,6 +2265,9 @@ def share_png(payload):
 
 
 def share_payload(r):
+    r = ui_guard.render_row(r) or {"market": "Bet", "player/team": "This pick",
+                                   "pick": "This pick", "prob": 0.0,
+                                   "best odds": "", "book": "", "game": ""}
     player = r["market"] not in TEAM_MARKETS
     pick = r["pick"][len(r["player/team"]):].strip() if r["pick"].startswith(r["player/team"]) else r["pick"]
     lab, col = VERDICT.get(r.get("verdict", "NO"), ("", "#2BD47D"))
@@ -2181,8 +2278,11 @@ def share_payload(r):
         "odds": r["best odds"], "book": r["book"], "game": r["game"], "when": r.get("time", ""),
         "verdict": lab if r.get("verdict") in ("PLAY", "HIGH") else "", "verdict_col": col,
         "head": r.get("head", ""), "l10": tuple(r.get("l10_marks") or ()),
-        "gates": tuple((g, r["gates"][g][0]) for g in GATES) if r.get("gates") else None,
-        "model": (r.get("model") or {}).get("prob"), "units": r.get("units") if r.get("verdict") == "PLAY" else None,
+        "gates": tuple((g, (r.get("gates") or {}).get(g, ("na", ""))[0])
+                       for g in GATES) if r.get("gates") else None,
+        "model": (r.get("model") or {}).get("prob")
+        if isinstance(r.get("model"), dict) else None,
+        "units": r.get("units") if r.get("verdict") == "PLAY" else None,
     }.items()))
 
 
@@ -2200,7 +2300,8 @@ def share_button(r, key, lazy=False):
         png = share_png(share_payload(r))
     except Exception:
         return
-    name = re.sub(r"[^A-Za-z0-9]+", "-", f"{r['player/team']} {r['pick']}").strip("-")[:60]
+    r = ui_guard.render_row(r) or {"player/team": "pick", "pick": ""}
+    name = re.sub(r"[^A-Za-z0-9]+", "-", f"{r['player/team']} {r['pick']}").strip("-")[:60] or "pick"
     st.download_button("📤 Share", data=png, file_name=f"{name}.png", mime="image/png", key=f"sh_{key}",
                        width="stretch")
 
@@ -2214,10 +2315,28 @@ def show(picks, highlight, tab, limit=8, compact=False):
         compact = True
     elif _density == "full":
         compact = False
-    legs = st.session_state.setdefault("parlay", {})
-    picks = core.combine_cards(picks)
+    legs = ui_guard.parlay_legs(st.session_state.get("parlay"))
+    st.session_state["parlay"] = legs
+    limit = ui_guard.int_slider(limit, 0, 50, 8)
+    try:
+        combined = core.combine_cards(ui_guard.dict_rows(picks))
+    except Exception:
+        combined = ui_guard.dict_rows(picks)
     seen = set()
-    picks = [r for r in picks if not (pk(r) in seen or seen.add(pk(r)))]
+    picks = []
+    for raw in ui_guard.dict_rows(combined):
+        r = ui_guard.render_row(raw)
+        if r is None:
+            continue
+        try:
+            k = str(pk(r))
+        except Exception:
+            k = f"{r['market']}|{r['player/team']}|{r['pick']}"
+        if k in seen:
+            continue
+        seen.add(k)
+        r["_ui_key"] = k
+        picks.append(r)
     # 📌 Pinned players/teams surface first, but never above a higher
     # verdict tier (a pinned HIGH % still sits below every PLAY).
     _favs = favorites()
@@ -2228,7 +2347,7 @@ def show(picks, highlight, tab, limit=8, compact=False):
             not quickadd.is_favorite(r, _favs)))
     scores = scores_for_rows(picks[:limit])
     for r in picks[:limit]:
-        k = pk(r)
+        k = r.get("_ui_key") or str(pk(r))
         with st.container(border=True):
             st.markdown(card(r, highlight, compact,
                              score=scores.get((r.get("sport"), r.get("event_id")))),
@@ -2261,8 +2380,12 @@ def show(picks, highlight, tab, limit=8, compact=False):
                         st.caption("📋 Kalshi code — copy it to find this exact market on Kalshi")
                         st.code(clip, language=None)
     if len(picks) > limit:
-        st.caption(f"{len(picks) - limit} more:")
-        st.dataframe([{k: r.get(k, "") for k in SHOW_COLS} for r in picks[limit:]],
+        rest = picks[limit:]
+        shown, total = ui_guard.cap_rows(rest, ui_guard.MAX_CARD_ROWS)
+        st.caption(f"{total} more:" + (f" showing the first {len(shown)} "
+                   "in this table — open the game or search to narrow it."
+                   if total > len(shown) else ""))
+        st.dataframe([{k: r.get(k, "") for k in SHOW_COLS} for r in shown],
                      column_config=COLS, hide_index=True, width="stretch")
 
 
@@ -2301,7 +2424,9 @@ def parlay_tab(rows, n_games):
                   f"independent, so it can use at most {n_games} (games loaded).")
     c2.button("⚡ Best value", on_click=auto_parlay, args=(rows, n, "ev"), width="stretch")
     c3.button("🛡️ Safest", on_click=auto_parlay, args=(rows, n, "prob"), width="stretch")
-    legs = list(st.session_state.get("parlay", {}).values())
+    leg_map = ui_guard.parlay_legs(st.session_state.get("parlay"))
+    st.session_state["parlay"] = leg_map
+    legs = list(leg_map.values())
     if len(legs) > 1:
         ui_panels.slip_warning(legs)
     if not legs:
@@ -2531,7 +2656,8 @@ def parlay_chat_section(legs, summary):
     if not GEMINI_KEY:
         st.info("Add `GEMINI_API_KEY` to the app's secrets (free at aistudio.google.com) to turn on the chat.")
         return
-    hist = st.session_state.setdefault("parlay_chat", [])
+    hist = ui_guard.chat_history(st.session_state.get("parlay_chat"))
+    st.session_state["parlay_chat"] = hist
     st.caption("It sees every leg's numbers from the app and searches the web for the latest news.")
     for role, text in hist:
         with st.chat_message("user" if role == "user" else "assistant", avatar="🧑" if role == "user" else "🤖"):
@@ -2554,7 +2680,8 @@ def parlay_chat_section(legs, summary):
                 except Exception as e:
                     ans = f"Couldn't reach Gemini: {e}"
             st.markdown(ans)
-        hist += [("user", ask), ("model", ans)]
+        hist = ui_guard.chat_history(hist + [("user", ask), ("model", ans)])
+        st.session_state["parlay_chat"] = hist
     if hist and st.button("Clear chat", key="pq_clear"):
         st.session_state.parlay_chat = []
         st.rerun()
@@ -2573,7 +2700,9 @@ def _open_parlay():
 
 def slip_bar():
     """Bet slip pinned to the bottom, with a real button into Parlay."""
-    legs = list(st.session_state.get("parlay", {}).values())
+    leg_map = ui_guard.parlay_legs(st.session_state.get("parlay"))
+    st.session_state["parlay"] = leg_map
+    legs = list(leg_map.values())
     if not legs:
         return
     detail = core.parlay_detail(legs, sims=15000)
@@ -2610,13 +2739,17 @@ CHECK_NAMES = {
 def check_scores(data):
     """Per stats-model check: how often its lean (over/under 50%) matched the result."""
     per = defaultdict(lambda: [0, 0, 0.0, 0.0])  # picks, right, brier sum, avg prob
+    data = ui_guard.dict_rows(data)
     for p in data:
-        if p.get("result") not in ("win", "loss") or not p.get("model_checks"):
+        if p.get("result") not in ("win", "loss") \
+                or not isinstance(p.get("model_checks"), dict):
             continue
         hit = p["result"] == "win"
         home = (tkey(p.get("team") or "") == tkey(p.get("home_team") or "")) if p.get("team") else None
-        for k, q in p["model_checks"].items():
-            q = float(q)
+        for k, raw_q in p["model_checks"].items():
+            q = ui_guard.finite(raw_q, None)
+            if q is None or not 0 <= q <= 1 or not isinstance(k, str):
+                continue
             if k == "venue" and home is not None:
                 k = "venue_home" if home else "venue_away"
             s = per[k]
@@ -2624,7 +2757,9 @@ def check_scores(data):
             s[1] += (q >= 0.5) == hit
             s[2] += (q - hit) ** 2
             s[3] += q
-    final = [p for p in data if p.get("result") in ("win", "loss") and p.get("model_prob") is not None]
+    final = [p for p in data if p.get("result") in ("win", "loss")
+             and ui_guard.finite(p.get("model_prob"), None) is not None
+             and 0 <= float(p["model_prob"]) <= 1]
     base = (sum((float(p["model_prob"]) >= .5) == (p["result"] == "win") for p in final) / len(final)
             if final else None)
     return per, base, len(final)
@@ -2645,7 +2780,8 @@ def check_accuracy(data):
         rows.append({"Check": CHECK_NAMES.get(k, k), "Picks": n,
                      "Called it right": round(100 * right / n) if n >= 20 else None,
                      "Accuracy score": round(1 - br / n / 0.25, 2) if n >= 20 else None,
-                     "Weight now": round(model.CHECK_W.get(k.split("_")[0], 1.0), 2),
+                     "Weight now": round(ui_guard.finite(
+                         model.CHECK_W.get(k.split("_")[0], 1.0), 1.0), 2),
                      "_sort": right / n if n >= 20 else -1})
     df = pd.DataFrame(rows).sort_values(["_sort", "Picks"], ascending=False).drop(columns="_sort")
     st.dataframe(df, hide_index=True, width="stretch", column_config={
@@ -2668,7 +2804,13 @@ def check_accuracy(data):
 
 def tickets_section():
     st.subheader("🎟️ My tickets")
-    tix = cached_tickets()
+    tix = ui_guard.dict_rows(cached_tickets())
+    for t in tix:
+        t["legs"] = [l for l in ui_guard.dict_rows(t.get("legs"))
+                     if l.get("label") or l.get("market")]
+        for l in t["legs"]:
+            l.setdefault("label", l.get("selection") or "Leg")
+            l.setdefault("market", "")
     if not tix:
         if getattr(core, "TICKETS_ERROR", None):
             st.caption(core.TICKETS_ERROR)
@@ -2677,10 +2819,19 @@ def tickets_section():
         return
     done = [t for t in tix if t.get("result") in ("win", "loss")]
     w = sum(t["result"] == "win" for t in done)
-    staked = [t for t in done if t.get("stake")]
-    prof = sum(float(t["stake"]) * (decimal(t["price"]) - 1) if t["result"] == "win" else -float(t["stake"])
-               for t in staked)
-    keys = [l_["pick_key"] for t in tix for l_ in t["legs"] if l_.get("pick_key")]
+    staked = [t for t in done
+              if ui_guard.finite(t.get("stake"), None) is not None
+              and float(t["stake"]) > 0]
+    prof = 0.0
+    for t in staked:
+        try:
+            prof += (float(t["stake"]) * (decimal(t["price"]) - 1)
+                     if t["result"] == "win" and t.get("price")
+                     else -float(t["stake"]) if t["result"] == "loss" else 0.0)
+        except Exception:
+            continue
+    keys = [str(l_["pick_key"]) for t in tix for l_ in t["legs"]
+            if l_.get("pick_key")]
 
     def _leg_results():
         # Chunked pick_key lookup, memoized by the key set: Record
@@ -2709,9 +2860,18 @@ def tickets_section():
     c4.metric("Profit", f"${prof:+,.2f}" if staked else "—")
     win_burst(tix)
     st.markdown(streak_badge([t["result"] for t in done]), unsafe_allow_html=True)
-    pts = sorted(((t.get("graded_at") or t["created_at"],
-                   float(t["stake"]) * (decimal(t["price"]) - 1) if t["result"] == "win" else -float(t["stake"]))
-                  for t in staked if t.get("price") or t["result"] == "loss"), key=lambda x: x[0])
+    pts = []
+    for t in staked:
+        if not (t.get("graded_at") or t.get("created_at")):
+            continue
+        try:
+            pts.append((str(t.get("graded_at") or t.get("created_at")),
+                        float(t["stake"]) * (decimal(t["price"]) - 1)
+                        if t["result"] == "win" and t.get("price")
+                        else -float(t["stake"])))
+        except Exception:
+            continue
+    pts.sort(key=lambda x: x[0])
     st.markdown(profit_chart_html(pts), unsafe_allow_html=True)
     for t in tix[:15]:
         lr = t.get("leg_results") or {}
@@ -2719,7 +2879,10 @@ def tickets_section():
         legs_ = "".join(
             f'<br><span>{ {"win": "✅", "loss": "❌", "push": "↩️", "void": "↩️"}.get(lr.get(l_.get("pick_key")) or (res.get(l_.get("pick_key")) or {}).get("result"), "⏳")} '
             f'{l_["label"]} {l_["market"]}{"" if l_.get("pick_key") else " (not graded)"}</span>' for l_ in t["legs"])
-        when = ts(t["created_at"]).astimezone(LOCAL_TZ).strftime("%b %-d")
+        try:
+            when = ts(t["created_at"]).astimezone(LOCAL_TZ).strftime("%b %-d")
+        except Exception:
+            when = "saved"
         st.markdown(H(f'<div class="leg"><div>{icon} <b>{len(t["legs"])}-leg</b> {fmt_odds(t["price"]) if t.get("price") else ""}'
                       f'{" · $" + format(float(t["stake"]), "g") if t.get("stake") else ""} · {when}'
                       f'{"<br><span>" + execution.label(t.get("seen_price"), t.get("price"), t.get("seen_book"), t.get("book")) + "</span>" if execution.label(t.get("seen_price"), t.get("price"), t.get("seen_book"), t.get("book")) else ""}'
@@ -2802,11 +2965,14 @@ def _recap_fetch(day_iso):
 def _recap_card(game, markers):
     import html as _html
     esc = lambda v: _html.escape(str(v or ""))
-    state = game["state"]
+    game = game if isinstance(game, dict) else {}
+    state = ui_guard.text(game.get("state"), 30) or "scheduled"
     if state == "scheduled":
         start = game.get("start")
-        when = (start.astimezone(core.LOCAL_TZ).strftime("%-I:%M %p ET")
-                if start else "Time TBD")
+        try:
+            when = start.astimezone(core.LOCAL_TZ).strftime("%-I:%M %p ET")
+        except Exception:
+            when = "Time TBD"
         pill, pill_cls = f"🕐 {when}", "rcap-pre"
     elif state in ("live", "delayed"):
         pill, pill_cls = f"🔴 {game.get('label') or 'Live'}", "rcap-live"
@@ -2821,7 +2987,7 @@ def _recap_card(game, markers):
         score_txt = "—" if score is None or state == "scheduled" else str(score)
         record = game.get(f"{side}_record")
         rows += (f'<div class="rcap-row{" rcap-won" if won else ""}">'
-                 f'<span class="rcap-team">{"🏆 " if won else ""}{esc(game[side])}'
+                 f'<span class="rcap-team">{"🏆 " if won else ""}{esc(game.get(side) or side.title())}'
                  f'{" <small>(" + esc(record) + ")</small>" if record else ""}</span>'
                  f'<span class="rcap-score">{score_txt}</span></div>')
     marks = "".join(f'<div class="rcap-mark">{esc(m)}</div>' for m in markers or [])
@@ -2838,7 +3004,7 @@ def recap_tab():
                "Live scores come from ESPN (free, no odds credits); "
                "finished games also read from your stored game memory.")
     today = feeds.recap_sports_date(datetime.now(timezone.utc))
-    day = st.session_state.get("recap_day") or today
+    day = ui_guard.safe_date(st.session_state.get("recap_day"), today)
     c1, c2, c3, c4 = st.columns([1, 1.4, 1, 1])
     if c1.button("← Prev night", width="stretch"):
         day = day - timedelta(days=1)
@@ -2853,22 +3019,27 @@ def recap_tab():
     st.session_state.recap_day = day
     st.markdown(f"**{day:%A, %B %-d}**" + (" — tonight" if day == today else ""))
     with st.spinner("Loading scores…"):
-        games = _recap_fetch(day.isoformat())
+        games = [g for g in ui_guard.dict_rows(_recap_fetch(day.isoformat()))
+             if g.get("league") and (g.get("away") or g.get("home"))]
     if not games:
         st.info("No games found for this night yet. Scores appear here as "
                 "games are scheduled, live, and final.")
         return
     counts = feeds.recap_summary(games)
-    bits = [f"{counts['final']} final"]
-    if counts["live"]:
-        bits.append(f"{counts['live']} live")
-    if counts["scheduled"]:
-        bits.append(f"{counts['scheduled']} still to come")
-    if counts["postponed"] or counts["canceled"]:
-        bits.append(f"{counts['postponed'] + counts['canceled']} postponed/canceled")
+    counts = counts if isinstance(counts, dict) else {}
+    cnt = lambda k: int(ui_guard.clamp(counts.get(k), 0, 10 ** 9, 0))
+    bits = [f"{cnt('final')} final"]
+    if cnt("live"):
+        bits.append(f"{cnt('live')} live")
+    if cnt("scheduled"):
+        bits.append(f"{cnt('scheduled')} still to come")
+    if cnt("postponed") or cnt("canceled"):
+        bits.append(f"{cnt('postponed') + cnt('canceled')} postponed/canceled")
     st.caption(" · ".join(bits) + f" · {len(games)} games total")
     leagues = [lg for lg in feeds.RECAP_LEAGUES
-               if any(g["league"] == lg for g in games)]
+               if any(g.get("league") == lg for g in games)]
+    ui_guard.repair_choice_state(st.session_state, "recap_league",
+                                 ["All leagues"] + leagues, "All leagues")
     choice = st.segmented_control("League", ["All leagues"] + leagues,
                                   default="All leagues", key="recap_league",
                                   label_visibility="collapsed")
@@ -2877,9 +3048,9 @@ def recap_tab():
     if SB_ON:
         try:
             near = {(day + timedelta(days=d)).isoformat() for d in (-1, 0, 1)}
-            picks = [p for p in record_picks()
+            picks = [p for p in ui_guard.dict_rows(record_picks())
                      if str(p.get("commence_time") or "")[:10] in near]
-            bets = [b for b in cached_bets()
+            bets = [b for b in ui_guard.dict_rows(cached_bets())
                     if str(b.get("commence_time") or "")[:10] in near]
             markers = feeds.recap_markers(games, picks, bets)
         except Exception:
@@ -2887,16 +3058,24 @@ def recap_tab():
     for league in leagues:
         if choice not in (None, "All leagues", league):
             continue
-        league_games = [g for g in games if g["league"] == league]
+        league_games = [g for g in games if g.get("league") == league]
         name = feeds.RECAP_LEAGUE_NAMES.get(league, league)
+        shown, total = ui_guard.cap_rows(league_games, ui_guard.MAX_RECAP_CARDS)
+        note = (f"Showing {len(shown)} of {total} games — pick this league "
+                "above to narrow the list." if total > len(shown) else "")
         if len(league_games) > 25 and choice in (None, "All leagues"):
-            # College slates run 100+ games; keep the phone scroll sane.
+            # College slates run 100+ games; expander content still
+            # renders, so cap the cards inside it too.
             with st.expander(f"{name} — {len(league_games)} games", expanded=False):
-                for game in league_games:
+                if note:
+                    st.caption(note)
+                for game in shown:
                     _recap_card(game, markers.get(id(game)))
         else:
             st.markdown(f"### {name}")
-            for game in league_games:
+            if note:
+                st.caption(note)
+            for game in shown:
                 _recap_card(game, markers.get(id(game)))
 
 
@@ -2918,8 +3097,12 @@ def track_record():
     bankroll_record_section()
     tickets_section()
 
-    _exec = execution.summary(cached_bets(), cached_tickets())
-    if _exec["n"]:
+    try:
+        _exec = execution.summary(ui_guard.dict_rows(cached_bets()),
+                                  ui_guard.dict_rows(cached_tickets()))
+    except Exception:
+        _exec = {}
+    if isinstance(_exec, dict) and _exec.get("n"):
         st.subheader("🎯 Price you got vs price the app saw")
         c1, c2, c3 = st.columns(3)
         c1.metric("Avg slippage", f"{_exec['avg_pp']:+.1f} pts",
@@ -2943,14 +3126,25 @@ def track_record():
                        f"({_eclv['n']} bets). Model-pick CLV below is "
                        "vs the seen price — kept separate on purpose.")
     st.subheader("💵 My bets")
-    bets = pd.DataFrame(cached_bets())
+    bets = pd.DataFrame(ui_guard.dict_rows(cached_bets()))
     if bets.empty:
         st.caption("Tap **💵 Placed it** on any card to log a bet you actually made.")
     else:
-        bets["stake"] = bets["stake"].astype(float)
+        for col in ("stake", "price", "result"):
+            if col not in bets:
+                bets[col] = None
+        bets["stake"] = pd.to_numeric(bets["stake"], errors="coerce").fillna(0.0)
+        bets.loc[~bets["stake"].apply(lambda x: ui_guard.finite(x, None) is not None),
+                 "stake"] = 0.0
         done_b = bets[bets["result"].isin(["win", "loss", "push", "void"])].copy()
-        done_b["profit"] = done_b.apply(lambda b: b["stake"] * (decimal(b["price"]) - 1) if b["result"] == "win"
-                                        else -b["stake"] if b["result"] == "loss" else 0.0, axis=1)
+        def _bet_profit(b):
+            try:
+                return (b["stake"] * (decimal(b["price"]) - 1)
+                        if b["result"] == "win" and b.get("price")
+                        else -b["stake"] if b["result"] == "loss" else 0.0)
+            except Exception:
+                return 0.0
+        done_b["profit"] = done_b.apply(_bet_profit, axis=1)
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Bets", len(bets), f"{len(bets) - len(done_b)} open")
         c2.metric("Staked", f"${bets['stake'].sum():,.0f}")
@@ -2961,8 +3155,14 @@ def track_record():
         _cols = ["game", "market", "selection", "side", "point", "seen_price", "price", "book", "stake", "result"]
         show_b = bets[[c for c in _cols if c in bets.columns]].copy()
         show_b = show_b.rename(columns={"seen_price": "app saw", "price": "you got"})
+        if "result" not in show_b:
+            show_b["result"] = "open"
         show_b["result"] = show_b["result"].fillna("open")
-        st.dataframe(show_b, hide_index=True, width="stretch")
+        if len(show_b) > ui_guard.MAX_TABLE_ROWS:
+            st.caption(f"Showing the newest {ui_guard.MAX_TABLE_ROWS} of "
+                       f"{len(show_b)} bets in this table.")
+        st.dataframe(show_b.head(ui_guard.MAX_TABLE_ROWS),
+                     hide_index=True, width="stretch")
     try:
         tend = experience.tendencies(cached_bets(), cached_tickets())
         if tend["n"] or tend.get("n_legs"):
@@ -2972,15 +3172,17 @@ def track_record():
                 if rows_:
                     st.caption(title)
                     st.dataframe(pd.DataFrame([{
-                        "": x["name"], "Record": f"{x['w']}-{x['n'] - x['w']}",
-                        "Hit %": f"{x['hit']:.0%}" if x["hit"] is not None else "—",
-                        "ROI": f"{x['roi']:+.0%}" if x["roi"] is not None else "—",
-                        "Read": x["read"]} for x in rows_]), hide_index=True, width="stretch")
+                        "": x.get("name", ""), "Record": f"{x.get('w', 0)}-{int(ui_guard.clamp(x.get('n'), 0, 10**9, 0)) - int(ui_guard.clamp(x.get('w'), 0, 10**9, 0))}",
+                        "Hit %": f"{float(x['hit']):.0%}" if ui_guard.finite(x.get("hit"), None) is not None else "—",
+                        "ROI": f"{float(x['roi']):+.0%}" if ui_guard.finite(x.get("roi"), None) is not None else "—",
+                        "Read": x.get("read", "")}
+                       for x in ui_guard.dict_rows(rows_, cap=ui_guard.MAX_TABLE_ROWS)]),
+                    hide_index=True, width="stretch")
     except Exception:
         pass
 
     try:
-        data = record_picks()
+        data = ui_guard.dict_rows(record_picks())
     except Exception as e:
         st.error(f"Couldn't load picks: {e}")
         return
@@ -2990,18 +3192,33 @@ def track_record():
                 "graded after the game.")
         return
     df = pd.DataFrame(data)
-    df["prob"] = df["prob"].astype(float)
-    if "verdict" in df:
-        hist = df[df["verdict"] == "HIST"]
-        if len(hist):
-            st.caption(f"🧠 {hist['result'].isin(['win', 'loss']).sum():,} past closing lines are used for "
-                       "learning only — not counted below.")
-        df = df[df["verdict"] != "HIST"]
+    for col in ("prob", "result", "verdict", "price", "market",
+                "commence_time", "id", "game", "selection", "side", "point"):
+        if col not in df:
+            df[col] = None
+    df["prob"] = pd.to_numeric(df["prob"], errors="coerce")
+    # Stored prob is a 0-1 share; tolerate percent rows from older saves.
+    df.loc[df["prob"] > 1, "prob"] = df.loc[df["prob"] > 1, "prob"] / 100
+    df = df[df["prob"].between(0, 1)]
+    if df.empty:
+        st.info("No usable picks logged yet — saved rows are missing "
+                "probabilities.")
+        return
+    hist = df[df["verdict"] == "HIST"]
+    if len(hist):
+        st.caption(f"🧠 {hist['result'].isin(['win', 'loss']).sum():,} past closing lines are used for "
+                   "learning only — not counted below.")
+    df = df[df["verdict"] != "HIST"]
     done = df[df["result"].isin(["win", "loss"])].copy()
 
     if len(done):
         done["hit"] = (done["result"] == "win").astype(int)
-        done["profit"] = done.apply(lambda r: decimal(r["price"]) - 1 if r["hit"] else -1, axis=1)
+        def _pick_profit(r):
+            try:
+                return decimal(r["price"]) - 1 if r["hit"] and r.get("price") else -1
+            except Exception:
+                return -1
+        done["profit"] = done.apply(_pick_profit, axis=1)
         brier = ((done["prob"] - done["hit"]) ** 2).mean()
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Graded picks", len(done))
@@ -3026,14 +3243,14 @@ def track_record():
         elif clv:
             st.caption(f"No qualifying closing prices yet (0 of {clv.get('eligible', 0)} eligible; "
                        "a close must be within 90m of start).")
-        kclv = core.kalshi_clv(done.to_dict("records")) if "event_id" in done.columns else None
+        kclv = core.kalshi_clv(done.head(2000).to_dict("records")) if "event_id" in done.columns else None
         if kclv and kclv.get("n"):
             cov = f", {kclv['coverage']:.0%} coverage" if kclv.get("coverage") is not None else ""
             st.caption(f"Kalshi CLV: {kclv['avg']:+.1f}¢ on average "
                        f"({kclv['beat']:.0%} beat the closing ask, {kclv['n']} picks{cov}).")
 
         try:
-            aut = experience.autopsy(done.to_dict("records"))
+            aut = experience.autopsy(done.head(2000).to_dict("records"))
             if aut["items"]:
                 st.subheader("🔎 Post-game autopsy")
                 st.caption("Why recent losses lost: " + " · ".join(
@@ -3056,6 +3273,7 @@ def track_record():
         st.bar_chart(cal[["predicted", "actual"]], stack=False)
 
         st.subheader("By market")
+        done["market"] = done["market"].fillna("Unknown").astype(str)
         bym = done.groupby("market").agg(picks=("hit", "size"), predicted=("prob", "mean"),
                                          actual=("hit", "mean"), roi=("profit", "mean"))
         st.dataframe(bym.style.format({"predicted": "{:.0%}", "actual": "{:.0%}", "roi": "{:+.1%}"}),
@@ -3072,15 +3290,20 @@ def track_record():
                 vrep = validation.walk_forward(done.to_dict("records"))
             for line in validation.report_lines(vrep):
                 st.caption(line)
-            if vrep.get("folds"):
-                st.dataframe(pd.DataFrame(vrep["folds"]), hide_index=True, width="stretch")
+            if isinstance(vrep, dict) and vrep.get("folds"):
+                st.dataframe(pd.DataFrame(ui_guard.dict_rows(
+                    vrep["folds"], cap=ui_guard.MAX_TABLE_ROWS)),
+                    hide_index=True, width="stretch")
             if vrep.get("by_verdict"):
                 st.caption("By verdict (whole board; BOARD = unhighlighted outcomes)")
                 st.dataframe(pd.DataFrame(
                     [{"verdict": k, "n": v["n"], "predicted": v.get("predicted"),
                       "actual": v.get("actual"),
-                      "actual_ci95": (f"{v['actual_ci95'][0]:.0%}-{v['actual_ci95'][1]:.0%}"
-                                      if v.get("actual_ci95") else None),
+                      "actual_ci95": (f"{float(v['actual_ci95'][0]):.0%}-{float(v['actual_ci95'][1]):.0%}"
+                                      if isinstance(v.get("actual_ci95"), (list, tuple))
+                                      and len(v["actual_ci95"]) == 2
+                                      and all(ui_guard.finite(x, None) is not None
+                                              for x in v["actual_ci95"]) else None),
                       "ece": v.get("ece"), "brier": v.get("brier"),
                       "log_loss": v.get("log_loss")}
                      for k, v in vrep["by_verdict"].items()]),
@@ -3131,12 +3354,17 @@ def track_record():
         st.info("No graded picks yet - check back after games finish.")
 
     st.subheader("Needs a manual grade")
-    past = df[df["result"].isna() & (pd.to_datetime(df["commence_time"], utc=True)
-                                     < pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=4))]
+    commence = pd.to_datetime(df["commence_time"], utc=True, errors="coerce")
+    past = df[df["result"].isna() & commence.notna()
+              & (commence < pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=4))]
     if past.empty:
         st.caption("Nothing waiting.")
         return
     st.caption("Auto-grading couldn't settle these (e.g. Total Bases, or a name mismatch).")
+    if len(past) > ui_guard.MAX_TABLE_ROWS:
+        st.caption(f"Showing {ui_guard.MAX_TABLE_ROWS} of {len(past)} waiting "
+                   "picks — grade these and the rest will surface.")
+    past = past.head(ui_guard.MAX_TABLE_ROWS)
     edit = st.data_editor(
         past[["id", "game", "market", "selection", "side", "point", "result"]].assign(
             result=past["result"].fillna("")),
@@ -3229,13 +3457,23 @@ def model_table(m, who=None):
     """The stats model's checks, PropEdge-style."""
     if not m:
         return ""
-    scored = [c for c in m["checks"] if c["prob"] is not None and not c.get("trial")]
+    if not isinstance(m, dict) or ui_guard.finite(m.get("prob"), None) is None:
+        return ""
+    checks = [c for c in ui_guard.dict_rows(m.get("checks"))
+              if ui_guard.finite(c.get("prob"), None) is not None
+              and 0 <= float(c["prob"]) <= 1]
+    if not checks:
+        return ""
+    scored = [c for c in checks if not c.get("trial")]
     rows = '<div class="gz">' + "".join(
-        tap_gauge(ring(c["prob"] * 100, size=86), c["label"], check_why(c, m, who))
+        tap_gauge(ring(float(c["prob"]) * 100, size=86),
+                  ui_guard.text(c.get("label")), check_why(c, m, who))
         for c in scored) + "</div>"
-    rows += "".join(f'<div class="mc2"><b>{c["label"]}</b> {c["detail"]}</div>' for c in m["checks"])
-    notes = "".join(f"<li>{n}</li>" for n in m.get("notes", []))
-    return (f'<details class="bks"><summary>Stats model breakdown ({m["prob"]:.0f}%, {len(m["checks"])} checks)</summary>'
+    rows += "".join(f'<div class="mc2"><b>{_esc(c.get("label"))}</b> '
+                    f'{_esc(c.get("detail"))}</div>' for c in checks)
+    notes = "".join(f"<li>{_esc(n)}</li>" for n in m.get("notes", [])
+                    if isinstance(n, str))
+    return (f'<details class="bks"><summary>Stats model breakdown ({float(m["prob"]):.0f}%, {len(checks)} checks)</summary>'
             f'{rows}{f"<ul class=mn>{notes}</ul>" if notes else ""}</details>')
 
 
@@ -3274,7 +3512,9 @@ def side_cell(r):
     cls = {"PLAY": " play", "HIGH": " hi"}.get(r.get("verdict"), "")
     lab, col = VERDICT[r.get("verdict", "NO")]
     tag = f'<div class="tg" style="color:{col}">{lab if r.get("verdict") != "NO" else ""}</div>'
-    icons = "".join(GATE_ICON[r["gates"][g][0]] for g in GATES) if r.get("gates") else ""
+    gates = (ui_guard.render_row(r) or {}).get("gates") or {}
+    icons = "".join(GATE_ICON.get(gates.get(g, ("na", ""))[0], "➖")
+                    for g in GATES) if gates else ""
     b = ui_panels.books_pct(r)
     bks = f'<div class="od bkp">books {b:.0f}%</div>' if b is not None else ""
     return H(f"""<div class="sd{cls}"><div class="pc" style="color:{level_color(r['prob'])}">{r['prob']:.0f}%</div>{bks}
@@ -3283,6 +3523,7 @@ def side_cell(r):
 
 
 def side_detail(r):
+    r = ui_guard.render_row(r)
     if not r:
         return ""
     f = r.get("form") or {}
@@ -3295,14 +3536,21 @@ def side_detail(r):
 def market_rows(rows):
     """Each market: the line most books hang (over + under paired), plus every other line."""
     by = defaultdict(lambda: defaultdict(dict))
-    for r in rows:
-        key = abs(r["point"]) if (core.base_market(r["market"]) == "Spread" and r["point"] is not None) else r["point"]
-        mk_ = (f"{r['selection'].split()[-1]} {r['market']}" if core.base_market(r["market"]) == "Team Total" else r["market"])
-        by[mk_][key][r["side"]] = r
+    for r in ui_guard.render_rows(rows):
+        point = ui_guard.finite(r.get("point"), None)
+        key = abs(point) if (core.base_market(r["market"]) == "Spread"
+                             and point is not None) else point
+        sel = r.get("selection") or r["player/team"]
+        mk_ = (f"{sel.split()[-1]} {r['market']}"
+               if core.base_market(r["market"]) == "Team Total" and sel.split()
+               else r["market"])
+        by[mk_][key][r["side"] or "Side"] = r
     out = []
     for mk, lines in by.items():
         main = [kv for kv in lines.items() if not any(x.get("alt") for x in kv[1].values())] or list(lines.items())
-        key, sides = max(main, key=lambda kv: sum(x["books"] for x in kv[1].values()))
+        key, sides = max(main, key=lambda kv: sum(
+            ui_guard.clamp(x.get("books"), 0, 10000, 0)
+            for x in kv[1].values()))
         alts = {k: v for k, v in lines.items() if k != key}
         out.append((mk, key, sides, alts))
     order = list(MARKET_NAMES.values())
@@ -3317,7 +3565,10 @@ def alt_table(mk, alts):
                       ) if r else "—"
     body = "".join(f'<div class="alt"><span>{fmt_line(k, mk)}</span><span>O {cell(s.get("Over"))}</span>'
                    f'<span>U {cell(s.get("Under"))}</span></div>'
-                   for k, s in sorted(alts.items(), key=lambda kv: kv[0] or 0))
+                   for k, s in sorted(
+                       ((k, v) for k, v in (alts or {}).items()
+                        if isinstance(v, dict)),
+                       key=lambda kv: ui_guard.finite(kv[0], 0)))
     return f'<details class="bks"><summary>Other lines ({len(alts)})</summary>{body}</details>'
 
 
@@ -3333,10 +3584,14 @@ def market_block(mk, line, sides, alts=None, team_names=None):
 
 def best_verdict(rs):
     order = {"PLAY": 0, "HIGH": 1, "PENDING": 2, "NO": 3, "OUT": 4}
-    return min((order.get(r.get("verdict"), 3) for r in rs), default=3)
+    return min((order.get(r.get("verdict"), 3)
+                for r in ui_guard.dict_rows(rs)), default=3)
 
 
 def player_html(name, rs, open_):
+    rs = ui_guard.render_rows(rs)
+    if not rs:
+        return ""
     r0 = rs[0]
     _cards = core.combine_cards(rs)
     flags = sum(r.get("verdict") in ("PLAY", "HIGH") for r in _cards)
@@ -3355,7 +3610,11 @@ def player_html(name, rs, open_):
 
 
 def game_header(gv, score=None):
-    g, c = gv["game"], gv["ctx"].get(gv["id"], {})
+    gv = gv if isinstance(gv, dict) else {}
+    g = gv.get("game") if isinstance(gv.get("game"), dict) else {}
+    ctx = gv.get("ctx") if isinstance(gv.get("ctx"), dict) else {}
+    c = ctx.get(gv.get("id"), {})
+    c = c if isinstance(c, dict) else {}
     when = local_time(g["commence_time"])
     logo = lambda t: img((c.get("logo") or {}).get(tkey(t), ""), "tlogo")
     col = lambda t: (c.get("color") or {}).get(tkey(t), "334155")
@@ -3372,7 +3631,8 @@ VIEW_OPTS = ["All", "🔥 + ✅", "✅ only"]
 
 
 def openers_button(gv, min_prob):
-    cfg = st.session_state.get("pull_cfg", {})
+    cfg = st.session_state.get("pull_cfg")
+    cfg = cfg if isinstance(cfg, dict) else {}
     markets, sharp, exchanges = cfg.get("markets", []), cfg.get("sharp", True), cfg.get("exchanges", False)
     if gv.get("openers"):
         st.caption(f"📜 Opening lines loaded (from {local_time(gv['openers'])}). Movement is measured from them.")
@@ -3398,11 +3658,17 @@ def openers_button(gv, min_prob):
 
 
 def game_view(gv, min_prob):
-    rows = gv["rows"]
+    gv = gv if isinstance(gv, dict) else {}
+    rows = ui_guard.render_rows(gv.get("rows"))
+    gv = {**gv, "rows": rows,
+          "game": gv.get("game") if isinstance(gv.get("game"), dict) else {},
+          "inj": ui_guard.dict_rows(gv.get("inj"))}
     for r in rows:
         r["verdict"] = ui_panels.effective_verdict(r)
-        if r.get("conviction") is not None:
-            r["lean"] = core.lean_word(int(r["conviction"]), r["verdict"])
+        conv = ui_guard.finite(r.get("conviction"), None)
+        if conv is not None:
+            r["lean"] = core.lean_word(int(ui_guard.clamp(conv, 0, 10, 0)),
+                                       r["verdict"])
     # Card lists and counts use combined cards (one per bet, headline =
     # most likely to hit); Every player / Game lines below keep the full
     # alt-line ladders from the ungrouped rows.
@@ -3431,10 +3697,15 @@ def game_view(gv, min_prob):
             unsafe_allow_html=True)
         return
 
-    view = st.segmented_control("Show", VIEW_OPTS, default="All", key="view", label_visibility="collapsed")
-    present = [m for m in MARKET_NAMES.values() if any(r["market"] == m for r in rows)]
-    picked = st.pills("Markets", present, selection_mode="multi", key=f"pills_{gv['id']}",
-                      label_visibility="collapsed")
+    ui_guard.repair_choice_state(st.session_state, "view", VIEW_OPTS, "All")
+    view = st.segmented_control("Show", VIEW_OPTS, default="All", key="view", label_visibility="collapsed") or "All"
+    present_set = {r["market"] for r in rows}
+    present = [m for m in MARKET_NAMES.values() if m in present_set]
+    present += sorted(present_set - set(present))
+    pills_key = f"pills_{gv.get('id') or 'game'}"
+    ui_guard.repair_choices_state(st.session_state, pills_key, present)
+    picked = st.pills("Markets", present, selection_mode="multi", key=pills_key,
+                      label_visibility="collapsed") or []
     search = st.text_input("Find a player", placeholder="🔎 Find a player", label_visibility="collapsed")
     keep = lambda r: (not picked or r["market"] in picked) and \
         (view != "🔥 + ✅" or r.get("verdict") in ("PLAY", "HIGH")) and (view != "✅ only" or r.get("verdict") == "PLAY")
@@ -3473,21 +3744,29 @@ def game_view(gv, min_prob):
     st.caption("Big % = the app's chance to hit; books % = the books' own no-vig chance. "
                "Dots = last 10 games (green = would have hit). "
                "Icons = the 5 gates. Tap a player, then a line, for the reasons.")
-    players = defaultdict(list)
-    for r in rows:
-        if r["market"] not in TEAM_MARKETS and keep(r):
-            players[r["selection"]].append(r)
+    # One pass for both lists: highlighted players keep every line in
+    # Every player, without rescanning the whole board per player.
+    filtered = ui_guard.group_players(rows, TEAM_MARKETS, keep)
     if view != "All":
-        players = {k: [r for r in rows if r["selection"] == k and r["market"] not in TEAM_MARKETS
-                       and (not picked or r["market"] in picked)] for k in players}
+        players = ui_guard.group_players(
+            rows, TEAM_MARKETS,
+            lambda r: r.get("selection") in filtered
+            and (not picked or r["market"] in picked))
+    else:
+        players = filtered
     items = sorted(players.items(), key=lambda kv: (
         not quickadd.is_favorite({"selection": kv[0]}, _favs),
-        best_verdict(kv[1]), -max(r["prob"] for r in kv[1])))
+        best_verdict(kv[1]),
+        -max((r["prob"] for r in kv[1]), default=0)))
     items = [kv for kv in items if not search or search.lower() in kv[0].lower()]
     if items:
+        shown, total = ui_guard.cap_rows(items, ui_guard.MAX_PLAYER_BLOCKS)
+        if total > len(shown):
+            st.caption(f"Showing {len(shown)} of {total} players — "
+                       "search or filter markets to narrow it.")
         st.markdown("".join(player_html(("📌 " if quickadd.is_favorite(
             {"selection": n}, _favs) else "") + n, rs,
-            i < 2 and best_verdict(rs) <= 1) for i, (n, rs) in enumerate(items)),
+            i < 2 and best_verdict(rs) <= 1) for i, (n, rs) in enumerate(shown)),
             unsafe_allow_html=True)
     else:
         st.caption("No players match." if (search or picked or view != "All") else "No player props posted yet.")
@@ -3495,16 +3774,18 @@ def game_view(gv, min_prob):
     team_rows = [r for r in rows if r["market"] in TEAM_MARKETS and keep(r)]
     if team_rows:
         st.subheader("Game lines")
-        teams = (gv["game"]["away_team"], gv["game"]["home_team"])
+        teams = (gv["game"].get("away_team", ""), gv["game"].get("home_team", ""))
         order = lambda t: (t[0].startswith(("1H", "1Q", "1P")), t[0].endswith("Team Total"), t[0])
         st.markdown("".join(market_block(mk, line, sides, alts, teams if core.base_market(mk) in ("Moneyline", "Spread") else None)
                             for mk, line, sides, alts in sorted(market_rows(team_rows), key=order)),
                     unsafe_allow_html=True)
 
-    inj = [i for i in gv["inj"] if status_kind(i["status"]) != "ok"]
+    inj = [i for i in gv["inj"]
+           if status_kind(i.get("status")) != "ok"]
     if inj:
         with st.expander(f"🩹 Injury report ({len(inj)})"):
-            st.dataframe(inj, hide_index=True, width="stretch")
+            st.dataframe(inj[:ui_guard.MAX_TABLE_ROWS],
+                         hide_index=True, width="stretch")
 
 
 @st.cache_data(ttl=90, show_spinner=False)
@@ -3523,10 +3804,11 @@ def boards_cached(sport):
     best-bets, Sim and Parlay each asked for the boards on one rerun,
     and every cache_data return was a pickle copy of every row."""
     def fetch():
-        fb = st.session_state.setdefault("board_fallback",
-                                         appearance.BoardFallback())
+        fb = st.session_state.get("board_fallback")
+        if not hasattr(fb, "get"):
+            fb = st.session_state["board_fallback"] = appearance.BoardFallback()
         boards, _offline = fb.get(sport, lambda: _boards_fetch(sport))
-        return boards
+        return boards if isinstance(boards, dict) else {}
     return _session_memo(("boards", sport), 90, fetch)
 
 
@@ -3540,7 +3822,7 @@ boards_cached.clear = _boards_clear
 
 def boards_offline(sport):
     fb = st.session_state.get("board_fallback")
-    return bool(fb and fb.offline(sport))
+    return bool(fb and hasattr(fb, "offline") and fb.offline(sport))
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -3548,12 +3830,29 @@ def team_look(sport, games):
     """{team key: (logo, record, abbreviation)} from ESPN's scoreboard for these games' dates."""
     espn = SPORTS[sport][1]
     out = {}
-    for day in sorted({ts(g["commence_time"]).astimezone(LOCAL_TZ).strftime("%Y%m%d") for g in games}):
-        for e in core.espn_day(espn, day):
-            for c in (e.get("competitions") or [{}])[0].get("competitors", []):
-                t = c.get("team", {})
-                out[tkey(t.get("displayName", ""))] = (t.get("logo", ""), (c.get("records") or [{}])[0].get("summary", ""),
-                                                       t.get("abbreviation", ""), t.get("color", ""))
+    days = set()
+    for g in ui_guard.dict_rows(games):
+        try:
+            days.add(ts(g["commence_time"]).astimezone(LOCAL_TZ).strftime("%Y%m%d"))
+        except Exception:
+            continue
+    for day in sorted(days):
+        for e in core.espn_day(espn, day) or []:
+            if not isinstance(e, dict):
+                continue
+            comps = e.get("competitions") or [{}]
+            first = comps[0] if isinstance(comps, (list, tuple)) and comps else {}
+            for c in (first.get("competitors", [])
+                      if isinstance(first, dict) else []):
+                if not isinstance(c, dict):
+                    continue
+                t = c.get("team", {}) if isinstance(c.get("team"), dict) else {}
+                records = c.get("records") or [{}]
+                rec = records[0] if isinstance(records, (list, tuple)) and records else {}
+                out[tkey(t.get("displayName", ""))] = (
+                    t.get("logo", ""),
+                    rec.get("summary", "") if isinstance(rec, dict) else "",
+                    t.get("abbreviation", ""), t.get("color", ""))
     return out
 
 
@@ -3588,7 +3887,8 @@ def matchup_html(g, look, status, score=None):
 
 
 def open_game(g, sport):
-    st.session_state.game = {**g, "sport": sport}
+    st.session_state.game = {**(g if isinstance(g, dict) else {}),
+                             "sport": sport}
     st.session_state.pop("gv", None)
 
 
@@ -3667,7 +3967,10 @@ def refresh_tonight_board(sport, due, markets, sharp, exchanges, stale_min, min_
     st.session_state.pop("gv", None)
     # Manual refresh just did auto-pull's job; don't let it re-check (and
     # re-spend) on the rerun this triggers.
-    st.session_state.setdefault("auto_at", {})[sport] = datetime.now(timezone.utc)
+    _auto_at = st.session_state.get("auto_at")
+    if not isinstance(_auto_at, dict):
+        _auto_at = st.session_state["auto_at"] = {}
+    _auto_at[sport] = datetime.now(timezone.utc)
     parts = [f"Refreshed {done} of {total_due} stale game{'s' if total_due != 1 else ''}"]
     if failed:
         parts.append(f"{failed} failed" + (f" ({err})" if err else ""))
@@ -3681,19 +3984,36 @@ def refresh_tonight_board(sport, due, markets, sharp, exchanges, stale_min, min_
 
 def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min):
     st.subheader("Tonight's best bets")
-    scope = st.segmented_control("Scope", [f"{SPORT_LABEL.get(sport, sport)} only", "⭐ Every sport"],
-                                 default=f"{SPORT_LABEL.get(sport, sport)} only", key="best_scope",
-                                 label_visibility="collapsed")
-    have = {g["id"]: boards[g["id"]] for g in games if g["id"] in boards}  # rejudged by tonight_tab
+    scope_opts = [f"{SPORT_LABEL.get(sport, sport)} only", "⭐ Every sport"]
+    ui_guard.repair_choice_state(st.session_state, "best_scope",
+                                 scope_opts, scope_opts[0])
+    scope = st.segmented_control("Scope", scope_opts,
+                                 default=scope_opts[0], key="best_scope",
+                                 label_visibility="collapsed") or scope_opts[0]
+    games = [g for g in ui_guard.dict_rows(games) if g.get("id")]
+    boards = boards if isinstance(boards, dict) else {}
+    have = {g["id"]: boards[g["id"]] for g in games
+            if isinstance(boards.get(g["id"]), dict)}
     missing = [g for g in games if g["id"] not in have]
-    rows = [r for gv in have.values() for r in gv["rows"]]
+    rows = [r for gv in have.values()
+            for r in ui_guard.dict_rows(gv.get("rows"))]
     pool, pool_games = rows, games
     if scope and scope.startswith("⭐"):
         _now = datetime.now(timezone.utc)
         cutoff = _now + timedelta(hours=30)
-        _boards = [gv for sp in SPORTS for gv in boards_cached(sp).values()
-                   if _now < ts(gv["game"]["commence_time"]) < cutoff]
-        pool = [r for gv in _boards for r in rejudge(gv, min_prob)["rows"]]
+        _boards = []
+        for sp in SPORTS:
+            for gv in (boards_cached(sp) or {}).values():
+                if not isinstance(gv, dict):
+                    continue
+                game = gv.get("game") if isinstance(gv.get("game"), dict) else {}
+                try:
+                    if _now < ts(game["commence_time"]) < cutoff:
+                        _boards.append(gv)
+                except Exception:
+                    continue
+        pool = [r for gv in _boards
+                for r in ui_guard.dict_rows(rejudge(gv, min_prob).get("rows"))]
         # Next-game/exposure card must describe the same every-sport pool
         # as the picks below it, not just this sport's slate.
         pool_games = [gv["game"] for gv in _boards]
@@ -3732,7 +4052,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         if rm and rm[0] == sport:
             st.caption("🔄 " + rm[1])
     if best:
-        n_legs = int(ui_prefs().get("parlay_legs") or 4)
+        n_legs = ui_guard.int_slider(ui_prefs().get("parlay_legs"), 2, 6, 4)
         c1, c2, c3 = st.columns([3, 3, 2], vertical_alignment="bottom")
         if c1.button(f"🎰 Best {n_legs} PLAYs → parlay", width="stretch", type="primary"):
             chosen, label = auto_parlay(pool, n_legs, "ev")
@@ -3772,7 +4092,9 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         label = f"🏦 Your book: {cur} (line-shop warnings)" if cur else \
             "🏦 Your book (for line-shop warnings)"
         with st.expander(label, expanded=False):
-            opts = ["(pick your book)"] + books_seen
+            opts = ["(pick your book)"] + books_seen[:100]
+            ui_guard.repair_choice_state(st.session_state, "your_book_pick",
+                                         opts, opts[0])
             picked_book = st.selectbox("Your book (for line-shop warnings)", opts,
                                        index=opts.index(cur) if cur in opts else 0,
                                        key="your_book_pick")
@@ -3811,11 +4133,19 @@ def record_strip():
         return ""
     cells = []
     for v, lab, col in (("PLAY", "✅ PLAY", "#2BD47D"), ("HIGH", "🔥 HIGH %", "#FFB020")):
-        rs = [p for p in done if p.get("verdict") == v]
+        rs = [p for p in ui_guard.dict_rows(done) if p.get("verdict") == v]
         if len(rs) < 3:
             continue
-        w = sum(p["result"] == "win" for p in rs)
-        roi = sum((decimal(p["price"]) - 1) if p["result"] == "win" else -1 for p in rs) / len(rs)
+        w = sum(p.get("result") == "win" for p in rs)
+        roi = 0.0
+        for p_ in rs:
+            try:
+                roi += (decimal(p_["price"]) - 1
+                        if p_.get("result") == "win" and p_.get("price")
+                        else -1)
+            except Exception:
+                roi -= 1
+        roi /= len(rs)
         cells.append(f'<div class="vr"><span>{lab}</span><b style="color:{col}">{w}-{len(rs) - w}</b>'
                      f'<em>{roi:+.0%} ROI</em></div>')
     if not cells:
@@ -3824,7 +4154,7 @@ def record_strip():
 
 
 def age_words(m):
-    m = max(0, int(m))
+    m = int(ui_guard.clamp(m, 0, 10 ** 9, 0))
     return f"{m} min" if m < 60 else f"{m // 60} h {m % 60} min" if m < 24 * 60 else f"{m // 1440} days"
 
 
@@ -3846,8 +4176,8 @@ def bankroll_saved():
 def open_exposure_items():
     if not SB_ON:
         return []
-    return (bankroll.normalize(cached_tickets(), "ticket")
-            + bankroll.normalize(cached_bets(), "bet"))
+    return (bankroll.normalize(ui_guard.dict_rows(cached_tickets()), "ticket")
+            + bankroll.normalize(ui_guard.dict_rows(cached_bets()), "bet"))
 
 
 def bankroll_panel(compact=False):
@@ -3891,8 +4221,10 @@ def bankroll_record_section():
     if not SB_ON:
         return
     cfg = bankroll_cfg()
-    graded = [t for t in cached_tickets() if t.get("result")] + \
-             [b for b in cached_bets() if b.get("result")]
+    graded = [t for t in ui_guard.dict_rows(cached_tickets())
+              if t.get("result")] + \
+             [b for b in ui_guard.dict_rows(cached_bets())
+              if b.get("result")]
     curve = bankroll.bankroll_curve(graded, cfg)
     st.subheader("💰 Bankroll")
     bankroll_panel()
@@ -3930,22 +4262,25 @@ def watchlist_panel(gv=None):
             st.caption("Turn on Supabase in ⚙️ Settings to save a watchlist.")
             return
         try:
-            entries = cached_watchlist()
+            entries = ui_guard.dict_rows(cached_watchlist())
         except Exception as e:
             st.caption(plain_db_error(e))
             return
-        rows = (gv or {}).get("rows") or []
-        if rows:
+        gv = gv if isinstance(gv, dict) else {}
+        rows = ui_guard.dict_rows(gv.get("rows"))
+        if rows and ui_guard.render_rows(core.combine_cards(rows)):
             event_id = (gv or {}).get("id") or rows[0].get("event_id") or "game"
             # Star the combined card's headline option, not one line of
             # the same prop per book/line. Hit checks below still scan
             # every row, so an entry watched at a non-headline line
             # still matches its exact line.
-            cards = core.combine_cards(rows)
+            cards = ui_guard.render_rows(core.combine_cards(rows))
             labels = [f"{r['player/team']} {r['pick']} ({r['market']}) {r['best odds']}"
                       for r in cards]
             # Widget keys carry the event/selection: a target typed for one
             # pick must never carry over to the next pick or game.
+            ui_guard.repair_index_state(st.session_state,
+                                        f"wl_pick_{event_id}", len(cards))
             pick_i = st.selectbox("Star a bet from this game", range(len(cards)),
                                   format_func=lambda i: labels[i],
                                   key=f"wl_pick_{event_id}")
@@ -3955,9 +4290,11 @@ def watchlist_panel(gv=None):
             label = c1.selectbox("Alert me when", ["Odds at least", "Kalshi cents at most"],
                                  key=f"wl_type_{pick_key}")
             ttype = "american" if label == "Odds at least" else "cents"
-            kq = r.get("kalshi") or {}
-            default = float(r["price"]) if ttype == "american" and r.get("price") is not None else \
-                float(kq.get("ask_cents") or watchlist.implied_cents(r.get("price")) or 55)
+            kq = ui_panels.kalshi_quote(r) or {}
+            price_n = ui_guard.finite(r.get("price"), None)
+            default = price_n if ttype == "american" and price_n is not None else \
+                float(kq.get("ask_cents") or watchlist.implied_cents(price_n) or 55)
+            default = ui_guard.clamp(default, -100000, 100000, 55.0)
             target = c2.number_input(label, value=default, step=1.0,
                                      key=f"wl_target_{pick_key}_{ttype}")
             if st.button("⭐ Add to watchlist", key=f"wl_add_{pick_key}"):
@@ -3967,7 +4304,8 @@ def watchlist_panel(gv=None):
                                   for e in entries)
                     watchlist.add_entry(core.sb, entry)
                     try:
-                        watchlist.track_game(core.sb, r.get("sport"), gv["game"],
+                        watchlist.track_game(core.sb, r.get("sport"),
+                                         gv.get("game") or {},
                                              opening_at=gv.get("pulled"))
                     except Exception:
                         pass
@@ -3985,9 +4323,9 @@ def watchlist_panel(gv=None):
             hit = any(watchlist.target_hit(e, r) for r in rows)
             c1.markdown(f"{'🟢 ' if hit else ''}**{watchlist.label(e)}**"
                         f"<br><small>{e.get('game') or ''}</small>", unsafe_allow_html=True)
-            if c2.button("Remove", key=f"wl_rm_{e['id']}"):
+            if c2.button("Remove", key=f"wl_rm_{e.get('id') or id(e)}"):
                 try:
-                    watchlist.remove_entry(core.sb, e["id"])
+                    watchlist.remove_entry(core.sb, e.get("id"))
                     cached_watchlist.clear()
                     st.rerun()
                 except Exception as exc:
@@ -4001,9 +4339,11 @@ def tonight_digest(boards, total_games=None, game_ids=None):
     strip can never disagree with the cards (verdict logic untouched)."""
     # boards holds every upcoming board for the sport; the digest is about
     # tonight's slate only, or it reads "2 of 1 games pulled".
+    boards = boards if isinstance(boards, dict) else {}
     if game_ids is not None:
         boards = {k: v for k, v in boards.items() if k in set(game_ids)}
-    rows = [r for b in boards.values() for r in b.get("rows", [])]
+    rows = [r for b in boards.values() if isinstance(b, dict)
+            for r in ui_guard.dict_rows(b.get("rows"))]
     if not rows:
         if total_games:
             st.markdown(ui_panels.empty_html(
@@ -4026,16 +4366,20 @@ def tonight_digest(boards, total_games=None, game_ids=None):
                 unsafe_allow_html=True)
 def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     sel = st.session_state.get("game")
-    if sel and sel["sport"] == sport:
+    if not isinstance(sel, dict) or not sel.get("id"):
+        sel = None
+        st.session_state.pop("game", None)
+    if sel and sel.get("sport") == sport:
         a, b = st.columns(2)
         a.button("← All games", on_click=close_game, width="stretch")
         refresh = b.button("🔄 Pull fresh odds", width="stretch")
         gv = st.session_state.get("gv")
-        if gv and gv["id"] != sel["id"]:
+        if not isinstance(gv, dict) or gv.get("id") != sel["id"]:
             gv = None
         if not gv and not refresh:
             stored = boards_cached(sport).get(sel["id"])
-            if stored and board_age_min(stored) <= core.reuse_min():
+            if isinstance(stored, dict) \
+                    and (board_age_min(stored) or 10 ** 9) <= core.reuse_min():
                 gv = stored  # saved pull: costs no credits
         if refresh or not gv:
             if refresh:
@@ -4054,17 +4398,22 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                     return []
             _skel.empty()
             boards_cached.clear()
-            rf = gv.get("refresh")
-            if rf and not rf["full"]:
-                name = lambda k: MARKET_NAMES.get(k.removesuffix("_alternate"), k)
-                if rf["changed"]:
+            gv = gv if isinstance(gv, dict) else {}
+            rf = gv.get("refresh") if isinstance(gv.get("refresh"), dict) else None
+            if rf and not rf.get("full"):
+                name = lambda k: MARKET_NAMES.get(
+                    str(k).removesuffix("_alternate"), str(k))
+                if rf.get("changed"):
                     st.toast(f"Re-pulled {len(rf['changed'])} market(s) that moved: "
-                             + ", ".join(dict.fromkeys(name(k) for k in rf["changed"]))
-                             + f". Kept {len(rf['kept'])} unchanged from your saved pull.")
+                             + ", ".join(dict.fromkeys(
+                                 name(k) for k in rf["changed"]))
+                             + f". Kept {len(rf.get('kept') or [])} unchanged from your saved pull.")
                 else:
                     st.toast("No prices moved since your last pull — used the saved odds (1 credit to check). "
                              "Injuries and stats were refreshed.")
-        gv = st.session_state.gv = rejudge(gv, min_prob)
+        gv = rejudge(gv, min_prob)
+        gv = gv if isinstance(gv, dict) else {"rows": []}
+        st.session_state.gv = gv
         if gv.get("credits"):
             st.session_state.last_credits = gv["credits"]
         if SB_ON and st.session_state.get("tracked_game") != sel["id"]:
@@ -4080,7 +4429,7 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         watchlist_panel(gv)
         if gv.get("credits"):
             st.caption(f"API credits left: {gv['credits']}")
-        return gv["rows"]
+        return ui_guard.dict_rows(gv.get("rows"))
 
     offline_note = ""
     try:
@@ -4092,9 +4441,11 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         # genuinely nothing saved to show.
         core.log_fail("odds api", e)
         saved = boards_cached(sport)
-        games = sorted((gv["game"] for gv in saved.values()
-                        if gv.get("game")),
-                       key=lambda g: g["commence_time"])
+        games = sorted(
+            (gv["game"] for gv in saved.values()
+             if isinstance(gv, dict) and isinstance(gv.get("game"), dict)
+             and gv["game"].get("id") and gv["game"].get("commence_time")),
+            key=lambda g: str(g["commence_time"]))
         if not games:
             if isinstance(e, requests.HTTPError):
                 st.error(f"Odds API error: {e}. Check your key.")
@@ -4103,10 +4454,17 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                          f"({type(e).__name__}), and no saved board to "
                          "fall back on. Try again in a minute.")
             return []
-        day = ts(games[0]["commence_time"]).astimezone(LOCAL_TZ).date()
+        try:
+            day = ts(games[0]["commence_time"]).astimezone(LOCAL_TZ).date()
+        except Exception:
+            day = datetime.now(LOCAL_TZ).date()
         offline_note = ("📴 Couldn't reach the Odds API — showing your "
                         "last saved board. Prices may have moved; "
                         "pulls resume when it's back.")
+    games = [g for g in ui_guard.dict_rows(games)
+             if g.get("id") and g.get("home_team") and g.get("away_team")
+             and g.get("commence_time")]
+    games = list({str(g["id"]): g for g in games}.values())
     if not games:
         st.markdown(ui_panels.empty_html(
             f"No {sport} games up",
@@ -4114,6 +4472,7 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             unsafe_allow_html=True)
         return []
     boards = boards_cached(sport)
+    boards = boards if isinstance(boards, dict) else {}
     if offline_note:
         st.warning(offline_note)
     elif boards_offline(sport):
@@ -4124,21 +4483,29 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     # agrees (digest used to count raw stored PLAYs that freshness
     # rejudge then downgraded below it).
     for g in games:
-        if g["id"] in boards:
+        if isinstance(boards.get(g["id"]), dict):
             boards[g["id"]] = rejudge(boards[g["id"]], min_prob)
     tonight_digest(boards, total_games=len(games), game_ids=[g["id"] for g in games])
     rows = best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min)
     today = datetime.now(LOCAL_TZ).date()
     st.subheader(("Tonight's games" if day == today else f"{day:%A, %b %-d}"))
     am = st.session_state.get("auto_msg")
-    if am and am[0] == sport:
-        st.caption("⚡ " + am[1])
-    look = team_look(sport, [{"commence_time": g["commence_time"]} for g in games])
-    scores = scores_for_games(sport, games)
-    for g in games:
+    if isinstance(am, (list, tuple)) and len(am) == 2 and am[0] == sport:
+        st.caption("⚡ " + str(am[1]))
+    shown_games, total_games = ui_guard.cap_rows(games, ui_guard.MAX_GAMES)
+    if total_games > len(shown_games):
+        st.caption(f"Showing the first {len(shown_games)} of {total_games} "
+                   "games so this page stays fast on your phone. Best "
+                   "bets above still scan the full slate.")
+    look = team_look(sport, [{"commence_time": g["commence_time"]}
+                             for g in shown_games])
+    scores = scores_for_games(sport, shown_games)
+    if not isinstance(scores, dict):
+        scores = {}
+    for gi, g in enumerate(shown_games):
         b = boards.get(g["id"])
-        if b:
-            _cards = core.combine_cards(b["rows"])
+        if isinstance(b, dict):
+            _cards = core.combine_cards(ui_guard.dict_rows(b.get("rows")))
             p = sum(signals.effective_verdict(r) == "PLAY" for r in _cards)
             h = sum(signals.effective_verdict(r) == "HIGH" for r in _cards)
             pend = sum(signals.effective_verdict(r) == "PENDING" for r in _cards)
@@ -4149,7 +4516,8 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             status = "not pulled yet"
         st.markdown(matchup_html(g, look, status, score=scores.get(g["id"])),
                     unsafe_allow_html=True)
-        st.button("Open game", key=f"g_{g['id']}", on_click=open_game, args=(g, sport), width="stretch")
+        st.button("Open game", key=f"g_{sport}_{gi}_{g['id']}",
+                  on_click=open_game, args=(g, sport), width="stretch")
     bankroll_panel(compact=True)
     watchlist_panel()
     strip = record_strip()
@@ -4157,7 +4525,12 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         st.markdown(strip, unsafe_allow_html=True)
     return rows
 def toggle_leg(k, r):
-    legs = st.session_state.setdefault("parlay", {})
+    legs = ui_guard.parlay_legs(st.session_state.get("parlay"))
+    r = ui_guard.render_row(r)
+    if r is None:
+        st.session_state["parlay"] = legs
+        return
+    k = str(k)
     if k in legs:
         del legs[k]
     else:
@@ -4166,7 +4539,9 @@ def toggle_leg(k, r):
         for old in [x for x, leg in legs.items()
                     if core.card_key(leg) == core.card_key(r)]:
             del legs[old]
-        legs[k] = r
+        if len(legs) < ui_guard.MAX_PARLAY_LEGS:
+            legs[k] = r
+    st.session_state["parlay"] = legs
 
 
 
@@ -4177,17 +4552,22 @@ def auto_parlay(rows, n, by):
     chosen, games = [], set()
     # Headline options only: Safest must not pick a deep alt line whose
     # card displays a different (most-likely main) line.
-    pool = [r for r in core.combine_cards(rows)
-            if not r.get("alerts") and (by == "prob" or (r.get("ev") or 0) > 0)
+    n = ui_guard.int_slider(n, 1, 6, 3)
+    pool = [r for r in ui_guard.render_rows(
+                core.combine_cards(ui_guard.dict_rows(rows)))
+            if not r.get("alerts")
+            and (by == "prob" or (ui_guard.finite(r.get("ev"), 0) or 0) > 0)
             and signals.effective_verdict(r) in ("PLAY", "HIGH")
             and not (r.get("sport") == "NHL" and r.get("market") == "Team Total")]
     for tier in ("PLAY", "HIGH"):
         for r in sorted([r for r in pool if signals.effective_verdict(r) == tier],
-                        key=lambda r: r[by], reverse=True):
-            if r["event_id"] in games or pk(r) in {pk(c) for c in chosen}:
+                        key=lambda r: ui_guard.finite(r.get(by), 0) or 0,
+                        reverse=True):
+            event_id = r.get("event_id")
+            if event_id in games or pk(r) in {pk(c) for c in chosen}:
                 continue
             chosen.append(r)
-            games.add(r["event_id"])
+            games.add(event_id)
             if len(chosen) == n:
                 break
         if len(chosen) == n:
@@ -4249,12 +4629,13 @@ def _check_cards(cards, res, min_prob):
     """Run the checks on combined-card headline copies, then write the
     results back onto the board rows they came from, so the next rerun
     inherits the gates instead of re-checking the same cards."""
-    todo = [r for r in cards if "gates" not in r]
-    if not todo:
+    todo = [r for r in ui_guard.dict_rows(cards) if "gates" not in r]
+    if not todo or not isinstance(res, dict):
         return
-    add_recent(todo, res["sport"], res["ctx"])
-    apply_checks(todo, res["sport"], res["ctx"], res["inj"], min_prob)
-    by_pk = {pk(r): r for r in res["rows"]}
+    add_recent(todo, res.get("sport"), res.get("ctx") or {})
+    apply_checks(todo, res.get("sport"), res.get("ctx") or {},
+                 res.get("inj") or [], min_prob)
+    by_pk = {pk(r): r for r in ui_guard.dict_rows(res.get("rows"))}
     for r in todo:
         orig = by_pk.get(pk(r))
         if orig is not None:
@@ -4282,8 +4663,11 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
                 return []
             _skel.empty()
             boards_cached.clear()
-            st.toast(f"{res['reused']} game(s) from saved pulls, {res['fresh']} pulled with credits")
-            v, l = filtered(res["rows"], min_ev, min_prob, hide_flagged)
+            res = res if isinstance(res, dict) else {}
+            st.toast(f"{res.get('reused', 0)} game(s) from saved pulls, "
+                     f"{res.get('fresh', 0)} pulled with credits")
+            v, l = filtered(ui_guard.dict_rows(res.get("rows")),
+                            min_ev, min_prob, hide_flagged)
             _check_cards(v[:15] + l[:15], res, min_prob)
             log_picks(v + l)
             grade_pending(40)
@@ -4297,20 +4681,26 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
             st.session_state.pop("ai", None)
 
     res = st.session_state.get("res")
-    if not res or res["sport"] != sport:
+    if not isinstance(res, dict) or res.get("sport") != sport:
         return []
-    games, ctx = res["games"], res["ctx"]
+    games = [g for g in ui_guard.dict_rows(res.get("games"))
+             if g.get("id") and g.get("home_team") and g.get("away_team")]
+    ctx = res.get("ctx") if isinstance(res.get("ctx"), dict) else {}
     if not games:
         st.warning("No upcoming games found.")
         return []
 
-    value, likely = filtered(res["rows"], min_ev, min_prob, hide_flagged)
+    value, likely = filtered(ui_guard.dict_rows(res.get("rows")),
+                             min_ev, min_prob, hide_flagged)
+    value, likely = ui_guard.render_rows(value), ui_guard.render_rows(likely)
     _check_cards(value[:15] + likely[:15], res, min_prob)
-    add_recent(value[:15] + likely[:15], res["sport"], ctx)
+    add_recent(value[:15] + likely[:15], res.get("sport"), ctx)
 
     _res_at = st.session_state.get("res_at")
-    if _res_at:
-        _age_min = (datetime.now(timezone.utc) - _res_at).total_seconds() / 60
+    if isinstance(_res_at, datetime):
+        if _res_at.tzinfo is None:
+            _res_at = _res_at.replace(tzinfo=timezone.utc)
+        _age_min = max(0.0, (datetime.now(timezone.utc) - _res_at).total_seconds() / 60)
         if _age_min > 120:
             st.warning(f"⏳ This scan is from {_res_at.astimezone(LOCAL_TZ):%-I:%M %p} "
                        f"({age_words(_age_min)} ago) — prices have moved. "
@@ -4318,12 +4708,12 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
         elif _age_min > 20:
             st.caption(f"Scanned {age_words(_age_min)} ago.")
     tiles = [("Games scanned", len(games), ""), ("Value bets", len(value), "#4ade80"),
-             ("Best edge", f"+{value[0]['ev']}%" if value else "—", "#4ade80"),
-             ("API credits left", res["credits"] or "—", "")]
+             ("Best edge", f"+{value[0]['ev']:.1f}%" if value else "—", "#4ade80"),
+             ("API credits left", res.get("credits") or "—", "")]
     st.markdown(H('<div class="tiles">' + "".join(
         f'<div class="tile"><div class="tl">{a}</div><div class="tv" style="color:{c or "#f8fafc"}">{b}</div></div>'
         for a, b, c in tiles) + "</div>"), unsafe_allow_html=True)
-    if res["stale"]:
+    if res.get("stale"):
         st.caption(f"Dropped {res['stale']} stale price(s) older than {stale_min} min.")
 
     t1, t2, t3, t4, t5 = st.tabs(["💰 Value bets", "🎯 Most likely", "🤖 AI breakdown",
@@ -4349,34 +4739,51 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
                         for g in games}
             with st.spinner("Researching picks…"):
                 try:
-                    st.session_state.ai = ai_breakdown(res["sport"], value, likely, res["inj"],
-                                                       ctx_text, res["news"])
+                    st.session_state.ai = ai_breakdown(
+                        res.get("sport"), value, likely,
+                        ui_guard.dict_rows(res.get("inj")), ctx_text,
+                        res.get("news") or [])
                 except Exception as e:
                     st.error(f"Gemini error: {e}")
-        if "ai" in st.session_state:
+        if isinstance(st.session_state.get("ai"), str):
             st.markdown(st.session_state.ai)
     with t4:
         for g in games:
-            with st.expander(f"{g['away_team']} @ {g['home_team']} · "
-                             f"{g['_start'].astimezone(LOCAL_TZ):%a %-I:%M %p}", expanded=True):
+            start = g.get("_start")
+            when = (start.astimezone(LOCAL_TZ).strftime("%a %-I:%M %p")
+                    if isinstance(start, datetime) else "")
+            with st.expander(f"{g['away_team']} @ {g['home_team']}"
+                             + (f" · {when}" if when else ""), expanded=True):
                 bits = describe(ctx.get(g["id"], {}))
                 st.markdown("\n\n".join(bits) if bits else "No extra info from ESPN for this game.")
     with t5:
         st.subheader("Injuries")
-        if res["inj"]:
-            st.dataframe(res["inj"], hide_index=True, width="stretch")
+        inj = ui_guard.dict_rows(res.get("inj"))
+        if inj:
+            st.dataframe(inj[:ui_guard.MAX_TABLE_ROWS],
+                         hide_index=True, width="stretch")
         else:
             st.info("No injuries listed for these teams (or ESPN didn't respond).")
         st.subheader("Latest news")
-        if res["news"]:
-            for h in res["news"]:
-                link = f" [→]({h['link']})" if h["link"] else ""
-                st.markdown(f"**{h['headline']}**{link}  \n{h['summary']}  \n"
-                            f"<span style='opacity:.6;font-size:.8rem'>{h['published']}</span>",
-                            unsafe_allow_html=True)
+        news = [h for h in ui_guard.dict_rows(res.get("news"))
+                if ui_guard.text(h.get("headline"))]
+        if news:
+            for h in news[:ui_guard.MAX_NEWS]:
+                link_url = ui_guard.text(h.get("link"), 1000)
+                link = f" [→]({link_url})" if link_url.startswith(
+                    ("https://", "http://")) else ""
+                st.markdown(
+                    f"**{ui_guard.text(h.get('headline'), 300)}**{link}  \n"
+                    f"{ui_guard.text(h.get('summary'), 1000)}  \n"
+                    "<span style='opacity:.6;font-size:.8rem'>"
+                    f"{ui_guard.text(h.get('published'), 100)}</span>",
+                    unsafe_allow_html=True)
+            if len(news) > ui_guard.MAX_NEWS:
+                st.caption(f"Showing {ui_guard.MAX_NEWS} of {len(news)} headlines.")
         else:
             st.info("No recent headlines about these teams or players.")
-    return [r for r in res["rows"] if not (hide_flagged and r["alerts"])]
+    return [r for r in ui_guard.render_rows(res.get("rows"))
+            if not (hide_flagged and r.get("alerts"))]
 
 
 
@@ -4386,17 +4793,30 @@ def board_row_for(sport, name, market, nxt=None, team_name=None):
     """Tonight's board row for this player + market, pinned to the
     player's next game (core.board_rows_for): no doubleheader game 2 or
     tomorrow bleed."""
-    return core.board_rows_for(boards_cached(sport).values(), name, market,
-                               nxt=nxt, team_name=team_name)
+    boards = boards_cached(sport)
+    values = boards.values() if isinstance(boards, dict) else []
+    out = core.board_rows_for(values, ui_guard.text(name, 120), market,
+                              nxt=nxt if isinstance(nxt, dict) else None,
+                              team_name=team_name)
+    if not isinstance(out, dict):
+        return {}
+    return {k: v for k, v in out.items() if isinstance(v, dict)}
 
 
 def log_chart(log, line):
     """Bars for the player's recent games vs the line, oldest → newest."""
-    if not log:
+    line = ui_guard.clamp(line, -100000, 100000, 0.5)
+    clean = []
+    for g in ui_guard.dict_rows(log)[:12]:
+        v = ui_guard.finite(g.get("v"), None)
+        if v is not None:
+            clean.append({"v": v, "hit": bool(g.get("hit")),
+                          "opp": ui_guard.text(g.get("opp"), 20)})
+    if not clean:
         return ""
-    games = list(reversed(log[:12]))
+    games = list(reversed(clean))
     vals = [g["v"] for g in games]
-    hi = max(vals + [line]) * 1.18 or 1
+    hi = max(vals + [line, 0]) * 1.18 or 1
     W, H_, top, bot = 320, 120, 12, 24
     y = lambda v: top + (hi - v) / hi * (H_ - top - bot)
     bw = (W - 8) / len(games)
@@ -4418,96 +4838,216 @@ def check_tab(sport):
     st.subheader("Check any prop")
     st.caption("Pick any player, stat and line. The stats model runs every check on his games and, "
                "if tonight's odds are pulled, puts the market's number next to it.")
-    if sport not in model.CHECK_MARKETS:
+    check_markets = model.CHECK_MARKETS if isinstance(
+        getattr(model, "CHECK_MARKETS", None), dict) else {}
+    if sport not in check_markets:
         st.info(f"Not available for {sport} yet.")
         return
+    ui_guard.repair_text_state(st.session_state, f"cq_{sport}", "", 120)
     q = st.text_input("Player", placeholder="🔎 Search a player", key=f"cq_{sport}", label_visibility="collapsed")
     if len(q.strip()) < 2:
         return
-    found = model.search_players(sport, q.strip())
+    found = [x for x in ui_guard.dict_rows(
+        model.search_players(sport, q.strip()))
+        if x.get("id") is not None and ui_guard.text(x.get("name"))]
+    # Duplicate ids would make the selectbox state ambiguous.
+    found = list({str(x["id"]): x for x in found}.values())[:50]
     if not found:
         st.caption("No players found.")
         return
-    pick = st.selectbox("Player", found, format_func=lambda p: f"{p['name']}  ·  {p['team']}  {p['pos']}",
-                        key=f"cp_{sport}", label_visibility="collapsed")
-    prof = model.profile(sport, pick["id"]) or {**pick, "team_id": "", "status": None, "status_note": "", "logo": ""}
-    games = model.season_log(SPORTS[sport][1], pick["id"])
-    markets = [m for m in model.CHECK_MARKETS[sport] if sum(model.value(m, g["stats"]) is not None for g in games) >= 3]
+    ui_guard.repair_choice_state(st.session_state, f"cp_{sport}", found,
+                                 found[0])
+    pick = st.selectbox(
+        "Player", found,
+        format_func=lambda p: (
+            f"{ui_guard.text(p.get('name'))}  ·  "
+            f"{ui_guard.text(p.get('team'))}  {ui_guard.text(p.get('pos'))}"),
+        key=f"cp_{sport}", label_visibility="collapsed")
+    prof_raw = model.profile(sport, pick["id"])
+    prof = prof_raw if isinstance(prof_raw, dict) else {}
+    prof = {**pick, **prof}
+    prof.setdefault("team_id", "")
+    prof.setdefault("status", None)
+    prof.setdefault("status_note", "")
+    prof.setdefault("logo", "")
+    if not ui_guard.text(prof.get("name")):
+        prof["name"] = pick["name"]
+    games = [g for g in ui_guard.dict_rows(
+        model.season_log(SPORTS[sport][1], pick["id"]))
+        if isinstance(g.get("stats"), dict)]
+    market_opts = [m for m in check_markets.get(sport, [])
+                   if isinstance(m, str)]
+    markets = [m for m in market_opts
+               if sum(ui_guard.finite(model.value(m, g["stats"]), None)
+                      is not None for g in games) >= 3]
     if not markets:
         st.warning("Not enough games on record for this player yet.")
         return
-    nxt = model.next_game(sport, prof["team_id"]) if prof.get("team_id") else None
-    status = f' · <b style="color:#FFB020">{prof["status"]}</b> {prof.get("status_note", "")}' if prof.get("status") else ""
-    when = local_time(nxt["date"]) if nxt else ""
-    game_line = (f"Next: {'vs' if nxt['home'] else '@'} {nxt['opp']} · {ts(nxt['date']).astimezone(LOCAL_TZ):%a} {when}"
+    nxt_raw = (model.next_game(sport, prof["team_id"])
+               if prof.get("team_id") else None)
+    nxt = nxt_raw if isinstance(nxt_raw, dict) and nxt_raw.get("date") else None
+    status = (f' · <b style="color:#FFB020">'
+              f'{ui_guard.text(prof.get("status"), 80)}</b> '
+              f'{ui_guard.text(prof.get("status_note"), 200)}'
+              if prof.get("status") else "")
+    when = ""
+    weekday = ""
+    if nxt:
+        try:
+            when = local_time(nxt["date"])
+            weekday = ts(nxt["date"]).astimezone(LOCAL_TZ).strftime("%a")
+        except Exception:
+            nxt = None
+    game_line = (f"Next: {'vs' if nxt.get('home') else '@'} "
+                 f"{ui_guard.text(nxt.get('opp'))} · {weekday} {when}"
                  if nxt else "No upcoming game found")
     st.markdown(H(f"""<div class="pl" style="padding:10px 12px;display:flex;gap:12px;align-items:center">
-      {img(prof.get('head') or pick.get('head'), 'hs')}<div class="pn"><b>{prof['name'] or pick['name']}</b>
-      <div>{img(prof.get('logo'), 'lg')}{prof.get('team_name') or pick.get('team_name', '')} · {prof.get('pos', '')}{status}</div>
+      {img(prof.get('head') or pick.get('head'), 'hs')}<div class="pn"><b>{ui_guard.text(prof.get('name')) or pick['name']}</b>
+      <div>{img(prof.get('logo'), 'lg')}{ui_guard.text(prof.get('team_name') or pick.get('team_name', ''))} · {ui_guard.text(prof.get('pos', ''))}{status}</div>
       <div>{game_line}</div></div></div>"""), unsafe_allow_html=True)
 
+    ui_guard.repair_choice_state(
+        st.session_state, f"cm_{sport}_{pick['id']}", markets, markets[0])
     mk = st.pills("Stat", markets, default=markets[0], key=f"cm_{sport}_{pick['id']}", label_visibility="collapsed") \
         or markets[0]
+    if mk not in markets:
+        mk = markets[0]
     market_row = board_row_for(sport, prof["name"] or pick["name"], mk,
                                nxt=nxt, team_name=prof.get("team_name"))
-    vals = [v for g in games if (v := model.value(mk, g["stats"])) is not None][:10]
-    _mr_point = next((r.get("point") for r in (market_row or {}).values()
-                      if r.get("point") is not None), None)
+    vals = [v for g in games
+            if (v := ui_guard.finite(model.value(mk, g["stats"]), None))
+            is not None][:10]
+    _mr_point = next((ui_guard.finite(r.get("point"), None)
+                      for r in market_row.values()
+                      if ui_guard.finite(r.get("point"), None) is not None),
+                     None)
     default_line = _mr_point if _mr_point is not None else \
         (round(sum(vals) / len(vals) * 2) / 2 - 0.5 if vals else 0.5)
+    default_line = ui_guard.clamp(default_line, 0.5, 100000, 0.5)
     c1, c2, c3 = st.columns([1, 1, 1])
-    line = c1.number_input("Line", value=float(max(default_line, 0.5)), step=0.5, min_value=0.0,
+    ui_guard.repair_number_state(
+        st.session_state, f"cl_{sport}_{pick['id']}_{mk}",
+        0.0, 100000.0, default_line)
+    line = c1.number_input("Line", value=float(default_line), step=0.5, min_value=0.0,
                            key=f"cl_{sport}_{pick['id']}_{mk}")
+    ui_guard.repair_choice_state(
+        st.session_state, f"cs_{sport}_{pick['id']}",
+        ["Over", "Under"], "Over")
     side = c2.segmented_control("Side", ["Over", "Under"], default="Over", key=f"cs_{sport}_{pick['id']}") or "Over"
-    mr = (market_row or {}).get(side) if market_row and line == (market_row.get(side) or {}).get("point") else None
-    odds_txt = c3.text_input("Odds", value=mr["best odds"] if mr else "-110", key=f"co_{sport}_{pick['id']}_{mk}_{side}")
-    tl = model.teams(sport)
-    opp_default = next((i for i, t in enumerate(tl) if nxt and t["id"] == nxt["opp_id"]), 0)
+    if side not in ("Over", "Under"):
+        side = "Over"
+    mr_raw = market_row.get(side)
+    mr = (ui_guard.render_row(mr_raw)
+          if isinstance(mr_raw, dict)
+          and ui_guard.finite(mr_raw.get("point"), None) == line else None)
+    odds_default = ui_guard.text((mr or {}).get("best odds"), 30) or "-110"
+    ui_guard.repair_text_state(
+        st.session_state, f"co_{sport}_{pick['id']}_{mk}_{side}",
+        odds_default, 30)
+    odds_txt = c3.text_input("Odds", value=odds_default, key=f"co_{sport}_{pick['id']}_{mk}_{side}")
+    tl = [t for t in ui_guard.dict_rows(model.teams(sport))
+          if t.get("id") is not None and ui_guard.text(t.get("name"))]
+    tl = list({str(t["id"]): t for t in tl}.values())[:100]
+    opp_default = next((t for t in tl
+                        if nxt and t["id"] == nxt.get("opp_id")),
+                       tl[0] if tl else None)
     with st.expander("Opponent and venue"):
-        opp = st.selectbox("Opponent", tl, index=opp_default, format_func=lambda t: t["name"],
-                           key=f"cop_{sport}_{pick['id']}") if tl else None
-        home = st.segmented_control("Venue", ["Home", "Away"], default="Home" if (nxt or {}).get("home", True) else "Away",
+        if tl:
+            ui_guard.repair_choice_state(
+                st.session_state, f"cop_{sport}_{pick['id']}", tl,
+                opp_default)
+            opp = st.selectbox(
+                "Opponent", tl,
+                index=tl.index(opp_default) if opp_default in tl else 0,
+                format_func=lambda t: ui_guard.text(t.get("name")),
+                key=f"cop_{sport}_{pick['id']}")
+        else:
+            opp = None
+            st.caption("No opponent list available.")
+        venue_default = "Home" if (nxt or {}).get("home", True) else "Away"
+        ui_guard.repair_choice_state(
+            st.session_state, f"cv_{sport}_{pick['id']}",
+            ["Home", "Away"], venue_default)
+        home = st.segmented_control("Venue", ["Home", "Away"], default=venue_default,
                                     key=f"cv_{sport}_{pick['id']}") == "Home"
-    kind_ = model.KIND.get(sport)
+    kind_ = (model.KIND.get(sport)
+             if isinstance(getattr(model, "KIND", None), dict) else None)
     with st.expander("⏱️ Minutes / role (what if)"):
         minutes = usage_pct = None
         if kind_ in ("nba", "nhl"):
-            uk, lbl = model.USAGE_STAT[kind_]
-            used = [g["nums"].get(uk) for g in games[:10] if g["nums"].get(uk)]
+            usage = (model.USAGE_STAT.get(kind_)
+                     if isinstance(getattr(model, "USAGE_STAT", None), dict)
+                     else None)
+            uk, lbl = usage if isinstance(usage, (list, tuple)) \
+                and len(usage) == 2 else ("min", "minutes")
+            used = []
+            for g in games[:10]:
+                nums = g.get("nums") if isinstance(g.get("nums"), dict) else {}
+                v = ui_guard.finite(nums.get(uk), None)
+                if v is not None and v > 0:
+                    used.append(ui_guard.clamp(v, 0, 60, 0))
             avg_m = round(sum(used) / len(used), 1) if used else None
             st.caption(f"He's averaged {avg_m:g} {lbl} over his last {len(used)} games. Set what you expect "
                        "tonight (a late scratch, a minutes limit, a bigger role) and the model re-projects him."
                        if avg_m else "No minutes on record to compare against.")
+            ui_guard.repair_bool_state(
+                st.session_state, f"cmo_{sport}_{pick['id']}", False)
             if avg_m and st.toggle("Use my minutes", key=f"cmo_{sport}_{pick['id']}"):
+                minute_default = ui_guard.clamp(round(avg_m), 1, 60, 1)
+                ui_guard.repair_number_state(
+                    st.session_state, f"cmn_{sport}_{pick['id']}",
+                    1.0, 60.0, minute_default)
                 minutes = st.number_input(f"Expected {lbl}", min_value=1.0, max_value=60.0, step=1.0,
-                                          value=float(round(avg_m)), format="%.0f",
+                                          value=float(minute_default), format="%.0f",
                                           key=f"cmn_{sport}_{pick['id']}")
         else:
             st.caption("Change his expected role tonight (targets, carries, at-bats) and the model re-projects him.")
+            ui_guard.repair_slider_state(
+                st.session_state, f"cmu_{sport}_{pick['id']}",
+                -60, 60, 0, 5, integer=True)
             pct_ = st.slider("Role change (%)", -60, 60, 0, 5, key=f"cmu_{sport}_{pick['id']}")
             usage_pct = pct_ or None
 
     with st.spinner("Running every check…"):
-        inj = injuries(SPORTS[sport][1], ())
+        inj = [i for i in ui_guard.dict_rows(injuries(SPORTS[sport][1], ()))
+               if ui_guard.text(i.get("player"))]
         mine = tkey(prof.get("team_name", ""))
-        opp_name = tkey(opp["name"]) if opp else ""
-        mates_out = [i["player"] for i in inj if tkey(i["team"]) == mine and status_kind(i["status"]) == "out"
+        opp_name = tkey(opp.get("name")) if opp else ""
+        mates_out = [i["player"] for i in inj
+                     if tkey(i.get("team")) == mine
+                     and status_kind(i.get("status")) == "out"
                      and pkey(i["player"]) != pkey(prof["name"])]
-        opp_out = [i["player"] for i in inj if tkey(i["team"]) == opp_name and status_kind(i["status"]) == "out"]
+        opp_out = [i["player"] for i in inj
+                   if tkey(i.get("team")) == opp_name
+                   and status_kind(i.get("status")) == "out"]
         probables = {}
-        if nxt:
-            for tid, p in nxt.get("probables", {}).items():
-                probables["me" if tid == prof["team_id"] else "opp"] = p
-        res = model.evaluate(sport, pick["id"], prof["name"] or pick["name"], prof.get("pos", ""), mk, line, side,
+        prob_raw = nxt.get("probables") if nxt else None
+        if isinstance(prob_raw, dict):
+            for tid, p in prob_raw.items():
+                probables["me" if tid == prof.get("team_id") else "opp"] = p
+        res_raw = model.evaluate(sport, pick["id"], prof["name"] or pick["name"], prof.get("pos", ""), mk, line, side,
                              games=games, home=home, opp_id=opp["id"] if opp else None,
-                             opp_abbr=opp["abbr"] if opp else "", status=prof.get("status"), mates_out=mates_out,
+                             opp_abbr=ui_guard.text(opp.get("abbr")) if opp else "", status=prof.get("status"), mates_out=mates_out,
                              opp_out=opp_out, starters=probables, team_key="me", opp_key="opp",
                              espn_event=(nxt or {}).get("event_id") if sport in ("NBA", "NCAAB") else None,
                              book_line_mu=line if mr else None, team_id=prof.get("team_id") or None,
                              game_time=(nxt or {}).get("date"), minutes=minutes, usage_pct=usage_pct)
-    if not res:
+    res = res_raw if isinstance(res_raw, dict) else {}
+    model_prob = ui_guard.finite(res.get("prob"), None)
+    if model_prob is None:
         st.warning("Not enough games with this stat to run the model.")
         return
+    res = dict(res)
+    res["prob"] = ui_guard.clamp(model_prob, 0, 100, 0)
+    res["proj"] = ui_guard.clamp(res.get("proj"), -100000, 100000, 0)
+    res["confidence"] = ui_guard.text(res.get("confidence"), 40) or "unknown"
+    res["n"] = int(ui_guard.clamp(res.get("n"), 0, 100000, len(games)))
+    notes_raw = res.get("notes")
+    res["notes"] = ([ui_guard.text(x, 500) for x in notes_raw
+                     if ui_guard.text(x, 500)][:20]
+                    if isinstance(notes_raw, (list, tuple)) else [])
+    res["log"] = ui_guard.dict_rows(res.get("log"))[:30]
+    res["checks"] = ui_guard.dict_rows(res.get("checks"))[:50]
     price = parse_odds(odds_txt)
     if odds_txt.strip() and price is None:
         st.caption("⚠️ Odds look off — use American odds like -110 or "
@@ -4517,15 +5057,21 @@ def check_tab(sport):
     # this exact line; the stats model is then a diagnostic only. The
     # board number already blends model + market + calibration, so
     # calling it "Market says" (the old label) was wrong on both counts.
-    head = experience.check_headline(res["prob"], mr, price)
-    prob_h, edge = head["prob_pct"], head["edge_pp"]
+    head_raw = experience.check_headline(res["prob"], mr, price)
+    head = head_raw if isinstance(head_raw, dict) else {}
+    prob_h = ui_guard.clamp(head.get("prob_pct"), 0, 100, res["prob"])
+    edge = ui_guard.finite(head.get("edge_pp"), None)
+    head = {**head, "prob_pct": prob_h, "edge_pp": edge,
+            "source": head.get("source") if head.get("source") in
+            ("board", "model") else "model",
+            "ev_units": ui_guard.clamp(head.get("ev_units"), -100, 100, 0)}
     market_bit = ""
     if head["source"] == "board":
         agree = (res["prob"] >= be) == (prob_h >= be) if be else True
         market_bit = (f'<div class="xl">🤖 Stats model says <b>{res["prob"]:.0f}%</b> — '
                       f'{"agrees" if agree else "disagrees"} with the shipped '
                       f'<b>{prob_h:.0f}%</b> ({mr["books"]} books, best {mr["best odds"]} '
-                      f'at {mr["book"]})</div>')
+                      f'at {ui_guard.text(mr.get("book"))})</div>')
     else:
         market_bit = ('<div class="xl">🤖 Model only — tonight\'s board has no row at '
                       'this line, so there is no shipped number to headline.</div>')
@@ -4537,7 +5083,8 @@ def check_tab(sport):
         cv = conviction(edge, confidence=res.get("confidence"), n_risks=len(res["notes"]),
                         model_pp=(res["prob"] - prob_h) if head["source"] == "board" else None,
                         ev_units=evu_,
-                        move_pp=(mr or {}).get("move_pp") or 0,
+                        move_pp=ui_guard.clamp((mr or {}).get("move_pp"),
+                                               -100, 100, 0),
                         gates={"Lineup": "pending" if prof.get("status") else "pass"})
         rd = {"prob": prob_h, "implied": round(be, 1), "edge_pp": round(edge, 1),
               "edge_kind": "implied", "ev_units": evu_, "conviction": cv, "lean": lean_word(cv),
@@ -4551,7 +5098,7 @@ def check_tab(sport):
     box.markdown(H(f"""<div class="tk"><div class="tk-head"><span class="gm">{game_line}</span>{edge_bit}</div>
       <div class="tk-body">
       <div class="sb rg">{ring(prob_h, sub="shipped" if head['source'] == 'board' else "model only", size=112, big=True)}</div>
-      <div><div class="tk-name">{prof['name'] or pick['name']}</div><div class="tk-pick">{mk} {side} {line:g}</div>
+      <div><div class="tk-name">{ui_guard.text(prof.get('name')) or pick['name']}</div><div class="tk-pick">{mk} {side} {line:g}</div>
       <div class="tk-odds"><b>{model.fair_odds(prob_h)}</b> fair odds · projects {res['proj']:g}</div>
       <div class="pc-sub">{res['confidence']} confidence · {res['n']} games</div></div></div>
       <div style="padding:0 12px">{read_strip(rd)}</div>{market_bit}{"".join(f'<div class="xl">⚠️ {n}</div>' for n in res['notes'])}
@@ -4562,7 +5109,9 @@ def check_tab(sport):
               "prob": prob_h, "best odds": odds_txt, "book": (mr or {}).get("book", "your book"),
               "game": game_line.replace("Next: ", ""), "time": "", "team": prof.get("team", ""),
               "head": prof.get("head") or pick.get("head", ""),
-              "l10_marks": [g["hit"] for g in reversed(res["log"][:10])], "model": res,
+              "l10_marks": [bool(g.get("hit"))
+                            for g in reversed(res["log"][:10])],
+              "model": res,
               **({"true_prob": prob_h} if head["source"] == "board"
                  else {"model_only": True})}
     with box:
@@ -4574,7 +5123,8 @@ import slip  # noqa: E402
 
 
 def _team_hit(name, r):
-    n = tkey(name or "")
+    r = r if isinstance(r, dict) else {}
+    n = tkey(ui_guard.text(name))
     if not n:
         return False
     words = [w for w in n.split() if len(w) > 2]
@@ -4584,10 +5134,20 @@ def _team_hit(name, r):
 
 def find_board_row(leg, sports):
     """Best matching row from tonight's pulled boards (same line first, else the nearest line)."""
+    leg = ui_guard.clean_leg(leg)
     best, best_d = None, None
-    for sp in sports:
-        for gv in boards_cached(sp).values():
-            for r in gv["rows"]:
+    seen_sports = []
+    for sp in sports if isinstance(sports, (list, tuple)) else []:
+        if sp in SPORTS and sp not in seen_sports:
+            seen_sports.append(sp)
+    for sp in seen_sports:
+        boards = boards_cached(sp)
+        if not isinstance(boards, dict):
+            continue
+        for gv in boards.values():
+            if not isinstance(gv, dict):
+                continue
+            for r in ui_guard.render_rows(gv.get("rows")):
                 if r["market"] != leg["market"] or r.get("alt") and leg["line"] is None:
                     continue
                 if leg["player"]:
@@ -4600,70 +5160,127 @@ def find_board_row(leg, sports):
                         continue
                 elif not _team_hit(leg["team"] or leg["side"], r):
                     continue
-                d = abs((r["point"] or 0) - (leg["line"] or r["point"] or 0)) if leg["line"] is not None else 0
+                point = ui_guard.finite(r.get("point"), None)
+                d = (abs((point or 0) - (leg["line"] or point or 0))
+                     if leg["line"] is not None else 0)
                 if best is None or d < best_d:
                     best, best_d = {**r, "_sport": sp}, d
+                    if d == 0:
+                        return best, best_d
     return best, best_d
 
 
 def model_leg(leg, sports):
     """No board row: run the stats model on the player's games, like Check a prop."""
-    for sp in sports:
-        if leg["market"] not in model.CHECK_MARKETS.get(sp, []):
+    leg = ui_guard.clean_leg(leg)
+    check_markets = model.CHECK_MARKETS if isinstance(
+        getattr(model, "CHECK_MARKETS", None), dict) else {}
+    for sp in sports if isinstance(sports, (list, tuple)) else []:
+        if sp not in SPORTS or leg["market"] not in check_markets.get(sp, []):
             continue
-        found = model.search_players(sp, leg["player"])
-        hit = next((p for p in found if pkey(p["name"]) == pkey(leg["player"])), found[0] if found else None)
+        found = [x for x in ui_guard.dict_rows(
+            model.search_players(sp, leg["player"]))
+            if x.get("id") is not None and ui_guard.text(x.get("name"))]
+        hit = next((x for x in found
+                    if pkey(x["name"]) == pkey(leg["player"])),
+                   found[0] if found else None)
         if not hit:
             continue
-        prof = model.profile(sp, hit["id"]) or {**hit, "team_id": "", "status": None}
-        games = model.season_log(SPORTS[sp][1], hit["id"])
-        nxt = model.next_game(sp, prof["team_id"]) if prof.get("team_id") else None
-        tl = model.teams(sp)
-        opp = next((t for t in tl if nxt and t["id"] == nxt["opp_id"]), None)
-        inj = injuries(SPORTS[sp][1], ())
+        prof_raw = model.profile(sp, hit["id"])
+        prof = {**hit, **(prof_raw if isinstance(prof_raw, dict) else {})}
+        prof.setdefault("team_id", "")
+        prof.setdefault("status", None)
+        games = [g for g in ui_guard.dict_rows(
+            model.season_log(SPORTS[sp][1], hit["id"]))
+            if isinstance(g.get("stats"), dict)]
+        nxt_raw = (model.next_game(sp, prof["team_id"])
+                   if prof.get("team_id") else None)
+        nxt = nxt_raw if isinstance(nxt_raw, dict) else None
+        tl = [t for t in ui_guard.dict_rows(model.teams(sp))
+              if t.get("id") is not None and ui_guard.text(t.get("name"))]
+        opp = next((t for t in tl if nxt and t["id"] == nxt.get("opp_id")), None)
+        inj = [i for i in ui_guard.dict_rows(injuries(SPORTS[sp][1], ()))
+               if ui_guard.text(i.get("player"))]
         mine = tkey(prof.get("team_name", ""))
-        mates_out = [i["player"] for i in inj if tkey(i["team"]) == mine and status_kind(i["status"]) == "out"
+        mates_out = [i["player"] for i in inj if tkey(i.get("team")) == mine and status_kind(i.get("status")) == "out"
                      and pkey(i["player"]) != pkey(hit["name"])]
-        opp_out = [i["player"] for i in inj if opp and tkey(i["team"]) == tkey(opp["name"])
-                   and status_kind(i["status"]) == "out"]
+        opp_out = [i["player"] for i in inj if opp and tkey(i.get("team")) == tkey(opp.get("name"))
+                   and status_kind(i.get("status")) == "out"]
         line = leg["line"] if leg["line"] is not None else 0.5
         res = model.evaluate(sp, hit["id"], hit["name"], prof.get("pos", hit.get("pos", "")), leg["market"], line,
                              leg["side"] or "Over", games=games, home=(nxt or {}).get("home", True),
-                             opp_id=opp["id"] if opp else None, opp_abbr=opp["abbr"] if opp else "",
+                             opp_id=opp["id"] if opp else None, opp_abbr=ui_guard.text(opp.get("abbr")) if opp else "",
                              status=prof.get("status"), mates_out=mates_out, opp_out=opp_out,
                              team_id=prof.get("team_id") or None, game_time=(nxt or {}).get("date"))
-        if res:
+        if isinstance(res, dict) and ui_guard.finite(res.get("prob"), None) is not None:
+            res = dict(res)
+            res["prob"] = ui_guard.clamp(res["prob"], 0, 100, 0)
+            notes = res.get("notes")
+            res["notes"] = ([ui_guard.text(x, 500) for x in notes
+                             if ui_guard.text(x, 500)][:20]
+                            if isinstance(notes, (list, tuple)) else [])
+            checks = []
+            for c in ui_guard.dict_rows(res.get("checks"))[:50]:
+                prob = ui_guard.finite(c.get("prob"), None)
+                if prob is not None:
+                    prob = ui_guard.clamp(prob, 0, 1, 0)
+                checks.append({**c, "prob": prob,
+                               "label": ui_guard.text(c.get("label"), 100),
+                               "detail": ui_guard.text(c.get("detail"), 300)})
+            res["checks"] = checks
+            res["confidence"] = ui_guard.text(res.get("confidence"), 40)
             return res, sp, hit, prof, nxt, opp
     return None, None, None, None, None, None
 
 
 def read_leg(leg, sports):
     """One leg -> a row with prob, price, conviction, lean, factors and risks."""
+    leg = ui_guard.clean_leg(leg)
     price = leg["odds"] or -110
     r, d = find_board_row(leg, sports)
     if r:
-        r = dict(r)
+        r = ui_guard.render_row(r)
+        if r is None:
+            return None
         note = ""
-        if d:
-            note = f"Tonight's board has {r['point']:g}, not {leg['line']:g} — read is for {r['point']:g}."
+        point = ui_guard.finite(r.get("point"), None)
+        if d and point is not None and leg["line"] is not None:
+            note = f"Tonight's board has {point:g}, not {leg['line']:g} — read is for {point:g}."
         if leg["odds"]:  # judge it at YOUR price
             r["price"], r["best odds"], r["book"] = price, fmt_odds(price), "your book"
-            q_ = core.push_prob(r) or 0.0
-            r["ev"] = round((1 - q_) * (r["prob"] / 100 * decimal(price) - 1) * 100, 1)
+            q_ = ui_guard.clamp(core.push_prob(r), 0, 1, 0)
+            dec = decimal(price) or 1.0
+            r["ev"] = round((1 - q_) * (r["prob"] / 100 * dec - 1) * 100, 1)
         score_bet(r)
-        factors_ = [f"{GATE_ICON['pass']} {g}: {v[1]}" for g, v in (r.get("gates") or {}).items() if v[0] == "pass"]
-        if r.get("move_pp", 0) >= 3:
+        gates = r.get("gates") if isinstance(r.get("gates"), dict) else {}
+        factors_ = [f"{GATE_ICON['pass']} {g}: {v[1]}"
+                    for g, v in gates.items()
+                    if isinstance(v, (list, tuple)) and len(v) > 1
+                    and v[0] == "pass"]
+        if ui_guard.clamp(r.get("move_pp"), -100, 100, 0) >= 3:
             factors_.insert(0, f"📈 Line moving this way ({r.get('move') or 'sharp money'})")
-        if r.get("rest_edge", 0) > 0:
+        if ui_guard.clamp(r.get("rest_edge"), -100, 100, 0) > 0:
             factors_.insert(0, "😴 Rest edge: the other team is on a back-to-back")
-        risks = list(r.get("risks") or []) + [f"{g}: {v[1]}" for g, v in (r.get("gates") or {}).items()
-                                              if v[0] in ("fail", "pending")]
-        if r.get("move_pp", 0) <= -3:
+        raw_risks = r.get("risks")
+        risks = ([ui_guard.text(x, 300) for x in raw_risks
+                  if ui_guard.text(x, 300)][:20]
+                 if isinstance(raw_risks, (list, tuple)) else [])
+        risks += [f"{g}: {v[1]}" for g, v in gates.items()
+                  if isinstance(v, (list, tuple)) and len(v) > 1
+                  and v[0] in ("fail", "pending")]
+        if ui_guard.clamp(r.get("move_pp"), -100, 100, 0) <= -3:
             risks.insert(0, f"📉 Line moving against it ({r.get('move') or 'sharp money the other way'})")
-        m = r.get("model")
+        m = r.get("model") if isinstance(r.get("model"), dict) else None
         if m:
-            imp = implied(r["price"])
-            top = sorted([c for c in m["checks"] if c["prob"] is not None and not c.get("trial")], key=lambda c: -abs(c["prob"] - imp))[:3]
+            imp = implied(r["price"]) or 0.5
+            checks = []
+            for c in ui_guard.dict_rows(m.get("checks")):
+                prob = ui_guard.finite(c.get("prob"), None)
+                if prob is not None and not c.get("trial"):
+                    checks.append({**c, "prob": ui_guard.clamp(prob, 0, 1, 0),
+                                   "label": ui_guard.text(c.get("label"), 100),
+                                   "detail": ui_guard.text(c.get("detail"), 300)})
+            top = sorted(checks, key=lambda c: -abs(c["prob"] - imp))[:3]
             factors_ += [f"📊 {c['label']}: {c['prob'] * 100:.0f}% — {c.get('detail', '')}".rstrip(" —") for c in top
                          if c["prob"] >= imp]
             risks += [f"📊 {c['label']}: only {c['prob'] * 100:.0f}%" for c in top if c["prob"] < imp]
@@ -4672,12 +5289,13 @@ def read_leg(leg, sports):
     if leg["player"]:
         res, sp, hit, prof, nxt, opp = model_leg(leg, sports)
         if res:
-            imp = implied(price)
+            imp = implied(price) or 0.5
             line_ = leg["line"] if leg["line"] is not None else 0.5
             edge = round(res["prob"] - imp * 100, 1)
-            q_ = core.push_prob({"market": leg["market"], "point": leg["line"],
-                                 "sport": sp, "model": res}) or 0.0
-            evu_ = round((1 - q_) * (res["prob"] / 100 * decimal(price) - 1), 2)
+            q_ = ui_guard.clamp(core.push_prob(
+                {"market": leg["market"], "point": leg["line"],
+                 "sport": sp, "model": res}), 0, 1, 0)
+            evu_ = round((1 - q_) * (res["prob"] / 100 * (decimal(price) or 1.0) - 1), 2)
             c = conviction(edge, confidence=res.get("confidence"), n_risks=len(res["notes"]),
                            gates={"Lineup": "pending" if prof.get("status") else "pass"}, ev_units=evu_)
             top = sorted([x for x in res["checks"] if x["prob"] is not None and not x.get("trial")], key=lambda x: -abs(x["prob"] - imp))[:4]
@@ -4694,14 +5312,14 @@ def read_leg(leg, sports):
                     "edge_pp": edge, "ev_units": evu_, "edge_kind": "implied",
                     "worth": american(100 / res["prob"]) if 0 < res["prob"] < 100 else "",
                     "conviction": c, "lean": lean_word(c), "tier_units": TIER_UNITS[lean_word(c)], "model": res, "event_id": f"model-{hit['id']}",
-                    "game": f"{prof.get('team', '')} {'vs' if (nxt or {}).get('home') else '@'} "
-                            f"{(opp or {}).get('abbr', '')}".strip() if nxt else "",
+                    "game": f"{ui_guard.text(prof.get('team'))} {'vs' if (nxt or {}).get('home') else '@'} "
+                            f"{ui_guard.text((opp or {}).get('abbr'))}".strip() if nxt else "",
                     "head": prof.get("head") or hit.get("head", ""),
                     "factors": [f"📊 {x['label']}: {x['prob'] * 100:.0f}% — {x.get('detail', '')}".rstrip(" —")
                                 for x in top if x["prob"] >= imp],
                     "risk_list": res["notes"] + [f"📊 {x['label']}: only {x['prob'] * 100:.0f}%" for x in top
                                                  if x["prob"] < imp]
-                                 + ([f"Listed {prof['status']}"] if prof.get("status") else [])
+                                 + ([f"Listed {ui_guard.text(prof.get('status'), 80)}"] if prof.get("status") else [])
                                  + ["Stats model only — no market price to compare (pull the game in Tonight "
                                     "for the full 5-gate read)"],
                     "note": "", "_sport": sp, "_leg": leg, "sport": sp, "book_probs": {},
@@ -4713,25 +5331,37 @@ def read_leg(leg, sports):
 
 
 def leg_label(leg):
+    leg = ui_guard.clean_leg(leg)
     who = leg["player"] or leg["team"] or ""
     ln = f" {leg['line']:g}" if leg["line"] is not None else ""
     side = leg["side"] if core.base_market(leg["market"]) not in ("Moneyline", "Spread") else ""
     od = f" ({fmt_odds(leg['odds'])})" if leg["odds"] else ""
-    return f"{who} {leg['market']} {side}{ln}{od}".replace("  ", " ")
+    return f"{who} {leg['market']} {side}{ln}{od}".replace("  ", " ").strip()
 
 
 def leg_card(r):
-    lean, c = r["lean"], r["conviction"]
+    r = ui_guard.render_row(r) or {}
+    lean = ui_guard.text(r.get("lean"), 40) or "No lean"
+    c = int(ui_guard.clamp(r.get("conviction"), 0, 10, 0))
+    r["lean"], r["conviction"] = lean, c
     col = LEAN_COL.get(lean, "#64748b")
-    li = lambda xs: "".join(f"<li>{x}</li>" for x in xs)
-    body = (f'<div class="gw"><b>🔑 Key factors</b><ul>{li(r["factors"]) or "<li>None stand out</li>"}</ul></div>'
-            f'<div class="gw"><b>⚠️ Risks</b><ul>{li(r["risk_list"]) or "<li>No red flags found</li>"}</ul></div>')
-    pick = r["pick"]
+    li = lambda xs: "".join(
+        f"<li>{ui_guard.text(x, 500)}</li>"
+        for x in (xs if isinstance(xs, (list, tuple)) else [])
+        if ui_guard.text(x, 500))
+    body = (f'<div class="gw"><b>🔑 Key factors</b><ul>{li(r.get("factors")) or "<li>None stand out</li>"}</ul></div>'
+            f'<div class="gw"><b>⚠️ Risks</b><ul>{li(r.get("risk_list")) or "<li>No red flags found</li>"}</ul></div>')
+    pick = ui_guard.text(r.get("pick"), 300)
+    r.setdefault("player/team", "Bet")
+    r.setdefault("best odds", "")
+    r.setdefault("market", "Bet")
+    r.setdefault("source", "model")
+    r.setdefault("prob", 0)
     return H(f"""<div class="tk v-{'play' if lean in ('Top play', 'Solid play') else 'no'}">
       <div class="tk-head"><span class="gm">{r.get('game', '')}</span>
         <span class="vd" style="background:{col}">{lean} · {c}/10</span></div>
       <div class="tk-body">
-      <div class="sb rg">{ring(r.get('true_prob', r['prob']), sub="model only" if r.get('model_only') else "true %", size=104, big=True)}</div>
+      <div class="sb rg">{ring(ui_guard.clamp(r.get('true_prob', r.get('prob')), 0, 100, 0), sub="model only" if r.get('model_only') else "true %", size=104, big=True)}</div>
       <div><div class="tk-name">{r['player/team']}</div>
       <div class="tk-pick">{pick[len(r['player/team']):].strip() if pick.startswith(r['player/team']) else pick}</div>
       <div class="tk-odds"><b>{r['best odds']}</b> · {r['market']}</div>
@@ -4744,31 +5374,59 @@ def analyze_tab(sport):
     st.subheader("Analyze a bet")
     st.caption("Paste a bet or parlay, or upload a slip screenshot. You get a lean, a 1–10 conviction, "
                "the true chance vs what the odds imply, EV per unit, key factors and risks.")
+    ui_guard.repair_text_state(st.session_state, "ab_text", "", 20000)
     text = st.text_area("Bet", placeholder="LeBron James over 25.5 points -110\nCeltics -3.5 -110\n"
                         "Jokic 10+ rebounds -150", height=110, label_visibility="collapsed", key="ab_text")
     up = st.file_uploader("…or a slip screenshot", type=["png", "jpg", "jpeg", "webp"], key="ab_img")
-    if up is not None and up.size > 12 * 1024 * 1024:
+    if up is not None and ui_guard.clamp(getattr(up, "size", 0), 0, 10**12, 0) > 12 * 1024 * 1024:
         st.error("That screenshot is over 12 MB — too big to read. "
                  "Crop it to the slip or take a smaller screenshot.")
         up = None
     if st.button("Analyze", type="primary", width="stretch", disabled=not (text.strip() or up)):
         _skel = skeleton("Reading the bet…")
+        img_bytes = None
+        if up:
+            try:
+                img_bytes = up.getvalue()
+            except Exception:
+                img_bytes = None
         with st.spinner("Reading the bet…"):
-            parsed, note = slip.parse(text.strip() or None, up.getvalue() if up else None,
-                                      (up.type if up else "image/png"))
+            parsed_raw, note_raw = slip.parse(
+                text.strip() or None, img_bytes,
+                (ui_guard.text(getattr(up, "type", None), 100)
+                 if up else "image/png"))
         _skel.empty()
-        st.session_state.ab = {"parsed": parsed, "note": note,
-                               "img_hash": hashlib.sha256(up.getvalue()).hexdigest()[:32] if up else None,
-                               "text_hash": hashlib.sha256(text.encode()).hexdigest()[:12]}
-    ab = st.session_state.get("ab")
-    if not ab:
+        st.session_state.ab = {
+            "parsed": ui_guard.clean_parsed(parsed_raw),
+            "note": ui_guard.text(note_raw, 1000),
+            "img_hash": (hashlib.sha256(img_bytes).hexdigest()[:32]
+                         if img_bytes else None),
+            "text_hash": hashlib.sha256(text.encode()).hexdigest()[:12]}
+    ab_raw = st.session_state.get("ab")
+    if not isinstance(ab_raw, dict):
+        if "ab" in st.session_state:
+            st.session_state.pop("ab", None)
         return
+    ab = dict(ab_raw)
+    ab["parsed"] = ui_guard.clean_parsed(ab.get("parsed"))
+    ab["note"] = ui_guard.text(ab.get("note"), 1000)
+    for hash_key in ("img_hash", "text_hash"):
+        ab[hash_key] = ui_guard.text(ab.get(hash_key), 64) or None
+    if isinstance(ab.get("saved"), str):
+        ab["saved"] = ab["saved"][:1000]
+    else:
+        ab.pop("saved", None)
+    st.session_state.ab = ab
     # Inputs edited since the analysis: the legs below no longer
     # match what's in the box/photo. Label them and don't let the
     # stale read save as a ticket.
     _cur_text = hashlib.sha256(text.encode()).hexdigest()[:12]
-    _cur_img = (hashlib.sha256(up.getvalue()).hexdigest()[:32]
-                if up else None)
+    _cur_img = None
+    if up:
+        try:
+            _cur_img = hashlib.sha256(up.getvalue()).hexdigest()[:32]
+        except Exception:
+            _cur_img = None
     stale_inputs = (_cur_text != ab.get("text_hash")
                     or _cur_img != ab.get("img_hash"))
     if stale_inputs:
@@ -4777,6 +5435,9 @@ def analyze_tab(sport):
     if ab["note"]:
         st.warning(ab["note"])
     legs = ab["parsed"]["legs"]
+    if len(legs) >= ui_guard.MAX_PARLAY_LEGS:
+        st.caption(f"Reading the first {ui_guard.MAX_PARLAY_LEGS} legs; "
+                   "split a longer slip to read the rest.")
     if not legs:
         st.info("Couldn't find a bet in that. Try one per line, like “Tatum over 27.5 points -115”.")
         return
@@ -4784,12 +5445,22 @@ def analyze_tab(sport):
     rows = []
     with st.spinner("Running the checks…"):
         for leg in legs:
-            sports = [leg["sport"]] if leg.get("sport") else order
+            sports = ([leg["sport"]] if leg.get("sport") in SPORTS
+                      else order)
             try:
                 r = read_leg(leg, sports)
+                r = ui_guard.render_row(r) if isinstance(r, dict) else None
+                if r is not None:
+                    r["risk_list"] = (r.get("risk_list")
+                                      if isinstance(r.get("risk_list"),
+                                                    (list, tuple)) else [])
+                    r["conviction"] = int(ui_guard.clamp(
+                        r.get("conviction"), 0, 10, 0))
+                    r["price"] = ui_guard.clean_leg(
+                        {"odds": r.get("price")})["odds"] or -110
             except Exception as e:
                 r = None
-                st.caption(f"⚠️ {leg_label(leg)}: {e}")
+                st.caption(f"⚠️ {leg_label(leg)}: {ui_guard.text(e, 300)}")
             if r:
                 rows.append(r)
                 st.markdown(leg_card(r), unsafe_allow_html=True)
@@ -4807,12 +5478,25 @@ def analyze_tab(sport):
             dec = decimal(po)
         # Push-correct for board and model-only legs alike; model-only
         # legs are labeled in detail, not masquerading as shipped.
-        detail = core.parlay_detail(rows, sims=20000, dec=dec)
-        prob, indep = detail["prob"], detail["indep"]
-        evu = detail["ev"] if detail["ev"] is not None else prob * dec - 1
-        imp = 1 / dec
+        detail_raw = core.parlay_detail(rows, sims=20000, dec=dec)
+        detail = detail_raw if isinstance(detail_raw, dict) else {}
+        prob = ui_guard.clamp(detail.get("prob"), 0, 1, 0)
+        indep = ui_guard.clamp(detail.get("indep"), 0, 1, prob)
+        detail = {**detail, "prob": prob, "indep": indep,
+                  "p_no_loss": ui_guard.clamp(detail.get("p_no_loss"),
+                                              prob, 1, prob),
+                  "model_only": int(ui_guard.clamp(
+                      detail.get("model_only"), 0, len(rows), 0)),
+                  "approximate": bool(detail.get("approximate")),
+                  "push_approx": bool(detail.get("push_approx"))}
+        evu = ui_guard.finite(detail.get("ev"), None)
+        if evu is None:
+            evu = prob * dec - 1
+        evu = ui_guard.clamp(evu, -100, 100, 0)
+        imp = 1 / dec if dec > 1 else 1.0
         c = conviction((prob - imp) * 100 * min(1.0, 3 / len(rows)),
                        n_risks=sum(len(r["risk_list"]) for r in rows) // 2)
+        c = int(ui_guard.clamp(c, 0, 10, 0))
         c = min(c, min(r["conviction"] for r in rows))  # a ticket is only as good as its weakest leg
         lean = lean_word(c)
         col = LEAN_COL.get(lean, "#64748b")
@@ -4822,7 +5506,7 @@ def analyze_tab(sport):
           <div><div class="tk-name">Whole ticket</div>
           <div class="pc-sub">Implied {imp:.1%} · all hit outright {prob:.1%}{" (legs move together)" if abs(prob - indep) > .005 else ""}{f" · {detail['p_no_loss']:.1%} no loss (pushes refund that leg)" if detail["p_no_loss"] > prob + 0.0005 else ""}{f" · {detail['model_only']} model-only leg(s)" if detail["model_only"] else ""}</div>
           <div class="tk-odds">EV <b style="color:{"#2BD47D" if evu > 0 else "#FF5A5F"}">{evu:+.2f} units</b> per 1 unit{" (approx.)" if detail["approximate"] or detail["push_approx"] else ""}</div>
-          <div class="pc-sub">Weakest leg: {min(rows, key=lambda r: r["conviction"])["player/team"]}</div></div></div></div>"""),
+          <div class="pc-sub">Weakest leg: {ui_guard.text(min(rows, key=lambda r: r["conviction"]).get("player/team"))}</div></div></div></div>"""),
                     unsafe_allow_html=True)
     if not stale_inputs:
         save_ticket_ui(ab, rows, legs)
@@ -4832,10 +5516,13 @@ def analyze_tab(sport):
 def _ticket_rows(rows):
     """The legs as YOU bet them: your line and your price, even when the board had a different number."""
     out = []
-    for r in rows:
-        r = dict(r)
-        leg = r.get("_leg") or {}
-        if leg.get("line") is not None and r.get("point") is not None and abs(float(r["point"]) - leg["line"]) > 1e-9:
+    for raw in ui_guard.dict_rows(rows):
+        r = dict(raw)
+        leg = ui_guard.clean_leg(r.get("_leg"))
+        r["_leg"] = leg
+        point = ui_guard.finite(r.get("point"), None)
+        if (leg.get("line") is not None and point is not None
+                and abs(point - leg["line"]) > 1e-9):
             r["point"] = leg["line"]
             # The checks AND the shipped probability were for a different
             # line; saving that prob against the new point trains learning
@@ -4851,41 +5538,59 @@ def _ticket_rows(rows):
         if leg.get("odds"):
             r["execution_price"] = leg["odds"]
             r["price"] = leg["odds"]
-        r["pick"] = f"{r['selection']} {r['side']} {'' if r.get('point') is None else format(float(r['point']), 'g')}".strip()
+        point = ui_guard.finite(r.get("point"), None)
+        r["point"] = point
+        r["pick"] = (f"{ui_guard.text(r.get('selection'))} "
+                     f"{ui_guard.text(r.get('side'))} "
+                     f"{'' if point is None else format(point, 'g')}").strip()
         out.append(r)
     return out
 
 
 def save_ticket_ui(ab, rows, legs):
-    if not SB_ON or not rows:
+    rows = ui_guard.dict_rows(rows)
+    legs = [ui_guard.clean_leg(x) for x in ui_guard.dict_rows(legs)]
+    if not SB_ON or not rows or not isinstance(ab, dict):
         return
-    h = ab.get("img_hash")
-    if ab.get("saved"):
-        st.success(ab["saved"])
+    ab["parsed"] = ui_guard.clean_parsed(ab.get("parsed"))
+    h = ui_guard.text(ab.get("img_hash"), 64) or None
+    if isinstance(ab.get("saved"), str) and ab["saved"]:
+        st.success(ab["saved"][:1000])
         return
     st.markdown("**💾 Save this ticket**: it's graded automatically after the games (next morning at the "
                 "latest), and every leg feeds the learning for next week.")
     a, b, c = st.columns(3)
+    ticket_key = h or ui_guard.text(ab.get("text_hash"), 64) or "ticket"
+    ui_guard.repair_number_state(
+        st.session_state, f"tk_stake_{ticket_key}", 0.0, 1000000.0, 0.0)
     stake = a.number_input("Stake $ (optional)", min_value=0.0, value=0.0, step=5.0,
-                           key=f"tk_stake_{h or ab.get('text_hash')}")
+                           key=f"tk_stake_{ticket_key}")
     _slip_odds = ab["parsed"].get("parlay_odds")
-    odds = b.text_input("Odds you got", value=f"{_slip_odds:+d}" if _slip_odds else "",
-                        placeholder="+650", key=f"tk_odds_{h or ab.get('text_hash')}")
+    odds_default = f"{_slip_odds:+d}" if _slip_odds else ""
+    ui_guard.repair_text_state(
+        st.session_state, f"tk_odds_{ticket_key}", odds_default, 30)
+    odds = b.text_input("Odds you got", value=odds_default,
+                        placeholder="+650", key=f"tk_odds_{ticket_key}")
+    ui_guard.repair_text_state(
+        st.session_state, f"tk_book_{ticket_key}", "", 80)
     book = c.text_input("Book (optional)", placeholder="FanDuel, Underdog…",
-                        key=f"tk_book_{h or ab.get('text_hash')}")
+                        key=f"tk_book_{ticket_key}")
     exposure_candidate_warnings(rows, stake)
     go = st.button("Save ticket", type="primary", width="stretch",
-                   key=f"tk_go_{h or ab.get('text_hash')}")
-    auto = h and st.session_state.get("auto_save_slips", True) and not ab.get("tried")
+                   key=f"tk_go_{ticket_key}")
+    auto = (h and ui_guard.repair_bool_state(
+        st.session_state, "auto_save_slips", True)
+        and not ab.get("tried"))
     if go or auto:
         ab["tried"] = True
         price = parse_odds(odds) if odds.strip() else ab["parsed"].get("parlay_odds")
         if odds.strip() and price is None:
             st.error("Odds look off. Use American odds like +650, or leave it empty.")
             return
-        err = core.save_ticket(_ticket_rows(rows), price=price,
-                               stake=stake or None, book=book or None, source="photo" if h else "text",
+        err_raw = core.save_ticket(_ticket_rows(rows), price=price,
+                               stake=stake or None, book=book.strip() or None, source="photo" if h else "text",
                                img_hash=h)
+        err = ui_guard.text(err_raw, 1000) if err_raw else None
         n = len(rows)
         refresh_record()
         if err and "already saved" in err:
@@ -4904,17 +5609,28 @@ def save_ticket_ui(ab, rows, legs):
 
 def line_history_html(hist, side):
     """His closing line vs what he did in each game, oldest → newest."""
-    rows = [h for h in reversed(hist) if h.get("line") is not None and h.get("actual") is not None]
+    clean = []
+    for h in ui_guard.dict_rows(hist):
+        actual = ui_guard.finite(h.get("actual"), None)
+        line = ui_guard.finite(h.get("line"), None)
+        if actual is None or line is None:
+            continue
+        fair = ui_guard.finite(h.get("fair_over"), None)
+        clean.append({"actual": actual, "line": line,
+                      "opp": ui_guard.text(h.get("opp"), 20),
+                      "fair_over": (ui_guard.clamp(fair, 0, 1, 0)
+                                    if fair is not None else None)})
+    rows = list(reversed(clean[:30]))
     if not rows:
         return ""
     W, H_, top, bot = 330, 140, 16, 26
-    hi = max([float(h["actual"]) for h in rows] + [float(h["line"]) for h in rows]) * 1.18 or 1
+    hi = max([h["actual"] for h in rows] + [h["line"] for h in rows] + [0]) * 1.18 or 1
     y = lambda v: top + (hi - v) / hi * (H_ - top - bot)
     bw = (W - 8) / len(rows)
     parts = []
     beat = 0
     for i, h in enumerate(rows):
-        a, ln = float(h["actual"]), float(h["line"])
+        a, ln = h["actual"], h["line"]
         over = a > ln
         won = over if side == "Over" else a < ln
         beat += won
@@ -4929,9 +5645,9 @@ def line_history_html(hist, side):
                      f'<text x="{x + bw / 2:.1f}" y="{H_ - 14}" font-size="6.5" text-anchor="middle" fill="#FFB020">{ln:g}</text>'
                      f'<text x="{x + bw / 2:.1f}" y="{H_ - 5}" font-size="6.2" text-anchor="middle" fill="#8A9BB0">{h.get("opp", "")}</text>')
     n = len(rows)
-    avg_line = sum(float(h["line"]) for h in rows) / n
-    avg_act = sum(float(h["actual"]) for h in rows) / n
-    fo = [float(h["fair_over"]) for h in rows if h.get("fair_over") is not None]
+    avg_line = sum(h["line"] for h in rows) / n
+    avg_act = sum(h["actual"] for h in rows) / n
+    fo = [h["fair_over"] for h in rows if h.get("fair_over") is not None]
     priced = (sum(fo) / len(fo)) if fo else None
     priced_side = (priced if side == "Over" else 1 - priced) if priced is not None else None
     verdict = ("the books have been setting him too low" if avg_act > avg_line * 1.04 else
@@ -4945,28 +5661,38 @@ def line_history_html(hist, side):
 
 
 def line_history_block(sport, prof, pick, mk, games, line, side):
-    if mk not in core.NAME_TO_KEY:
+    name_to_key = core.NAME_TO_KEY if isinstance(
+        getattr(core, "NAME_TO_KEY", None), dict) else {}
+    if mk not in name_to_key or not isinstance(pick, dict):
         return
+    prof = prof if isinstance(prof, dict) else {}
     st.markdown("##### 📜 Against the books' closing lines")
-    key = f"lh_{sport}_{pick['id']}_{mk}"
+    key = f"lh_{sport}_{pick.get('id')}_{mk}"
     if key not in st.session_state:
+        ui_guard.repair_choice_state(
+            st.session_state, f"lhn_{key}", [4, 6, 8, 10], 6)
         n = st.select_slider("Games", [4, 6, 8, 10], value=6, key=f"lhn_{key}", label_visibility="collapsed")
-        cost = core.line_history_cost(n)
+        cost = int(ui_guard.clamp(core.line_history_cost(n), 0, 100000, 0))
         if st.button(f"Load his last {n} closing lines (up to ~{cost} credits · saved games are free)",
                      key=f"lhb_{key}", width="stretch"):
             with st.spinner("Pulling closing lines from historical odds…"):
                 try:
-                    hist, used = core.line_history(sport, prof["name"] or pick["name"],
-                                                   prof.get("team_name") or pick.get("team_name", ""), mk, games, n=n)
+                    hist, used = core.line_history(
+                        sport,
+                        ui_guard.text(prof.get("name")) or ui_guard.text(pick.get("name")),
+                        ui_guard.text(prof.get("team_name") or pick.get("team_name", "")),
+                        mk, ui_guard.dict_rows(games), n=n)
                 except requests.HTTPError as e:
                     st.error(f"Historical odds error: {e}. Your plan may not include historical data.")
                     return
-            st.session_state[key] = hist
-            if used:
-                st.toast(f"{used} credits used")
+            st.session_state[key] = ui_guard.dict_rows(hist)[:30]
+            used_n = int(ui_guard.clamp(used, 0, 100000, 0))
+            if used_n:
+                st.toast(f"{used_n} credits used")
             st.rerun()
         return
-    hist = st.session_state[key]
+    hist = ui_guard.dict_rows(st.session_state.get(key))[:30]
+    st.session_state[key] = hist
     html = line_history_html(hist, side)
     if html:
         st.markdown(html, unsafe_allow_html=True)
@@ -4976,12 +5702,17 @@ def line_history_block(sport, prof, pick, mk, games, line, side):
 
 # ---------- settings ----------
 def mask(k):
-    return f"••••••••{k[-4:]}" if k and len(k) > 4 else "—"
+    k = k if isinstance(k, str) else ""
+    return f"••••••••{k[-4:]}" if len(k) > 4 else "—"
 
 
 def _save_key():
-    k = (st.session_state.get("new_odds_key") or "").strip()
-    ok, left, _, msg = core.check_odds_key(k)
+    k = ui_guard.repair_text_state(
+        st.session_state, "new_odds_key", "", 500).strip()
+    checked = core.check_odds_key(k)
+    ok, left, msg = False, None, "unknown error"
+    if isinstance(checked, (list, tuple)) and len(checked) >= 4:
+        ok, left, msg = bool(checked[0]), checked[1], ui_guard.text(checked[3], 300)
     if not ok:
         st.session_state.key_msg = ("error", f"That key didn't work: {msg}. Nothing was changed.")
         return
@@ -4999,8 +5730,9 @@ def _save_key():
     st.cache_data.clear()
     _memo_clear()  # session memo must not outlive a full cache reset
     st.session_state.new_odds_key = ""
+    left_n = ui_guard.finite(left, None)
     st.session_state.key_msg = ("success", f"Saved. The app and the scheduled pulls now use the key ending {k[-4:]}"
-                                + (f" ({int(float(left)):,} credits left)." if left else "."))
+                                + (f" ({int(left_n):,} credits left)." if left_n is not None else "."))
 
 
 def _reset_key():
@@ -5020,6 +5752,10 @@ def settings_tab():
     st.caption("Look and text size for this app on your phone. Saved "
                "with your other settings, so it follows you.")
     _theme, _size = appearance.parse_appearance(ui_prefs())
+    ui_guard.repair_choice_state(st.session_state, "appr_theme",
+                                 list(appearance.THEMES), _theme)
+    ui_guard.repair_choice_state(st.session_state, "appr_text_size",
+                                 list(appearance.TEXT_SIZES), _size)
     _a, _b = st.columns(2)
     _new_theme = _a.segmented_control(
         "Theme", list(appearance.THEMES), default=_theme,
@@ -5037,7 +5773,20 @@ def settings_tab():
     st.subheader("💰 Bankroll & exposure")
     st.caption("Kelly units become dollars here. Caps clip suggested stakes and warn when "
                "open tickets stack the same game or player. Saved in the app settings.")
-    cfg = bankroll_cfg()
+    cfg_raw = bankroll_cfg()
+    cfg = bankroll.parse_config(cfg_raw) if hasattr(
+        bankroll, "parse_config") else {}
+    for field, default in (("bankroll", 1000), ("unit_dollars", 10),
+                           ("max_bet_pct", 5), ("max_day_pct", 20),
+                           ("max_game_pct", 10)):
+        cfg[field] = ui_guard.clamp(cfg.get(field), 0, 1000000, default)
+    for key, field, hi in (("bk_bankroll", "bankroll", 1000000),
+                           ("bk_unit", "unit_dollars", 1000000),
+                           ("bk_max_bet", "max_bet_pct", 100),
+                           ("bk_max_day", "max_day_pct", 100),
+                           ("bk_max_game", "max_game_pct", 100)):
+        ui_guard.repair_number_state(st.session_state, key, 0.0, hi,
+                                     cfg[field])
     if not bankroll_saved():
         st.caption("These are defaults (not saved yet) — set yours and tap Save.")
     a, b = st.columns(2)
@@ -5058,7 +5807,10 @@ def settings_tab():
         new_cfg = {"bankroll": br, "unit_dollars": unit, "max_bet_pct": max_bet,
                    "max_day_pct": max_day, "max_game_pct": max_game,
                    "max_player_pct": max_game}
-        errs = bankroll.config_errors(new_cfg)
+        errs_raw = bankroll.config_errors(new_cfg)
+        errs = ([ui_guard.text(x, 300) for x in errs_raw
+                 if ui_guard.text(x, 300)]
+                if isinstance(errs_raw, (list, tuple)) else [])
         if errs:
             st.error("Not saved: " + " ".join(errs))
         else:
@@ -5073,18 +5825,28 @@ def settings_tab():
     st.caption("Pushes from the scheduled pulls when a bet newly becomes PLAY or "
                "HIGH %, plus your ⭐ watchlist price hits. One summary per pull "
                "instead of a buzz for every bet.")
-    prefs = ease.parse_alert_prefs(core.setting(ease.ALERT_SETTING_KEY) if SB_ON else None)
+    prefs_raw = ease.parse_alert_prefs(core.setting(ease.ALERT_SETTING_KEY) if SB_ON else None)
+    prefs = prefs_raw if isinstance(prefs_raw, dict) else {}
     modes = {"digest": "One summary per pull (recommended)",
              "each": "Separate push for each bet",
              "off": "Off — no bet alerts"}
-    mode = st.radio("How alerts arrive", list(modes), index=list(modes).index(prefs["mode"]),
+    mode_default = prefs.get("mode") if prefs.get("mode") in modes else "digest"
+    ui_guard.repair_choice_state(st.session_state, "alert_mode",
+                                 list(modes), mode_default)
+    mode = st.radio("How alerts arrive", list(modes), index=list(modes).index(mode_default),
                     format_func=lambda m: modes[m], key="alert_mode")
     levels = {"high": "PLAY and HIGH % bets", "play": "PLAY bets only"}
+    level_default = prefs.get("level") if prefs.get("level") in levels else "high"
+    ui_guard.repair_choice_state(st.session_state, "alert_level",
+                                 list(levels), level_default)
     level = st.radio("Alert me about", list(levels),
-                     index=list(levels).index(prefs["level"]),
+                     index=list(levels).index(level_default),
                      format_func=lambda m: levels[m], key="alert_level")
+    min_default = ui_guard.int_slider(prefs.get("min_prob"), 0, 90, 0, 5)
+    ui_guard.repair_slider_state(st.session_state, "alert_min_prob",
+                                 0, 90, min_default, 5, integer=True)
     min_prob = st.slider("Only if the chance to hit is at least", 0, 90,
-                         int(prefs["min_prob"]), step=5, format="%d%%",
+                         min_default, step=5, format="%d%%",
                          key="alert_min_prob",
                          help="0% means every PLAY/HIGH bet alerts. Raise it if "
                               "you only want the surest ones. Watchlist hits "
@@ -5103,14 +5865,19 @@ def settings_tab():
                "add a name here.")
     _favs = favorites()
     for _kind, _label in (("players", "Players"), ("teams", "Teams")):
-        if _favs[_kind]:
+        names = [ui_guard.text(x, 120) for x in _favs.get(_kind, [])
+                 if ui_guard.text(x, 120)]
+        names = list(dict.fromkeys(names))[:50]
+        if names:
             st.markdown(f"**{_label}**")
-            for _name in _favs[_kind]:
+            for _i, _name in enumerate(names):
                 _a, _b = st.columns([4, 1])
                 _a.markdown(f"📌 {_name}")
-                _b.button("Unpin", key=f"unpin_{_kind}_{_name}",
+                _b.button("Unpin", key=f"unpin_{_kind}_{_i}_{_name}",
                           on_click=_toggle_pin, args=(_kind, _name),
                           width="stretch")
+    ui_guard.repair_text_state(st.session_state, "pin_new_player", "", 120)
+    ui_guard.repair_text_state(st.session_state, "pin_new_team", "", 120)
     _a, _b = st.columns(2)
     _new_player = _a.text_input("Pin a player", key="pin_new_player",
                                 placeholder="Jayson Tatum")
@@ -5132,17 +5899,28 @@ def settings_tab():
     st.caption("The key from the-odds-api.com that pulls every sportsbook's prices. A key saved here "
                "replaces the one in the server settings for the app and the scheduled pulls.")
     saved = core.setting("odds_api_key")
+    saved = saved if isinstance(saved, str) and saved else None
     current = core.odds_key()
+    current = current if isinstance(current, str) and current else None
     src = "saved in the app" if saved else "from the server settings" if current else "none set"
-    ok, left, used, msg = odds_key_status(current) if current else (False, None, None, "No key yet")
+    checked = odds_key_status(current) if current else (False, None, None, "No key yet")
+    ok, left, used, msg = False, None, None, "No key yet"
+    if isinstance(checked, (list, tuple)) and len(checked) >= 4:
+        ok, left, used = bool(checked[0]), checked[1], checked[2]
+        msg = ui_guard.text(checked[3], 300) or "Not working"
     status = '<b style="color:#2BD47D">● Working</b>' if ok else f'<b style="color:#FF5A5F">● {msg}</b>'
-    credits = f"{int(float(left)):,} credits left · {int(float(used)):,} used" if left not in (None, "") else ""
+    left_n, used_n = ui_guard.finite(left, None), ui_guard.finite(used, None)
+    credits = (f"{int(left_n):,} credits left · {int(used_n or 0):,} used"
+               if left_n is not None else "")
     st.markdown(H(f"""<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>{mask(current)}</b>
       <span style="color:#8A9BB0">({src})</span></div><div>{status}</div><div>{credits}</div></div>"""),
                 unsafe_allow_html=True)
-    kind, text = st.session_state.pop("key_msg", (None, None))
-    if kind:
-        (st.success if kind == "success" else st.error)(text)
+    key_msg = st.session_state.pop("key_msg", None)
+    if isinstance(key_msg, (list, tuple)) and len(key_msg) >= 2:
+        kind, text = key_msg[0], ui_guard.text(key_msg[1], 1000)
+        if kind in ("success", "error") and text:
+            (st.success if kind == "success" else st.error)(text)
+    ui_guard.repair_text_state(st.session_state, "new_odds_key", "", 500)
     st.text_input("New key", type="password", placeholder="Paste your new Odds API key", key="new_odds_key")
     a, b = st.columns(2)
     a.button("Test and save", type="primary", width="stretch", on_click=_save_key)
@@ -5151,7 +5929,9 @@ def settings_tab():
     st.caption("Get or upgrade a key at the-odds-api.com. Testing a key doesn't use any credits.")
 
     st.subheader("⚡ Pull when I open the app")
-    on = st.toggle("Pull tonight's games automatically", value=auto_pull_on(), key="auto_pull_t",
+    ui_guard.repair_bool_state(st.session_state, "auto_pull_t",
+                               bool(auto_pull_on()))
+    on = st.toggle("Pull tonight's games automatically", value=bool(auto_pull_on()), key="auto_pull_t",
                    help="Opening the app (or switching league) pulls every game of that league's slate that has no "
                         "pull yet, and refreshes games starting within 90 minutes whose pull is over 20 minutes old. "
                         "Only odds that moved are re-pulled. Stops when the key is under 1,000 credits.")
@@ -5165,13 +5945,23 @@ def settings_tab():
     st.subheader("💾 Saved pulls")
     st.caption("Every pull is saved. Until it's older than this, opening the game or scanning reuses it "
                "for free instead of spending credits. 🔄 always pulls fresh.")
-    cur = core.reuse_min()
-    names = list(core.REUSE_CHOICES)
-    idx = next((i for i, n in enumerate(names) if core.REUSE_CHOICES[n] == cur), len(names) - 1)
-    pick_ = st.selectbox("Reuse a saved pull for", names, index=idx, key="reuse_pick")
-    if core.REUSE_CHOICES[pick_] != cur and core.SB_ON:
+    cur = ui_guard.finite(core.reuse_min(), None)
+    reuse = core.REUSE_CHOICES if isinstance(
+        getattr(core, "REUSE_CHOICES", None), dict) else {}
+    names = [ui_guard.text(k, 80) for k in reuse if ui_guard.text(k, 80)]
+    if names:
+        idx = next((i for i, n in enumerate(names)
+                    if ui_guard.finite(reuse.get(n), None) == cur),
+                   len(names) - 1)
+        ui_guard.repair_choice_state(st.session_state, "reuse_pick",
+                                     names, names[idx])
+        pick_ = st.selectbox("Reuse a saved pull for", names, index=idx, key="reuse_pick")
+    else:
+        pick_ = None
+        st.caption("No saved-pull choices available.")
+    if pick_ and ui_guard.finite(reuse.get(pick_), None) != cur and core.SB_ON:
         try:
-            core.save_setting("reuse_min", str(core.REUSE_CHOICES[pick_]))
+            core.save_setting("reuse_min", str(reuse[pick_]))
             st.toast("Saved")
         except Exception as e:
             st.error(f"Couldn't save: {e}")
@@ -5184,8 +5974,11 @@ def weights_section():
                "it. The learning still adjusts on top of these. The test below re-scores your graded picks "
                "with these weights, so you can see what would have happened before you save them.")
     core.load_user_weights()
-    saved = dict(core.USER_W)
-    keys = list(model.BASE_W) + ["sim"]
+    saved = dict(core.USER_W) if isinstance(
+        getattr(core, "USER_W", None), dict) else {}
+    base_w = model.BASE_W if isinstance(
+        getattr(model, "BASE_W", None), dict) else {}
+    keys = [k for k in list(base_w) + ["sim"] if isinstance(k, str)]
     groups = [("Form & splits", ["proj", "l5", "l10", "season", "venue", "h2h"]),
               ("Matchup & game", ["defense", "env", "sim", "blowout", "defout", "volume"]),
               ("Role & situation", ["role", "rest", "return", "mateback", "luck", "nhlrole", "targets",
@@ -5198,7 +5991,13 @@ def weights_section():
     for title, ks in groups:
         with st.expander(title, expanded=title == "Form & splits"):
             for k in ks:
-                new[k] = st.slider(model.CHECK_NAMES.get(k, k), 0.0, 2.0, float(saved.get(k, 1.0)), 0.1,
+                default = ui_guard.slider_value(saved.get(k), 0.0, 2.0, 1.0, 0.1)
+                ui_guard.repair_slider_state(
+                    st.session_state, f"w_{k}", 0.0, 2.0, default, 0.1)
+                check_names = model.CHECK_NAMES if isinstance(
+                    getattr(model, "CHECK_NAMES", None), dict) else {}
+                new[k] = st.slider(ui_guard.text(check_names.get(k), 80) or k,
+                                   0.0, 2.0, default, 0.1,
                                    key=f"w_{k}", format="%.1f×")
     changed = {k: v for k, v in new.items() if abs(v - 1.0) > 1e-9}
     a, b = st.columns(2)
@@ -5219,30 +6018,59 @@ def weights_section():
         st.rerun()
 
     st.markdown("**Backtest these weights**")
+    ui_guard.repair_slider_state(st.session_state, "bt_edge", 0, 10, 2,
+                                 1, integer=True)
     edge = st.slider("Back a pick when the model beats break-even by at least (pts)", 0, 10, 2,
                      key="bt_edge") / 100
-    rows, n = core.backtest(new, edge)
+    bt = core.backtest(new, edge)
+    rows, n = [], 0
+    if isinstance(bt, (list, tuple)) and len(bt) >= 2:
+        rows = ui_guard.dict_rows(bt[0])[:ui_guard.MAX_TABLE_ROWS]
+        n = int(ui_guard.clamp(bt[1], 0, 1000000, 0))
     if n < 30:
         st.info(f"Only {n} graded picks with stats-model numbers so far. Use **Train on past games** "
                 "below to grade more, then come back.")
         if not rows:
             return
     df = pd.DataFrame(rows)
-    pct = lambda v: "—" if v is None or pd.isna(v) else f"{v:.0%}"
-    roi = lambda v: "—" if v is None or pd.isna(v) else f"{v:+.1%}"
+    for col in ("market", "picks", "now_backed", "yours_backed",
+                "now_hit", "yours_hit", "now_roi", "yours_roi",
+                "now_brier", "yours_brier"):
+        if col not in df:
+            df[col] = None
+    def _pct(v):
+        n = ui_guard.finite(v, None)
+        return "—" if n is None else f"{ui_guard.clamp(n, -10, 10, 0):.0%}"
+    def _roi(v):
+        n = ui_guard.finite(v, None)
+        return "—" if n is None else f"{ui_guard.clamp(n, -10, 10, 0):+.1%}"
+    def _brier_pair(a, b):
+        x, y = ui_guard.finite(a, None), ui_guard.finite(b, None)
+        return "—" if x is None or y is None else f"{x:.4f} → {y:.4f}"
     show = pd.DataFrame({
-        "Market": df["market"], "Graded": df["picks"],
-        "Backed (saved → yours)": [f"{a} → {b}" for a, b in zip(df["now_backed"], df["yours_backed"])],
-        "Hit rate": [f"{pct(a)} → {pct(b)}" for a, b in zip(df["now_hit"], df["yours_hit"])],
-        "ROI (1u flat)": [f"{roi(a)} → {roi(b)}" for a, b in zip(df["now_roi"], df["yours_roi"])],
+        "Market": [ui_guard.text(x, 80) for x in df["market"]],
+        "Graded": [int(ui_guard.clamp(x, 0, 1000000, 0))
+                   for x in df["picks"]],
+        "Backed (saved → yours)": [
+            f"{int(ui_guard.clamp(a, 0, 1000000, 0))} → "
+            f"{int(ui_guard.clamp(b, 0, 1000000, 0))}"
+            for a, b in zip(df["now_backed"], df["yours_backed"])],
+        "Hit rate": [f"{_pct(a)} → {_pct(b)}"
+                     for a, b in zip(df["now_hit"], df["yours_hit"])],
+        "ROI (1u flat)": [f"{_roi(a)} → {_roi(b)}"
+                          for a, b in zip(df["now_roi"], df["yours_roi"])],
         "Accuracy (Brier, lower is better)": [
-            "—" if a is None else f"{a:.4f} → {b:.4f}" for a, b in zip(df["now_brier"], df["yours_brier"])],
+            _brier_pair(a, b)
+            for a, b in zip(df["now_brier"], df["yours_brier"])],
     })
     st.dataframe(show, hide_index=True, width="stretch")
-    allr = next((r for r in rows if r["market"] == "All markets"), None)
-    if allr and allr["now_brier"] is not None:
-        better = allr["yours_brier"] < allr["now_brier"] - 1e-5
-        worse = allr["yours_brier"] > allr["now_brier"] + 1e-5
+    allr = next((r for r in rows
+                 if ui_guard.text(r.get("market")) == "All markets"), None)
+    now_brier = ui_guard.finite((allr or {}).get("now_brier"), None)
+    yours_brier = ui_guard.finite((allr or {}).get("yours_brier"), None)
+    if allr and now_brier is not None and yours_brier is not None:
+        better = yours_brier < now_brier - 1e-5
+        worse = yours_brier > now_brier + 1e-5
         st.caption(("✅ Your weights would have been more accurate on these picks."
                     if better else "⚠️ Your weights would have been less accurate on these picks."
                     if worse else "Same accuracy as the saved weights.")
@@ -5255,44 +6083,66 @@ def train_section(sport):
     st.caption("Pulls the closing lines from recent finished games, grades them against box scores and "
                "feeds them to the learning: which books are most accurate, and how far the probabilities "
                "drift. These don't count toward your record.")
+    ui_guard.repair_slider_state(st.session_state, "tr_days", 1, 14, 3,
+                                 1, integer=True)
+    ui_guard.repair_slider_state(st.session_state, "tr_per_day", 1, 20, 8,
+                                 1, integer=True)
     c1, c2 = st.columns(2)
     days = c1.slider("Days back", 1, 14, 3, key="tr_days")
     per_day = c2.slider("Max games per day", 1, 20, 8, key="tr_per_day")
-    opts = PROP_MARKETS.get(sport, [])
-    tmk = st.multiselect("Markets", opts + ["h2h", "spreads", "totals"],
+    prop_markets = PROP_MARKETS if isinstance(PROP_MARKETS, dict) else {}
+    opts = [x for x in prop_markets.get(sport, [])
+            if isinstance(x, str)]
+    market_opts = list(dict.fromkeys(opts + ["h2h", "spreads", "totals"]))
+    ui_guard.repair_choices_state(
+        st.session_state, f"tr_mk_{sport}", market_opts,
+        default=opts[:3])
+    tmk = st.multiselect("Markets", market_opts,
                          default=opts[:3], format_func=lambda k: MARKET_NAMES.get(k, k), key=f"tr_mk_{sport}")
+    ui_guard.repair_bool_state(st.session_state, "tr_sharp", False)
     sharp = st.toggle("Include Pinnacle (sharpest — doubles the cost)", value=False, key="tr_sharp")
     if not tmk:
         return
     est = days * per_day * 10 * len(tmk) * (2 if sharp else 1) + days
     st.caption(f"Up to ≈ {est:,} credits for {sport}. Games already trained on are skipped.")
     if st.button(f"Train on the last {days} day{'s' if days > 1 else ''} of {sport}", type="primary", width="stretch"):
-        done_ids = core.backfilled_events(sport)
+        done_raw = core.backfilled_events(sport)
+        done_ids = set(done_raw) if isinstance(
+            done_raw, (list, tuple, set)) else set()
         today = datetime.now(LOCAL_TZ).date()
         bar = st.progress(0.0, "Finding games…")
         saved = used = 0
         for d in range(1, days + 1):
             day = today - timedelta(days=d)
             try:
-                evs = [e for e in core.past_games(sport, day) if e["id"] not in done_ids][:per_day]
+                evs = [e for e in ui_guard.dict_rows(
+                    core.past_games(sport, day))
+                    if e.get("id") is not None
+                    and e["id"] not in done_ids
+                    and ui_guard.text(e.get("away_team"))
+                    and ui_guard.text(e.get("home_team"))][:per_day]
             except requests.HTTPError as e:
                 st.error(f"Historical odds error: {e}. Your plan may not include historical data.")
                 return
             for i, ev in enumerate(evs):
                 bar.progress(min(1.0, (d - 1 + (i + 1) / max(len(evs), 1)) / days),
-                             f"{day:%b %-d}: {ev['away_team']} @ {ev['home_team']}")
+                             f"{day:%b %-d}: {ui_guard.text(ev.get('away_team'))} @ {ui_guard.text(ev.get('home_team'))}")
                 try:
-                    n, u = core.backfill_game(sport, ev, tmk, sharp, False)
+                    result = core.backfill_game(sport, ev, tmk, sharp, False)
                 except requests.HTTPError as e:
                     st.warning(f"Skipped a game: {e}")
                     continue
-                saved += n
-                used += u
+                if isinstance(result, (list, tuple)) and len(result) >= 2:
+                    saved += int(ui_guard.clamp(result[0], 0, 1000000, 0))
+                    used += int(ui_guard.clamp(result[1], 0, 1000000, 0))
         bar.progress(1.0, "Grading against box scores…")
-        graded = core.grade_pending(5000, oldest_first=True)
-        graded += core.grade_boards(200)[1]
+        graded = int(ui_guard.clamp(
+            core.grade_pending(5000, oldest_first=True), 0, 1000000, 0))
+        grade_boards = core.grade_boards(200)
+        if isinstance(grade_boards, (list, tuple)) and len(grade_boards) > 1:
+            graded += int(ui_guard.clamp(grade_boards[1], 0, 1000000, 0))
         core._graded_picks.clear()
-        n_all = core.learn(force=True)
+        n_all = int(ui_guard.clamp(core.learn(force=True), 0, 1000000, 0))
         st.success(f"Saved {saved:,} closing lines ({used:,} credits) and graded {graded:,}. "
                    f"The learning now has {n_all:,} graded lines to work with.")
 
@@ -5312,11 +6162,14 @@ def ui_prefs():
     if "ui_prefs" not in st.session_state:
         raw = core.setting("ui_prefs") if SB_ON else None
         try:
-            prefs = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+            prefs = json.loads(raw) if isinstance(raw, str) else raw
         except (ValueError, TypeError):
             prefs = {}
         st.session_state.ui_prefs = prefs if isinstance(prefs, dict) else {}
-    return st.session_state.ui_prefs
+    clean = ui_guard.sanitize_ui_prefs(
+        st.session_state.get("ui_prefs"), sports=SPORTS)
+    st.session_state.ui_prefs = clean
+    return clean
 
 
 def save_ui_prefs(**kw):
@@ -5325,19 +6178,23 @@ def save_ui_prefs(**kw):
     # and the old whole-JSON write let one open session (phone)
     # silently undo another's (desktop) changes to different keys.
     session = ui_prefs()
+    kw = ui_guard.sanitize_ui_prefs(kw, sports=SPORTS)
     if all(session.get(k) == v for k, v in kw.items()):
         return
     fresh = {}
     if SB_ON:
         try:
             raw = core.setting_fresh("ui_prefs")
-            fresh = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+            fresh = json.loads(raw) if isinstance(raw, str) else raw
         except Exception:
             fresh = {}
+    fresh = ui_guard.sanitize_ui_prefs(fresh, sports=SPORTS)
     merged, new_session, changed = appearance.merge_changed(
-        fresh if isinstance(fresh, dict) else {}, session, kw)
+        fresh, session, kw)
     if not changed:
         return
+    merged = ui_guard.sanitize_ui_prefs(merged, sports=SPORTS)
+    new_session = ui_guard.sanitize_ui_prefs(new_session, sports=SPORTS)
     st.session_state.ui_prefs = new_session
     if SB_ON:
         try:
@@ -5357,6 +6214,9 @@ def favorites(force=False):
                if force else core.setting(quickadd.FAVORITES_SETTING_KEY)) \
             if SB_ON else None
         st.session_state.favorites = quickadd.parse_favorites(raw)
+    else:
+        st.session_state.favorites = quickadd.parse_favorites(
+            st.session_state.get("favorites"))
     return st.session_state.favorites
 
 
@@ -5372,12 +6232,17 @@ def _save_favorites(favs):
 
 def pin_target(r):
     """(kind, name) a card's 📌 button pins: team markets pin the team."""
-    name = r.get("selection") or r.get("player/team") or ""
+    r = r if isinstance(r, dict) else {}
+    name = ui_guard.text(r.get("selection") or r.get("player/team"), 120)
     kind = "teams" if r.get("market") in TEAM_MARKETS else "players"
     return kind, name
 
 
 def _toggle_pin(kind, name):
+    kind = kind if kind in ("players", "teams") else "players"
+    name = ui_guard.text(name, 120)
+    if not name:
+        return
     favs, pinned = quickadd.toggle_favorite(favorites(force=True),
                                             kind, name)
     _save_favorites(favs)
@@ -5391,6 +6256,9 @@ def saved_views(force=False):
                if force else core.setting(quickadd.VIEWS_SETTING_KEY)) \
             if SB_ON else None
         st.session_state.saved_views = quickadd.parse_views(raw)
+    else:
+        st.session_state.saved_views = quickadd.parse_views(
+            st.session_state.get("saved_views"))
     return st.session_state.saved_views
 
 
@@ -5413,48 +6281,69 @@ def quickadd_ui():
     parsing is only a fallback when nothing readable was found. Nothing
     is added or saved until Justin confirms the checked legs.
     """
-    if st.session_state.get("qa_done"):
+    qa_done = st.session_state.pop("qa_done", None)
+    if isinstance(qa_done, str) and qa_done:
         # Outside the expander: it collapses on rerun and would hide this.
-        st.success(st.session_state.pop("qa_done"))
+        st.success(qa_done[:1000])
     with st.expander("📋 Quick-add — paste a slip"):
         st.caption("Paste a bet or parlay from your book (one leg per line). "
                    "Check the legs it found, then add them to this parlay "
                    "or save the whole thing as a ticket. Nothing is saved "
                    "until you tap.")
+        ui_guard.repair_text_state(st.session_state, "qa_text", "", 20000)
         text = st.text_area(
             "Slip", key="qa_text", height=110, label_visibility="collapsed",
             placeholder="LeBron James over 25.5 points -110\n"
                         "Celtics -3.5 -110\nJokic 10+ rebounds -150")
         if st.button("Read slip", type="primary", width="stretch",
                      disabled=not text.strip(), key="qa_read"):
-            parsed = quickadd.parse_paste(text)
-            note = ""
+            parsed = ui_guard.clean_parsed(quickadd.parse_paste(text))
             if not parsed["legs"]:
                 try:  # Gemini fallback for shapes the offline parser misses
-                    ai, note = slip.parse(text.strip())
-                    if ai.get("legs"):
+                    ai_raw, _note = slip.parse(text.strip())
+                    ai = ui_guard.clean_parsed(ai_raw)
+                    if ai["legs"]:
                         parsed = {**ai, "stake": parsed["stake"],
                                   "unparsed": []}
                 except Exception:
                     pass
-            order = [st.session_state.get("sport")] + \
-                [s for s in SPORTS if s != st.session_state.get("sport")]
+            current_sport = st.session_state.get("sport")
+            order = ([current_sport] if current_sport in SPORTS else []) + \
+                [s for s in SPORTS if s != current_sport]
             matched = []
             with st.spinner("Matching legs to tonight's boards…"):
                 for leg in parsed["legs"]:
-                    sports = [leg["sport"]] if leg.get("sport") else order
+                    sports = ([leg["sport"]]
+                              if leg.get("sport") in SPORTS else order)
                     try:
-                        matched.append(read_leg(leg, sports))
+                        row = read_leg(leg, sports)
+                        matched.append(ui_guard.render_row(row)
+                                       if isinstance(row, dict) else None)
                     except Exception:
                         matched.append(None)
             st.session_state.qa = {"parsed": parsed, "matched": matched,
                                    "hash": hashlib.sha256(
                                        text.encode()).hexdigest()[:12]}
             st.session_state.pop("qa_done", None)
-        qa = st.session_state.get("qa")
-        if not qa:
+        qa_raw = st.session_state.get("qa")
+        if not isinstance(qa_raw, dict):
+            if "qa" in st.session_state:
+                st.session_state.pop("qa", None)
             return
-        parsed, matched = qa["parsed"], qa["matched"]
+        parsed = ui_guard.clean_parsed(qa_raw.get("parsed"))
+        matched_raw = qa_raw.get("matched")
+        matched = []
+        if isinstance(matched_raw, (list, tuple)):
+            for row in matched_raw[:len(parsed["legs"])]:
+                matched.append(ui_guard.render_row(row)
+                               if isinstance(row, dict) else None)
+        matched += [None] * (len(parsed["legs"]) - len(matched))
+        qa = {"parsed": parsed, "matched": matched,
+              "hash": ui_guard.text(qa_raw.get("hash"), 64) or "qa"}
+        st.session_state.qa = qa
+        if len(parsed["legs"]) >= ui_guard.MAX_PARLAY_LEGS:
+            st.caption(f"Reading the first {ui_guard.MAX_PARLAY_LEGS} legs; "
+                       "split a longer slip to read the rest.")
         if parsed.get("unparsed"):
             st.warning("Couldn't read: " + " · ".join(parsed["unparsed"]) +
                        " — fix the wording and read it again, or leave "
@@ -5467,24 +6356,35 @@ def quickadd_ui():
         checked = []
         for i, (leg, row) in enumerate(zip(parsed["legs"], matched)):
             if row:
-                note = f" — {row['prob']:.0f}% to hit"
-                if row.get("note"):
-                    note += f" · {row['note']}"
+                note = f" — {ui_guard.clamp(row.get('prob'), 0, 100, 0):.0f}% to hit"
+                if ui_guard.text(row.get("note")):
+                    note += f" · {ui_guard.text(row.get('note'), 300)}"
             else:
                 note = (" — ⚠️ couldn't match to a pulled board (open that "
                         "game in Tonight first); it can still save on a "
                         "ticket, ungraded")
+            ui_guard.repair_bool_state(
+                st.session_state, f"qa_leg_{qa['hash']}_{i}", True)
             checked.append(st.checkbox(
                 quickadd.leg_label(leg) + note, value=True,
                 key=f"qa_leg_{qa['hash']}_{i}"))
         a, b, c = st.columns(3)
+        stake_default = ui_guard.clamp(parsed.get("stake"), 0, 1000000, 0)
+        ui_guard.repair_number_state(
+            st.session_state, f"qa_stake_{qa['hash']}",
+            0.0, 1000000.0, stake_default)
         stake = a.number_input("Stake $ (optional)", min_value=0.0,
-                               value=float(parsed.get("stake") or 0.0),
+                               value=float(stake_default),
                                step=5.0, key=f"qa_stake_{qa['hash']}")
+        odds_default = (f"{parsed['parlay_odds']:+d}"
+                        if parsed.get("parlay_odds") else "")
+        ui_guard.repair_text_state(
+            st.session_state, f"qa_odds_{qa['hash']}", odds_default, 30)
         odds = b.text_input("Odds you got (optional)",
-                            value=(f"{parsed['parlay_odds']:+d}"
-                                   if parsed.get("parlay_odds") else ""),
+                            value=odds_default,
                             placeholder="+650", key=f"qa_odds_{qa['hash']}")
+        ui_guard.repair_text_state(
+            st.session_state, f"qa_book_{qa['hash']}", "", 80)
         qa_book = c.text_input("Book (optional)", placeholder="FanDuel…",
                                key=f"qa_book_{qa['hash']}")
         picked = [(leg, row) for leg, row, on in
@@ -5492,16 +6392,18 @@ def quickadd_ui():
         c, d = st.columns(2)
         if c.button("➕ Add to parlay", type="primary", width="stretch",
                     key="qa_add", disabled=not picked):
-            legs = st.session_state.setdefault("parlay", {})
+            legs = ui_guard.parlay_legs(st.session_state.get("parlay"))
             added = skipped = 0
             for leg, row in picked:
+                row = ui_guard.render_row(row) if isinstance(row, dict) else None
                 if not row:
                     skipped += 1
-                elif pk(row) in legs:
+                elif pk(row) in legs or len(legs) >= ui_guard.MAX_PARLAY_LEGS:
                     skipped += 1
                 else:
                     legs[pk(row)] = row
                     added += 1
+            st.session_state["parlay"] = legs
             st.session_state.qa_done = (
                 f"✅ Added {added} leg(s) to your parlay below."
                 + (f" {skipped} skipped (unmatched or already in)."
@@ -5518,23 +6420,27 @@ def quickadd_ui():
             for leg, row in picked:
                 if row:
                     r2 = dict(row)
-                    r2["_leg"] = {**(row.get("_leg") or {}),
-                                  "odds": leg.get("odds")}
+                    old_leg = row.get("_leg") if isinstance(
+                        row.get("_leg"), dict) else {}
+                    r2["_leg"] = {**old_leg, "odds": leg.get("odds")}
                     rows.extend(_ticket_rows([r2]))
-                    if row.get("price"):
-                        seen_dec *= execution.decimal(row["price"]) or 1.0
+                    dec = ui_guard.finite(
+                        execution.decimal(row.get("price")), None)
+                    if dec is not None and dec > 1:
+                        seen_dec *= dec
                     else:
                         seen_ok = False
                 else:  # unmatched: keep it on the ticket, ungraded
                     seen_ok = False
                     who = leg.get("player") or leg.get("team") or leg["side"]
+                    current_sport = st.session_state.get("sport")
                     rows.append({
                         "market": leg["market"], "selection": who,
                         "side": leg["side"], "point": leg.get("line"),
                         "price": leg.get("odds"),
                         "execution_price": leg.get("odds"), "prob": None,
                         "pick": quickadd.leg_label(leg), "game": "",
-                        "sport": st.session_state.get("sport")})
+                        "sport": current_sport if current_sport in SPORTS else None})
             price = parse_odds(odds) if odds.strip() else None
             if odds.strip() and price is None:
                 st.error("Odds look off. Use American odds like "
@@ -5543,9 +6449,10 @@ def quickadd_ui():
             seen_price = _american_int(seen_dec) if seen_ok and seen_dec > 1 else None
             if price is None:
                 price = seen_price
-            err = core.save_ticket(rows, price=price, stake=stake or None,
+            err_raw = core.save_ticket(rows, price=price, stake=stake or None,
                                    book=qa_book.strip() or None,
                                    source="text", seen_price=seen_price)
+            err = ui_guard.text(err_raw, 1000) if err_raw else None
             refresh_record()
             if err and "already saved" in err:
                 st.session_state.qa_done = "✅ Already saved: this slip is in your tickets."
@@ -5570,14 +6477,27 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     """Pulls every game of tonight's slate that needs it: games with no pull yet, games starting within
     90 minutes whose pull is over 20 minutes old (re-pulls only the odds that moved; injuries, lineups
     and stats always refresh), and anything older than the 'Reuse a saved pull' setting."""
-    if not auto_pull_on():
+    if sport not in SPORTS or not auto_pull_on():
         return
-    last = st.session_state.setdefault("auto_at", {})
+    last = st.session_state.get("auto_at")
+    if not isinstance(last, dict):
+        last = st.session_state["auto_at"] = {}
     now_ = datetime.now(timezone.utc)
-    if sport in last and (now_ - last[sport]).total_seconds() < AUTO_EVERY_MIN * 60:
-        return
+    previous = last.get(sport)
+    if isinstance(previous, datetime):
+        if previous.tzinfo is None:
+            previous = previous.replace(tzinfo=timezone.utc)
+        if 0 <= (now_ - previous).total_seconds() < AUTO_EVERY_MIN * 60:
+            return
     try:
-        _, games = tonight_games(list_events(sport))
+        tonight = tonight_games(list_events(sport))
+        games = tonight[1] if isinstance(tonight, (list, tuple)) \
+            and len(tonight) > 1 else []
+        games = [g for g in ui_guard.dict_rows(games)
+                 if g.get("id") and g.get("commence_time")
+                 and ui_guard.text(g.get("away_team"))
+                 and ui_guard.text(g.get("home_team"))]
+        games = list({str(g["id"]): g for g in games}.values())
     except Exception as e:
         # Say so and leave the throttle unarmed so the next open retries;
         # silently returning here left 11h-old boards with no explanation.
@@ -5587,12 +6507,21 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                                                "tonight's board for fresh prices.")
         return
     last[sport] = now_
+    st.session_state["auto_at"] = last
     boards = load_boards(sport, [g["id"] for g in games]) if games else {}
+    if not isinstance(boards, dict):
+        boards = {}
     due = []
     for g in games:
-        mins = (ts(g["commence_time"]) - now_).total_seconds() / 60
+        try:
+            mins = (ts(g["commence_time"]) - now_).total_seconds() / 60
+        except Exception:
+            continue
         b = boards.get(g["id"])
+        if not isinstance(b, dict):
+            b = None
         age = board_age_min(b) if b else None
+        age = ui_guard.finite(age, None)
         if mins > AUTO_FAR_H * 60:
             continue
         if b is None:
@@ -5605,15 +6534,27 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             # boards for far games stay saved/free (they'd stale again).
             due.append((g, "refresh"))
     if not due:
-        far_stale = any((ts(g["commence_time"]) - now_).total_seconds() / 60 > AUTO_FAR_H * 60
-                        and boards.get(g["id"]) and (board_age_min(boards[g["id"]]) or 0) > 60
-                        for g in games)
+        def _far_stale(g):
+            try:
+                far = (ts(g["commence_time"]) - now_).total_seconds() / 60 > AUTO_FAR_H * 60
+            except Exception:
+                return False
+            board = boards.get(g["id"])
+            return bool(far and isinstance(board, dict)
+                        and ui_guard.clamp(board_age_min(board), 0, 100000, 0) > 60)
+        far_stale = any(_far_stale(g) for g in games)
         st.session_state["auto_msg"] = (sport,
             f"Saved {sport} board ready — fresh pull closer to game time." if far_stale
             else f"All {len(games)} {sport} games already pulled and up to date.")
         return
-    ok, left, _, _ = odds_key_status(core.odds_key())
+    checked = odds_key_status(core.odds_key())
+    ok, left = False, None
+    if isinstance(checked, (list, tuple)) and len(checked) >= 2:
+        ok, left = bool(checked[0]), checked[1]
     left = core.parse_credits(left)
+    left = ui_guard.finite(left, None)
+    if left is not None:
+        left = int(left)
     if not ok or left is None:
         # Automatic pulls fail CLOSED on unknown balance: unknown used
         # to skip every floor/budget check and spend blind.
@@ -5624,7 +6565,8 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         st.session_state["auto_msg"] = (sport, f"⚠️ Skipped the automatic pull: only {left:,} API credits left "
                                                f"(it stops under {AUTO_FLOOR:,}).")
         return
-    est_each = credits_per_game(markets, sharp, exchanges, alts)
+    est_each = int(ui_guard.clamp(
+        credits_per_game(markets, sharp, exchanges, alts), 1, 100000, 1))
     if due and left - est_each * len(due) < AUTO_FLOOR:
         # Budget: only pull what fits above the credit floor, nearest first.
         due.sort(key=lambda gd: gd[0]["commence_time"])
@@ -5639,15 +6581,20 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     with st.status(f"Getting tonight's {sport} games ready: {len(due)} to pull…", expanded=False) as box:
         bar = st.progress(0.0)
         for i, (g, kind) in enumerate(due):
-            bar.progress(i / len(due), f"{g['away_team']} @ {g['home_team']}: odds, injuries, lineups, matchups")
+            bar.progress(i / len(due), f"{ui_guard.text(g.get('away_team'))} @ {ui_guard.text(g.get('home_team'))}: odds, injuries, lineups, matchups")
             try:
                 if kind == "refresh":
                     core.get.clear()  # never stamp cached quotes as fresh
                 fn = load_game if kind == "new" else core.refresh_game
                 gv = fn(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=alts,
-                        team_props=st.session_state.get("team_props", True))
+                        team_props=ui_guard.repair_bool_state(
+                            st.session_state, "team_props", True))
                 done += 1
-                c = core.parse_credits(gv.get("credits"))
+                c = core.parse_credits(
+                    gv.get("credits") if isinstance(gv, dict) else None)
+                c = ui_guard.finite(c, None)
+                if c is not None:
+                    c = int(c)
                 if c is None:
                     box.write("Stopped early: credit balance unknown after pull.")
                     break
@@ -5662,7 +6609,7 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                 # say why a game failed instead of failing quietly
                 core.log_fail(f"{sport} game pull", e)
                 if failed == 1:
-                    box.write(f"{g['away_team']} @ {g['home_team']} failed: {type(e).__name__}: {e}")
+                    box.write(f"{ui_guard.text(g.get('away_team'))} @ {ui_guard.text(g.get('home_team'))} failed: {type(e).__name__}: {ui_guard.text(e, 300)}")
         bar.progress(1.0)
         box.update(label=f"{sport}: pulled {done} game{'s' if done != 1 else ''}"
                          + (f", {failed} failed" if failed else "") + " · injuries, lineups and matchups updated",
@@ -5700,59 +6647,94 @@ def kalshi_props(sport):
 
 def sim_lines(sport, D):
     """{sim game id: (lines, board rows)}: live lines pulled on this tab, else a saved board (free)."""
+    D = D if isinstance(D, dict) else {}
     out = {}
-    for gv in boards_cached(sport).values():
-        g = bsim.engine.game_for(D, sport, gv["game"]["home_team"], gv["game"]["away_team"])
-        if g:
-            out[g["id"]] = (bsim.engine.lines_from_rows(gv["rows"], gv["game"]["home_team"]), gv["rows"])
+    boards = boards_cached(sport)
+    for gv in boards.values() if isinstance(boards, dict) else []:
+        if not isinstance(gv, dict):
+            continue
+        game = gv.get("game") if isinstance(gv.get("game"), dict) else {}
+        home, away = ui_guard.text(game.get("home_team")), ui_guard.text(game.get("away_team"))
+        if not home or not away:
+            continue
+        g = bsim.engine.game_for(D, sport, home, away)
+        if isinstance(g, dict) and g.get("id") is not None:
+            rows = ui_guard.render_rows(gv.get("rows"))
+            lines = bsim.engine.lines_from_rows(rows, home)
+            out[g["id"]] = (lines if isinstance(lines, dict) else {}, rows)
     live = st.session_state.get(f"sim_live_{sport}")
-    if live:
-        for gid, L in live["lines"].items():
+    if isinstance(live, dict) and isinstance(live.get("lines"), dict):
+        for gid, L in list(live["lines"].items())[:200]:
+            if not isinstance(L, dict):
+                continue
             old = out.get(gid, ({}, []))
             out[gid] = ({**old[0], **L}, old[1])
     return out
 
 
 def pull_live_lines(sport, D):
-    data, left = core.get(f"{BASE}/{SPORTS[sport][0]}/odds", apiKey=core.odds_key(), regions="us",
-                          markets="h2h,spreads,totals", oddsFormat="american")
+    result = core.get(f"{BASE}/{SPORTS[sport][0]}/odds", apiKey=core.odds_key(), regions="us",
+                      markets="h2h,spreads,totals", oddsFormat="american")
+    data, left = [], None
+    if isinstance(result, (list, tuple)) and len(result) >= 2:
+        data, left = result[0], result[1]
     lines = {}
-    for ev in data:
-        g = bsim.engine.game_for(D, sport, ev["home_team"], ev["away_team"])
-        if g:
-            lines[g["id"]] = bsim.engine.lines_from_odds(ev)
+    for ev in ui_guard.dict_rows(data)[:200]:
+        home, away = ui_guard.text(ev.get("home_team")), ui_guard.text(ev.get("away_team"))
+        if not home or not away:
+            continue
+        g = bsim.engine.game_for(D if isinstance(D, dict) else {}, sport, home, away)
+        if isinstance(g, dict) and g.get("id") is not None:
+            made = bsim.engine.lines_from_odds(ev)
+            lines[g["id"]] = made if isinstance(made, dict) else {}
     st.session_state[f"sim_live_{sport}"] = {"lines": lines, "at": datetime.now(LOCAL_TZ), "left": left}
     return len(lines)
 
 
 def _game_label(g):
+    g = g if isinstance(g, dict) else {}
     try:
         when = bsim.engine.start_of(g).astimezone(LOCAL_TZ).strftime("%a %-I:%M %p")
     except Exception:
-        when = g.get("day", "")
-    return f"{g['away']} @ {g['home']} · {when}"
+        when = ui_guard.text(g.get("day"), 40)
+    return (f"{ui_guard.text(g.get('away')) or 'Away'} @ "
+            f"{ui_guard.text(g.get('home')) or 'Home'} · {when}")
 
 
 def pc_(p):
-    return "—" if p is None else f"{p * 100:.0f}%"
+    n = ui_guard.finite(p, None)
+    return "—" if n is None else f"{ui_guard.clamp(n, 0, 1, 0) * 100:.0f}%"
 
 
 def _am(p):
-    a = bsim.common.prob_to_am(p)
-    return "—" if a is None else (f"+{a}" if a > 0 else str(a))
+    n = ui_guard.finite(p, None)
+    if n is None or not 0 < n < 1:
+        return "—"
+    a = ui_guard.finite(bsim.common.prob_to_am(n), None)
+    if a is None:
+        return "—"
+    a = int(round(a))
+    return f"+{a}" if a > 0 else str(a)
 
 
 def sim_sig(sport, D):
     """Changes whenever new stats, a new pull or new live lines come in, so cached results rerun."""
     live = st.session_state.get(f"sim_live_{sport}")
-    pulls = tuple(sorted((k, str(v["pulled"])) for k, v in boards_cached(sport).items()))
-    return (sport, D.get("loaded"), pulls, live["at"].isoformat() if live else None)
+    boards = boards_cached(sport)
+    pulls = tuple(sorted(
+        (str(k), ui_guard.text(v.get("pulled"), 100)
+         if isinstance(v, dict) else "")
+        for k, v in boards.items())) if isinstance(boards, dict) else ()
+    at = live.get("at") if isinstance(live, dict) else None
+    at_text = at.isoformat() if isinstance(at, datetime) else ui_guard.text(at, 100) or None
+    return (sport, (D or {}).get("loaded") if isinstance(D, dict) else None,
+            pulls, at_text)
 
 
 def sim_memo(name, sig, fn):
     k = f"memo_{name}"
     m = st.session_state.get(k)
-    if m and m[0] == sig:
+    if isinstance(m, (list, tuple)) and len(m) >= 2 and m[0] == sig:
         return m[1]
     v = fn()
     st.session_state[k] = (sig, v)
@@ -5760,76 +6742,156 @@ def sim_memo(name, sig, fn):
 
 
 def _fmt_moves(moves):
-    return "; ".join(f"{n} " + ", ".join(f"{d:+.1f} {lab}" for lab, d in ch) for n, _, ch in moves)
+    out = []
+    if not isinstance(moves, (list, tuple)):
+        return ""
+    for item in moves[:20]:
+        if not isinstance(item, (list, tuple)) or len(item) < 3:
+            continue
+        name, changes = ui_guard.text(item[0], 100), item[2]
+        if not name or not isinstance(changes, (list, tuple)):
+            continue
+        bits = []
+        for change in changes[:10]:
+            if not isinstance(change, (list, tuple)) or len(change) < 2:
+                continue
+            delta = ui_guard.finite(change[1], None)
+            if delta is not None:
+                bits.append(f"{delta:+.1f} {ui_guard.text(change[0], 60)}")
+        if bits:
+            out.append(f"{name} " + ", ".join(bits))
+    return "; ".join(out)
 
 
 def _real(x):
-    rs = x.get("real")
-    if not rs:
-        return ""
-    t = "; ".join(f'{r["name"]} {r["label"]} {r["without"]:.1f} without vs {r["with"]:.1f} with '
-                  f'({r["n_without"]} game{"s" if r["n_without"] != 1 else ""} without)' for r in rs)
-    return f'<br><span>📒 This season, real games: {t}</span>'
+    rs = ui_guard.dict_rows((x or {}).get("real"))[:20] \
+        if isinstance(x, dict) else []
+    bits = []
+    for r in rs:
+        without = ui_guard.finite(r.get("without"), None)
+        with_ = ui_guard.finite(r.get("with"), None)
+        if without is None or with_ is None:
+            continue
+        n_without = int(ui_guard.clamp(r.get("n_without"), 0, 10000, 0))
+        bits.append(
+            f'{ui_guard.text(r.get("name"))} {ui_guard.text(r.get("label"))} '
+            f'{without:.1f} without vs {with_:.1f} with '
+            f'({n_without} game{"s" if n_without != 1 else ""} without)')
+    return f'<br><span>📒 This season, real games: {"; ".join(bits)}</span>' if bits else ""
 
 
 def sim_splits(sport, D):
     st.caption("From this season's real box scores. With / without: how each teammate did in games a player "
                "played vs games he missed (only games where both were on the team). Plays well together: whose "
                "numbers rise and fall with his, for combos and Flex entries.")
-    L = D.get("logs")
+    D = D if isinstance(D, dict) else {}
+    L = D.get("logs") if isinstance(D.get("logs"), dict) else None
     if not L:
         st.info("Game logs didn't load. Try again in a few minutes.")
         return
-    games = bsim.engine.slate(sport, D) or D["games"]
+    slate = bsim.engine.slate(sport, D)
+    games = ui_guard.dict_rows(slate) or ui_guard.dict_rows(D.get("games"))
+    games = [g for g in games if g.get("id") is not None
+             and ui_guard.text(g.get("away")) and ui_guard.text(g.get("home"))]
+    games = list({str(g["id"]): g for g in games}.values())[:200]
     if not games:
         st.info("No upcoming games.")
         return
-    gid = st.selectbox("Game", [g["id"] for g in games], key=f"sp_g_{sport}",
-                       format_func=lambda i: _game_label(next(g for g in games if g["id"] == i)))
-    g = next(x for x in games if x["id"] == gid)
-    team = st.radio("Team", [g["away"], g["home"]], horizontal=True, key=f"sp_t_{sport}_{gid}")
+    game_ids = [g["id"] for g in games]
+    by_id = {g["id"]: g for g in games}
+    ui_guard.repair_choice_state(st.session_state, f"sp_g_{sport}",
+                                 game_ids, game_ids[0])
+    gid = st.selectbox("Game", game_ids, key=f"sp_g_{sport}",
+                       format_func=lambda i: _game_label(by_id.get(i)))
+    g = by_id[gid]
+    teams = list(dict.fromkeys([g["away"], g["home"]]))
+    ui_guard.repair_choice_state(st.session_state, f"sp_t_{sport}_{gid}",
+                                 teams, teams[0])
+    team = st.radio("Team", teams, horizontal=True, key=f"sp_t_{sport}_{gid}")
+    players_by_team = D.get("players") if isinstance(D.get("players"), dict) else {}
     tonight = {}
-    for p in D["players"].get(team, []):
+    for p in ui_guard.dict_rows(players_by_team.get(team))[:100]:
         out_ = bsim.nfl.OUT(p.get("st")) if sport == "NFL" else p.get("out")
         q = p.get("st") == "Questionable" if sport == "NFL" else p.get("q")
-        if out_ or q:
+        if (out_ or q) and ui_guard.text(p.get("n")):
             tonight[bsim.common.norm(p["n"])] = "out tonight" if out_ else "questionable"
-    keyp = bsim.splits.key_players(sport, L, team, 16)
-    nm = lambda pid: L["names"][pid] + (f" ({tonight[bsim.common.norm(L['names'][pid])]})"
-                                        if bsim.common.norm(L["names"][pid]) in tonight else "")
-    keyp.sort(key=lambda pid: bsim.common.norm(L["names"][pid]) not in tonight)   # tonight's news first
+    names = L.get("names") if isinstance(L.get("names"), dict) else {}
+    keyp_raw = bsim.splits.key_players(sport, L, team, 16)
+    keyp = []
+    if isinstance(keyp_raw, (list, tuple)):
+        for pid0 in keyp_raw:
+            if pid0 in names and ui_guard.text(names.get(pid0)) and pid0 not in keyp:
+                keyp.append(pid0)
+    keyp = keyp[:50]
+    def nm(pid):
+        name = ui_guard.text(names.get(pid), 100)
+        note = tonight.get(bsim.common.norm(name))
+        return name + (f" ({note})" if note else "")
+    keyp.sort(key=lambda pid: bsim.common.norm(names[pid]) not in tonight)
     if not keyp:
         st.info("No game logs for this team yet.")
         return
+    ui_guard.repair_choice_state(
+        st.session_state, f"sp_p_{sport}_{gid}_{team}", keyp, keyp[0])
     pid = st.selectbox("Player", keyp, format_func=nm, key=f"sp_p_{sport}_{gid}_{team}")
-    who = L["names"][pid]
+    who = ui_guard.text(names.get(pid), 100)
     st.markdown(f"**With / without {who}**")
-    ww = bsim.splits.with_without(sport, L, team, pid)
+    ww = [r for r in ui_guard.dict_rows(
+        bsim.splits.with_without(sport, L, team, pid))
+        if all(ui_guard.finite(r.get(k), None) is not None
+               for k in ("with", "without", "diff"))]
     if not ww:
         st.caption(f"{who} hasn't missed enough games this season (or played enough) to compare.")
     else:
-        df = pd.DataFrame([{"Teammate": r["name"], "Stat": r["label"], f"With him": round(r["with"], 1),
-                            "Without him": round(r["without"], 1), "Change": round(r["diff"], 1),
-                            "Games (with / without)": f'{r["n_with"]} / {r["n_without"]}'} for r in ww[:14]])
+        df = pd.DataFrame([{"Teammate": ui_guard.text(r.get("name")),
+                            "Stat": ui_guard.text(r.get("label")),
+                            "With him": round(ui_guard.clamp(r["with"], -10000, 10000, 0), 1),
+                            "Without him": round(ui_guard.clamp(r["without"], -10000, 10000, 0), 1),
+                            "Change": round(ui_guard.clamp(r["diff"], -10000, 10000, 0), 1),
+                            "Games (with / without)": (
+                                f'{int(ui_guard.clamp(r.get("n_with"), 0, 10000, 0))} / '
+                                f'{int(ui_guard.clamp(r.get("n_without"), 0, 10000, 0))}')}
+                           for r in ww[:14]])
         st.dataframe(df, hide_index=True, width="stretch")
         st.caption("A handful of games swings a lot: treat 2–4 games without him as a hint, 5+ as a pattern. "
                    "The sim's version (Injuries & matchups tab) accounts for tonight's matchup too.")
-    mains = bsim.splits.main_stats(sport, L, pid, team)
-    mains = [k for k in mains if k not in ("min", "toi")]
-    lab = dict(bsim.splits.STATS[sport])
-    k = st.radio(f"Plays well together: {who}'s", mains, format_func=lab.get, horizontal=True,
-                 key=f"sp_k_{sport}_{gid}_{pid}")
-    stat, tg = bsim.splits.together(sport, L, team, pid, k)
+    mains_raw = bsim.splits.main_stats(sport, L, pid, team)
+    mains = [k for k in mains_raw if isinstance(k, str)
+             and k not in ("min", "toi")] \
+        if isinstance(mains_raw, (list, tuple)) else []
+    mains = list(dict.fromkeys(mains))[:20]
+    if not mains:
+        st.caption("No teammate-link stats for this player yet.")
+        return
+    stats_map = bsim.splits.STATS if isinstance(
+        getattr(bsim.splits, "STATS", None), dict) else {}
+    try:
+        lab = dict(stats_map.get(sport) or [])
+    except Exception:
+        lab = {}
+    ui_guard.repair_choice_state(
+        st.session_state, f"sp_k_{sport}_{gid}_{pid}", mains, mains[0])
+    k = st.radio(f"Plays well together: {who}'s", mains,
+                 format_func=lambda x: ui_guard.text(lab.get(x), 80) or x,
+                 horizontal=True, key=f"sp_k_{sport}_{gid}_{pid}")
+    together = bsim.splits.together(sport, L, team, pid, k)
+    tg = together[1] if isinstance(together, (list, tuple)) \
+        and len(together) > 1 else []
+    tg = [r for r in ui_guard.dict_rows(tg)
+          if all(ui_guard.finite(r.get(x), None) is not None
+                 for x in ("hi", "lo", "r"))]
     if not tg:
         st.caption("Not enough games together yet.")
         return
     rows_ = []
     for r in tg[:12]:
-        rows_.append({"Teammate": r["name"], "Stat": r["label"],
-                      f"When {who.split(' ')[-1]} is above his avg": round(r["hi"], 1),
-                      "When he's below": round(r["lo"], 1),
-                      "Link": ("▲ " if r["r"] > 0 else "▼ ") + bsim.splits.strength(r["r"]),
-                      "Games": r["n"]})
+        corr = ui_guard.clamp(r["r"], -1, 1, 0)
+        rows_.append({"Teammate": ui_guard.text(r.get("name")),
+                      "Stat": ui_guard.text(r.get("label")),
+                      f"When {who.split(' ')[-1]} is above his avg": round(ui_guard.clamp(r["hi"], -10000, 10000, 0), 1),
+                      "When he's below": round(ui_guard.clamp(r["lo"], -10000, 10000, 0), 1),
+                      "Link": ("▲ " if corr > 0 else "▼ ") + ui_guard.text(bsim.splits.strength(corr), 40),
+                      "Games": int(ui_guard.clamp(r.get("n"), 0, 10000, 0))})
     st.dataframe(pd.DataFrame(rows_), hide_index=True, width="stretch")
     st.caption("▲ = they tend to hit together: pairing both Overs (or both Unders) in a combo or Flex entry is "
                "more likely than the separate chances suggest, and riskier if one misses. ▼ = when one is up the "
@@ -5842,63 +6904,97 @@ def sim_report(sport, D):
                "his share. Questionable: what changes if he sits. Matchups: what each defense gives up.")
     lines = sim_lines(sport, D)
 
+    D = D if isinstance(D, dict) else {}
     def build():
         out = []
-        for g in bsim.engine.slate(sport, D):
+        slate = ui_guard.dict_rows(bsim.engine.slate(sport, D))
+        for g in slate[:ui_guard.MAX_SIM_GAMES]:
+            if g.get("id") is None:
+                continue
             L, rows = lines.get(g["id"], ({}, []))
             try:
-                out.append(bsim.report.game_report(sport, D, g, L, rows))
+                made = bsim.report.game_report(sport, D, g, L, rows)
             except Exception:
                 continue
+            if isinstance(made, dict):
+                out.append(made)
         return out
     with st.spinner("Simulating every game with and without the injured players…"):
-        reps = sim_memo(f"rep_{sport}", sim_sig(sport, D), build)
+        reps_raw = sim_memo(f"rep_{sport}", sim_sig(sport, D), build)
+    reps = ui_guard.dict_rows(reps_raw)
     if not reps:
         st.info("No upcoming games to report on.")
         return
+    if len(reps) > ui_guard.MAX_SIM_GAMES:
+        st.caption(f"Showing {ui_guard.MAX_SIM_GAMES} of {len(reps)} games.")
+        reps = reps[:ui_guard.MAX_SIM_GAMES]
     unit = "goals" if sport == "NHL" else "pts"
     big = 1.0 if sport == "NBA" else 0.3 if sport == "NHL" else 0.8
     for r in reps:
-        g = r["g"]
+        g = r.get("g") if isinstance(r.get("g"), dict) else {}
         parts = []
-        tl = r["tl"]
-        if tl:
-            lean = (f' <span class="pill p-ev">Lean {tl["side"]} {tl["tot"]:g}</span>' if tl["lean"] else "")
-            parts.append(f'<div class="leg"><div>Total <b>{tl["tot"]:g}</b> · sim {tl["proj"]:.1f} · Over '
-                         f'{pc_(tl["pO"])} vs books {pc_(tl["fairO"])}{lean}</div></div>')
-        for x in r["inj"]:
-            tot = (f' · game total {x["total"]:+.1f} {unit}' if abs(x["total"]) >= big else "")
-            mv = _fmt_moves(x["moves"]) or "his minutes spread thin across the lineup (no one moves much)"
-            parts.append(f'<div class="leg"><div>🚑 <b>{x["name"]}</b> ({x["team"]}, {x["status"]}){tot}<br>'
+        tl = r.get("tl") if isinstance(r.get("tl"), dict) else None
+        if tl and ui_guard.finite(tl.get("tot"), None) is not None:
+            tot_line = ui_guard.clamp(tl["tot"], -10000, 10000, 0)
+            lean = (f' <span class="pill p-ev">Lean {ui_guard.text(tl.get("side"))} {tot_line:g}</span>'
+                    if tl.get("lean") else "")
+            parts.append(f'<div class="leg"><div>Total <b>{tot_line:g}</b> · sim {ui_guard.clamp(tl.get("proj"), -10000, 10000, 0):.1f} · Over '
+                         f'{pc_(tl.get("pO"))} vs books {pc_(tl.get("fairO"))}{lean}</div></div>')
+        for x in ui_guard.dict_rows(r.get("inj"))[:20]:
+            total = ui_guard.clamp(x.get("total"), -10000, 10000, 0)
+            tot = (f' · game total {total:+.1f} {unit}' if abs(total) >= big else "")
+            mv = _fmt_moves(x.get("moves")) or "his minutes spread thin across the lineup (no one moves much)"
+            parts.append(f'<div class="leg"><div>🚑 <b>{ui_guard.text(x.get("name"))}</b> ({ui_guard.text(x.get("team"))}, {ui_guard.text(x.get("status"))}){tot}<br>'
                          f'<span>Picks up the slack: {mv}</span>{_real(x)}</div></div>')
-        for x in r["q"]:
-            tot = (f' · game total {x["total"]:+.1f} {unit}' if abs(x["total"]) >= big else "")
-            mv = _fmt_moves(x["moves"]) or "small effect either way"
-            parts.append(f'<div class="leg"><div>❓ <b>{x["name"]}</b> ({x["team"]}, {x["status"]}): if he sits{tot}<br>'
+        for x in ui_guard.dict_rows(r.get("q"))[:20]:
+            total = ui_guard.clamp(x.get("total"), -10000, 10000, 0)
+            tot = (f' · game total {total:+.1f} {unit}' if abs(total) >= big else "")
+            mv = _fmt_moves(x.get("moves")) or "small effect either way"
+            parts.append(f'<div class="leg"><div>❓ <b>{ui_guard.text(x.get("name"))}</b> ({ui_guard.text(x.get("team"))}, {ui_guard.text(x.get("status"))}): if he sits{tot}<br>'
                          f'<span>{mv}</span>{_real(x)}</div></div>')
-        if r["match"]:
-            parts.append('<div class="leg"><div>🆚 <b>Matchups</b><br><span>' + "<br>".join(r["match"][:6])
+        match_raw = r.get("match")
+        match = ([ui_guard.text(x, 500) for x in match_raw
+                  if ui_guard.text(x, 500)][:6]
+                 if isinstance(match_raw, (list, tuple)) else [])
+        if match:
+            parts.append('<div class="leg"><div>🆚 <b>Matchups</b><br><span>' + "<br>".join(match)
                          + "</span></div></div>")
-        if r["props"]:
+        props = ui_guard.dict_rows(r.get("props"))[:30]
+        if props:
             rows_ = "".join(
-                f'<br><span>{"🔺" if p["diff"] > 0 else "🔻"} {p["name"]} {p["bet"]}: lean <b style="color:#F2EFE6">'
-                f'{p["side"]}</b> · sim {pc_(p["sim"])} vs books {pc_(p["books"])}'
-                f'{" · " + p["why"] if p["why"] else ""}</span>' for p in r["props"])
+                f'<br><span>{"🔺" if ui_guard.clamp(p.get("diff"), -1, 1, 0) > 0 else "🔻"} {ui_guard.text(p.get("name"))} {ui_guard.text(p.get("bet"))}: lean <b style="color:#F2EFE6">'
+                f'{ui_guard.text(p.get("side"))}</b> · sim {pc_(p.get("sim"))} vs books {pc_(p.get("books"))}'
+                f'{" · " + ui_guard.text(p.get("why"), 300) if ui_guard.text(p.get("why"), 300) else ""}</span>'
+                for p in props)
             parts.append(f'<div class="leg"><div>🎯 <b>Props where the sim and books disagree</b>{rows_}</div></div>')
-        elif not r["has_board"]:
+        elif not r.get("has_board"):
             parts.append('<div class="leg"><div><span>Props compare once the game is pulled.</span></div></div>')
-        a_, h_ = r["proj"]
-        st.markdown(H(f'<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>{g["away"]} {a_:.1f} @ {g["home"]} '
-                      f'{h_:.1f}</b> <span style="color:#8A9BB0">{_game_label(g).split(" · ")[1]} · {g["home"]} '
-                      f'{pc_(r["ph"])} to win</span></div>{"".join(parts)}</div>'), unsafe_allow_html=True)
+        proj = r.get("proj")
+        a_ = ui_guard.clamp(proj[0], -10000, 10000, 0) \
+            if isinstance(proj, (list, tuple)) and len(proj) > 0 else 0
+        h_ = ui_guard.clamp(proj[1], -10000, 10000, 0) \
+            if isinstance(proj, (list, tuple)) and len(proj) > 1 else 0
+        label_parts = _game_label(g).split(" · ")
+        when = label_parts[1] if len(label_parts) > 1 else ""
+        st.markdown(H(f'<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>{ui_guard.text(g.get("away"))} {a_:.1f} @ {ui_guard.text(g.get("home"))} '
+                      f'{h_:.1f}</b> <span style="color:#8A9BB0">{when} · {ui_guard.text(g.get("home"))} '
+                      f'{pc_(r.get("ph"))} to win</span></div>{"".join(parts)}</div>'), unsafe_allow_html=True)
 
 
 def sim_flex(sport, D):
     st.caption("Every Underdog Higher/Lower line the simulator covers, called Higher or Lower. Each chance is the "
                "calibrated sim blended with the market (sportsbooks from your saved pulls, plus Kalshi). "
                "With no market to check against, a pick has to clear a higher bar.")
+    D = D if isinstance(D, dict) else {}
+    ui_guard.repair_choice_state(st.session_state, "fx_n", [6, 5], 6)
+    ui_guard.repair_slider_state(st.session_state, "fx_hl", 52, 70, 58,
+                                 1, integer=True)
+    ui_guard.repair_slider_state(st.session_state, "fx_mw", 0, 90, 60,
+                                 10, integer=True)
     c1, c2, c3 = st.columns(3)
     n_pick = c1.radio("Entry", [6, 5], format_func=lambda n: f"{n}-pick Flex", horizontal=True, key="fx_n")
+    if n_pick not in (5, 6):
+        n_pick = 6
     hl = c2.slider("Pick only if it hits at least (%)", 52, 70, 58, key="fx_hl") / 100
     mw = c3.slider("Lean on the market (%)", 0, 90, 60, 10, key="fx_mw",
                    help="How far each chance moves toward the sportsbooks / Kalshi when they have the line") / 100
@@ -5912,65 +7008,136 @@ def sim_flex(sport, D):
     if go or auto:
         st.session_state[f"fx_auto_{sport}"] = True
         with st.status("Pulling Underdog and Kalshi lines…", expanded=False) as box:
-            ud = ud_lines(sport)
-            ks, kerr = kalshi_props(sport)
-            if not ud["n"]:
-                box.update(label=f"No Underdog lines: {ud.get('err') or 'none for these stats'}", state="error")
+            ud_raw = ud_lines(sport)
+            ud = ud_raw if isinstance(ud_raw, dict) else {}
+            ks_result = kalshi_props(sport)
+            ks, kerr = [], None
+            if isinstance(ks_result, (list, tuple)) and len(ks_result) >= 2:
+                ks = ks_result[0] if isinstance(ks_result[0], (list, tuple, dict)) else []
+                kerr = ui_guard.text(ks_result[1], 300) or None
+            ud_n = int(ui_guard.clamp(ud.get("n"), 0, 100000, 0))
+            if not ud_n:
+                box.update(label=f"No Underdog lines: {ui_guard.text(ud.get('err'), 300) or 'none for these stats'}", state="error")
                 st.session_state.pop(key, None)
                 return
             bar = st.progress(0.0)
-            prog = lambda i, n, g: bar.progress((i + 1) / max(n, 1), f"Simulating {g['away']} @ {g['home']}")
-            found, ent, ev, n_g, cfg = bsim.flex.scan(sport, D, ud["byKey"], ks, sim_lines(sport, D), n_pick,
-                                                      hl=hl, mw=mw, progress=prog)
-            st.session_state[key] = {"found": found, "ent": ent, "ev": ev, "n_g": n_g, "n": n_pick, "ud": ud["n"],
+            def prog(i, n, g):
+                g = g if isinstance(g, dict) else {}
+                bar.progress(ui_guard.clamp((i + 1) / max(n, 1), 0, 1, 0),
+                             f"Simulating {ui_guard.text(g.get('away'))} @ {ui_guard.text(g.get('home'))}")
+            scan = bsim.flex.scan(
+                sport, D,
+                ud.get("byKey") if isinstance(ud.get("byKey"), dict) else {},
+                ks, sim_lines(sport, D), n_pick, hl=hl, mw=mw, progress=prog)
+            found, ent, ev, n_g = [], [], None, 0
+            if isinstance(scan, (list, tuple)) and len(scan) >= 4:
+                found, ent, ev, n_g = scan[0], scan[1], scan[2], scan[3]
+            found = ui_guard.dict_rows(found)[:ui_guard.MAX_FLEX_ROWS]
+            ent = ui_guard.dict_rows(ent)[:12]
+            n_g = int(ui_guard.clamp(n_g, 0, 10000, 0))
+            st.session_state[key] = {"found": found, "ent": ent, "ev": ev, "n_g": n_g, "n": n_pick, "ud": ud_n,
                                      "ks": len(ks), "kerr": kerr, "at": datetime.now(LOCAL_TZ)}
-            box.update(label=f"Underdog: {ud['n']} lines · Kalshi: {kerr or str(len(ks)) + ' prices'} · "
+            box.update(label=f"Underdog: {ud_n} lines · Kalshi: {kerr or str(len(ks)) + ' prices'} · "
                              f"{n_g} games simulated", state="complete")
-    res = st.session_state.get(key)
-    if not res:
+    res_raw = st.session_state.get(key)
+    if not isinstance(res_raw, dict):
         return
-    found, ent = res["found"], res["ent"]
+    res = dict(res_raw)
+    found = ui_guard.dict_rows(res.get("found"))[:ui_guard.MAX_FLEX_ROWS]
+    ent = ui_guard.dict_rows(res.get("ent"))[:12]
+    res["found"], res["ent"] = found, ent
+    res["n"] = res.get("n") if res.get("n") in (5, 6) else n_pick
     if not found:
         st.info("No Underdog line clears the bar right now. That's normal: lines are usually close to fair.")
         return
 
+    def _flex_ok(x):
+        if not isinstance(x, dict):
+            return False
+        c = x.get("c") if isinstance(x.get("c"), dict) else {}
+        u = x.get("u") if isinstance(x.get("u"), dict) else {}
+        player = x.get("p") if isinstance(x.get("p"), dict) else {}
+        game = x.get("g") if isinstance(x.get("g"), dict) else {}
+        labels = bsim.dfs.LABEL if isinstance(
+            getattr(bsim.dfs, "LABEL", None), dict) else {}
+        return bool(ui_guard.text(player.get("n"))
+                    and ui_guard.finite(u.get("line"), None) is not None
+                    and ui_guard.finite(c.get("p"), None) is not None
+                    and x.get("k") in labels
+                    and game.get("id") is not None)
+    found = [x for x in found if _flex_ok(x)]
+    ent = [x for x in ent if _flex_ok(x)]
+    res["found"], res["ent"] = found, ent
+    if not found:
+        st.info("No Underdog line clears the bar right now. That's normal: lines are usually close to fair.")
+        return
     def row(x, i=None):
-        c, side = x["c"], "▲ Higher" if x["c"]["side"] == "higher" else "▼ Lower"
-        mk = (f"market {pc_(c['k'])}" if c["k"] is not None else "sim only")
+        c = x["c"]
+        side = "▲ Higher" if c.get("side") == "higher" else "▼ Lower"
+        mk = (f"market {pc_(c.get('k'))}"
+              if ui_guard.finite(c.get("k"), None) is not None else "sim only")
         warn = []
-        if x["q"]:
-            warn.append(f"{x['inj'] or 'Questionable'}: check before the game")
-        if x["neg"]:
-            warn.append("works against " + ", ".join(dict.fromkeys(x["neg"]))[:60])
-        if x["pos"]:
-            warn.append("tends to hit or miss with " + ", ".join(dict.fromkeys(x["pos"]))[:60])
-        tier_col = {"Strong": "p-ev", "Lean": "p-pr", "Check news": "p-warn"}[c["tier"]]
+        if x.get("q"):
+            warn.append(f"{ui_guard.text(x.get('inj'), 100) or 'Questionable'}: check before the game")
+        for field, label in (("neg", "works against"),
+                             ("pos", "tends to hit or miss with")):
+            values = x.get(field)
+            if isinstance(values, (list, tuple)):
+                names = [ui_guard.text(v, 60) for v in values
+                         if ui_guard.text(v, 60)]
+                if names:
+                    warn.append(label + " " + ", ".join(dict.fromkeys(names))[:60])
+        tier = ui_guard.text(c.get("tier"), 40) or "Lean"
+        tier_col = {"Strong": "p-ev", "Lean": "p-pr",
+                    "Check news": "p-warn"}.get(tier, "p-pr")
         w = f'<div style="color:#FFB020;font-size:.8rem">⚠ {" · ".join(warn)}</div>' if warn else ""
-        return (f'<div class="leg"><div><b>{"" if i is None else f"{i}. "}{x["p"]["n"]}</b> {side} {x["u"]["line"]:g} '
-                f'{bsim.dfs.LABEL[x["k"]]}<br><span>{x["g"]["away"]} @ {x["g"]["home"]} · {pc_(c["p"])} to hit · '
-                f'{mk} · sim median {x["med"]:g}</span>{w}</div><div><span class="pill {tier_col}">{c["tier"]}</span>'
+        line = ui_guard.clamp(x["u"].get("line"), -10000, 10000, 0)
+        median = ui_guard.clamp(x.get("med"), -10000, 10000, 0)
+        return (f'<div class="leg"><div><b>{"" if i is None else f"{i}. "}{ui_guard.text(x["p"].get("n"))}</b> {side} {line:g} '
+                f'{ui_guard.text(bsim.dfs.LABEL.get(x.get("k")))}<br><span>{ui_guard.text(x["g"].get("away"))} @ {ui_guard.text(x["g"].get("home"))} · {pc_(c.get("p"))} to hit · '
+                f'{mk} · sim median {median:g}</span>{w}</div><div><span class="pill {tier_col}">{tier}</span>'
                 f'</div></div>')
     n = res["n"]
 
     def as_leg(x):
         """An Underdog Flex pick as a parlay leg."""
-        name, line, lab = x["p"]["n"], float(x["u"]["line"]), bsim.dfs.LABEL[x["k"]]
-        hi = x["c"]["side"] == "higher"
-        return {"sport": sport, "event_id": f"ud-{x['g']['id']}", "game": f"{x['g']['away']} @ {x['g']['home']}",
-                "time": "", "market": lab, "selection": name, "player/team": name, "side": "Over" if hi else "Under",
-                "point": line, "pick": f"{'Higher' if hi else 'Lower'} {line:g}", "prob": round(x["c"]["p"] * 100, 1),
-                "prices": {}, "best odds": "Underdog", "book": "Underdog", "src": "Underdog", "head": "",
-                "alerts": (x["inj"] or "Questionable") if x["q"] else "", "lean": x["c"]["tier"],
-                "sim": {"prob": round(x["c"]["p"] * 100, 1), "median": x["med"], "runs": bsim.common.GAME_RUNS}}
+        name = ui_guard.text(x["p"].get("n"), 120)
+        line = ui_guard.clamp(x["u"].get("line"), -10000, 10000, 0)
+        lab = ui_guard.text(bsim.dfs.LABEL.get(x.get("k")), 80) or "Bet"
+        hi = x["c"].get("side") == "higher"
+        prob = round(ui_guard.clamp(x["c"].get("p"), 0, 1, 0) * 100, 1)
+        return {"sport": sport, "event_id": f"ud-{x['g']['id']}",
+                "game": f"{ui_guard.text(x['g'].get('away'))} @ {ui_guard.text(x['g'].get('home'))}",
+                "time": "", "market": lab, "selection": name,
+                "player/team": name, "side": "Over" if hi else "Under",
+                "point": line,
+                "pick": f"{'Higher' if hi else 'Lower'} {line:g}",
+                "prob": prob, "prices": {}, "best odds": "Underdog",
+                "book": "Underdog", "src": "Underdog", "head": "",
+                "alerts": (ui_guard.text(x.get("inj"), 100) or "Questionable")
+                          if x.get("q") else "",
+                "lean": ui_guard.text(x["c"].get("tier"), 40),
+                "sim": {"prob": prob,
+                        "median": ui_guard.clamp(x.get("med"), -10000, 10000, 0),
+                        "runs": int(ui_guard.clamp(
+                            getattr(bsim.common, "GAME_RUNS", 0), 0, 1000000, 0))}}
 
     def add_all(xs):
-        legs = st.session_state.setdefault("parlay", {})
-        for x in xs:
-            l = as_leg(x)
-            legs[pk(l)] = l
-        st.toast(f"Sent {len(xs)} picks to the Parlay tab")
-    if len(ent) == n and res["ev"]:
-        ev = res["ev"]
+        legs = ui_guard.parlay_legs(st.session_state.get("parlay"))
+        added = 0
+        for x in xs if isinstance(xs, (list, tuple)) else []:
+            if not _flex_ok(x) or len(legs) >= ui_guard.MAX_PARLAY_LEGS:
+                continue
+            leg = ui_guard.render_row(as_leg(x))
+            if leg and pk(leg) not in legs:
+                legs[pk(leg)] = leg
+                added += 1
+        st.session_state["parlay"] = legs
+        st.toast(f"Sent {added} picks to the Parlay tab")
+    ev_raw = res.get("ev") if isinstance(res.get("ev"), dict) else None
+    if len(ent) == n and ev_raw:
+        ev = {"ev": ui_guard.clamp(ev_raw.get("ev"), -100, 100, 0),
+              "all": ui_guard.clamp(ev_raw.get("all"), 0, 1, 0)}
         st.markdown(H(f'<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>Suggested {n}-pick entry</b></div>'
                       + "".join(row(x, i + 1) for i, x in enumerate(ent))
                       + f'<div style="margin-top:8px">Estimated return <b style="color:#F2EFE6">${ev["ev"]:.2f} per $1</b> '
@@ -5989,7 +7156,11 @@ def sim_flex(sport, D):
     if rest:
         st.markdown(H('<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>Other highlighted picks</b></div>'
                       + "".join(row(x) for x in rest) + "</div>"), unsafe_allow_html=True)
-    st.caption(f"Scanned {res['at']:%-I:%M %p}. Strong = the market agrees; Check news = the market strongly "
+    scanned = res.get("at")
+    scanned_text = (scanned.strftime("%-I:%M %p")
+                    if isinstance(scanned, datetime)
+                    else ui_guard.text(scanned, 60) or "earlier")
+    st.caption(f"Scanned {scanned_text}. Strong = the market agrees; Check news = the market strongly "
                "disagrees, which usually means news the stats don't know yet.")
 
 
@@ -5997,7 +7168,9 @@ def sim_totals(sport, D):
     st.caption("Every game simulated. Backtested on 2022–25 closing lines: the sim showed no moneyline edge, so "
                "moneylines are information only. A total is a Lean (never Strong) when the sim gives one side "
                "4+ points more chance than the books.")
-    live = st.session_state.get(f"sim_live_{sport}")
+    D = D if isinstance(D, dict) else {}
+    live_raw = st.session_state.get(f"sim_live_{sport}")
+    live = live_raw if isinstance(live_raw, dict) else None
     a, b = st.columns(2)
     if a.button("Pull live lines (about 3 credits)", width="stretch", key=f"tl_pull_{sport}"):
         try:
@@ -6008,20 +7181,49 @@ def sim_totals(sport, D):
     if b.button("🔄 Re-run every game", width="stretch", key=f"tl_run_{sport}"):
         st.session_state.pop(f"memo_tl_{sport}", None)
     if live:
-        st.caption(f"Live lines from {live['at']:%-I:%M %p}" + (f" · {int(float(live['left'])):,} credits left"
-                                                               if live.get("left") else ""))
+        at = live.get("at")
+        at_text = (at.strftime("%-I:%M %p") if isinstance(at, datetime)
+                   else ui_guard.text(at, 60) or "earlier")
+        left_n = ui_guard.finite(live.get("left"), None)
+        st.caption(f"Live lines from {at_text}" +
+                   (f" · {int(left_n):,} credits left"
+                    if left_n is not None else ""))
     def build():
         lines = sim_lines(sport, D)
         res = []
-        for g in bsim.engine.slate(sport, D):
+        slate = ui_guard.dict_rows(bsim.engine.slate(sport, D))
+        for g in slate[:ui_guard.MAX_SIM_GAMES]:
+            if g.get("id") is None:
+                continue
             L = lines.get(g["id"], ({}, []))[0]
-            R = bsim.engine.run(sport, D, g, L, n=bsim.common.GAME_RUNS)
-            res.append({"g": g, "L": L, "ph": R["ph"], "pa": R["pa"], "tl": bsim.engine.total_lean(R),
-                        "proj": float(np.mean(R["total"])), "hs": float(np.mean(R["sides"][0]["score"])),
-                        "as": float(np.mean(R["sides"][1]["score"]))})
+            try:
+                R = bsim.engine.run(sport, D, g, L, n=bsim.common.GAME_RUNS)
+            except Exception:
+                continue
+            if not isinstance(R, dict):
+                continue
+            sides = R.get("sides") if isinstance(R.get("sides"), (list, tuple)) else []
+            def _mean(values):
+                try:
+                    return ui_guard.clamp(float(np.mean(values)), -10000, 10000, 0)
+                except Exception:
+                    return 0.0
+            hs = _mean(sides[0].get("score")) if len(sides) > 0 and isinstance(sides[0], dict) else 0
+            as_ = _mean(sides[1].get("score")) if len(sides) > 1 and isinstance(sides[1], dict) else 0
+            tl = bsim.engine.total_lean(R)
+            res.append({"g": g, "L": L if isinstance(L, dict) else {},
+                        "ph": ui_guard.clamp(R.get("ph"), 0, 1, 0),
+                        "pa": ui_guard.clamp(R.get("pa"), 0, 1, 0),
+                        "tl": tl if isinstance(tl, dict) else None,
+                        "proj": _mean(R.get("total")), "hs": hs, "as": as_})
         return res
     with st.spinner("Simulating every game…"):
-        res = sim_memo(f"tl_{sport}", sim_sig(sport, D), build)
+        res_raw = sim_memo(f"tl_{sport}", sim_sig(sport, D), build)
+    res = [r for r in ui_guard.dict_rows(res_raw)
+           if isinstance(r.get("g"), dict)]
+    if len(res) > ui_guard.MAX_SIM_GAMES:
+        st.caption(f"Showing {ui_guard.MAX_SIM_GAMES} of {len(res)} games.")
+        res = res[:ui_guard.MAX_SIM_GAMES]
     if not res:
         if not live and sport != "NFL":
             st.caption("Without lines the sim still projects every game; pull live lines (or open games on the "
@@ -6029,24 +7231,35 @@ def sim_totals(sport, D):
         return
 
     def card(r):
-        g, L, tl = r["g"], r["L"], r["tl"]
+        g = r["g"]
+        L = r.get("L") if isinstance(r.get("L"), dict) else {}
+        tl = r.get("tl") if isinstance(r.get("tl"), dict) else None
         unit = "goals" if sport == "NHL" else "points"
-        if tl:
-            lean = (f'<span class="pill p-ev">Lean {tl["side"]} {tl["tot"]:g}</span> sim gives it '
-                    f'{abs(tl["edge"]) * 100:.1f} points more chance' if tl["lean"] else '<span class="pill p-pr">Pass</span>')
-            tot = (f'<div class="leg"><div>Total <b>{tl["tot"]:g}</b> · sim projects <b>{tl["proj"]:.1f}</b><br>'
-                   f'<span>Over {pc_(tl["pO"])} · Under {pc_(1 - tl["pO"])} · books\' no-vig Over {pc_(tl["fairO"])}</span>'
+        if tl and ui_guard.finite(tl.get("tot"), None) is not None:
+            tot_line = ui_guard.clamp(tl["tot"], -10000, 10000, 0)
+            edge = ui_guard.clamp(tl.get("edge"), -1, 1, 0)
+            lean = (f'<span class="pill p-ev">Lean {ui_guard.text(tl.get("side"))} {tot_line:g}</span> sim gives it '
+                    f'{abs(edge) * 100:.1f} points more chance' if tl.get("lean") else '<span class="pill p-pr">Pass</span>')
+            p_over = ui_guard.clamp(tl.get("pO"), 0, 1, 0)
+            tot = (f'<div class="leg"><div>Total <b>{tot_line:g}</b> · sim projects <b>{ui_guard.clamp(tl.get("proj"), -10000, 10000, 0):.1f}</b><br>'
+                   f'<span>Over {pc_(p_over)} · Under {pc_(1 - p_over)} · books\' no-vig Over {pc_(tl.get("fairO"))}</span>'
                    f'</div><div style="text-align:right">{lean}</div></div>')
         else:
-            tot = f'<div class="leg"><div>Sim projects <b>{r["proj"]:.1f}</b> total {unit}. No line to compare yet.</div></div>'
-        bk = lambda am: "" if am is None else f" · book {fmt_odds(am)}"
-        ml = (f'<div class="leg"><div><b>{g["away"]} {pc_(r["pa"])}</b><br><span>fair {_am(r["pa"])}{bk(L.get("aml"))}</span></div>'
-              f'<div style="text-align:right"><b>{g["home"]} {pc_(r["ph"])}</b><br><span>fair {_am(r["ph"])}{bk(L.get("hml"))}'
+            tot = f'<div class="leg"><div>Sim projects <b>{ui_guard.clamp(r.get("proj"), -10000, 10000, 0):.1f}</b> total {unit}. No line to compare yet.</div></div>'
+        def bk(am):
+            odds = ui_guard.clean_leg({"odds": am})["odds"]
+            return f" · book {fmt_odds(odds)}" if odds else ""
+        ml = (f'<div class="leg"><div><b>{ui_guard.text(g.get("away"))} {pc_(r.get("pa"))}</b><br><span>fair {_am(r.get("pa"))}{bk(L.get("aml"))}</span></div>'
+              f'<div style="text-align:right"><b>{ui_guard.text(g.get("home"))} {pc_(r.get("ph"))}</b><br><span>fair {_am(r.get("ph"))}{bk(L.get("hml"))}'
               f'</span></div></div>')
-        return (f'<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>{g["away"]} {r["as"]:.1f} @ {g["home"]} '
-                f'{r["hs"]:.1f}</b> <span style="color:#8A9BB0">{_game_label(g).split(" · ")[1]}</span></div>{tot}'
+        label_parts = _game_label(g).split(" · ")
+        when = label_parts[1] if len(label_parts) > 1 else ""
+        return (f'<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>{ui_guard.text(g.get("away"))} {ui_guard.clamp(r.get("as"), -10000, 10000, 0):.1f} @ {ui_guard.text(g.get("home"))} '
+                f'{ui_guard.clamp(r.get("hs"), -10000, 10000, 0):.1f}</b> <span style="color:#8A9BB0">{when}</span></div>{tot}'
                 f'<div style="margin-top:6px">Moneyline (info only)</div>{ml}</div>')
-    leans = sorted([r for r in res if r["tl"] and r["tl"]["lean"]], key=lambda r: -abs(r["tl"]["edge"]))
+    leans = sorted(
+        [r for r in res if isinstance(r.get("tl"), dict) and r["tl"].get("lean")],
+        key=lambda r: -abs(ui_guard.clamp(r["tl"].get("edge"), -1, 1, 0)))
     others = [r for r in res if r not in leans]
     if leans:
         st.markdown("**Totals with a lean**")
@@ -6060,27 +7273,58 @@ def sim_totals(sport, D):
 
 def sim_game(sport, D):
     from datetime import datetime as _dt, timezone as _tz
-    games = [g for g in D["games"] if bsim.engine.start_of(g) > _dt.now(_tz.utc)]
+    D = D if isinstance(D, dict) else {}
+    games = []
+    for g in ui_guard.dict_rows(D.get("games")):
+        if g.get("id") is None or not ui_guard.text(g.get("away")) \
+                or not ui_guard.text(g.get("home")):
+            continue
+        try:
+            if bsim.engine.start_of(g) > _dt.now(_tz.utc):
+                games.append(g)
+        except Exception:
+            continue
+    games = list({str(g["id"]): g for g in games}.values())[:200]
     if not games:
         st.info("No upcoming games in the schedule yet.")
         return
     lines = sim_lines(sport, D)
-    gid = st.selectbox("Game", [g["id"] for g in games], key=f"sg_{sport}",
-                       format_func=lambda i: _game_label(next(g for g in games if g["id"] == i)))
-    g = next(x for x in games if x["id"] == gid)
+    game_ids = [g["id"] for g in games]
+    by_id = {g["id"]: g for g in games}
+    ui_guard.repair_choice_state(st.session_state, f"sg_{sport}",
+                                 game_ids, game_ids[0])
+    gid = st.selectbox("Game", game_ids, key=f"sg_{sport}",
+                       format_func=lambda i: _game_label(by_id.get(i)))
+    g = by_id[gid]
     L, rows = lines.get(gid, ({}, []))
+    L = L if isinstance(L, dict) else {}
+    rows = ui_guard.render_rows(rows)
+    ui_guard.repair_slider_state(st.session_state, f"sg_mkt_{sport}",
+                                 0, 100, 80, 10, integer=True)
     mkt = st.slider("Lean on Vegas (%)", 0, 100, 80, 10, key=f"sg_mkt_{sport}",
                     help="How far the game's score leans on the books' spread and total. 80% tested best.") / 100
-    roster = {t: [p for p in D["players"].get(t, []) if (p.get("side", "O") == "O")] for t in (g["away"], g["home"])}
+    players_by_team = D.get("players") if isinstance(D.get("players"), dict) else {}
+    roster = {t: [p for p in ui_guard.dict_rows(players_by_team.get(t))
+                  if p.get("side", "O") == "O"
+                  and p.get("id") is not None and ui_guard.text(p.get("n"))]
+              for t in (g["away"], g["home"])}
     is_out = (lambda p: bsim.nfl.OUT(p.get("st"))) if sport == "NFL" else (lambda p: bool(p.get("out")))
     with st.expander("Lineups and injuries"):
-        st.caption(D.get("inj_msg", ""))
+        st.caption(ui_guard.text(D.get("inj_msg"), 500))
         out = {}
         for t in (g["away"], g["home"]):
-            cand = [p for p in roster[t] if p.get("missed", 0) <= 6][:22]
+            cand = [p for p in roster[t]
+                    if ui_guard.clamp(p.get("missed"), 0, 10000, 0) <= 6][:22]
+            cand = list({str(p["id"]): p for p in cand}.values())
             dflt = [p["id"] for p in cand if is_out(p)]
-            names = {p["id"]: p["n"] + (f" ({p.get('inj') or p.get('st')})" if p.get("inj") or p.get("st") else "")
-                     for p in cand}
+            names = {}
+            for p in cand:
+                note = ui_guard.text(p.get("inj") or p.get("st"), 80)
+                names[p["id"]] = ui_guard.text(p.get("n"), 100) + \
+                    (f" ({note})" if note else "")
+            ui_guard.repair_choices_state(
+                st.session_state, f"sg_out_{sport}_{gid}_{t}",
+                list(names), default=dflt)
             pick_ = st.multiselect(f"{t}: out tonight", list(names), default=dflt, format_func=names.get,
                                    key=f"sg_out_{sport}_{gid}_{t}")
             for p in cand:
@@ -6088,101 +7332,207 @@ def sim_game(sport, D):
         goalie = None
         if sport == "NHL":
             goalie = {}
+            goalies = D.get("goalies") if isinstance(D.get("goalies"), dict) else {}
             for t in (g["away"], g["home"]):
-                gl = D["goalies"].get(t) or []
+                gl = [x for x in ui_guard.dict_rows(goalies.get(t))
+                      if x.get("id") is not None and ui_guard.text(x.get("n"))]
+                gl = list({str(x["id"]): x for x in gl}.values())[:20]
                 if gl:
-                    dflt = bsim.nhl.starter(D, t, g)
-                    gid_ = st.selectbox(f"{t} starting goalie", [x["id"] for x in gl], key=f"sg_gk_{gid}_{t}",
-                                        index=[x["id"] for x in gl].index(dflt["id"]),
-                                        format_func=lambda i, gl=gl: next(f"{x['n']} (.{round(x['svp'] * 1000)} sv%)"
-                                                                          for x in gl if x["id"] == i))
+                    starter = bsim.nhl.starter(D, t, g)
+                    starter_id = starter.get("id") if isinstance(starter, dict) else None
+                    goalie_ids = [x["id"] for x in gl]
+                    default_id = starter_id if starter_id in goalie_ids else goalie_ids[0]
+                    by_goalie = {x["id"]: x for x in gl}
+                    def _goalie_label(i, by_goalie=by_goalie):
+                        x = by_goalie.get(i) or {}
+                        svp = ui_guard.clamp(x.get("svp"), 0, 1, 0)
+                        return f"{ui_guard.text(x.get('n'))} (.{round(svp * 1000)} sv%)"
+                    ui_guard.repair_choice_state(
+                        st.session_state, f"sg_gk_{gid}_{t}",
+                        goalie_ids, default_id)
+                    gid_ = st.selectbox(
+                        f"{t} starting goalie", goalie_ids,
+                        key=f"sg_gk_{gid}_{t}",
+                        index=goalie_ids.index(default_id),
+                        format_func=_goalie_label)
                     goalie[t] = gid_
-    R = bsim.engine.run_adaptive(sport, D, g, L, mkt=mkt, out=out, goalie=goalie)
-    hs, as_ = float(np.mean(R["sides"][0]["score"])), float(np.mean(R["sides"][1]["score"]))
-    tl = bsim.engine.total_lean(R)
-    tot_txt = (f"Total {tl['tot']:g}: Over {pc_(tl['pO'])} (books {pc_(tl['fairO'])})" if tl else
-               f"Projected total {hs + as_:.1f}")
-    wx = R.get("wx", {}).get("note") if sport == "NFL" else ""
-    st.markdown(H(f'<div class="gh"><div class="ghm"><div class="tm">{g["away"]}<span style="font-size:2rem">{as_:.1f}'
-                  f'</span><span style="font-size:.9rem;color:#8A9BB0">{pc_(R["pa"])} to win</span></div><div class="at">@</div>'
-                  f'<div class="tm">{g["home"]}<span style="font-size:2rem">{hs:.1f}</span><span style="font-size:.9rem;'
-                  f'color:#8A9BB0">{pc_(R["ph"])} to win</span></div></div><div>{tot_txt} · {R["runs"]:,} simulated games'
+    R_raw = bsim.engine.run_adaptive(sport, D, g, L, mkt=mkt, out=out, goalie=goalie)
+    R = R_raw if isinstance(R_raw, dict) else {}
+    sides = R.get("sides") if isinstance(R.get("sides"), (list, tuple)) else []
+    def _score_mean(index):
+        if len(sides) <= index or not isinstance(sides[index], dict):
+            return 0.0
+        try:
+            return ui_guard.clamp(float(np.mean(sides[index].get("score"))),
+                                  -10000, 10000, 0)
+        except Exception:
+            return 0.0
+    hs, as_ = _score_mean(0), _score_mean(1)
+    tl_raw = bsim.engine.total_lean(R)
+    tl = tl_raw if isinstance(tl_raw, dict) else None
+    tot_txt = (f"Total {ui_guard.clamp(tl.get('tot'), -10000, 10000, 0):g}: Over {pc_(tl.get('pO'))} (books {pc_(tl.get('fairO'))})"
+               if tl and ui_guard.finite(tl.get("tot"), None) is not None
+               else f"Projected total {hs + as_:.1f}")
+    wx_obj = R.get("wx") if isinstance(R.get("wx"), dict) else {}
+    wx = ui_guard.text(wx_obj.get("note"), 300) if sport == "NFL" else ""
+    runs = int(ui_guard.clamp(R.get("runs"), 0, 1000000, 0))
+    st.markdown(H(f'<div class="gh"><div class="ghm"><div class="tm">{ui_guard.text(g.get("away"))}<span style="font-size:2rem">{as_:.1f}'
+                  f'</span><span style="font-size:.9rem;color:#8A9BB0">{pc_(R.get("pa"))} to win</span></div><div class="at">@</div>'
+                  f'<div class="tm">{ui_guard.text(g.get("home"))}<span style="font-size:2rem">{hs:.1f}</span><span style="font-size:.9rem;'
+                  f'color:#8A9BB0">{pc_(R.get("ph"))} to win</span></div></div><div>{tot_txt} · {runs:,} simulated games'
                   f'{" · " + wx if wx else ""}</div></div>'), unsafe_allow_html=True)
-    mu = R.get("matchup") or {}
-    if mu.get("notes"):
-        pc = lambda v: f"{(v - 1) * 100:+.1f}%"
-        with st.expander(f"⚔️ Matchup: {g['home']} scoring {pc(mu['h'])}, {g['away']} scoring {pc(mu['a'])}",
+    mu = R.get("matchup") if isinstance(R.get("matchup"), dict) else {}
+    notes_raw = mu.get("notes")
+    notes = ([ui_guard.text(x, 500) for x in notes_raw
+              if ui_guard.text(x, 500)][:20]
+             if isinstance(notes_raw, (list, tuple)) else [])
+    if notes:
+        pc = lambda v: f"{(ui_guard.clamp(v, 0, 2, 1) - 1) * 100:+.1f}%"
+        with st.expander(f"⚔️ Matchup: {ui_guard.text(g.get('home'))} scoring {pc(mu.get('h'))}, {ui_guard.text(g.get('away'))} scoring {pc(mu.get('a'))}",
                          expanded=False):
-            for x in mu["notes"]:
+            for x in notes:
                 st.markdown(f"- {x}")
             st.caption("On top of each team's season offense and defense ratings and the normal home edge. "
                        "Small samples are pulled toward no effect, and the total is capped at ±8% per team. "
                        "Defense \"allows +x%\" means it gives up more than usual there.")
-    cols = SIM_COLS[sport]
-    pl = bsim.engine.players(R)
+    cols = SIM_COLS.get(sport, []) if isinstance(SIM_COLS, dict) else []
+    pl_raw = bsim.engine.players(R)
+    pl = []
+    if isinstance(pl_raw, (list, tuple)):
+        for item in pl_raw[:500]:
+            if isinstance(item, (list, tuple)) and len(item) >= 4 \
+                    and isinstance(item[2], dict) \
+                    and isinstance(item[3], dict) \
+                    and ui_guard.text(item[2].get("n")):
+                pl.append(item)
     for i, t in ((1, g["away"]), (0, g["home"])):
         tab = []
         for side, team, p, stt in pl:
             if side != i or p.get("goalie"):
                 continue
-            r = {"Player": p["n"]}
+            r = {"Player": ui_guard.text(p.get("n"), 100)}
             for k, lab in cols:
                 a = stt.get(k)
-                if a is None or not len(a):
+                try:
+                    empty = a is None or not len(a)
+                except Exception:
+                    empty = True
+                if empty:
                     r[lab] = None
                 elif k == "td":
-                    r[lab] = f"{np.mean(a > 0.5):.0%}"
+                    try:
+                        r[lab] = f"{ui_guard.clamp(float(np.mean(a > 0.5)), 0, 1, 0):.0%}"
+                    except Exception:
+                        r[lab] = None
                 else:
-                    r[lab] = round(float(np.mean(a)), 1)
+                    try:
+                        r[lab] = round(ui_guard.clamp(float(np.mean(a)), -10000, 10000, 0), 1)
+                    except Exception:
+                        r[lab] = None
             tab.append(r)
         if sport == "NFL":
             tab = [r for r in tab if any(isinstance(v, (int, float)) and v >= 5 for k, v in r.items()
                                          if k in ("Pass yds", "Rush yds", "Rec yds"))]
-        st.markdown(f"**{t}** · average in the simulated games")
+        total_tab = len(tab)
+        tab = tab[:60]
+        st.markdown(f"**{ui_guard.text(t)}** · average in the simulated games")
         st.dataframe(pd.DataFrame(tab), hide_index=True, width="stretch")
-        s_ = R["sides"][i]
-        if sport == "NHL" and s_.get("goalie"):
-            st.caption(f"🥅 {s_['goalie']['n']} in goal: {np.mean(s_['gStats']['hsv']):.1f} saves on average "
-                       f"(.{round(s_['goalie']['svp'] * 1000)} save % after shrinking toward league average)")
+        if total_tab > len(tab):
+            st.caption(f"Showing {len(tab)} of {total_tab} players.")
+        s_ = sides[i] if len(sides) > i and isinstance(sides[i], dict) else {}
+        goalie_obj = s_.get("goalie") if isinstance(s_.get("goalie"), dict) else None
+        if sport == "NHL" and goalie_obj:
+            gstats = s_.get("gStats") if isinstance(s_.get("gStats"), dict) else {}
+            try:
+                saves = ui_guard.clamp(float(np.mean(gstats.get("hsv"))), 0, 1000, 0)
+            except Exception:
+                saves = 0
+            svp = ui_guard.clamp(goalie_obj.get("svp"), 0, 1, 0)
+            st.caption(f"🥅 {ui_guard.text(goalie_obj.get('n'))} in goal: {saves:.1f} saves on average "
+                       f"(.{round(svp * 1000)} save % after shrinking toward league average)")
     # the board's props, if this game has been pulled
-    keys = bsim.dfs.MARKET_KEY[sport]
+    market_keys = bsim.dfs.MARKET_KEY if isinstance(
+        getattr(bsim.dfs, "MARKET_KEY", None), dict) else {}
+    keys = market_keys.get(sport) if isinstance(
+        market_keys.get(sport), dict) else {}
     by = {}
     for _, _, p, stt in pl:
-        by.setdefault(bsim.common.norm(p["n"]), stt)
+        by.setdefault(bsim.common.norm(ui_guard.text(p.get("n"))), stt)
     props = []
     for r in rows:
-        k = keys.get(r["market"])
-        if not k or r.get("alt") or r["side"] not in ("Over", "Yes"):
+        k = keys.get(r.get("market"))
+        if not k or r.get("alt") or r.get("side") not in ("Over", "Yes"):
             continue
-        stt = by.get(bsim.common.norm(r["selection"]))
+        stt = by.get(bsim.common.norm(ui_guard.text(r.get("selection"))))
         a = bsim.dfs.arr_for(stt, k) if stt else None
-        if a is None or not len(a):
+        try:
+            empty = a is None or not len(a)
+        except Exception:
+            empty = True
+        if empty:
             continue
-        line = 0.5 if r.get("point") is None else float(r["point"])
-        p_ = bsim.dfs.calibrate(bsim.common.over_prob(a, line), k)
-        bk = r.get("prob_market", r["prob"]) / 100
-        props.append({"Player": r["selection"], "Bet": f"{r['market']} {'Over ' + format(line, 'g') if r['side'] == 'Over' else 'Yes'}",
-                      "Sim": f"{p_:.0%}", "Books": f"{bk:.0%}", "Sim − books": round((p_ - bk) * 100, 1)})
+        line = ui_guard.finite(r.get("point"), 0.5)
+        p_ = ui_guard.clamp(bsim.dfs.calibrate(
+            bsim.common.over_prob(a, line), k), 0, 1, 0)
+        bk_raw = ui_guard.finite(r.get("prob_market"), None)
+        if bk_raw is None:
+            bk_raw = ui_guard.finite(r.get("prob"), 0)
+        bk = ui_guard.clamp(bk_raw / 100 if bk_raw > 1 else bk_raw, 0, 1, 0)
+        props.append({"Player": ui_guard.text(r.get("selection")),
+                      "Bet": f"{ui_guard.text(r.get('market'))} {'Over ' + format(line, 'g') if r.get('side') == 'Over' else 'Yes'}",
+                      "Sim": f"{p_:.0%}", "Books": f"{bk:.0%}",
+                      "Sim − books": round((p_ - bk) * 100, 1)})
     if props:
         st.markdown("**Props on your saved pull: sim vs books (Over side)**")
         df = pd.DataFrame(props).sort_values("Sim − books", key=abs, ascending=False)
-        st.dataframe(df, hide_index=True, width="stretch")
+        shown = df.head(ui_guard.MAX_TABLE_ROWS)
+        st.dataframe(shown, hide_index=True, width="stretch")
+        if len(df) > len(shown):
+            st.caption(f"Showing {len(shown)} of {len(df)} props, biggest sim-vs-books gaps first.")
     else:
         st.caption("Open this game on the Tonight tab to pull its props, and they'll be compared with the sim here.")
     with st.expander("Check any line"):
-        names = sorted({p["n"] for _, _, p, _ in pl})
-        a, b, c = st.columns([2, 2, 1])
-        who = a.selectbox("Player", names, key=f"sg_who_{gid}")
-        kk = b.selectbox("Stat", bsim.dfs.KEYS_FOR[sport], format_func=bsim.dfs.LABEL.get, key=f"sg_k_{gid}")
-        ln = c.number_input("Line", value=0.5, step=1.0, key=f"sg_ln_{gid}")
-        stt = by.get(bsim.common.norm(who))
-        arr = bsim.dfs.arr_for(stt, kk) if stt else None
-        if arr is None or not len(arr):
-            st.caption("The sim doesn't track that stat for this player.")
+        names = sorted({ui_guard.text(p.get("n"), 100)
+                        for _, _, p, _ in pl
+                        if ui_guard.text(p.get("n"), 100)})[:200]
+        keys_for = bsim.dfs.KEYS_FOR if isinstance(
+            getattr(bsim.dfs, "KEYS_FOR", None), dict) else {}
+        stat_keys = [x for x in keys_for.get(sport, [])
+                     if isinstance(x, str)]
+        stat_keys = list(dict.fromkeys(stat_keys))[:50]
+        labels = bsim.dfs.LABEL if isinstance(
+            getattr(bsim.dfs, "LABEL", None), dict) else {}
+        if not names or not stat_keys:
+            st.caption("No player stats to check in this sim yet.")
         else:
-            p_ = bsim.dfs.calibrate(bsim.common.over_prob(arr, ln), kk)
-            st.markdown(f"Over {ln:g}: **{p_:.0%}** · Under: **{1 - p_:.0%}** · sim median "
-                        f"{bsim.common.median(arr):g} (calibrated on past seasons' stat lines)")
+            ui_guard.repair_choice_state(
+                st.session_state, f"sg_who_{gid}", names, names[0])
+            ui_guard.repair_choice_state(
+                st.session_state, f"sg_k_{gid}", stat_keys, stat_keys[0])
+            ui_guard.repair_number_state(
+                st.session_state, f"sg_ln_{gid}", -10000.0, 10000.0, 0.5)
+            a, b, c = st.columns([2, 2, 1])
+            who = a.selectbox("Player", names, key=f"sg_who_{gid}")
+            kk = b.selectbox(
+                "Stat", stat_keys,
+                format_func=lambda x: ui_guard.text(labels.get(x), 80) or x,
+                key=f"sg_k_{gid}")
+            ln = c.number_input("Line", value=0.5, step=1.0, key=f"sg_ln_{gid}")
+            stt = by.get(bsim.common.norm(who))
+            arr = bsim.dfs.arr_for(stt, kk) if stt else None
+            try:
+                empty = arr is None or not len(arr)
+            except Exception:
+                empty = True
+            if empty:
+                st.caption("The sim doesn't track that stat for this player.")
+            else:
+                p_ = ui_guard.clamp(bsim.dfs.calibrate(
+                    bsim.common.over_prob(arr, ln), kk), 0, 1, 0)
+                median = ui_guard.clamp(bsim.common.median(arr),
+                                        -10000, 10000, 0)
+                st.markdown(f"Over {ln:g}: **{p_:.0%}** · Under: **{1 - p_:.0%}** · sim median "
+                            f"{median:g} (calibrated on past seasons' stat lines)")
 
 
 def sim_tab(sport):
@@ -6195,10 +7545,15 @@ def sim_tab(sport):
     except Exception as e:
         st.error(f"Couldn't load the {sport} stats: {e}")
         return
-    thru = f"stats through week {D['through_week']:g}" if sport == "NFL" else f"stats through {D['through']}"
-    st.caption(f"{sport} simulator · {thru} · {D.get('inj_msg', '')}")
+    D = D if isinstance(D, dict) else {}
+    if sport == "NFL":
+        week = ui_guard.finite(D.get("through_week"), None)
+        thru = f"stats through week {week:g}" if week is not None else "stats loaded"
+    else:
+        thru = f"stats through {ui_guard.text(D.get('through'), 60) or 'latest games'}"
+    st.caption(f"{sport} simulator · {thru} · {ui_guard.text(D.get('inj_msg'), 500)}")
     labels = ["📰 Injuries & matchups", "👥 Teammate splits", "🏟️ Game sim", "📊 Totals & moneyline"]
-    if st.session_state.get("show_flex"):
+    if ui_guard.repair_bool_state(st.session_state, "show_flex", False):
         labels.insert(2, "🎯 Flex picks")
     # One part at a time, like the main sections: st.tabs ran all four on
     # every tap, so opening Injuries also simulated every game's total
@@ -6208,11 +7563,16 @@ def sim_tab(sport):
         st.session_state[key] = st.session_state.get(f"sim_last_{sport}") \
             if st.session_state.get(f"sim_last_{sport}") in labels else labels[0]
     part = st.segmented_control("Sim part", labels, key=key, label_visibility="collapsed")
-    if part is None:  # tapping the open part again un-picks it; keep showing it
-        part = st.session_state.get(f"sim_last_{sport}") or labels[0]
+    if part not in labels:  # tapping the open part again un-picks it; keep showing it
+        last = st.session_state.get(f"sim_last_{sport}")
+        part = last if last in labels else labels[0]
     st.session_state[f"sim_last_{sport}"] = part
-    {"📰 Injuries & matchups": sim_report, "👥 Teammate splits": sim_splits, "🎯 Flex picks": sim_flex,
-     "🏟️ Game sim": sim_game, "📊 Totals & moneyline": sim_totals}[part](sport, D)
+    dispatch = {"📰 Injuries & matchups": sim_report,
+                "👥 Teammate splits": sim_splits,
+                "🎯 Flex picks": sim_flex,
+                "🏟️ Game sim": sim_game,
+                "📊 Totals & moneyline": sim_totals}
+    dispatch.get(part, sim_report)(sport, D)
 
 
 # ---------- UI ----------
@@ -6224,10 +7584,13 @@ SPORT_LABEL = {"NBA": "🏀 NBA", "NHL": "🏒 NHL", "NFL": "🏈 NFL", "NCAAB":
 def games_tonight(sp):
     """How many games this sport has today (or on its next game day). Free call."""
     try:
-        day, gs = tonight_games(list_events(sp))
+        result = tonight_games(list_events(sp))
     except Exception:
         return 0, None
-    return len(gs), day
+    if not isinstance(result, (list, tuple)) or len(result) < 2:
+        return 0, None
+    day, gs = result[0], result[1]
+    return len(gs) if isinstance(gs, (list, tuple)) else 0, day
 
 
 st.markdown(H(f"""<div class="mast"><div class="wm">Better Bets <i>AI</i></div>
@@ -6261,44 +7624,68 @@ if DEMO:
     render_demo()
     st.stop()
 
-counts = {sp: games_tonight(sp) for sp in SPORTS}
+counts = {}
+for _sp in SPORTS:
+    _count = games_tonight(_sp)
+    if isinstance(_count, (list, tuple)) and len(_count) >= 2:
+        counts[_sp] = (int(ui_guard.clamp(_count[0], 0, 10000, 0)),
+                       _count[1])
+    else:
+        counts[_sp] = (0, None)
 st.markdown(ui_panels.slate_html(counts), unsafe_allow_html=True)
 today = datetime.now(LOCAL_TZ).date()
 _pending_view = st.session_state.pop("pending_view", None)
-if _pending_view:
+if isinstance(_pending_view, str) and _pending_view:
     _view = next((v for v in saved_views()
-                  if v["name"].lower() == str(_pending_view).lower()), None)
+                  if isinstance(v, dict)
+                  and ui_guard.text(v.get("name")).lower()
+                  == _pending_view.lower()), None)
     if _view:
-        save_ui_prefs(**_view["settings"])
-        if _view["settings"].get("sport") in SPORTS:
-            if st.session_state.get("sport") != _view["settings"]["sport"]:
+        _settings = ui_guard.sanitize_ui_prefs(
+            _view.get("settings"), sports=SPORTS)
+        save_ui_prefs(**_settings)
+        if _settings.get("sport") in SPORTS:
+            if st.session_state.get("sport") != _settings["sport"]:
                 st.session_state.pop("game", None)
                 st.session_state.pop("gv", None)
-            st.session_state.sport = _view["settings"]["sport"]
-        for _k in [k for k in st.session_state
-                   if k in ("sport_pills", "profile_name", "f_h2h",
-                            "f_min_prob", "f_alts", "f_sharp",
-                            "f_exchanges", "f_stale", "f_density")
-                   or k.startswith("mk_")]:
+            st.session_state.sport = _settings["sport"]
+        _clear_keys = {"sport_pills", "profile_name", "f_h2h",
+                       "f_min_prob", "f_alts", "f_sharp",
+                       "f_exchanges", "f_stale", "f_density",
+                       "team_props", "show_flex", "scan_max_games",
+                       "scan_min_ev", "scan_hide_flagged", "view_pick",
+                       "appr_theme", "appr_text_size"}
+        for _k in [k for k in list(st.session_state)
+                   if isinstance(k, str)
+                   and (k in _clear_keys or k.startswith("mk_"))]:
             st.session_state.pop(_k, None)
-        st.toast(f"▶️ View applied: {_view['name']}")
+        st.toast(f"▶️ View applied: {ui_guard.text(_view.get('name'), 100)}")
 _prefs = ui_prefs()
-if "sport" not in st.session_state:
+if st.session_state.get("sport") not in SPORTS:
     # Reopen on Justin's last sport; only fall back to most-games when unset.
     st.session_state.sport = _prefs.get("sport") if _prefs.get("sport") in SPORTS else \
         max(SPORTS, key=lambda sp: (counts[sp][1] == today, counts[sp][0]))
 
 
 def sport_chip(sp):
-    n, day = counts[sp]
+    n, day = counts.get(sp, (0, None))
+    label = SPORT_LABEL.get(sp, sp)
     if not n:
-        return f"{SPORT_LABEL[sp]} · off"
-    return f"{SPORT_LABEL[sp]} · {n}" + ("" if day == today else f" {day:%a}")
+        return f"{label} · off"
+    day_text = ""
+    if day != today:
+        try:
+            day_text = f" {day:%a}"
+        except Exception:
+            day_text = ""
+    return f"{label} · {n}{day_text}"
 
 
+ui_guard.repair_choice_state(st.session_state, "sport_pills",
+                             list(SPORTS), st.session_state.sport)
 picked = st.pills("Sport", list(SPORTS), format_func=sport_chip, key="sport_pills",
                   default=st.session_state.sport, label_visibility="collapsed")
-if picked and picked != st.session_state.sport:
+if picked in SPORTS and picked != st.session_state.sport:
     st.session_state.sport = picked
     save_ui_prefs(sport=picked)
     st.session_state.pop("game", None)
@@ -6307,13 +7694,24 @@ sport = st.session_state.sport
 
 with st.sidebar:
     st.header("Settings")
+    _profile_default = (_prefs.get("profile")
+                        if _prefs.get("profile") in ("justin", "standard")
+                        else "justin")
+    ui_guard.repair_choice_state(st.session_state, "profile_name",
+                                 ["justin", "standard"], _profile_default)
     profile_name = st.radio("Check profile", ["justin", "standard"],
-                            index=0 if _prefs.get("profile") != "standard" else 1,
+                            index=0 if _profile_default != "standard" else 1,
                             format_func=lambda k: "Justin (default)" if k == "justin" else "Standard 5 gates",
                             horizontal=True, key="profile_name")
+    if profile_name not in ("justin", "standard"):
+        profile_name = _profile_default
     core.ACTIVE_PROFILE = profile_name
     if profile_name == "justin":
-        core.H2H_MIN = st.slider("Head-to-head minimum", 0.40, 0.70, float(_prefs.get("h2h_min") or 0.55), 0.05, key="f_h2h",
+        _h2h_default = ui_guard.slider_value(
+            _prefs.get("h2h_min"), 0.40, 0.70, 0.55, 0.05)
+        ui_guard.repair_slider_state(st.session_state, "f_h2h",
+                                     0.40, 0.70, _h2h_default, 0.05)
+        core.H2H_MIN = st.slider("Head-to-head minimum", 0.40, 0.70, _h2h_default, 0.05, key="f_h2h",
                                  help="Hit rate vs this opponent, once there are 2+ games. "
                                       "55% means he has beaten them more often than not. "
                                       "The old bar was 34%, which a 1-for-3 clears.")
@@ -6322,32 +7720,56 @@ with st.sidebar:
                    "NHL player props off, NHL moneylines need starting goalies.")
     else:
         core.H2H_MIN = None
-    min_prob = st.slider("Highlight bets that hit at least (%)", 50, 85, int(_prefs.get("min_prob") or 60), key="f_min_prob",
+    _min_prob_default = ui_guard.int_slider(
+        _prefs.get("min_prob"), 50, 85, 60, 1)
+    ui_guard.repair_slider_state(st.session_state, "f_min_prob",
+                                 50, 85, _min_prob_default, 1,
+                                 integer=True)
+    min_prob = st.slider("Highlight bets that hit at least (%)", 50, 85, _min_prob_default, key="f_min_prob",
                          help="🔥 HIGH % on the Standard profile. Justin's profile uses hard checks instead, "
                               "including a 70% model floor on player props.")
-    _prop_opts = PROP_MARKETS[sport]
+    _prop_map = PROP_MARKETS if isinstance(PROP_MARKETS, dict) else {}
+    _prop_opts = [m for m in _prop_map.get(sport, [])
+                  if isinstance(m, str)]
+    _prop_opts = list(dict.fromkeys(_prop_opts))[:100]
+    _default_count = int(ui_guard.clamp(
+        DEFAULT_PROPS.get(sport) if isinstance(DEFAULT_PROPS, dict) else None,
+        0, len(_prop_opts), min(3, len(_prop_opts))))
     if profile_name == "justin" and sport == "NHL":
         _prop_default = []
     elif profile_name == "justin" and sport == "NBA":
-        _prop_default = [m for m in _prop_opts[:DEFAULT_PROPS[sport]] if m != "player_threes"]
+        _prop_default = [m for m in _prop_opts[:_default_count]
+                         if m != "player_threes"]
     else:
-        _prop_default = _prop_opts[:DEFAULT_PROPS[sport]]
-    _saved_mk = (_prefs.get("markets") or {}).get(f"{sport}:{profile_name}")
+        _prop_default = _prop_opts[:_default_count]
+    _markets_pref = _prefs.get("markets") \
+        if isinstance(_prefs.get("markets"), dict) else {}
+    _saved_mk = _markets_pref.get(f"{sport}:{profile_name}")
     if isinstance(_saved_mk, list):
         _prop_default = [m for m in _saved_mk if m in _prop_opts]
+    ui_guard.repair_choices_state(
+        st.session_state, f"mk_{sport}_{profile_name}", _prop_opts,
+        default=_prop_default)
     markets = st.multiselect("Props to pull per game", _prop_opts,
                              default=_prop_default,
                              format_func=lambda k: MARKET_NAMES.get(k, k), key=f"mk_{sport}_{profile_name}",
                              help="Each prop type costs API credits per game opened. "
                                   "NHL player props start off in Justin's profile.")
+    ui_guard.repair_bool_state(st.session_state, "f_alts",
+                               bool(_prefs.get("alts")))
     alts = st.toggle("Include alt lines", value=bool(_prefs.get("alts")), key="f_alts",
                      help="Every line books hang (e.g. 19.5 → 34.5 points). Sharpens the % and finds "
                           "mispriced lines. Roughly doubles credits per game.")
+    ui_guard.repair_bool_state(
+        st.session_state, "f_sharp", _prefs.get("sharp", True) is not False)
     sharp = st.toggle("Include Pinnacle (sharpest odds)", value=_prefs.get("sharp", True) is not False, key="f_sharp",
                       help="Most accurate line in the market. +1x credits per pull.")
+    ui_guard.repair_bool_state(st.session_state, "f_exchanges",
+                               bool(_prefs.get("exchanges")))
     exchanges = st.toggle("Include exchanges (Kalshi, Novig…)", value=bool(_prefs.get("exchanges")), key="f_exchanges",
                           help="Exchanges are sharp and add accuracy. +1x credits per pull.")
-    tp_saved = core.team_props_on()
+    tp_saved = bool(core.team_props_on())
+    ui_guard.repair_bool_state(st.session_state, "team_props", tp_saved)
     team_props = st.toggle("Include team props", value=tp_saved, key="team_props",
                            help="Team totals plus 1st-half / 1st-quarter (NHL: 1st-period) lines, priced "
                                 "by the team model. Adds a few credits per game.")
@@ -6360,30 +7782,54 @@ with st.sidebar:
         core._fit_market_blend([])
     except Exception:
         pass
-    st.caption(core.learn_mod.blend_line())
-    stale_min = st.slider("Drop prices older than (min)", 5, 120, int(_prefs.get("stale_min") or 30), key="f_stale",
+    st.caption(ui_guard.text(core.learn_mod.blend_line(), 500))
+    _stale_default = ui_guard.int_slider(
+        _prefs.get("stale_min"), 5, 120, 30, 1)
+    ui_guard.repair_slider_state(st.session_state, "f_stale",
+                                 5, 120, _stale_default, 1, integer=True)
+    stale_min = st.slider("Drop prices older than (min)", 5, 120, _stale_default, key="f_stale",
                           help="A book that hasn't updated since news broke can show fake value")
     _dens_opts = ["auto", "compact", "full"]
+    _density_default = (_prefs.get("density")
+                        if _prefs.get("density") in _dens_opts else "auto")
+    ui_guard.repair_choice_state(st.session_state, "f_density",
+                                 _dens_opts, _density_default)
     density = st.segmented_control(
         "Card density", _dens_opts, key="f_density",
-        default=_prefs.get("density") if _prefs.get("density") in _dens_opts else "auto",
+        default=_density_default,
         format_func=lambda k: {"auto": "Auto (compact)", "compact": "Compact", "full": "Full"}[k],
         help="Auto is compact (phone-first): folds why/stats into one tap and "
              "shrinks the ring. Full shows charts and every book on each card. "
              "Failed checks and alerts stay visible either way.")
+    ui_guard.repair_bool_state(st.session_state, "show_flex", False)
     st.toggle("Show Underdog Flex", value=False, key="show_flex",
               help="Off by default. Justin doesn't use Underdog Flex.")
-    st.caption(f"≈ {credits_per_game(markets, sharp, exchanges, alts)} credits per game pulled")
+    _credits_each = int(ui_guard.clamp(
+        credits_per_game(markets, sharp, exchanges, alts), 0, 100000, 0))
+    st.caption(f"≈ {_credits_each} credits per game pulled")
     st.divider()
     st.caption("Multi-game scan")
-    max_games = st.slider("Games to scan", 1, 8, 3, help="Fewer games = fewer API credits used")
-    min_ev = st.slider("Min edge / EV (%)", 0.0, 10.0, 2.5, 0.5)
-    hide_flagged = st.toggle("Hide picks with alerts", value=False)
+    ui_guard.repair_slider_state(st.session_state, "scan_max_games",
+                                 1, 8, 3, 1, integer=True)
+    max_games = st.slider("Games to scan", 1, 8, 3, key="scan_max_games",
+                          help="Fewer games = fewer API credits used")
+    ui_guard.repair_slider_state(st.session_state, "scan_min_ev",
+                                 0.0, 10.0, 2.5, 0.5)
+    min_ev = st.slider("Min edge / EV (%)", 0.0, 10.0, 2.5, 0.5,
+                       key="scan_min_ev")
+    ui_guard.repair_bool_state(st.session_state, "scan_hide_flagged", False)
+    hide_flagged = st.toggle("Hide picks with alerts", value=False,
+                             key="scan_hide_flagged")
     st.divider()
     st.caption("💾 Saved views — your filters, one tap")
-    _views = saved_views()
+    _views = [v for v in saved_views() if isinstance(v, dict)
+              and ui_guard.text(v.get("name"), 100)][:20]
     if _views:
-        _pick = st.selectbox("Saved view", [v["name"] for v in _views],
+        _view_names = list(dict.fromkeys(
+            ui_guard.text(v["name"], 100) for v in _views))
+        ui_guard.repair_choice_state(st.session_state, "view_pick",
+                                     _view_names, _view_names[0])
+        _pick = st.selectbox("Saved view", _view_names,
                              key="view_pick", label_visibility="collapsed")
         _a, _b = st.columns(2)
         if _a.button("▶️ Apply view", width="stretch", type="primary"):
@@ -6397,6 +7843,7 @@ with st.sidebar:
         st.caption("No saved views yet. Set the filters how you like "
                    "them, name it, and save — sport, profile, markets "
                    "and sliders all come back in one tap.")
+    ui_guard.repair_text_state(st.session_state, "view_name", "", 100)
     _vname = st.text_input("View name", key="view_name",
                            placeholder="NBA plays only",
                            label_visibility="collapsed")
@@ -6407,7 +7854,7 @@ with st.sidebar:
             "h2h_min": core.H2H_MIN, "alts": alts, "sharp": sharp,
             "exchanges": exchanges, "stale_min": stale_min,
             "density": density or "auto",
-            "markets": {**(_prefs.get("markets") or {}),
+            "markets": {**_markets_pref,
                         f"{sport}:{profile_name}": markets}})
         if _save_views(quickadd.upsert_view(saved_views(force=True), _vname, _settings)):
             st.toast(f"💾 Saved view “{_vname.strip()}”")
@@ -6423,7 +7870,7 @@ save_ui_prefs(sport=sport, profile=profile_name, min_prob=min_prob,
               density=density or "auto",
               h2h_min=core.H2H_MIN, alts=alts, sharp=sharp, exchanges=exchanges,
               stale_min=stale_min,
-              markets={**(_prefs.get("markets") or {}), f"{sport}:{profile_name}": markets})
+              markets={**_markets_pref, f"{sport}:{profile_name}": markets})
 # One section at a time. st.tabs runs the code of all 9 tabs on every tap, even the hidden ones,
 # so each tap re-drew the whole app; a picker runs only the section that's open.
 SECTIONS = ["🏟️ Tonight", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
@@ -6433,12 +7880,16 @@ SECTIONS = ["🏟️ Tonight", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a p
 _pending_section = st.session_state.pop("pending_section", None)
 if _pending_section in SECTIONS:
     st.session_state.section = _pending_section
-if st.session_state.get("section") not in SECTIONS:
-    st.session_state.section = st.session_state.get("last_section") or SECTIONS[0]
+_last_section = st.session_state.get("last_section")
+if _last_section not in SECTIONS:
+    _last_section = SECTIONS[0]
+    st.session_state.last_section = _last_section
+ui_guard.repair_choice_state(st.session_state, "section",
+                             SECTIONS, _last_section)
 with st.container(key="section_nav"):
     section = st.segmented_control("Section", SECTIONS, key="section", label_visibility="collapsed")
-if section is None:  # tapping the open section again un-picks it; keep showing it
-    section = st.session_state.get("last_section") or SECTIONS[0]
+if section not in SECTIONS:  # tapping the open section again un-picks it; keep showing it
+    section = _last_section
 st.session_state.last_section = section
 if section == SECTIONS[0]:
     # Auto-load only on Tonight: opening Record/Settings/Sim must not
@@ -6446,9 +7897,15 @@ if section == SECTIONS[0]:
     auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
 # The parlay builder uses the bets from Tonight's open game and the last scan, saved when those
 # sections were shown, since the hidden sections no longer run.
-pools = st.session_state.setdefault("parlay_pools", {})
+pools = st.session_state.get("parlay_pools")
+if not isinstance(pools, dict):
+    pools = st.session_state["parlay_pools"] = {}
+for _pool_key in list(pools):
+    pools[_pool_key] = ui_guard.render_rows(pools.get(_pool_key))[:1000]
 if section == SECTIONS[0]:
-    pools[(sport, "tonight")] = tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts) or []
+    pools[(sport, "tonight")] = ui_guard.render_rows(
+        tonight_tab(sport, markets, sharp, exchanges, stale_min,
+                    min_prob, alts))[:1000]
 elif section == SECTIONS[1]:
     sim_tab(sport)
 elif section == SECTIONS[2]:
@@ -6456,14 +7913,31 @@ elif section == SECTIONS[2]:
 elif section == SECTIONS[3]:
     check_tab(sport)
 elif section == SECTIONS[4]:
-    pools[(sport, "scan")] = scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min,
-                                      hide_flagged) or []
+    pools[(sport, "scan")] = ui_guard.render_rows(
+        scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges,
+                 stale_min, hide_flagged))[:1000]
 elif section == SECTIONS[5]:
-    pool = {pk(r): r for r in pools.get((sport, "tonight"), []) + pools.get((sport, "scan"), [])}
+    pool_rows = (pools.get((sport, "tonight"), [])
+                 + pools.get((sport, "scan"), []))
+    pool = {pk(r): r for r in ui_guard.render_rows(pool_rows)[:2000]}
     if not pool:  # direct entry in a new session: build from saved boards, free
-        pool = {pk(r): r for gv in boards_cached(sport).values()
-                for r in rejudge(gv, min_prob)["rows"]}
-    n_games = len({r["event_id"] for r in pool.values()}) or 1
+        boards = boards_cached(sport)
+        if isinstance(boards, dict):
+            for gv in list(boards.values())[:200]:
+                if not isinstance(gv, dict):
+                    continue
+                judged = rejudge(gv, min_prob)
+                judged_rows = (judged.get("rows")
+                               if isinstance(judged, dict) else [])
+                for r in ui_guard.render_rows(judged_rows):
+                    pool[pk(r)] = r
+                    if len(pool) >= 2000:
+                        break
+                if len(pool) >= 2000:
+                    break
+    n_games = len({ui_guard.text(r.get("event_id"), 100)
+                   for r in pool.values()
+                   if ui_guard.text(r.get("event_id"), 100)}) or 1
     parlay_tab(list(pool.values()), n_games)
 elif section == SECTIONS[6]:
     recap_tab()
