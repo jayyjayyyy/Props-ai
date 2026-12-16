@@ -138,6 +138,31 @@ def shrink_cv(cv, cv0, n, k=K_SHRINK):
     return min(max(w * float(cv or 0.0) + (1 - w) * float(cv0 or 0.0), 0.0), 2.0)
 
 
+def fitted_usage_cv(vals, weights=None, prior=0.18, k=8.0, cap=0.35):
+    """Minutes/usage CV fitted from his recent usage log, shrunk to a prior.
+
+    The old estimate was the raw population CV of the last 15 games: at
+    5-15 games that understates variance (population form) yet swings
+    wildly game to game, and one short-stint outlier could pin it at the
+    cap. Here: recency-weighted, unbiased variance, then shrunk toward a
+    typical rotation CV (prior, not fitted) with k games of weight, so a
+    steady starter prices steady and a volatile bench role prices volatile
+    only as the log earns it. Zero/DNP entries are excluded by the caller
+    (a DNP voids the prop; it is not a zero-minute draw). Returns 0.0
+    without at least 5 usable games."""
+    vals, w = _clean(vals, weights)
+    pairs = [(v, a) for v, a in zip(vals, w) if v > 0]
+    if len(pairs) < 5:
+        return 0.0
+    mu, var, n, n_eff = moments([v for v, _ in pairs], [a for _, a in pairs])
+    if mu <= 0:
+        return 0.0
+    cv_hat = math.sqrt(_unbiased_var(var, n_eff)) / mu
+    wgt = n_eff / (n_eff + k) if n_eff > 0 else 0.0
+    cv = wgt * cv_hat + (1 - wgt) * float(prior or 0.0)
+    return min(max(cv, 0.0), cap)
+
+
 def nb_sf(k, mu, phi):
     """P(X >= k) for NB(mean mu, var mu + phi*mu^2); phi=0 is Poisson.
 
