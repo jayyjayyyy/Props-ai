@@ -159,6 +159,12 @@ def note_success(table):
         FAILURES[:] = [f for f in FAILURES if f.get("table") != table]
 
 
+def clear_where(*labels):
+    """Drop failure entries for these call sites (a retry just succeeded,
+    so the banner must not keep warning over recovered data)."""
+    FAILURES[:] = [f for f in FAILURES if f.get("where") not in labels]
+
+
 def db_error_class(exc):
     """Root-cause class from PostgREST/PG code first, then status."""
     status, code, message = db_error_info(exc)

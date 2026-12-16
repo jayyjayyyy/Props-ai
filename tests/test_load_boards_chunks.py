@@ -81,3 +81,54 @@ def test_listing_failure_still_raises_when_strict():
         raise AssertionError("expected a raise")
     finally:
         core.sb, core.SB_ON = old
+
+
+def test_recovered_chunk_leaves_no_banner_failure():
+    # Dec 16 screenshot: chunk read timed out, singles recovered, board
+    # loaded -- but the banner still warned "core.read_chunk" for an hour.
+    import logutil
+    logutil.FAILURES.clear()
+    out, _ = _run(5, heavy_chunks=True)
+    assert len(out) == 5
+    assert logutil.recent(3600) == []
+
+
+def test_transient_single_board_failure_retries_once():
+    ids = ["e0", "e1"]
+    calls = {"e1": 0}
+
+    def fake_sb(method, table, params=None, json=None, prefer=None):
+        if params["select"] == "event_id":
+            return [{"event_id": e} for e in ids]
+        want = params["event_id"][len("in.("):-1].split(",")
+        if len(want) > 1:
+            raise RuntimeError("chunk timeout")
+        if want == ["e1"]:
+            calls["e1"] += 1
+            if calls["e1"] == 1:
+                raise RuntimeError("timeout")
+        return [_board(e) for e in want]
+
+    old = core.sb, core.SB_ON
+    core.sb, core.SB_ON = fake_sb, True
+    try:
+        out = core.load_boards("NBA", ids)
+    finally:
+        core.sb, core.SB_ON = old
+    assert sorted(out) == ids and calls["e1"] == 2
+
+
+def test_sb_timeout_carries_table_so_success_can_clear_it():
+    import requests as _rq
+    old_req, old_url, old_key = _rq.request, core.SB_URL, core.SB_KEY
+    def boom(*a, **k):
+        raise _rq.ConnectTimeout("timed out")
+    _rq.request, core.SB_URL, core.SB_KEY = boom, "https://x.supabase.co", "k"
+    try:
+        try:
+            core.sb("GET", "props_board")
+            raise AssertionError("expected timeout")
+        except _rq.ConnectTimeout as exc:
+            assert exc.db_table == "props_board"
+    finally:
+        _rq.request, core.SB_URL, core.SB_KEY = old_req, old_url, old_key
