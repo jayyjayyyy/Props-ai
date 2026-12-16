@@ -1518,15 +1518,16 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             att_var = sum(a * (b - att_mu) ** 2 for a, b in zip(w_, att)) / sum(w_)
             phi_vol = max(0.0, (att_var - att_mu) / (att_mu ** 2)) if att_mu > 0 else 0.0
             phi_vol += nb_phi(market, sport)
-            p_over = 1 - nb_cdf(kk - 1, lam, phi_vol)
             if whole:
-                # Push-conditional, like every other check: 1-p_over would
-                # count the push mass as an Under win (22pp at lambda=line=3).
-                p_push = nb_cdf(kk - 1, lam, phi_vol) - nb_cdf(kk - 2, lam, phi_vol)
-                p_under = nb_cdf(kk - 2, lam, phi_vol)
+                # Push-conditional, like every other check. On a whole line L the
+                # Over needs L+1 or more, the Under L-1 or fewer, and exactly L pushes.
+                L = int(line)
+                p_over = 1 - nb_cdf(L, lam, phi_vol)
+                p_under = nb_cdf(L - 1, lam, phi_vol)
                 denom = p_over + p_under
                 p_v = (p_over if side == "Over" else p_under) / denom if denom > 0 else 0.5
             else:
+                p_over = 1 - nb_cdf(kk - 1, lam, phi_vol)
                 p_v = p_over if side == "Over" else 1 - p_over
             blend.append((p_v, W("volume", 0.25)))
             checks.append({"key": "volume", "label": "Volume model", "prob": p_v, "n": len(att),

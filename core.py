@@ -932,13 +932,49 @@ def injuries(espn_path, team_keys):
         return []
 
 
+# ESPN scoreboards per (league, day). Grading looked up three days of
+# scoreboards for EVERY pick with no reuse (get() is not cached), so a
+# 5,000-pick backlog meant ~15,000 requests and never finished. Days at
+# least two days back are final and are kept for 6 hours; today, yesterday
+# and future days only 30 seconds, so live scores stay fresh.
+_ESPN_DAY_MEMO = {}
+_ESPN_DAY_LOCK = threading.Lock()
+# Counts failed ESPN fetches. Grading compares it before and after a pick:
+# a pick that failed because ESPN didn't answer is retried later, never
+# voided (a short outage used to void every pick older than 3 days).
+_ESPN_FAILS = [0]
+
+
+class EspnUnavailable(Exception):
+    """ESPN didn't answer; try this pick again on a later run."""
+
+
+def _espn_day_ttl(day, now=None):
+    now = now or datetime.now(timezone.utc)
+    try:
+        d = datetime.strptime(day, "%Y%m%d").date()
+    except (TypeError, ValueError):
+        return 30
+    return 6 * 3600 if d <= now.astimezone(LOCAL_TZ).date() - timedelta(days=2) else 30
+
+
 def espn_day(espn_path, day):
+    key = (espn_path, day)
+    hit = _ESPN_DAY_MEMO.get(key)
+    if hit and time.time() - hit[0] <= _espn_day_ttl(day):
+        return hit[1]
     try:
         data, _ = get(f"{ESPN}/{espn_path}/scoreboard", dates=day)
-        return data.get("events", [])
+        events = data.get("events", [])
     except Exception as _exc:
+        _ESPN_FAILS[0] += 1
         log_fail("core", _exc)
         return []
+    with _ESPN_DAY_LOCK:
+        if len(_ESPN_DAY_MEMO) > 400:
+            _ESPN_DAY_MEMO.clear()
+        _ESPN_DAY_MEMO[key] = (time.time(), events)
+    return events
 
 
 def espn_match(espn_path, start, home, away):
@@ -1720,6 +1756,7 @@ def box_stats(espn_path, espn_event_id):
     try:
         data, _ = get(f"{ESPN}/{espn_path}/summary", event=espn_event_id)
     except Exception as _exc:
+        _ESPN_FAILS[0] += 1
         log_fail("core", _exc)
         return {}
     out = defaultdict(dict)
@@ -1736,17 +1773,22 @@ def box_stats(espn_path, espn_event_id):
     return out
 
 
-def grade_pending(limit=80):
-    """Auto-grade finished picks from ESPN final scores and box scores."""
+def grade_pending(limit=80, oldest_first=False):
+    """Auto-grade finished picks from ESPN final scores and box scores.
+
+    Newest first by default, so picks that can never be graded (a player who
+    sat out, a postponed game) can't crowd out today's picks once there are
+    more of them than the batch size. oldest_first=True works through the
+    backlog instead (backfilled days, picks from days the app wasn't opened),
+    which newest-first batches never reach."""
     if not SB_ON:
         return 0
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=4)).isoformat()
     try:
-        # Newest first, so picks that can never be graded (a player who sat out, a postponed game) can't
-        # crowd out today's picks once there are more of them than the batch size.
         pend = sb("GET", "props_picks", params={
             "select": "id,sport,home_team,away_team,commence_time,market,selection,side,point",
-            "result": "is.null", "commence_time": f"lt.{cutoff}", "order": "commence_time.desc",
+            "result": "is.null", "commence_time": f"lt.{cutoff}",
+            "order": "commence_time.asc" if oldest_first else "commence_time.desc",
             "limit": str(limit)})
     except Exception as _exc:
         log_fail("core", _exc)
@@ -1755,15 +1797,20 @@ def grade_pending(limit=80):
     give_up = datetime.now(timezone.utc) - timedelta(days=3)
     for p in pend:
         res, actual = None, None
+        fails0 = _ESPN_FAILS[0]
         try:
             espn = SPORTS[p["sport"]][1]
             e, comp = espn_match(espn, ts(p["commence_time"]), p["home_team"], p["away_team"])
+            if comp is None and _ESPN_FAILS[0] != fails0:
+                raise EspnUnavailable("scoreboard")
             status = ((comp or {}).get("status") or (e or {}).get("status") or {}).get("type", {})
             if comp and status.get("completed"):
                 # Keep the actual stat: it was computed then thrown away,
                 # so props_picks.actual was always NULL and the Record
                 # autopsy's close-to-the-line read could never fire.
                 res, actual = grade_one(p, espn, e, comp, boxes)
+        except EspnUnavailable:
+            continue  # ESPN didn't answer: retry on a later run, never void
         except Exception as ex:
             print("grade_pending failed:", p.get("id"), ex)
         if res is None:
@@ -1843,7 +1890,11 @@ def grade_one(p, espn, e, comp, boxes):
             return None, None
     else:
         if e["id"] not in boxes:
-            boxes[e["id"]] = box_stats(espn, e["id"])
+            fails0 = _ESPN_FAILS[0]
+            bx = box_stats(espn, e["id"])
+            if _ESPN_FAILS[0] != fails0:
+                raise EspnUnavailable("box score")  # don't cache a failed read for the whole game
+            boxes[e["id"]] = bx
         d = boxes[e["id"]].get(pkey(p["selection"]))
         if d is not None and (d.get("__played") == "0" or not grading.player_played({}, d)):
             return "void", None  # listed, but did not play
@@ -1890,11 +1941,14 @@ def grade_boards(max_games=20):
         if sport not in SPORTS:
             continue
         espn = SPORTS[sport][1]
+        fails0 = _ESPN_FAILS[0]
         try:
             e, comp = espn_match(espn, ts(b["commence_time"]), b["home_team"], b["away_team"])
         except Exception as _exc:
             log_fail("core", _exc)
             continue
+        if comp is None and _ESPN_FAILS[0] != fails0:
+            continue  # ESPN didn't answer: retry later, don't give up on the board
         status = ((comp or {}).get("status") or (e or {}).get("status") or {}).get("type", {})
         if not comp or not status.get("completed"):
             # Postponed / never found: stop retrying after 3 days.
@@ -1908,7 +1962,10 @@ def grade_boards(max_games=20):
             continue
         boxes, out, seen = {}, [], set()
         game = f"{b['away_team']} @ {b['home_team']}"
+        espn_down = False
         for r in b.get("rows") or []:
+            if espn_down:
+                break
             try:
                 p = {"market": r["market"], "selection": r["selection"], "side": r["side"], "point": r.get("point"),
                      "home_team": b["home_team"], "away_team": b["away_team"]}
@@ -1917,6 +1974,9 @@ def grade_boards(max_games=20):
                     continue
                 seen.add(k)
                 res, actual = grade_one(p, espn, e, comp, boxes)
+            except EspnUnavailable:
+                espn_down = True  # box score didn't load: grade this board on a later run
+                break
             except Exception as _exc:
                 log_fail("core", _exc)
                 continue
@@ -1939,6 +1999,8 @@ def grade_boards(max_games=20):
                 "verdict": r.get("verdict"), "actual": actual, "result": res,
                 "graded_at": datetime.now(timezone.utc).isoformat(),
                 "board_pulled_at": b.get("pulled_at")})
+        if espn_down:
+            continue  # nothing saved or marked graded; this board is retried on a later run
         try:
             for i in range(0, len(out), 500):
                 try:
@@ -4680,7 +4742,8 @@ _AUTO_GRADE_LOCK = threading.Lock()
 
 def _auto_grade_work():
     try:
-        picks, bets, tickets = grade_pending(80), grade_bets(), grade_tickets()
+        picks = grade_pending(80) + grade_pending(150, oldest_first=True)
+        bets, tickets = grade_bets(), grade_tickets()
         with _AUTO_GRADE_LOCK:
             _AUTO_GRADE["last"] = {"picks": picks, "bets": bets, "tickets": tickets,
                                    "at": datetime.now(timezone.utc).isoformat()}

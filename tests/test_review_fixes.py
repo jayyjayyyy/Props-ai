@@ -38,24 +38,24 @@ def test_grade_on_open_runs_at_most_hourly():
     calls = []
     saved = (core.SB_ON, core.grade_pending, core.grade_bets, core.grade_tickets, dict(core._AUTO_GRADE))
     core.SB_ON = True
-    core.grade_pending = lambda limit=80: calls.append("picks") or 2
+    core.grade_pending = lambda limit=80, oldest_first=False: calls.append("picks") or 2
     core.grade_bets = lambda: calls.append("bets") or 1
     core.grade_tickets = lambda: calls.append("tickets") or 0
     core._AUTO_GRADE.update(at=0.0, running=False, gen=0, last=None)
     run = lambda fn: fn()
     try:
         assert core.auto_grade(now=10_000, spawn=run)
-        assert calls == ["picks", "bets", "tickets"] and core.auto_grade_gen() == 1
+        assert calls == ["picks", "picks", "bets", "tickets"] and core.auto_grade_gen() == 1
         assert core._AUTO_GRADE["last"]["bets"] == 1
         assert not core.auto_grade(now=10_000 + 1800, spawn=run)   # half an hour later: skip
         assert core.auto_grade(now=10_000 + 3700, spawn=run)       # an hour later: again
         assert core.auto_grade_gen() == 2
         # Nothing graded: the generation stays, so the app keeps its cache.
-        core.grade_pending = lambda limit=80: 0
+        core.grade_pending = lambda limit=80, oldest_first=False: 0
         core.grade_bets = lambda: 0
         assert core.auto_grade(now=20_000, spawn=run) and core.auto_grade_gen() == 2
         # A failing grade never leaves it stuck "running".
-        core.grade_pending = lambda limit=80: 1 / 0
+        core.grade_pending = lambda limit=80, oldest_first=False: 1 / 0
         assert core.auto_grade(now=30_000, spawn=run)
         assert core._AUTO_GRADE["running"] is False
         core.SB_ON = False

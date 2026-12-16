@@ -18,7 +18,8 @@ def main():
     if not core.SB_ON:
         print("Supabase isn't set up (SUPABASE_URL / SUPABASE_KEY), so there is nothing to grade.")
         return
-    print("graded picks:", core.grade_pending(500), "graded bets:", core.grade_bets(),
+    picks = core.grade_pending(500) + core.grade_pending(1000, oldest_first=True)  # newest, then the backlog
+    print("graded picks:", picks, "graded bets:", core.grade_bets(),
           "graded tickets:", core.grade_tickets())
     g, n = core.grade_boards(40)
     print("graded boards:", g, "games,", n, "bets saved for learning")
