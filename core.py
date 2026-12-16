@@ -2667,6 +2667,14 @@ def regions_for(sharp, exchanges):
     return ",".join(["us"] + (["eu"] if sharp else []) + (["us_ex"] if exchanges else []))
 
 
+def region_count(sharp, exchanges):
+    """How many regions regions_for() names. Credit cost is markets x
+    regions; len(regions_for(...)) counts CHARACTERS ("us,eu" -> 5, not 2),
+    which inflated every scheduled-pull estimate ~2.5x and made the credit
+    floor block board pulls far earlier than the real balance required."""
+    return 1 + bool(sharp) + bool(exchanges)
+
+
 REUSE_CHOICES = {"45 min": 45, "2 hours": 120, "6 hours": 360, "All day (until the game)": 10 ** 6}
 
 

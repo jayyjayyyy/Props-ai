@@ -150,6 +150,50 @@ def run_due(jobs, handler, now_fn=None):
     return counters
 
 
+def scheduled_every_min(props_every_min=PROPS_EVERY_MIN, reuse=None):
+    """Board re-pull cadence for the scheduled pull.
+
+    reuse_min() defaults to "all day" (10**6) when Justin never touched the
+    Settings reuse choice, and the old max(PROPS_EVERY, min(reuse, 1440))
+    turned that default into a 24h cadence: a morning opening board sat
+    stale until the pregame window (the 11h-old board). An unset/all-day
+    reuse is a manual-pull preference, not a scheduled-freshness one, so
+    anything beyond 12h falls back to PROPS_EVERY_MIN. An explicit shorter
+    reuse still stretches the cadence, capped at 12h."""
+    try:
+        reuse = float(reuse)
+    except (TypeError, ValueError):
+        reuse = None
+    if reuse is None or reuse > 720:
+        return max(60, props_every_min)
+    return max(60, props_every_min, min(int(reuse), 720))
+
+
+def main_lines_due(mins_list, now, all_boards_due=False):
+    """Whether this run spends credits on the all-games main-lines call
+    (h2h/spreads/totals snapshots for line movement / CLV).
+
+    It used to run every 30m for every sport with a game inside 14h:
+    3 markets x regions per sport per run, ~200 credits/day/sport, most
+    of it re-snapshotting far-out games whose boards weren't due. Now:
+    - every soon game is getting a board pull anyway -> skip (the board
+      pull includes main markets and snapshots them itself);
+    - nearest game <=3h -> every run (closing capture + steam velocity
+      keep their 30m granularity where they matter);
+    - 3-8h -> hourly;  >8h -> every 4h (opening snapshot still lands
+      >=10h before start for a game entering the 14h window).
+    Deterministic on the clock, so a missed run self-heals next run."""
+    mins = [m for m in (mins_list or []) if m is not None and m > 0]
+    if not mins or all_boards_due:
+        return False
+    nearest = min(mins)
+    if nearest <= 180:
+        return True
+    if nearest <= 480:
+        return now.minute < 30
+    return now.hour % 4 == 0 and now.minute < 30
+
+
 def main():
     if not (core.odds_key() and core.SB_ON):
         print("Missing ODDS_API_KEY / SUPABASE_URL / SUPABASE_KEY secrets — nothing to do.")
@@ -190,6 +234,7 @@ def main():
     # (<=90m) first: a slow/failed/expensive lower-tier board in an early
     # sport must never eat the window or credits of a game about to start.
     due_jobs, not_due = [], 0
+    main_pulled = main_skipped = 0
     for sport in SPORTS:
         if sport not in core.SPORTS:
             failures.append(f"unknown PULL_SPORTS entry: {sport}"); continue
@@ -205,39 +250,18 @@ def main():
             print(sport, "no games in the next 14h")
             continue
 
-        # 1. Main lines for all of them at once (cheap) -> snapshots for line movement / CLV.
-        main_est = 3 * len(core.regions_for(SHARP, EXCH))
-        if credits_ok(left, main_est):
-            try:
-                games, left = core.get(f"{core.BASE}/{key}/odds", apiKey=core.odds_key(),
-                                       regions=core.regions_for(SHARP, EXCH),
-                                       markets="h2h,spreads,totals", oddsFormat="american")
-                rows = []
-                for g in games:
-                    if g["id"] in {e["id"] for e in soon}:
-                        base = {"sport": sport, "event_id": g["id"]}
-                        rows += [{**base, **r} for r in core.analyze(g, sport, 30)[0]]
-                core.line_moves(rows)
-                left = core.parse_credits(left)
-                if left is None:
-                    left = refresh_credits()
-                    print(sport, "main lines: credit header missing; balance",
-                          "recovered" if left is not None else "unknown, stopping odds work")
-                print(sport, "main lines:", len(rows), "credits left:", left)
-            except Exception as e:
-                left = refresh_credits()  # known balance or fail closed
-                print(sport, "main lines failed:", e)
-                failures.append(f"{sport} main lines: {e}")
-
-        # 2. Collect props boards when due (pulled below, closing first).
+        # 1. Boards first: which games are due decides whether the
+        # main-lines call is needed at all (a due board snapshots the
+        # main markets itself).
         try:
             boards = core.load_boards(sport, [e["id"] for e in soon], strict=True)
         except Exception as e:
             print(sport, "load boards failed:", e)
             failures.append(f"{sport} load boards: {e}")
             continue
-        every = max(PROPS_EVERY_MIN, min(core.reuse_min(), 24 * 60))
+        every = scheduled_every_min(PROPS_EVERY_MIN, core.reuse_min())
         markets = core.PROP_MARKETS[sport][:core.DEFAULT_PROPS[sport]]
+        due_here = []
         for g in soon:
             mins_to_start = (core.ts(g["commence_time"]) - now).total_seconds() / 60
             b = boards.get(g["id"])
@@ -248,10 +272,47 @@ def main():
             if not due:
                 not_due += 1
                 continue
-            est = (len(markets) + (len(core.TEAM_PROPS.get(sport, [])) if TEAM_PROPS else 0)) \
-                * len(core.regions_for(SHARP, EXCH)) + 3
-            due_jobs.append({"sport": sport, "game": g, "board": b,
+            est = (3 + len(markets)
+                   + (len(core.TEAM_PROPS.get(sport, [])) if TEAM_PROPS else 0)) \
+                * core.region_count(SHARP, EXCH) + 1
+            due_here.append({"sport": sport, "game": g, "board": b,
                              "markets": markets, "est": est})
+
+        # 2. Main lines for all soon games at once -> snapshots for line
+        # movement / CLV, on the cadence in main_lines_due().
+        mins_list = [(core.ts(e["commence_time"]) - now).total_seconds() / 60
+                     for e in soon]
+        if main_lines_due(mins_list, now,
+                          all_boards_due=len(due_here) == len(soon)):
+            main_est = 3 * core.region_count(SHARP, EXCH)
+            if credits_ok(left, main_est):
+                try:
+                    games, left = core.get(f"{core.BASE}/{key}/odds", apiKey=core.odds_key(),
+                                           regions=core.regions_for(SHARP, EXCH),
+                                           markets="h2h,spreads,totals", oddsFormat="american")
+                    rows = []
+                    for g in games:
+                        if g["id"] in {e["id"] for e in soon}:
+                            base = {"sport": sport, "event_id": g["id"]}
+                            rows += [{**base, **r} for r in core.analyze(g, sport, 30)[0]]
+                    core.line_moves(rows)
+                    main_pulled += 1
+                    left = core.parse_credits(left)
+                    if left is None:
+                        left = refresh_credits()
+                        print(sport, "main lines: credit header missing; balance",
+                              "recovered" if left is not None else "unknown, stopping odds work")
+                    print(sport, "main lines:", len(rows), "credits left:", left)
+                except Exception as e:
+                    left = refresh_credits()  # known balance or fail closed
+                    print(sport, "main lines failed:", e)
+                    failures.append(f"{sport} main lines: {e}")
+            else:
+                main_skipped += 1
+                print(sport, "main lines skipped: credits unknown/below floor")
+        else:
+            main_skipped += 1
+        due_jobs.extend(due_here)
 
     def pull_one(job, mins_to_start):
         nonlocal left
@@ -294,6 +355,10 @@ def main():
     coverage = run_due(due_jobs, pull_one)
     coverage["not_due"] = not_due
     coverage["credits_left"] = left
+    coverage["main_lines_pulled"] = main_pulled
+    coverage["main_lines_skipped"] = main_skipped
+    coverage["board_every_min"] = scheduled_every_min(PROPS_EVERY_MIN,
+                                                      core.reuse_min())
     print("pull coverage:", coverage)
     try:
         core.save_setting("pull_coverage",
@@ -325,8 +390,13 @@ def main():
     # 6. One-time 5-week stats backfill (auto_backfill.py): bounded chunks
     # after all odds/grading work, progress in props_settings, never fatal.
     try:
-        core.save_setting("feeds_snapshot", {"at": datetime.now(timezone.utc).isoformat(),
-                          "feeds": ["lineups/goalies", "rest/travel", "stadium weather"]})
+        core.save_setting("feeds_snapshot", {
+            "at": datetime.now(timezone.utc).isoformat(),
+            "feeds": ["lineups/goalies", "rest/travel", "stadium weather"],
+            "failures": len(failures),
+            "boards_pulled": coverage.get("pulled"),
+            "closing_pulled": coverage.get("closing_pulled"),
+            "credits_left": left})
     except Exception as e:
         print("feeds snapshot failed (non-fatal):", e)
     try:

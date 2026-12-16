@@ -231,8 +231,22 @@ def health_banner():
                 bits.append(f"scheduled pull last succeeded {age:.0f} min ago")
         except Exception:
             pass
+    # Pull health (pull_coverage/feeds_snapshot were write-only): one
+    # quiet line so Justin can see the scheduled pull is alive, boards
+    # pulled/skipped, and credits left; problems join the warning.
+    try:
+        from datetime import datetime, timezone
+        from logutil import pull_health_lines
+        cov = core.setting("pull_coverage") if core.SB_ON else None
+        fd = core.setting("feeds_snapshot") if core.SB_ON else None
+        info, warns2 = pull_health_lines(cov, fd, datetime.now(timezone.utc))
+        bits.extend(warns2)
+    except Exception:
+        info = []
     if bits:
         st.warning("Data stale or failed — " + " · ".join(bits))
+    for line in info:
+        st.caption("🩺 " + line)
 
 
 def roi_bars(table):

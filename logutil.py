@@ -148,3 +148,75 @@ def db_error_class(exc):
     if status == 429 or (status and status >= 500):
         return "transient"
     return "unknown"
+
+
+def _as_dict(v):
+    if isinstance(v, dict):
+        return v
+    if isinstance(v, str):
+        try:
+            import json
+            d = json.loads(v)
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def _age_min(iso, now):
+    try:
+        from datetime import datetime, timezone
+        t = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=timezone.utc)
+        return (now - t).total_seconds() / 60
+    except Exception:
+        return None
+
+
+def pull_health_lines(coverage, feeds, now):
+    """(info, warnings) plain-English lines from the scheduled pull's
+    pull_coverage / feeds_snapshot settings. These were write-only: the
+    pull saved them every run and nothing ever showed Justin whether
+    boards were pulled, skipped for credits, or failing. Pure: `now` is
+    an aware datetime; ages are minutes. Overnight silence (cron window
+    13-05 UTC) is by design and never warns."""
+    cov, fd = _as_dict(coverage), _as_dict(feeds)
+    info, warns = [], []
+    if cov:
+        age = _age_min(cov.get("at"), now)
+        bits = []
+        if age is not None:
+            bits.append(f"last auto-pull {age:.0f}m ago" if age < 120
+                        else f"last auto-pull {age / 60:.1f}h ago")
+        pulled, closing = cov.get("pulled"), cov.get("closing_pulled")
+        if pulled is not None:
+            bits.append(f"{pulled} board{'s' if pulled != 1 else ''} pulled"
+                        + (f" ({closing} closing)" if closing else ""))
+        if cov.get("not_due"):
+            bits.append(f"{cov['not_due']} not due yet")
+        if cov.get("main_lines_skipped"):
+            bits.append(f"main lines skipped x{cov['main_lines_skipped']} (cadence/credits)")
+        left = cov.get("credits_left")
+        if left is not None:
+            try:
+                bits.append(f"{int(left):,} credits left")
+            except (TypeError, ValueError):
+                pass
+        if bits:
+            info.append("Auto-pull: " + " · ".join(bits))
+        in_window = now.hour >= 13 or now.hour <= 5
+        if age is not None and age > 75 and in_window:
+            warns.append(f"scheduled pull coverage is {age:.0f} min old")
+        if cov.get("skipped_credit"):
+            warns.append(f"{cov['skipped_credit']} board(s) skipped last pull: "
+                         "credits unknown or below the reserve floor")
+        if cov.get("failed"):
+            warns.append(f"{cov['failed']} board pull(s) failed last run")
+        if cov.get("closing_due") and not cov.get("closing_pulled") \
+                and (cov.get("skipped_credit") or cov.get("failed")):
+            warns.append("a closing board (<=90m to start) was not captured last pull")
+    if fd and fd.get("failures"):
+        warns.append(f"last pull run recorded {fd['failures']} failure(s) "
+                     "(grading/feeds/odds — see push alert)")
+    return info, warns
