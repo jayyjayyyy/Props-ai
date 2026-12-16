@@ -5,7 +5,7 @@ scoreboard/summary (probables carry a Confirmed/Probable status ESPN sends but
 core previously dropped) and Open-Meteo (free, no key).
 """
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from names import player_key
@@ -339,3 +339,232 @@ def score_info(entry, sport, home=None, away=None):
     return {"state": "live", "period": period, "text": text,
             "away_abbr": abbr(a), "home_abbr": abbr(h),
             "away_score": a["score"], "home_score": h["score"]}
+
+# ---------- game recap (end-of-night scores, display only) ----------
+# Pure normalization/merge for the Recap tab. Sources: ESPN scoreboard
+# events (live, free, no odds credits) and stored props_game_results rows
+# (finals memory). Both become one game dict; merge prefers the more
+# finished state so a stale stored "scheduled" never hides a live ESPN
+# score and a stored final survives an ESPN outage.
+
+RECAP_LEAGUES = ["NBA", "NHL", "NFL", "NCAAB", "NCAAF", "MLB"]
+RECAP_LEAGUE_NAMES = {"NBA": "🏀 NBA", "NHL": "🏒 NHL", "NFL": "🏈 NFL",
+                      "NCAAB": "🏀 College basketball", "NCAAF": "🏈 College football",
+                      "MLB": "⚾ MLB"}
+# Extra ESPN scoreboard params widening the college boards past the
+# default top-25/FBS-featured slice (mirrors backfill_5wk.LEAGUES).
+RECAP_ESPN_EXTRA = {"NCAAB": (("groups", "50"), ("limit", "1000")),
+                    "NCAAF": (("groups", "80"), ("limit", "1000"))}
+
+
+def recap_sports_date(start):
+    """ET sports-night date for a start datetime: a 12:30am ET start
+    belongs to the night before, same rollover ESPN/live_scores use."""
+    if not start:
+        return None
+    et = start.astimezone(LOCAL_TZ) if start.tzinfo else start
+    return (et - timedelta(days=1)).date() if et.hour < 6 else et.date()
+
+
+def _recap_state(status_name, state="", completed=False):
+    typ = str(status_name or "").upper()
+    state = str(state or "").lower()
+    if "POSTPONED" in typ:
+        return "postponed"
+    if "CANCEL" in typ:
+        return "canceled"
+    if completed or state == "post" or "FINAL" in typ or typ in ("STATUS_FULL_TIME",):
+        return "final"
+    if state == "in" or typ not in ("", "STATUS_SCHEDULED", "PRE", "STATUS_PRE_GAME"):
+        # STATUS_IN_PROGRESS / HALFTIME / DELAYED / END_PERIOD etc.
+        if "DELAY" in typ:
+            return "delayed"
+        return "live"
+    return "scheduled"
+
+
+def _recap_winner(game):
+    if game.get("state") != "final":
+        return None
+    a, h = game.get("away_score"), game.get("home_score")
+    if a is None or h is None or a == h:
+        return None  # tie (NFL) or missing score: no winner to highlight
+    return "away" if a > h else "home"
+
+
+def _recap_finish(game):
+    game["winner"] = _recap_winner(game)
+    return game
+
+
+def recap_from_espn(league, event):
+    """One ESPN scoreboard event -> recap game dict, or None."""
+    entry = parse_score_event(event)
+    if not entry:
+        return None
+    comp = (event.get("competitions") or [{}])[0]
+    records = {}
+    for c in comp.get("competitors", []) or []:
+        side = c.get("homeAway")
+        if side in ("home", "away"):
+            records[side] = ((c.get("records") or [{}])[0] or {}).get("summary", "") or ""
+    state = _recap_state(entry.get("type"), entry.get("state"), entry.get("completed"))
+    label = ""
+    if state == "final":
+        info = score_info(entry, league)
+        label = (info or {}).get("period") or "Final"
+    elif state in ("live", "delayed"):
+        label = _period_label(entry, league) or ("Delayed" if state == "delayed" else "Live")
+    elif state == "postponed":
+        label = "Postponed"
+    elif state == "canceled":
+        label = "Canceled"
+    return _recap_finish({
+        "league": league, "espn_id": entry.get("id") or "",
+        "start": entry.get("start"), "state": state, "label": label,
+        "away": entry["away"]["name"], "home": entry["home"]["name"],
+        "away_abbr": entry["away"]["abbr"], "home_abbr": entry["home"]["abbr"],
+        "away_score": entry["away"]["score"], "home_score": entry["home"]["score"],
+        "away_record": records.get("away", ""), "home_record": records.get("home", ""),
+        "venue": (comp.get("venue") or {}).get("fullName", "") or "",
+        "source": "espn"})
+
+
+def _parse_dt(v):
+    if isinstance(v, datetime):
+        return v
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _stored_score(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return int(f) if math.isfinite(f) and f >= 0 else None
+
+
+def recap_from_stored(row):
+    """One props_game_results row -> recap game dict, or None."""
+    if not row or not row.get("home_team") or not row.get("away_team"):
+        return None
+    state = _recap_state(row.get("status"), "", bool(row.get("completed")))
+    label = {"final": "Final", "live": "Live", "delayed": "Delayed",
+             "postponed": "Postponed", "canceled": "Canceled"}.get(state, "")
+    return _recap_finish({
+        "league": str(row.get("league") or "").upper(),
+        "espn_id": str(row.get("espn_event_id") or ""),
+        "start": _parse_dt(row.get("game_date")), "state": state, "label": label,
+        "away": row.get("away_team") or "", "home": row.get("home_team") or "",
+        "away_abbr": row.get("away_abbr") or "", "home_abbr": row.get("home_abbr") or "",
+        "away_score": _stored_score(row.get("away_score")),
+        "home_score": _stored_score(row.get("home_score")),
+        "away_record": row.get("away_record") or "",
+        "home_record": row.get("home_record") or "",
+        "venue": row.get("venue") or "", "source": "stored"})
+
+
+_STATE_RANK = {"final": 5, "live": 4, "delayed": 4, "postponed": 3,
+               "canceled": 3, "scheduled": 1}
+
+
+def _recap_key(game):
+    if game.get("espn_id"):
+        return (game["league"], "id", game["espn_id"])
+    day = recap_sports_date(game.get("start"))
+    return (game["league"], "teams", _team_full(game.get("away")),
+            _team_full(game.get("home")), str(day or ""))
+
+
+def merge_recap(stored, espn):
+    """Stored finals + live ESPN games -> one deduped list, start order.
+    Same game from both: the more-finished state wins; on a tie ESPN
+    (fresher) wins, with stored fields filling any blanks."""
+    by_key = {}
+    for game in list(stored or []) + list(espn or []):
+        if not game:
+            continue
+        key = _recap_key(game)
+        old = by_key.get(key)
+        if old is None:
+            by_key[key] = dict(game)
+            continue
+        new_rank = _STATE_RANK.get(game.get("state"), 0)
+        old_rank = _STATE_RANK.get(old.get("state"), 0)
+        winner, loser = (game, old) if new_rank >= old_rank else (old, game)
+        merged = dict(winner)
+        for field, value in loser.items():
+            if merged.get(field) in (None, "") and value not in (None, ""):
+                merged[field] = value
+        by_key[key] = _recap_finish(merged)
+    games = list(by_key.values())
+    games.sort(key=lambda g: (RECAP_LEAGUES.index(g["league"])
+                              if g["league"] in RECAP_LEAGUES else 99,
+                              g.get("start") or datetime.max.replace(tzinfo=timezone.utc),
+                              g.get("away") or ""))
+    return games
+
+
+def recap_summary(games):
+    """Plain-English counts line data: finals/live/still to come."""
+    counts = {"final": 0, "live": 0, "scheduled": 0, "postponed": 0, "canceled": 0}
+    for g in games or []:
+        state = "live" if g.get("state") == "delayed" else g.get("state")
+        if state in counts:
+            counts[state] += 1
+    return counts
+
+
+def _pick_teams(row):
+    home, away = row.get("home_team"), row.get("away_team")
+    if home and away:
+        return away, home
+    game = str(row.get("game") or "")
+    if " @ " in game:
+        away, home = game.split(" @ ", 1)
+        return away.strip(), home.strip()
+    return None, None
+
+
+def recap_markers(games, picks, bets):
+    """{id(game): [marker, ...]} — Justin's PLAY/HIGH picks and placed
+    bets on each recap game, plain English with won/lost when graded.
+    Matched by league + both team names + sports-night date, so a
+    rematch next week never inherits tonight's markers."""
+    index = {}
+    for g in games or []:
+        day = recap_sports_date(g.get("start"))
+        index.setdefault((g["league"], _team_full(g.get("away")),
+                          _team_full(g.get("home")), str(day or "")), []).append(g)
+        # Odds feed and ESPN sometimes swap venue side; index crossed too.
+        index.setdefault((g["league"], _team_full(g.get("home")),
+                          _team_full(g.get("away")), str(day or "")), []).append(g)
+    out = {}
+
+    def add(row, kind):
+        away, home = _pick_teams(row)
+        if not away or not home:
+            return
+        day = recap_sports_date(_parse_dt(row.get("commence_time") or row.get("commence")))
+        hits = index.get((str(row.get("sport") or "").upper(), _team_full(away),
+                          _team_full(home), str(day or "")), [])
+        if len(hits) != 1:
+            return  # doubleheader ambiguity: no marker beats a wrong one
+        result = str(row.get("result") or "").lower()
+        outcome = {"win": "won ✅", "loss": "lost ❌", "push": "pushed",
+                   "void": "void"}.get(result, "not graded yet")
+        what = " ".join(str(x) for x in (row.get("selection"), row.get("side"),
+                                         row.get("point"), row.get("market")) if x not in (None, ""))
+        marker = f"{kind}: {what} — {outcome}" if what else f"{kind} — {outcome}"
+        out.setdefault(id(hits[0]), []).append(marker)
+
+    for row in picks or []:
+        verdict = str(row.get("verdict") or "").upper()
+        if verdict in ("PLAY", "HIGH"):
+            add(row, "⭐ PLAY" if verdict == "PLAY" else "HIGH %")
+    for row in bets or []:
+        add(row, "💵 Your bet")
+    return out

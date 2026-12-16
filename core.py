@@ -1027,14 +1027,15 @@ def espn_match(espn_path, start, home, away):
 
 
 @cache(45)
-def _espn_scoreboard(espn_path, day):
+def _espn_scoreboard(espn_path, day, extra=()):
     """Raw ESPN scoreboard events for one sports day. Display-only and
     fail-soft: short timeout, failures cached briefly and logged at debug
     so a score outage never trips the data banner or blocks the board.
-    Deliberately NOT get(): that caches 5 minutes, too stale for a score."""
+    Deliberately NOT get(): that caches 5 minutes, too stale for a score.
+    extra: ((key, value), ...) widening params (college groups/limit)."""
     try:
         r = requests.get(f"{ESPN}/{espn_path}/scoreboard",
-                         params={"dates": day, "limit": 500}, timeout=4)
+                         params={"dates": day, "limit": 500, **dict(extra)}, timeout=4)
         r.raise_for_status()
         return r.json().get("events", []) or []
     except Exception as _exc:
