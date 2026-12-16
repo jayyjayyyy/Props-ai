@@ -705,6 +705,16 @@ def main():
         history_warehouse.run_from_pull(core)
     except Exception as e:
         print("history warehouse failed (will retry next pull):", e)
+    # 8. Shadow trainer (shadow_trainer.py): refits history-trained
+    # challengers as warehouse chunks land, shadow-scores upcoming
+    # picks, grades them when finals land. Bounded budget, zero odds
+    # credits, never fatal, and live probabilities never read it --
+    # promotion needs the walk-forward gate plus Justin's approval.
+    try:
+        import shadow_trainer
+        shadow_trainer.run_from_pull(core)
+    except Exception as e:
+        print("shadow trainer failed (will retry next pull):", e)
     if not failures:
         try:
             core.save_setting("pull_ok_at", datetime.now(timezone.utc).isoformat())

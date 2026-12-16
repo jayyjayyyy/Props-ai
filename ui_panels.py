@@ -382,7 +382,7 @@ def health_banner():
         bits.extend(warns2)
         # Game memory: stored finals + player stat lines per league and
         # how current capture is (auto_backfill saves this each pull).
-        from logutil import finals_memory_lines, history_lines
+        from logutil import finals_memory_lines, history_lines, shadow_lines
         mem = core.setting("finals_memory") if core.SB_ON else None
         mem_info, mem_warns = finals_memory_lines(
             mem, datetime.now(timezone.utc))
@@ -392,6 +392,11 @@ def health_banner():
         # each pull): seasons loaded per league, accuracy flags.
         hist = core.setting("history_warehouse") if core.SB_ON else None
         info.extend(history_lines(hist))
+        # Shadow trainer (shadow_trainer.py saves it each pull):
+        # challengers learning from landed history chunks, graded in
+        # shadow only -- live picks never read it.
+        shadow = core.setting("shadow_trainer") if core.SB_ON else None
+        info.extend(shadow_lines(shadow))
     except Exception:
         info = []
     if bits:
