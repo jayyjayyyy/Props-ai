@@ -28,6 +28,7 @@ import learn as learn_mod
 import pricing
 import profiles
 import signals as signals_mod
+import usage_feeds
 from logutil import log_fail, db_error_info, classify_db_error, note_success
 from pricing import canonical_prob, decimal, devig, fmt_odds, implied
 from names import player_key as _player_key
@@ -294,6 +295,10 @@ def prob_meta(r):
         "_meta_second_gap_pp": _num(r.get("second_gap_pp")),
         "_meta_steam": True if signals_mod.steam_flag(r) else None,
         "_meta_stale": True if signals_mod.stale_flag(r) else None,
+        # Officials crew (assignment only; no tendency claim). Recorded so
+        # crew tendencies can be learned from our own graded rows later.
+        "_meta_officials": [o.get("name") for o in (r.get("_officials") or [])
+                            if isinstance(o, dict) and o.get("name")] or None,
     }
     return {k: v for k, v in meta.items() if v is not None}
 
@@ -928,13 +933,20 @@ def weather_at(lat, lon, start_iso):
 
 
 @cache(600)
-def lineup_summary(espn_path, espn_id):
-    """Confirmed starters/inactives from ESPN summary boxscore (posted near start)."""
+def summary_context(espn_path, espn_id):
+    """Lineup + officials crew from ONE ESPN summary fetch (gameInfo carries
+    the crew; it was previously fetched and thrown away)."""
     try:
         data, _ = get(f"{ESPN}/{espn_path}/summary", event=espn_id)
-        return feeds.parse_lineup_summary(data)
+        return {"lineup": feeds.parse_lineup_summary(data),
+                "officials": usage_feeds.parse_officials(data)}
     except Exception as _exc:
-        log_fail("core", _exc); return {}
+        log_fail("core", _exc); return {"lineup": {}, "officials": []}
+
+
+def lineup_summary(espn_path, espn_id):
+    """Confirmed starters/inactives from ESPN summary boxscore (posted near start)."""
+    return summary_context(espn_path, espn_id)["lineup"]
 
 
 def game_context(sport, espn_path, games):
@@ -971,8 +983,10 @@ def game_context(sport, espn_path, games):
             info["probable_status"] = {tkey(k): v["status"]
                                        for k, v in feeds.parse_probables(comp).items()}
             info["feeds_at"] = datetime.now(timezone.utc).isoformat()
-            if sport in ("NBA", "NFL", "NHL") and info.get("espn_id"):
-                info["lineup"] = lineup_summary(espn_path, info["espn_id"])
+            if sport in ("NBA", "NFL", "NHL", "MLB") and info.get("espn_id"):
+                sc = summary_context(espn_path, info["espn_id"])
+                info["lineup"] = sc["lineup"]
+                info["officials"] = sc["officials"]
             info["espn_weather"] = (e.get("weather") or {}).get("displayValue", "")
             if sport == "NFL":
                 home_abbr = next((a for t, a in (info.get("abbr") or {}).items()
@@ -1948,6 +1962,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 status=s_["status"] if s_ else None, mates_out=[i["player"] for i in mates],
                 opp_out=[i["player"] for i in out_(opp_tk)], weather=c.get("weather"),
                 starters=c.get("probable_ids") or {}, team_key=tk, opp_key=opp_tk,
+                team_abbr=(c.get("abbr") or {}).get(tk, ""),
                 espn_event=c.get("espn_id"), book_line_mu=r.get("proj"), team_total=team_total,
                 spread=sp, game_time=r.get("commence"), city=c.get("city"), key_def_out=key_def,
                 mate_logs=[logs.get(ix[pkey(i["player"])][0]) for i in mates if pkey(i["player"]) in ix],
@@ -2077,6 +2092,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                                  else tkey(r["selection"]) if bm == "Team Total" else None)
         opp_tk = next((t for t in (c.get("abbr") or {}) if t != tk), None) if tk else None
         r["team"] = (c.get("abbr") or {}).get(tk, "") if tk else ""
+        r["_officials"] = c.get("officials") or []
         r["head"] = hit[3] if hit else ""
         r["logo"] = (c.get("logo") or {}).get(tk, "") if tk else ""
         r["color"] = (c.get("color") or {}).get(tk, "") if tk else ""

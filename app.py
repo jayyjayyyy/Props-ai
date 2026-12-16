@@ -46,7 +46,7 @@ for _mod in (core, model, share):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "quickadd", "appearance"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "quickadd", "appearance", "usage_feeds"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, parlay_math, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -937,6 +937,13 @@ def describe(c):
         bits.append(f"🌤️ {c['espn_weather']}")
     if c.get("b2b"):
         bits.append("😴 Back-to-back: " + ", ".join(c["b2b"]))
+    try:
+        import usage_feeds as _uf
+        crew = _uf.officials_text(c.get("officials"))
+        if crew:
+            bits.append(crew)
+    except Exception:
+        pass
     return bits
 
 
