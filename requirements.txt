@@ -1,6 +1,8 @@
-streamlit
-requests
-google-genai
-numpy
-pandas
-Pillow
+# Upper bounds keep a new major (or Streamlit minor) release from breaking the
+# app on its next restart; raise them on purpose after testing.
+streamlit>=1.68,<1.69
+requests<3
+google-genai<4
+numpy<3
+pandas<4
+Pillow<14

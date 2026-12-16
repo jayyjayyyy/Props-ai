@@ -985,6 +985,21 @@ st.markdown("<style>" + appearance.appearance_css(_theme, _text_size)
             + "</style>", unsafe_allow_html=True)
 ui_auth.gate()
 
+# Grade finished picks and placed bets in the background when the app opens
+# (at most hourly), since the scheduled grading job often doesn't run. When a
+# background grade has saved results since this session last looked, drop the
+# cached Record reads so the results show.
+if SB_ON and not DEMO:
+    core.auto_grade()
+    _grade_gen = core.auto_grade_gen()
+    if st.session_state.get("_grade_gen") not in (None, _grade_gen):
+        _memo_pending_clear = True
+    else:
+        _memo_pending_clear = False
+    st.session_state["_grade_gen"] = _grade_gen
+else:
+    _memo_pending_clear = False
+
 if not DEMO and not core.odds_key() and not core.SB_ON:
     st.markdown(
         '<div class="mast"><div class="wm">Better Bets <i>AI</i></div></div>',
@@ -2046,6 +2061,10 @@ cached_clv.clear = lambda: _memo_clear("cached_clv")
 def refresh_record():
     for f in (record_picks, cached_bets, cached_tickets, cached_clv, cached_watchlist):
         f.clear()
+
+
+if _memo_pending_clear:   # a background grade landed since this session last looked
+    refresh_record()
 
 
 @st.cache_data(ttl=900, show_spinner=False, max_entries=200)

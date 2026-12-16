@@ -123,6 +123,6 @@ for k in ("f_min_prob", "f_h2h", "f_alts", "f_sharp", "f_exchanges",
           "f_stale", "f_density"):
     assert f'key="{k}"' in app, k
 ci = open(os.path.join(ROOT, "docs", "CI_PASTE_IN.md")).read()
-assert "test_quickadd.py" in ci and "quickadd.py" in ci
+assert "tests/run_all.py" in ci and "quickadd.py" in ci   # run_all picks up this file by itself
 
 print("test_quickadd: all passed")

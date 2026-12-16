@@ -479,8 +479,8 @@ def main():
         # sensitivity filtering happens in send_alerts.
         save_error = gv.get("save_error")
         after = None if save_error else known_verdicts(g["id"])
-        _alert_rows.extend(collect_alerts(gv["rows"], before, after,
-                                          save_error, failures))
+        new = collect_alerts(gv["rows"], before, after, save_error, failures)
+        _alert_rows.extend(new)
         print(sport, gv["game"]["away_team"], "@", gv["game"]["home_team"], "rows:", len(gv["rows"]),
               "new alerts:", len(new), "credits left:", left,
               f"({mins_to_start:.0f}m to start)")

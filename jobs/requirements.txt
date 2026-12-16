@@ -1,2 +1,2 @@
-requests
-numpy
+requests<3
+numpy<3

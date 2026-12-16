@@ -4548,7 +4548,10 @@ def save_ticket(rows, sport=None, price=None, stake=None, book=None, source="pho
     if price is None:
         dec = 1.0
         for r in rows:
-            dec *= decimal(r.get("price") or -110)
+            # A misread or glitched leg price (-50, blank, NaN) would turn the
+            # whole parlay price into NaN and fail the save; price it at -110.
+            d = decimal(r.get("price"))
+            dec *= d if math.isfinite(d) else decimal(-110)
         price = int(round((dec - 1) * 100)) if dec >= 2 else int(round(-100 / (dec - 1)))
     row = {"sport": sport or (picks[0]["sport"] if picks else None), "source": source, "legs": legs,
            "price": int(price), "stake": float(stake) if stake else None, "book": book,
@@ -4613,6 +4616,57 @@ def grade_tickets():
             log_fail("core", _exc)
             pass
     return n
+
+
+# ---------- grade on open ----------
+# The scheduled Grade bets job is a GitHub cron, and GitHub runs crons late
+# or not at all on quiet repos, so placed bets could sit ungraded for days.
+# Opening the app now grades finished picks, placed bets and tickets in the
+# background, at most once an hour per server process. The page never waits
+# on it; the next tap after it lands shows the results (auto_grade_gen()
+# bumps so the app knows to drop its cached Record reads).
+AUTO_GRADE_EVERY_S = 3600
+_AUTO_GRADE = {"at": 0.0, "running": False, "gen": 0, "last": None}
+_AUTO_GRADE_LOCK = threading.Lock()
+
+
+def _auto_grade_work():
+    try:
+        picks, bets, tickets = grade_pending(80), grade_bets(), grade_tickets()
+        with _AUTO_GRADE_LOCK:
+            _AUTO_GRADE["last"] = {"picks": picks, "bets": bets, "tickets": tickets,
+                                   "at": datetime.now(timezone.utc).isoformat()}
+            if picks or bets or tickets:
+                _AUTO_GRADE["gen"] += 1
+    except Exception as _exc:
+        log_fail("core", _exc)
+    finally:
+        with _AUTO_GRADE_LOCK:
+            _AUTO_GRADE["running"] = False
+
+
+def auto_grade(now=None, spawn=None):
+    """Start a background grade if none ran in the last hour. Returns True
+    when one was started. spawn(fn) runs the work (a thread by default;
+    tests pass a direct call)."""
+    if not SB_ON:
+        return False
+    t = time.time() if now is None else now
+    with _AUTO_GRADE_LOCK:
+        if _AUTO_GRADE["running"] or t - _AUTO_GRADE["at"] < AUTO_GRADE_EVERY_S:
+            return False
+        _AUTO_GRADE["running"] = True
+        _AUTO_GRADE["at"] = t
+    if spawn is None:
+        threading.Thread(target=_auto_grade_work, name="auto-grade", daemon=True).start()
+    else:
+        spawn(_auto_grade_work)
+    return True
+
+
+def auto_grade_gen():
+    """Bumps each time a background grade saved a result."""
+    return _AUTO_GRADE["gen"]
 
 
 TICKETS_ERROR = None  # last classified props_tickets read error, for the tickets section only
