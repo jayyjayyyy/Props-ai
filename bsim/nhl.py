@@ -5,7 +5,7 @@ from datetime import date
 
 import numpy as np
 
-from .common import num, z, r2, parse_csv, days_between, jsum
+from .common import num, z, r2, parse_csv, days_between, jsum, today_et
 
 KEYS = ["hsog", "hpts", "hg", "ha", "hblk", "hhit", "hsv"]
 LABEL = {"hsog": "Shots on goal", "hpts": "Points", "hg": "Goals", "ha": "Assists", "hblk": "Blocked shots",
@@ -47,7 +47,7 @@ def build(csv, today=None, decay=None, sh_prior=None):
     tb = [r for r in parse_csv(csv["team"]) if _reg(r)]
     sc = [r for r in parse_csv(csv["sched"]) if r.get("game_type") == "R"]
     names = {r["player_id"]: r["full_name"] for r in parse_csv(csv.get("roster") or "") if r.get("full_name")}
-    today = today or date.today().isoformat()
+    today = today or today_et().isoformat()
     before = lambda r: r["game_date"] < today
     tg, by_g = [], {}
     for r in tb:

@@ -4,7 +4,7 @@ from datetime import date
 
 import numpy as np
 
-from .common import num, z, r2, parse_csv, days_between, jsum
+from .common import num, z, r2, parse_csv, days_between, jsum, today_et
 
 STATS = ["pts", "reb", "ast", "fg3m", "stl", "blk", "tov"]
 TEAMS = {"Atlanta Hawks": "ATL", "Boston Celtics": "BOS", "Brooklyn Nets": "BKN", "Charlotte Hornets": "CHA",
@@ -23,7 +23,7 @@ def build(csv, today=None, decay=0.97, prior=None):
     pb = [r for r in parse_csv(csv["player"]) if r.get("season_type") == "2"]
     tb = [r for r in parse_csv(csv["team"]) if r.get("season_type") == "2"]
     sc = parse_csv(csv["sched"], lambda c, k: c[k["season_type"]] == "2")
-    today = today or date.today().isoformat()
+    today = today or today_et().isoformat()
     before = lambda r: r["game_date"] < today
     tg = []
     for r in tb:

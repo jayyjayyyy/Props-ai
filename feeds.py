@@ -6,6 +6,11 @@ core previously dropped) and Open-Meteo (free, no key).
 """
 import math
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from names import player_key
+
+LOCAL_TZ = ZoneInfo("America/New_York")
 
 # NFL stadiums: (lat, lon, roof) roof=fixed|retractable|open. Retractable gets weather
 # unless ESPN confirms indoor; fixed domes never do.
@@ -62,7 +67,7 @@ def parse_probables(comp):
 
 def parse_lineup_summary(summary):
     """Starters/inactives from ESPN summary boxscore when posted (usually near tip).
-    Returns {player_name_lower: {starter, active, did_not_play}}; empty pre-lineup."""
+    Returns {player_key: {starter, active, did_not_play}}; empty pre-lineup."""
     out={}
     for team in ((summary or {}).get("boxscore") or {}).get("players",[]) or []:
         for grp in team.get("statistics",[]) or []:
@@ -71,7 +76,7 @@ def parse_lineup_summary(summary):
                 if not nm: continue
                 if a.get("starter") is None and a.get("active") is None and not a.get("didNotPlay"):
                     continue
-                out[nm.lower()]={"starter":bool(a.get("starter")),
+                out[player_key(nm)]={"starter":bool(a.get("starter")),
                                   "active":a.get("active"),"did_not_play":bool(a.get("didNotPlay"))}
     return out
 
@@ -82,8 +87,11 @@ def rest_travel(start, prev_games, city):
     prev.sort(key=lambda x:x[0],reverse=True)
     if not prev:
         return {"rest_days":None,"b2b":False,"three_in_four":False,"travel_mi":None,"tz_shift":None}
-    gap=(start.date()-prev[0][0].date()).days
-    recent=sum(1 for d,_ in prev if 0<(start.date()-d.date()).days<=3)
+    # Rest is a sports-day concept: compare ET dates, not UTC dates, or a
+    # matinee-after-late-game reads as a back-to-back (and vice versa).
+    et=lambda d: d.astimezone(LOCAL_TZ).date() if d.tzinfo else d.date()
+    gap=(et(start)-et(prev[0][0])).days
+    recent=sum(1 for d,_ in prev if 0<(et(start)-et(d)).days<=3)
     a=CITY_COORDS.get(prev[0][1]); b=CITY_COORDS.get(city)
     tz=round((b[1]-a[1])/15) if a and b else None
     return {"rest_days":max(gap-1,0),"b2b":gap<=1,"three_in_four":recent>=2,

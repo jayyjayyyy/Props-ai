@@ -121,7 +121,9 @@ def test_old_db_without_new_columns_still_saves():
     fake = FakeSB(post_400_once=True)
     with_sb(fake, lambda: core.log_picks([row(sim={"prob": 59.0, "runs": 10})]))
     retry = fake.posts[1][1][0]
-    assert "board_pulled_at" not in retry and "sim_prob" not in retry
+    # Retry drops sim cols, nulls canonical mirrors (no stale p_cal beside
+    # the new prob), and keeps the pull stamp.
+    assert "sim_prob" not in retry and retry["p_cal"] is None and retry["board_pulled_at"]
     assert retry["prob"] == 0.57
 
 

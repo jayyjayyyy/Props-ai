@@ -62,7 +62,7 @@ def _harness(marker=None, fail=(), budget=100, step=0, refresh=False):
             raise RuntimeError("boom")
         return 591
 
-    def refresh_chunk(league, end):
+    def refresh_chunk(league, end, days=2):
         calls.append((f"refresh:{league}", end))
         return {league: {"games": 2, "failures": 1 if f"refresh:{league}" in fail else 0}}
 
@@ -97,7 +97,9 @@ def test_backfill_yesterday_anchor_skip_and_budget():
 
 
 def test_rolling_refresh_daily_marker():
-    full = {"anchor": "2026-12-14", "done": ab.work_units()}
+    # Backfill complete through Dec 12; today Dec 15, so the rolling
+    # refresh owes each league through yesterday (Dec 14).
+    full = {"anchor": "2026-12-12", "done": ab.work_units()}
     store, calls, done = _harness(marker=full, refresh=True,
                                   fail={"refresh:NHL"})
     assert "refresh:NBA" in done and "refresh:NHL" not in done
@@ -109,7 +111,7 @@ def test_rolling_refresh_daily_marker():
                          lambda lg, end: {lg: {"failures": 0}},
                          lambda: 0, today=date(2026, 12, 15),
                          log=lambda *a: None,
-                         run_refresh=lambda lg, end: calls2.append(lg) or
+                         run_refresh=lambda lg, end, days=2: calls2.append(lg) or
                          {lg: {"games": 1, "failures": 0}})
     assert calls2 == ["NHL"] and done2 == ["refresh:NHL"]
 

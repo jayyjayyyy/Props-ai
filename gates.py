@@ -6,32 +6,10 @@ same calibrated probability feeds the price check and the stake.
 """
 from datetime import datetime, timezone
 
-from pricing import beats_ask, contracts_for_stake, cost_per_contract, ev_pct, implied
+from pricing import (beats_ask, canonical_prob, contracts_for_stake,
+                     cost_per_contract, ev_pct, implied)
 
 
-def canonical_prob(r):
-    """The one probability PLAY/Kelly/parlays should use, when available.
-    p_cal is the source; the mirrors follow. NaN/garbage falls through."""
-    import math
-    for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob"):
-        try:
-            v = float(r.get(k))
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(v) and 0 < v < 100:
-            return v / 100.0 if v > 1 else v
-    m = (r.get("model") or {}).get("prob")
-    try:
-        m = float(m)
-    except (TypeError, ValueError):
-        m = None
-    if m is not None and math.isfinite(m) and 0 < m < 100:
-        return m / 100.0
-    try:
-        v = float(r.get("prob"))
-    except (TypeError, ValueError):
-        return None
-    return v / 100.0 if math.isfinite(v) and 0 < v < 100 else None
 
 
 def _age_min(value, now=None):

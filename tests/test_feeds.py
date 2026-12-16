@@ -6,7 +6,9 @@ comp={"competitors":[{"team":{"displayName":"Boston Bruins"},"probables":[{"athl
 {"team":{"displayName":"Florida Panthers"},"probables":[{"athlete":{"id":2,"displayName":"Jacob Markstrom"},"status":{"type":"probable"}}]}]}
 p=feeds.parse_probables(comp); assert p["Boston Bruins"]["status"]=="confirmed" and p["Florida Panthers"]["status"]=="probable"
 s={"boxscore":{"players":[{"statistics":[{"athletes":[{"athlete":{"displayName":"A Player"},"starter":True,"active":True},{"athlete":{"displayName":"B Player"},"starter":False,"active":False}]}]}]}}
-l=feeds.parse_lineup_summary(s); assert l["a player"]["starter"] and l["b player"]["active"] is False
+l=feeds.parse_lineup_summary(s)
+from names import player_key
+assert l[player_key("A Player")]["starter"] and l[player_key("B Player")]["active"] is False
 assert feeds.parse_lineup_summary({})=={}
 start=datetime(2026,12,15,0,0,tzinfo=timezone.utc)
 r=feeds.rest_travel(start,[(start-timedelta(days=1),"Los Angeles"),(start-timedelta(days=3),"Phoenix")],"Boston")

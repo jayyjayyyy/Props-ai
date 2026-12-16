@@ -9,7 +9,7 @@ from datetime import date, datetime
 import requests
 
 from . import nba, nfl_prep, nhl, splits
-from .common import norm
+from .common import norm, today_et
 
 CACHE = os.environ.get("BSIM_CACHE", "/tmp/bsim_cache")
 NFLV = "https://github.com/nflverse/nflverse-data/releases/download"
@@ -52,7 +52,7 @@ def abbr(sport, name):
 
 
 def seasons(today=None):
-    t = today or date.today()
+    t = today or today_et()
     nfl = t.year if t.month >= 8 else t.year - 1
     end = t.year + 1 if t.month >= 8 else t.year    # NBA/NHL files are named by the season's end year
     return nfl, end
@@ -213,7 +213,7 @@ def nfl_weather(g):
         return None
     c = STADIUM.get(g["home"])
     try:
-        days = (date.fromisoformat(g["day"]) - date.today()).days
+        days = (date.fromisoformat(g["day"]) - today_et()).days
     except Exception:
         days = 99
     if not c or days > 15 or days < 0:

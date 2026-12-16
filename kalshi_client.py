@@ -14,7 +14,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from pricing import beats_ask, cost_per_contract, ev_pct
+from names import player_key
+from pricing import beats_ask, canonical_prob, cost_per_contract, ev_pct
 
 API = "https://api.elections.kalshi.com/trade-api/v2"
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; BetterBetsAI)", "Accept": "application/json"}
@@ -261,35 +262,65 @@ def load(sport, session=None):
 
 
 def _norm(s):
-    return re.sub(r"[^a-z0-9 ]", "", (s or "").lower()).strip()
+    """Accent-folded team/title key (player names use names.player_key)."""
+    import unicodedata
+    s = unicodedata.normalize("NFD", str(s or ""))
+    s = "".join(c for c in s if not unicodedata.combining(c)).lower()
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", s.replace("-", " "))).strip()
 
 
 def _team_hit(short, full):
-    a, b = _norm(short), _norm(full)
+    """Nickname or full name matches; a bare city does not. "Los Angeles"
+    is a prefix of both LA clubs and "New York" of both NY clubs, so the
+    old substring test could attach the wrong club's contract in a derby.
+    The nickname is the SUFFIX of the full name ("Red Sox", "Rangers")."""
+    def norm_team(s):
+        t = _norm(s)
+        return "los angeles " + t[3:] if t.startswith("la ") else t
+    a, b = norm_team(short), norm_team(full)
     if not a or not b:
         return False
-    if a == b or a in b or b in a:
+    if a == b:
         return True
-    return a.split()[-1] == b.split()[-1]
+    at, bt = a.split(), b.split()
+    return bt[-len(at):] == at or at[-len(bt):] == bt
 
 
 def _player_exact(a, b):
-    x, y = _norm(a), _norm(b)
-    return bool(x and y and (x == y or x in y or y in x))
+    x, y = player_key(a), player_key(b)
+    return bool(x and y and x == y)
 
 
 def _player_hit(a, b):
-    x, y = _norm(a), _norm(b)
-    if not x or not y:
-        return False
+    """Exact, or surname + an abbreviated first name ("J. Williams").
+    Two different full first names never fuzzy-match: Jalen Williams must
+    not take Jaylin Williams' ask just because only Jaylin is quoted."""
     if _player_exact(a, b):
         return True
-    return x.split()[-1] == y.split()[-1] and x.split()[0][:1] == y.split()[0][:1]
+    x, y = player_key(a).split(), player_key(b).split()
+    if not x or not y or x[-1] != y[-1]:
+        return False
+    fa, fb = x[0], y[0]
+    short, long = (fa, fb) if len(fa) <= len(fb) else (fb, fa)
+    return len(short) <= 2 and long.startswith(short)
 
 
-# Kalshi shortens a few abbreviations relative to the sim's team table (UTAH → UTA, SJS → SJ).
-_SHORT = {"SJS": "SJ", "UTAH": "UTA", "GSW": "GS", "NYK": "NY", "NOP": "NO", "SAS": "SA",
-          "LAK": "LA", "TBL": "TB", "NJD": "NJ", "WAS": "WSH"}
+# Team abbreviations differ by source in BOTH directions: the sim table
+# has GS/NY/SA/NO/WSH/UTAH while Kalshi tickers use GSW/NYK/SAS/NOP/WAS/UTA,
+# and NHL flips the other way (table SJS/TBL/NJD/LAK, tickers SJ/TB/NJ/LA).
+# Alias SETS, so neither direction can silently fail to split a ticker.
+_ALIASES = {}
+for _group in ({"GS", "GSW"}, {"NY", "NYK"}, {"SA", "SAS"}, {"NO", "NOP"},
+               {"WSH", "WAS"}, {"UTAH", "UTA"}, {"PHX", "PHO"}, {"CHA", "CHO"},
+               {"LA", "LAR"}, {"JAX", "JAC"}, {"SJS", "SJ"}, {"TBL", "TB"},
+               {"NJD", "NJ"}, {"LAK", "LA"}):
+    for _c in _group:
+        _ALIASES.setdefault(_c, set()).update(_group)
+
+
+def _codes_for(name, abbr):
+    raw = ((abbr or {}).get(name) or "").upper()
+    return set(_ALIASES.get(raw, {raw})) if raw else set()
 
 
 def _event_blob(q):
@@ -301,9 +332,8 @@ def _event_blob(q):
 
 
 def _code(name, abbr):
-    raw = (abbr or {}).get(name) or ""
-    raw = raw.upper()
-    return _SHORT.get(raw, raw)
+    raw = ((abbr or {}).get(name) or "").upper()
+    return raw
 
 
 def _split_codes(blob, codes):
@@ -332,23 +362,17 @@ def _same_game(q, row, abbr):
     home, away = row.get("home") or "", row.get("away") or ""
     blob = _event_blob(q)
     codes = set()
-    for name, code in (abbr or {}).items():
-        c = (code or "").upper()
-        if not c:
-            continue
-        codes.add(c)
-        codes.add(_SHORT.get(c, c))
-    parts = _split_codes(blob, codes) if blob and codes else []
-    ch, ca = _code(home, abbr), _code(away, abbr)
-    raw_h = ((abbr or {}).get(home) or "").upper()
-    raw_a = ((abbr or {}).get(away) or "").upper()
-    ticker_ok = bool(ch and ca and (ch in parts or raw_h in parts) and (ca in parts or raw_a in parts))
+    for name in (abbr or {}):
+        codes |= _codes_for(name, abbr)
+    parts = set(_split_codes(blob, codes)) if blob and codes else set()
+    ch, ca = _codes_for(home, abbr), _codes_for(away, abbr)
+    ticker_ok = bool(ch and ca and ch & parts and ca & parts)
     named = bool(q.get("team")) and (_team_hit(q["team"], home) or _team_hit(q["team"], away))
     if q.get("kind") == "total":
         return ticker_ok
     if ticker_ok:
         return True
-    if named and (not parts or ch in parts or ca in parts or raw_h in parts or raw_a in parts or not (ch and ca)):
+    if named and (not parts or ch & parts or ca & parts or not (ch and ca)):
         return True
     # No abbreviation table: trust a player name, never a bare total.
     if not abbr and q.get("kind") == "player":
@@ -374,7 +398,7 @@ def match_quote(row, quotes, abbr=None):
     # Surname+initial is only a fallback when it identifies one distinct
     # player in this market/game; otherwise J. Smith vs John Smith is a guess.
     fuzzy_names = {
-        _norm(q.get("player")) for q in quotes
+        player_key(q.get("player")) for q in quotes
         if q.get("market") == market and q.get("kind") == "player"
         and _same_game(q, row, abbr) and _player_hit(q.get("player"), row.get("selection"))
         and not _player_exact(q.get("player"), row.get("selection"))}
@@ -482,18 +506,19 @@ def attach(rows, quotes, abbr=None):
         if not q:
             continue
         n += 1
-        model_p = next((r[k] for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob")
-                        if r.get(k) is not None), None)
-        try:
-            model_p = float(model_p) if model_p is not None else None
-        except (TypeError, ValueError):
-            model_p = None
-        if model_p is not None and not (0 < model_p < 100):
-            model_p = None
-        elif model_p is not None and model_p > 1:
-            model_p = model_p / 100.0
+        # Canonical fields only: a NaN p_cal must fall through to a valid
+        # mirror, and an unstamped row must not price against its market
+        # prob (the profile stamp re-prices it once p_cal exists).
+        shipped = {k: r.get(k) for k in
+                   ("p_cal", "p_canonical", "prob_canonical", "true_prob")}
+        shipped["book_probs"] = r.get("book_probs")
+        model_p = canonical_prob(shipped)
         if model_p is None and (r.get("model") or {}).get("prob") is not None:
-            model_p = r["model"]["prob"] / 100.0
+            try:
+                mp = float(r["model"]["prob"])
+            except (TypeError, ValueError):
+                mp = None
+            model_p = mp / 100.0 if mp is not None and 0 < mp < 100 else None
         r["_kalshi_fetched_at"] = q.get("fetched_at")
         q["model_p"] = model_p
         q["beats"] = beats_ask(model_p, q["ask"]) if model_p is not None else False

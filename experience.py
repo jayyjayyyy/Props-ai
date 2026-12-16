@@ -22,14 +22,10 @@ def _num(x):
 
 
 def _prob_pct(r):
-    """The one shipped hit chance in percent: canonical (p_cal) first,
-    prob only as the fallback for rows that were never stamped."""
-    r = r or {}
-    for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob", "prob"):
-        p = _num(r.get(k))
-        if p is not None and 0 < p < 100:
-            return p * 100 if p <= 1 else p
-    return None
+    """The one shipped hit chance in percent (pricing.canonical_prob)."""
+    from pricing import canonical_prob
+    p = canonical_prob(r or {})
+    return None if p is None else p * 100
 
 
 def _edge(r):

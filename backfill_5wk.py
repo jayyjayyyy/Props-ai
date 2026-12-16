@@ -86,8 +86,8 @@ PLAYERS_CONFLICT = "league,espn_event_id,player_id"
 # ---------- small pure helpers (mirrors of core.py, kept dependency-free) ----------
 def pkey(name):
     """Player match key, identical to core.pkey so rows join to picks/boards."""
-    w = re.sub(r"[^a-z ]", "", (name or "").lower()).split()
-    return " ".join(x for x in w if x not in {"jr", "sr", "ii", "iii", "iv", "v"})
+    from names import player_key
+    return player_key(name)
 
 
 def window(weeks, end=None, days=None):
@@ -353,11 +353,18 @@ def load_player_logs(league, player, weeks=5, limit=100, env=None):
     """Stored game logs for one player (name or player_key), newest first.
     Rows carry the same `stats` dict shape model.season_log produces."""
     start, _ = window(weeks)
-    return supabase_get(PLAYERS_TABLE, {
-        "select": "*", "league": f"eq.{league.upper()}",
-        "player_key": f"eq.{pkey(player)}",
-        "game_date": f"gte.{start.isoformat()}",
-        "order": "game_date.desc", "limit": str(limit)}, env=env)
+    # Rows written before the accent-folding key carry the legacy key;
+    # match either so stored logs don't vanish during the transition.
+    from names import legacy_player_key
+    keys = {pkey(player), legacy_player_key(player)}
+    params = {"select": "*", "league": f"eq.{league.upper()}",
+              "game_date": f"gte.{start.isoformat()}",
+              "order": "game_date.desc", "limit": str(limit)}
+    if len(keys) == 1:
+        params["player_key"] = f"eq.{keys.pop()}"
+    else:
+        params["or"] = "(" + ",".join(f"player_key.eq.{k}" for k in sorted(keys)) + ")"
+    return supabase_get(PLAYERS_TABLE, params, env=env)
 
 
 def load_team_results(league, team_id, weeks=5, limit=100, env=None):
