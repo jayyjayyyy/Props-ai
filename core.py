@@ -3390,10 +3390,15 @@ def order_ladders(rows):
     harder as the line goes up, and the Under and a spread side only easier. Out-of-order
     neighbours are set to their average; lines already in order don't move."""
     ladders = {}
-    for r in rows:
-        if r.get("point") is None or r.get("prob") is None:
+    for r in rows or []:
+        if not isinstance(r, dict):
             continue
-        key = (r.get("event_id"), pkey(r.get("selection") or ""), r.get("market"), r.get("side"))
+        pt, pr = _num(r.get("point")), _num(r.get("prob"))
+        if pt is None or pr is None:
+            continue
+        r["point"], r["prob"] = pt, max(0.0, min(100.0, pr))
+        key = (str(r.get("event_id")), pkey(str(r.get("selection") or "")),
+               str(r.get("market") or "").casefold(), str(r.get("side") or ""))
         ladders.setdefault(key, []).append(r)
     for (_, _, _, side), rs in ladders.items():
         if len(rs) < 2:
@@ -3407,8 +3412,9 @@ def order_ladders(rows):
             # Present rungs only: one rung missing p_cal (or NaN) used to
             # skip the whole field and ship a non-monotone ladder
             # (Over 24.5 likelier than Over 22.5).
-            present = [(r, get(r)) for r in rs
-                       if isinstance(get(r), (int, float)) and math.isfinite(get(r))]
+            present = [(r, max(0.0, min(100.0, get(r)))) for r in rs
+                       if isinstance(get(r), (int, float)) and not isinstance(get(r), bool)
+                       and math.isfinite(get(r))]
             if len(present) < 2:
                 continue
             vals = [v for _, v in present]
@@ -5027,17 +5033,23 @@ def board_rows_for(boards, name, market, nxt=None, team_name=None):
 
 def conflict(a, b):
     """True if two legs can never both win."""
-    if a["event_id"] != b["event_id"] or a["market"] != b["market"]:
+    if not isinstance(a, dict) or not isinstance(b, dict):
         return False
-    bm = base_market(a["market"])
+    if str(a.get("event_id")) != str(b.get("event_id")) or a.get("market") != b.get("market"):
+        return False
+    bm = base_market(a.get("market") or "")
     if bm == "Moneyline":
-        return a["side"] != b["side"]
+        return a.get("side") != b.get("side")
     if bm == "Spread":
-        return a["side"] != b["side"] and (a["point"] or 0) + (b["point"] or 0) <= 0
-    if a["selection"] != b["selection"] or a["side"] == b["side"]:
+        pa, pb = _num(a.get("point")), _num(b.get("point"))
+        return a.get("side") != b.get("side") and pa is not None and pb is not None \
+            and pa + pb <= 0
+    if pkey(str(a.get("selection") or "")) != pkey(str(b.get("selection") or "")) \
+            or a.get("side") == b.get("side"):
         return False
-    over, under = (a, b) if a["side"] == "Over" else (b, a)
-    return over["point"] is not None and under["point"] is not None and over["point"] >= under["point"]
+    over, under = (a, b) if a.get("side") in ("Over", "Yes") else (b, a)
+    po, pu = _num(over.get("point")), _num(under.get("point"))
+    return po is not None and pu is not None and po >= pu
 
 
 SCORING = {"Points", "Pts+Reb+Ast", "Pts+Reb", "Pts+Ast", "3PM", "Pass Yds", "Rec Yds", "Rush Yds",
@@ -5053,8 +5065,13 @@ def _dir(r):
 def leg_corr_kind(a, b):
     """(starting correlation, kind) for two legs winning. Positive = they tend to win together.
     Built from how the stats are related. learn() can rescale a kind from graded results."""
-    if a["event_id"] != b["event_id"]:
+    if not isinstance(a, dict) or not isinstance(b, dict) \
+            or str(a.get("event_id")) != str(b.get("event_id")):
         return 0.0, None
+    a = {**a, "market": a.get("market") or "", "side": a.get("side") or "",
+         "selection": a.get("selection") or ""}
+    b = {**b, "market": b.get("market") or "", "side": b.get("side") or "",
+         "selection": b.get("selection") or ""}
     ta, tb = a["market"] in TEAM_MARKETS, b["market"] in TEAM_MARKETS
     if ta and tb:
         (pa, ba), (pb, bb) = split_market(a["market"]), split_market(b["market"])
@@ -5063,7 +5080,11 @@ def leg_corr_kind(a, b):
             same = tkey(a["side"]) == tkey(b["side"])
             return (0.8 if same else -0.8) * same_p, "team_sides"
         if ba in ("Game Total", "Team Total") and bb in ("Game Total", "Team Total"):
-            return (0.75 if ba == bb else 0.6) * same_p * _dir(a) * _dir(b), "team_totals"
+            if ba == bb == "Team Total" and tkey(a["selection"]) != tkey(b["selection"]):
+                rho = 0.35  # two different teams' totals share pace, not identity
+            else:
+                rho = 0.75 if ba == bb else 0.6
+            return rho * same_p * _dir(a) * _dir(b), "team_totals"
         if {ba, bb} & {"Team Total"} and {ba, bb} & {"Moneyline", "Spread"}:
             tt, sd_ = (a, b) if ba == "Team Total" else (b, a)
             mine = tkey(tt["selection"]) == tkey(sd_["side"])
@@ -5081,7 +5102,7 @@ def leg_corr_kind(a, b):
         mine = pl.get("team") and tkey(team["side"]) == tkey(pl.get("team", ""))
         rho = 0.15 if pl["market"] in SCORING else 0.05
         return (rho if mine else -rho / 2) * _dir(pl), "side_player"
-    if a["selection"] == b["selection"]:
+    if pkey(a["selection"]) == pkey(b["selection"]) and a["selection"]:
         ma, mb = a["market"], b["market"]
         related = ma in mb or mb in ma or "+" in ma + mb
         return (0.75 if related else 0.35) * _dir(a) * _dir(b), ("player_related" if related else "player_other")
@@ -5206,8 +5227,8 @@ def parlay_detail(legs, sims=40000, dec=None):
         return v if math.isfinite(v) else None
     reduced = {}
     for l in legs:
-        key = (l.get("event_id"), l.get("market"), pkey(l.get("selection") or ""),
-               l.get("side"))
+        key = (str(l.get("event_id")), str(l.get("market") or "").casefold(),
+               pkey(str(l.get("selection") or "")), str(l.get("side") or ""))
         pt = _pt(l)
         if key not in reduced or pt is None:
             reduced.setdefault(key, l)
@@ -5275,6 +5296,18 @@ def parlay_detail(legs, sims=40000, dec=None):
                 log_fail("core.parlay_detail", _exc, level="debug")
                 prob_cond, method = indep_cond, "indep"
     PARLAY_METHOD["last"] = method
+    # Nested reduction keeps the harder leg; if its stored chance is
+    # corruptly above the easier leg's, the joint still cannot exceed
+    # any original leg (Frechet), easier legs included.
+    orig_ps = []
+    for l in legs:
+        p0 = canonical_prob(l)
+        if p0 is None:
+            p0 = (_num(l.get("prob")) or 0) / 100
+        if math.isfinite(p0):
+            orig_ps.append(min(max(p0, 0.0), 1.0))
+    if orig_ps:
+        prob_cond = min(prob_cond, min(orig_ps))
     # Frechet bounds for the outright-win joint: no correlation story can
     # put it outside [max(0, sum(w)-(n-1)), min(w)].
     if ws:
@@ -5287,6 +5320,8 @@ def parlay_detail(legs, sims=40000, dec=None):
     # P(no leg loses): exact under independence; correlated keeps the
     # independent push-and-rest-win mass on top of the joint, clamped to
     # the Frechet bounds of the not-lose events.
+    if orig_ps:
+        prob = min(prob, min(orig_ps))
     rs = [w + q for w, q in zip(ws, qs)]
     p_no_loss_indep = float(np.prod(rs)) if rs else 1.0
     if method == "indep" or not rs:

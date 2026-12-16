@@ -306,11 +306,14 @@ def _fin(v, default=None):
 
 def game_params(sport, rows):
     """Projected home margin / total and their SDs: the team model if it has one, else the market."""
+    rows = [r for r in rows or [] if isinstance(r, dict)]
     for r in rows:
-        g = (r.get("model") or {}).get("game") if isinstance(r, dict) else None
+        g = (r.get("model") or {}).get("game") if isinstance(r.get("model"), dict) else None
         if g and all(_fin(g.get(k)) is not None for k in ("margin", "total", "sd", "tsd")) \
                 and _fin(g.get("total")) > 0 and _fin(g.get("sd")) > 0 and _fin(g.get("tsd")) > 0:
-            return {"sport": sport, **g, "src": "team model",
+            return {"sport": sport, "margin": _fin(g["margin"]), "total": _fin(g["total"]),
+                    "sd": min(_fin(g["sd"]), 100.0), "tsd": min(_fin(g["tsd"]), 100.0),
+                    "src": "team model",
                     "event_id": r.get("event_id"), "home": r.get("home"), "away": r.get("away"),
                     "commence": r.get("commence"),
                     "goalie_uncertain": any(r.get("goalie_uncertain") for r in rows)}
@@ -324,7 +327,7 @@ def game_params(sport, rows):
     if tot is None:
         return None
     r0 = rows[0] if rows else {}
-    return {"sport": sport, "margin": -(sp["point"]) if sp else 0.0, "total": float(tot), "sd": sd,
+    return {"sport": sport, "margin": -_fin(sp["point"]) if sp else 0.0, "total": float(tot), "sd": sd,
             "tsd": tsd, "src": "market lines", "event_id": r0.get("event_id"),
             "home": r0.get("home"), "away": r0.get("away"), "commence": r0.get("commence"),
             "goalie_uncertain": any(r.get("goalie_uncertain") for r in rows)}
@@ -369,20 +372,34 @@ def _solve_mu(dist, line, side, p, sd, phi=0.0, shift=None):
 
 def leg_params(r, gp, team_key=None):
     """What the simulator needs for one bet (small, so it can be saved with the board)."""
+    if not isinstance(r, dict) or not r.get("market"):
+        return None
     period, bm = split_market(r["market"])
+    if period and period not in PERIOD_F:
+        return None
     if r["market"] in core.TEAM_MARKETS:
-        if r.get("point") is None and bm != "Moneyline":
+        pt = _fin(r.get("point"))
+        if pt is None and bm != "Moneyline":
             return None
-        who = r["selection"] if bm == "Team Total" else r["side"]
-        return {"kind": "team", "base": bm, "period": period, "home": tkey(who) == tkey(r.get("home", "")),
-                "side": r["side"], "point": r.get("point")}
+        who = r.get("selection") if bm == "Team Total" else r.get("side")
+        home_k, away_k = tkey(r.get("home", "")), tkey(r.get("away", ""))
+        if bm in ("Game Total", "Team Total") and r.get("side") not in ("Over", "Under"):
+            return None
+        if bm == "Team Total" and tkey(who or "") not in (home_k, away_k):
+            return None
+        if bm in ("Spread", "Moneyline") and tkey(who or "") not in (home_k, away_k):
+            return None
+        return {"kind": "team", "base": bm, "period": period, "home": tkey(who or "") == home_k,
+                "side": r.get("side"), "point": pt}
     m = r.get("model")
     if not m or m.get("kind") == "team" or r.get("point") is None or "dist" not in m:
         return None
     if not team_key:
         return None
     team_home = team_key == tkey(r.get("home", ""))
-    side = r["side"]
+    side = r.get("side")
+    if side not in ("Over", "Under", "Yes", "No") or not r.get("selection"):
+        return None
     # A NaN/inf model field must never become a saved sim_leg: NaN mu/sd
     # prices every run NaN and is invalid JSON for the board save. Reject
     # the leg (no sim) instead of simulating garbage.
@@ -419,7 +436,8 @@ def leg_params(r, gp, team_key=None):
             "status_conflict": crosscheck_status(m.get("status"), r.get("status"))[1],
             "phi_source": m.get("phi_source"), "phi_n": m.get("phi_n"),
             "player": pkey(r["selection"]), "side": side, "point": float(r["point"]),
-            "had_blowout": any(c.get("key") == "blowout" for c in m.get("checks", []))}
+            "had_blowout": any(isinstance(c, dict) and c.get("key") == "blowout"
+                               for c in m.get("checks", []) if isinstance(m.get("checks"), list))}
 
 
 class Game:
@@ -435,6 +453,12 @@ class Game:
             seed = game_seed(gp.get("sport"), gp.get("event_id"), gp.get("home"),
                              gp.get("away"), gp.get("commence"))
         self.seed = seed
+        gp = dict(gp or {})
+        gp["total"] = max(_fin(gp.get("total"), 0.0) or 0.0, 0.0)
+        gp["margin"] = _fin(gp.get("margin"), 0.0) or 0.0
+        gp["sd"] = min(max(_fin(gp.get("sd"), 12.0) or 12.0, 0.01), 100.0)
+        gp["tsd"] = min(max(_fin(gp.get("tsd"), 15.0) or 15.0, 0.01), 100.0)
+        self.gp = gp
         self.rng = self._rng("game")
         z_m, z_t = self.rng.standard_normal(runs), self.rng.standard_normal(runs)
         self.z_m, self.z_t = z_m, z_t
@@ -1333,9 +1357,12 @@ def _enforce_alt_monotone(rows):
     own ladder. Convert every leg to implied Over chance, average legs at
     the same line, enforce decreasing in line order, convert back."""
     groups = {}
-    for r in rows:
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
         lp = r.get("sim_leg") or {}
-        if lp.get("kind") == "prop" and r.get("sim"):
+        if lp.get("kind") == "prop" and isinstance(r.get("sim"), dict) \
+                and _fin(lp.get("point")) is not None and _fin(r["sim"].get("prob")) is not None:
             groups.setdefault((lp["player"], lp["market"]), []).append(r)
     for rs in groups.values():
         if len(rs) < 2:
@@ -1390,12 +1417,18 @@ def joint(legs, runs=RUNS):
     quantile-preserving threshold only when canonical differs materially).
     Small joint/small-p tails deepen to 100k runs.
     """
-    if not legs or any(not l.get("sim_leg") or not l.get("sim_game") for l in legs):
+    if not legs or any(not isinstance(l, dict) or not isinstance(l.get("sim_leg"), dict)
+                       or not isinstance(l.get("sim_game"), dict) for l in legs):
         return None
     probs = []
     for l in legs:
         p = core.canonical_prob(l)
-        probs.append(min(max(p if p is not None else l["prob"] / 100, 0.001), 0.999))
+        if p is None:
+            pv = _fin(l.get("prob"))
+            p = pv / 100 if pv is not None else None
+        if p is None or not math.isfinite(p):
+            return None
+        probs.append(min(max(p, 0.001), 0.999))
     if min(probs) < 0.05 or float(np.prod(probs)) < 0.02:
         runs = max(runs, DEEP_RUNS)
     g = Game(legs[0]["sim_game"], runs=runs)
