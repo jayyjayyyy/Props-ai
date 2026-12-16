@@ -1463,9 +1463,15 @@ def add_recent(picks, sport, ctx):
 
 # ---------- line movement + tracking ----------
 def line_moves(rows):
-    """Compare each line to the first time we saw it, then save this snapshot."""
+    """Compare each line to the first time we saw it, then save this snapshot.
+
+    Returns {"saved": n_rows, "error": str|None}: a snapshot save failure
+    used to be swallowed (log only), so the scheduled pull counted the
+    opening/closing capture as done and the heartbeat stayed green while
+    CLV history silently had a hole. Callers that persist-after-pull
+    (jobs/pull.py) now see and report it; other callers may ignore it."""
     if not SB_ON or not rows:
-        return
+        return {"saved": 0, "error": None}
     ids = sorted({r["event_id"] for r in rows})
     try:
         hist = _paged_snapshots({
@@ -1537,6 +1543,7 @@ def line_moves(rows):
             r["move"] = f"Line moved {fp:g} → {r['point']:g}"
             # A line moving away from your side means the market is backing it.
             r["move_pp"] = 3.0 if ((r["point"] > fp) == (r["side"] == "Over")) else -3.0
+    _saved, _save_error = 0, None
     try:
         snap, _seen_snap = [], set()
         for r in rows:
@@ -1574,9 +1581,12 @@ def line_moves(rows):
                     "best_book": "Kalshi", "n_books": kq.get("depth") or 0})
         if snap:
             sb("POST", "props_snapshots", json=snap, prefer="return=minimal")
+            _saved = len(snap)
     except Exception as _exc:
         log_fail("core", _exc)
+        _save_error = str(_exc)
     apply_momentum(rows)
+    return {"saved": _saved, "error": _save_error}
 
 
 MOMENTUM = {"lambda": 0.0, "info": {"adopted": False, "reason": "not run"}}
@@ -4341,7 +4351,7 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
         # Injury list is cached <=15m in core.injuries; stamp pull time so the
         # 60m PLAY cap is absolute rather than relative.
         r["_injury_at"] = pulled_now
-    line_moves([r for r in rows if not r.get("alt")])
+    _snap = line_moves([r for r in rows if not r.get("alt")]) or {}
     add_flags(rows, inj, ctx)
     add_recent([r for r in rows if r["market"] in TEAM_MARKETS], sport, ctx)
     apply_checks(rows, sport, ctx, inj, min_prob)
@@ -4367,15 +4377,25 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
     gv = {"id": g["id"], "sport": sport, "game": {k: v for k, v in g.items() if k != "_start"},
           "rows": rows, "ctx": ctx, "inj": inj, "credits": credits, "stale": stale,
           "pulled": pulled.isoformat(), "min_prob": min_prob, "markets": tuple(markets), "raw": raw,
-          "save_error": save_error}
-    if save:
-        save_board(gv)
+          "save_error": save_error,
+          "snapshots_saved": _snap.get("saved", 0)}
+    if _snap.get("error"):
+        gv["save_error"] = "; ".join(
+            x for x in (gv["save_error"],
+                        f"line snapshots: {_snap['error']}") if x)
+    if save and not save_board(gv):
+        gv["save_error"] = "; ".join(
+            x for x in (gv["save_error"], "board save failed") if x)
     return gv
 
 
 def save_board(gv):
+    """Persist the board; True when saved (or when the post-tip guard
+    deliberately keeps the last pre-game board), False on failure --
+    the failure used to be swallowed, so a pull could report success
+    with nothing saved."""
     if not SB_ON:
-        return
+        return False
     g = gv["game"]
     # A post-tip pull must not overwrite the last pre-game board:
     # grade_boards grades that board into props_outcomes, and an in-play
@@ -4388,7 +4408,7 @@ def save_board(gv):
                 "event_id": f"eq.{gv['id']}"}) or []
             if old and old[0].get("pulled_at") and \
                     ts(old[0]["pulled_at"]) < ts(g["commence_time"]):
-                return
+                return True
     except Exception as _exc:
         log_fail("core.save_board", _exc)
     row = {"event_id": gv["id"], "sport": gv["sport"], "game": f"{g['away_team']} @ {g['home_team']}",
@@ -4401,10 +4421,11 @@ def save_board(gv):
         try:
             sb("POST", "props_board", params={"on_conflict": "event_id"},
                prefer="resolution=merge-duplicates,return=minimal", json=[{**row, **extra}])
-            return
+            return True
         except Exception as _exc:
             log_fail("core", _exc)
             continue
+    return False
 
 
 # Boards are read a few at a time. A night of NBA boards is ~24 MB of

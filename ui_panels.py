@@ -376,7 +376,9 @@ def health_banner():
         from logutil import pull_health_lines
         cov = core.setting("pull_coverage") if core.SB_ON else None
         fd = core.setting("feeds_snapshot") if core.SB_ON else None
-        info, warns2 = pull_health_lines(cov, fd, datetime.now(timezone.utc))
+        clv = core.setting("clv_status") if core.SB_ON else None
+        info, warns2 = pull_health_lines(cov, fd, datetime.now(timezone.utc),
+                                         clv=clv)
         bits.extend(warns2)
         # Game memory: stored finals + player stat lines per league and
         # how current capture is (auto_backfill saves this each pull).

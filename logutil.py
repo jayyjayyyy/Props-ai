@@ -174,7 +174,7 @@ def _age_min(iso, now):
         return None
 
 
-def pull_health_lines(coverage, feeds, now):
+def pull_health_lines(coverage, feeds, now, clv=None):
     """(info, warnings) plain-English lines from the scheduled pull's
     pull_coverage / feeds_snapshot settings. These were write-only: the
     pull saved them every run and nothing ever showed Justin whether
@@ -216,6 +216,32 @@ def pull_health_lines(coverage, feeds, now):
         if cov.get("closing_due") and not cov.get("closing_pulled") \
                 and (cov.get("skipped_credit") or cov.get("failed")):
             warns.append("a closing board (<=90m to start) was not captured last pull")
+    # Opening/closing capture + CLV coverage, saved by the pull itself:
+    # every game in the 36h window gets main-line snapshots, boards add
+    # props snapshots, and CLV is computed after grading each run.
+    line_bits = []
+    if cov.get("games_seen") is not None:
+        line_bits.append(f"{cov['games_seen']} game(s) in the next 36h")
+    if cov.get("main_line_games"):
+        line_bits.append(f"opening/closing main lines saved for "
+                         f"{cov['main_line_games']} game(s) last pull")
+    if cov.get("snapshot_rows_saved"):
+        line_bits.append(f"{cov['snapshot_rows_saved']:,} line snapshots saved")
+    clv_d = _as_dict(clv)
+    if clv_d.get("n"):
+        avg = clv_d.get("avg")
+        cov_pct = clv_d.get("coverage")
+        line_bits.append(
+            f"CLV {avg:+.1f} pts over {clv_d['n']} graded pick(s)"
+            + (f" ({cov_pct:.0%} had a closing line)"
+               if isinstance(cov_pct, (int, float)) else "")
+            if isinstance(avg, (int, float)) else
+            f"CLV tracked on {clv_d['n']} graded pick(s)")
+    elif clv_d.get("eligible"):
+        line_bits.append("CLV: no graded pick had a closing line yet "
+                         f"({clv_d['eligible']} eligible)")
+    if line_bits:
+        info.append("Lines & CLV: " + " · ".join(line_bits))
     if fd and fd.get("failures"):
         warns.append(f"last pull run recorded {fd['failures']} failure(s) "
                      "(grading/feeds/odds — see push alert)")
