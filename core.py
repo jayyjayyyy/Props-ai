@@ -1928,8 +1928,11 @@ def grade_boards(max_games=20):
         return 0, 0
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=4)).isoformat()
     try:
+        # List the boards WITHOUT their rows. An NBA board is ~1 MB of rows,
+        # and asking for 20 of them at once timed out in the database every
+        # time (Dec 15), so no board was ever graded and learn() had no data.
         boards = sb("GET", "props_board", params={
-            "select": "event_id,sport,home_team,away_team,commence_time,pulled_at,rows",
+            "select": "event_id,sport,home_team,away_team,commence_time,pulled_at",
             "graded_at": "is.null", "commence_time": f"lt.{cutoff}",
             "order": "commence_time.asc", "limit": str(max_games)}) or []
     except Exception as _exc:
@@ -1960,6 +1963,14 @@ def grade_boards(max_games=20):
                     log_fail("core", _exc)
                     pass
             continue
+        if "rows" not in b:
+            try:  # one board's rows at a time
+                got = sb("GET", "props_board", params={
+                    "select": "rows", "event_id": f"eq.{b['event_id']}", "limit": "1"}) or []
+            except Exception as _exc:
+                log_fail("core", _exc)
+                continue  # try this board again on a later run
+            b["rows"] = (got[0] or {}).get("rows") if got else []
         boxes, out, seen = {}, [], set()
         game = f"{b['away_team']} @ {b['home_team']}"
         espn_down = False
@@ -2112,6 +2123,27 @@ def fetch_logs(espn, ids):
     ids = list(ids)
     with ThreadPoolExecutor(8) as ex:
         return dict(zip(ids, ex.map(lambda a: model.season_log(espn, a), ids)))
+
+
+def one_book_edge(r, p, ev_min):
+    """The fail text when the edge rests on one book's price, else None.
+
+    PLAY picks went 18-35 from Dec 12-15 (the app said ~55%), and the ones
+    priced at Bovada went 4-15: one book far off the rest was the whole
+    "edge", and that book turned out right. So a PLAY also needs the next
+    best price at a different book to clear the EV bar."""
+    second = r.get("second_price")
+    if second is None or p is None:
+        return None
+    try:
+        q_ = push_prob(r) or 0.0
+        ev2 = round((1 - q_) * (p * decimal(second) - 1) * 100, 1)
+    except Exception:
+        return None
+    if ev2 >= ev_min:
+        return None
+    return (f"Only {r.get('book')} pays this: at {r.get('second_book') or 'the next book'} "
+            f"{fmt_odds(second)} it's {ev2:+.1f}% EV")
 
 
 def apply_checks(rows, sport, ctx, inj, min_prob):
@@ -2378,6 +2410,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         r["kalshi_max"] = kalshi_max_cents(p, ev_min)
         if r.get("move_pp", 0) <= -3:
             gates["Price"] = ("fail", "Market moving against this side")
+        elif r["ev"] >= ev_min and (one_ := one_book_edge(r, p, ev_min)):
+            gates["Price"] = ("fail", one_)
         elif r["ev"] >= ev_min:
             gates["Price"] = ("pass", f"{r['ev']:+.1f}% EV at {r['best odds']} ({r['book']})" + bar)
         else:
@@ -2690,6 +2724,8 @@ def _refresh_price_risk(r):
     r["kalshi_max"] = kalshi_max_cents(p, ev_min)
     if r.get("move_pp", 0) <= -3:
         gates["Price"] = ("fail", "Market moving against this side")
+    elif (r.get("ev") or 0) >= ev_min and (one_ := one_book_edge(r, p, ev_min)):
+        gates["Price"] = ("fail", one_)
     elif (r.get("ev") or 0) >= ev_min:
         gates["Price"] = ("pass", f"{r['ev']:+.1f}% EV at {r['best odds']} ({r['book']})" + bar)
     else:
@@ -3238,6 +3274,21 @@ def graded_rows(select, extra=None, optional=()):
             return datetime.min.replace(tzinfo=timezone.utc)
     rows.sort(key=lambda r: (_when(r), str(r.get("pick_key") or "")), reverse=True)
     return rows
+
+
+@cache(3600)
+def tier_picks():
+    """Graded PLAY and HIGH picks (verdict, result, prob only) for the
+    record line above Highlighted bets. A few hundred small rows."""
+    if not SB_ON:
+        return []
+    try:
+        return _paged("props_picks", {"select": "verdict,result,prob",
+                                      "verdict": "in.(PLAY,HIGH)", "result": "in.(win,loss)",
+                                      "order": "commence_time.desc,pick_key.asc"}, cap=20000)
+    except Exception as _exc:
+        log_fail("core", _exc)
+        return []
 
 
 @cache(21600)

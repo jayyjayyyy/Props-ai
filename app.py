@@ -2729,7 +2729,7 @@ def track_record():
         st.dataframe(show_b, hide_index=True, width="stretch")
     try:
         tend = experience.tendencies(cached_bets(), cached_tickets())
-        if tend["n"]:
+        if tend["n"] or tend.get("n_legs"):
             st.subheader("🧭 Your tendencies")
             st.caption("From bets you actually placed — small samples are labeled, not judged.")
             for title, rows_ in (("By sport", tend["by_sport"]), ("By market", tend["by_market"])):
@@ -3168,6 +3168,13 @@ def game_view(gv, min_prob):
                 key=lambda r: (r["verdict"] != "PLAY",
                                not quickadd.is_favorite(r, _favs), -r["prob"]))
     st.subheader("Highlighted bets")
+    if SB_ON and not DEMO:
+        try:
+            _tl = experience.tier_line(experience.tier_record(core.tier_picks()))
+        except Exception:
+            _tl = ""
+        if _tl:
+            st.caption(_tl)
     st.caption("✅ PLAY = every check passed. A failed check is not a play. "
                f"🔥 HIGH % = {min_prob}%+ to hit and clears the matchup and situation checks, but the "
                "price is short of +2.5% EV.")

@@ -363,16 +363,19 @@ def tendencies(bets, tickets=None, min_n=3):
             rows.append({"sport": t.get("sport"), "market": "Parlay / ticket",
                          "result": t["result"], "stake": t.get("stake"),
                          "price": t.get("price")})
-    # Ticket legs count too when they carry sport/market/result.
+    # Ticket legs count by MARKET only (how did my Points legs do?). By
+    # sport the ticket itself already counts once; adding its legs too made
+    # one lost 3-leg parlay with 2 winning legs read "NBA 2-2, break-even".
+    legs = []
     for t in tickets or []:
         for leg in t.get("legs") or []:
             if leg.get("result") in ("win", "loss") and leg.get("market"):
-                rows.append({**leg, "stake": None, "price": leg.get("price")})
+                legs.append({**leg, "stake": None, "price": leg.get("price")})
     groups = {}
-    for key_fn, kind in ((lambda b: b.get("sport") or "?", "sport"),
-                         (lambda b: b.get("market") or "?", "market")):
+    for key_fn, kind, sample in ((lambda b: b.get("sport") or "?", "sport", rows),
+                                 (lambda b: b.get("market") or "?", "market", rows + legs)):
         agg = defaultdict(lambda: {"n": 0, "w": 0, "staked": 0.0, "profit": 0.0})
-        for b in rows:
+        for b in sample:
             a = agg[key_fn(b)]
             a["n"] += 1
             a["w"] += b["result"] == "win"
@@ -384,7 +387,7 @@ def tendencies(bets, tickets=None, min_n=3):
         out = []
         for name, a in agg.items():
             roi = a["profit"] / a["staked"] if a["staked"] else None
-            if a["n"] < min_n:
+            if a["n"] < min_n or (a["n"] < 10 and (roi is None or abs(roi) >= 0.10)):
                 read = f"only {a['n']} graded — too few to judge"
             elif roi is not None and roi <= -0.15 and a["n"] >= 10:
                 read = "bleeding — consider cutting this"
@@ -400,7 +403,7 @@ def tendencies(bets, tickets=None, min_n=3):
                         "read": read})
         groups[kind] = sorted(out, key=lambda x: -x["n"])
     return {"by_sport": groups["sport"], "by_market": groups["market"],
-            "n": len(rows)}
+            "n": len(rows), "n_legs": len(legs)}
 
 
 def countdown_label(mins):
@@ -538,3 +541,36 @@ def label(seen_price, got_price, seen_book=None, got_book=None):
         return f"{seen} · {got} (same price)"
     word = "better" if slip > 0 else "worse"
     return f"{seen} · {got} ({slip:+.1f} pts {word})"
+
+
+# ---------- how each highlight tier has done ----------
+
+
+def tier_record(rows):
+    """{verdict: {"w", "l", "n", "hit", "said"}} for PLAY and HIGH over
+    graded picks. said = the average chance the app gave them (DB prob is a
+    fraction). Pushes and voids are left out, like the record."""
+    out = {}
+    for v in ("PLAY", "HIGH"):
+        rs = [r for r in rows or [] if isinstance(r, dict) and r.get("verdict") == v
+              and r.get("result") in ("win", "loss")]
+        if not rs:
+            continue
+        w = sum(r["result"] == "win" for r in rs)
+        ps = [p for p in (_num(r.get("prob")) for r in rs) if p is not None and 0 < p < 1]
+        out[v] = {"w": w, "l": len(rs) - w, "n": len(rs), "hit": w / len(rs),
+                  "said": sum(ps) / len(ps) if ps else None}
+    return out
+
+
+def tier_line(rec, min_n=10):
+    """One plain line for the top of Highlighted bets, or '' with too few.
+    'So far: ✅ PLAY 18-35 (34%, the app said 55%) · 🔥 HIGH 128-68 (65%, said 64%)'"""
+    parts = []
+    for v, icon in (("PLAY", "✅"), ("HIGH", "🔥")):
+        x = (rec or {}).get(v)
+        if not x or x["n"] < min_n:
+            continue
+        said = f", the app said {x['said']:.0%}" if x.get("said") is not None else ""
+        parts.append(f"{icon} {v} {x['w']}-{x['l']} ({x['hit']:.0%}{said})")
+    return ("So far: " + " · ".join(parts)) if parts else ""
