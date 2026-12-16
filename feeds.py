@@ -45,12 +45,23 @@ CITY_COORDS = {
  "Vancouver":(49.28,-123.11),"Washington":(38.90,-77.02),"Winnipeg":(49.89,-97.14),
 }
 
+def _coord(a):
+    try:
+        lat, lon = float(a[0]), float(a[1])
+    except (TypeError, ValueError, IndexError, KeyError):
+        return None
+    if not (math.isfinite(lat) and math.isfinite(lon)
+            and -90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    return lat, lon
+
 def haversine_mi(a,b):
+    a, b = _coord(a), _coord(b)
     if not a or not b: return None
     r=3959.0; p1,p2=math.radians(a[0]),math.radians(b[0])
     dp=math.radians(b[0]-a[0]); dl=math.radians(b[1]-a[1])
     h=math.sin(dp/2)**2+math.cos(p1)*math.cos(p2)*math.sin(dl/2)**2
-    return round(2*r*math.asin(math.sqrt(h)))
+    return round(2*r*math.asin(math.sqrt(min(1.0, max(0.0, h)))))
 
 def parse_probables(comp):
     """{team displayName: {name,id,status}} from scoreboard competitors.
@@ -66,10 +77,12 @@ def parse_probables(comp):
             ath=p.get("athlete") or {}
             if not isinstance(ath, dict):
                 ath = {}
-            st=((p.get("status") or {}).get("type") or "").lower() \
-                if isinstance(p.get("status"), dict) else ""
-            out[nm]={"name":ath.get("displayName",""),"id":str(ath.get("id","")),
-                     "status":st if st in ("confirmed","probable") else (st or "probable")}
+            raw_st=(p.get("status") or {}).get("type") if isinstance(p.get("status"), dict) else ""
+            st=str(raw_st or "").strip().lower()
+            name=str(ath.get("displayName") or "").strip()
+            if nm and name and nm not in out:
+                out[nm]={"name":name,"id":str(ath.get("id","") or ""),
+                         "status":st if st in ("confirmed","probable") else (st or "probable")}
     return out
 
 def parse_lineup_summary(summary):
@@ -92,17 +105,49 @@ def parse_lineup_summary(summary):
                 nm=((a.get("athlete") or {}).get("displayName") or "").strip() \
                     if isinstance(a.get("athlete"), dict) else ""
                 if not nm: continue
-                if a.get("starter") is None and a.get("active") is None and not a.get("didNotPlay"):
+                def _b(v):
+                    if isinstance(v, bool): return v
+                    if isinstance(v, (int, float)): return bool(v)
+                    if isinstance(v, str):
+                        return True if v.strip().lower() in ("true","1","yes") else \
+                            False if v.strip().lower() in ("false","0","no") else None
+                    return None
+                starter, active, dnp = _b(a.get("starter")), _b(a.get("active")), _b(a.get("didNotPlay"))
+                if starter is None and active is None and not dnp:
                     continue
-                out[player_key(nm)]={"starter":bool(a.get("starter")),
-                                  "active":a.get("active"),"did_not_play":bool(a.get("didNotPlay"))}
+                key=player_key(nm)
+                old=out.get(key)
+                if old:  # same player in several stat groups: merge, don't overwrite
+                    starter=bool(old["starter"] or starter)
+                    active=False if False in (old["active"], active) else \
+                        True if True in (old["active"], active) else None
+                    dnp=bool(old["did_not_play"] or dnp)
+                out[key]={"starter":bool(starter),"active":active,"did_not_play":bool(dnp)}
     return out
 
 def rest_travel(start, prev_games, city):
     """start: aware datetime; prev_games: [(datetime, city)] most recent first,
     excluding this game. Returns rest days, b2b, 3-in-4, travel miles/tz shift."""
-    prev=[(d,c) for d,c in prev_games if d and d<start]
-    prev.sort(key=lambda x:x[0],reverse=True)
+    if not isinstance(start, datetime):
+        return {"rest_days":None,"b2b":False,"three_in_four":False,"travel_mi":None,"tz_shift":None}
+    if start.tzinfo is None:
+        start=start.replace(tzinfo=timezone.utc)
+    cleaned, seen = [], set()
+    for item in prev_games if isinstance(prev_games, (list, tuple)) else []:
+        try:
+            d, c = item
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(d, datetime):
+            continue
+        if d.tzinfo is None:
+            d=d.replace(tzinfo=timezone.utc)
+        city_name=str(c or "").strip()
+        key=(d, city_name.lower())
+        if d < start and key not in seen:
+            seen.add(key); cleaned.append((d, city_name))
+    prev=sorted(cleaned, key=lambda x:x[0], reverse=True)
+    city=str(city or "").strip()
     if not prev:
         return {"rest_days":None,"b2b":False,"three_in_four":False,"travel_mi":None,"tz_shift":None}
     # Rest is a sports-day concept: compare ET dates, not UTC dates, or a
@@ -110,7 +155,7 @@ def rest_travel(start, prev_games, city):
     et=lambda d: d.astimezone(LOCAL_TZ).date() if d.tzinfo else d.date()
     gap=(et(start)-et(prev[0][0])).days
     recent=sum(1 for d,_ in prev if 0<(et(start)-et(d)).days<=3)
-    a=CITY_COORDS.get(prev[0][1]); b=CITY_COORDS.get(city)
+    a=CITY_COORDS.get(prev[0][1]) or CITY_COORDS.get(prev[0][1].title()); b=CITY_COORDS.get(city) or CITY_COORDS.get(city.title())
     tz=round((b[1]-a[1])/15) if a and b else None
     return {"rest_days":max(gap-1,0),"b2b":gap<=1,"three_in_four":recent>=2,
             "travel_mi":haversine_mi(a,b),"tz_shift":tz}
@@ -124,7 +169,8 @@ def weather_pick(hourly,target):
     parsed=[]
     for t in times:
         try:
-            parsed.append(datetime.fromisoformat(str(t)).replace(tzinfo=timezone.utc))
+            dt=datetime.fromisoformat(str(t).replace("Z", "+00:00"))
+            parsed.append(dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc))
         except (TypeError, ValueError):
             parsed.append(None)
     if not any(parsed): return None
@@ -134,20 +180,24 @@ def weather_pick(hourly,target):
           key=lambda k:abs(parsed[k]-target))
     if abs((parsed[i]-target).total_seconds())>3*3600: return None  # forecast doesn't reach kickoff
     def v(k):
-        s=hourly.get(k) or []
-        return s[i] if i<len(s) else None
+        s=hourly.get(k)
+        return s[i] if isinstance(s, list) and i<len(s) else None
     def _fin(x):
         try:
             f=float(x)
         except (TypeError, ValueError):
             return None
         return f if math.isfinite(f) else None
-    if _fin(v("wind_speed_10m")) is None or _fin(v("temperature_2m")) is None: return None
-    temp=_fin(v("temperature_2m"))
+    wind, temp = _fin(v("wind_speed_10m")), _fin(v("temperature_2m"))
+    if wind is None or temp is None or wind < 0 or wind > 200 or not -100 <= temp <= 140:
+        return None
+    rain, precip, gust = (_fin(v("precipitation_probability")),
+                          _fin(v("precipitation")), _fin(v("wind_gusts_10m")))
     return {"temp_f":round(temp),
-            "rain_pct":v("precipitation_probability"),
-            "wind_mph":round(_fin(v("wind_speed_10m"))),"gust_mph":round(_fin(v("wind_gusts_10m")) or 0),
-            "precip_in":v("precipitation")}
+            "rain_pct":round(rain) if rain is not None and 0 <= rain <= 100 else None,
+            "wind_mph":round(wind),
+            "gust_mph":round(gust) if gust is not None and 0 <= gust <= 250 else round(wind),
+            "precip_in":precip if precip is not None and 0 <= precip <= 20 else None}
 
 # ---------- live scores (display only; never feeds pricing) ----------
 # Pure parse/match/format for ESPN scoreboard events. core.py fetches with a

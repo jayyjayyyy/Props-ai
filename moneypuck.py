@@ -8,6 +8,7 @@ teams + top lines -> props_settings JSON (no new table/SQL).
 """
 import csv
 import json
+import math
 import os
 import sys
 from datetime import datetime, timezone
@@ -22,10 +23,28 @@ SEASON = 2026
 
 
 def _num(v):
+    if isinstance(v, bool):
+        return None
     try:
-        return float(str(v).strip())
+        f = float(str(v).strip())
     except (TypeError, ValueError):
         return None
+    return f if math.isfinite(f) else None
+
+
+def _count(v):
+    f = _num(v)
+    return f if f is not None and f >= 0 else None
+
+
+def _pct(v):
+    f = _num(v)
+    return f if f is not None and 0 <= f <= 1 else None
+
+
+def _games(v):
+    f = _num(v)
+    return int(f) if f is not None and 0 < f <= 100 and float(f).is_integer() else None
 
 
 def _read(name):
@@ -35,23 +54,30 @@ def _read(name):
 
 @lru_cache(maxsize=1)
 def teams():
-    return {r["team"]: {**r, "xg_pct": _num(r["xGoalsPercentage"]),
-                        "corsi_pct": _num(r["corsiPercentage"])}
-            for r in _read("moneypuck_teams_2026.csv")}
+    out = {}
+    for r in _read("moneypuck_teams_2026.csv"):
+        team = str(r.get("team") or "").strip()
+        if team and team not in out:  # first row wins; dupes are corruption
+            out[team] = {**r, "team": team,
+                         "xg_pct": _pct(r.get("xGoalsPercentage")),
+                         "corsi_pct": _pct(r.get("corsiPercentage"))}
+    return out
 
 
 @lru_cache(maxsize=1)
 def skaters():
     out = {}
     for r in _read("moneypuck_skaters_2026.csv"):
-        gp, ice = _num(r["games_played"]) or 0, _num(r["icetime"]) or 0
-        if not r["name"] or gp <= 0:
+        gp, ice = _games(r.get("games_played")), _count(r.get("icetime")) or 0
+        if not str(r.get("name") or "").strip() or not gp:
             continue
-        per60 = lambda v: round((_num(v) or 0) * 3600 / ice, 3) if ice else None  # noqa: E731
-        row = {**r, "games": int(gp), "xg_per60": per60(r["I_F_xGoals"]),
-               "shots_per60": per60(r["I_F_shotsOnGoal"]),
-               "xg": _num(r["I_F_xGoals"]), "goals": _num(r["I_F_goals"]),
-               "onice_xg_pct": _num(r["onIce_xGoalsPercentage"])}
+        def per60(v, ice=ice):
+            c = _count(v)
+            return round(c * 3600 / ice, 3) if c is not None and ice > 0 else None
+        row = {**r, "games": gp, "xg_per60": per60(r.get("I_F_xGoals")),
+               "shots_per60": per60(r.get("I_F_shotsOnGoal")),
+               "xg": _count(r.get("I_F_xGoals")), "goals": _count(r.get("I_F_goals")),
+               "onice_xg_pct": _pct(r.get("onIce_xGoalsPercentage"))}
         old = out.get(pkey(r["name"]))
         if old is None or row["games"] > old["games"]:
             out[pkey(r["name"])] = row
@@ -62,24 +88,31 @@ def skaters():
 def goalies():
     out = {}
     for r in _read("moneypuck_goalies_2026.csv"):
-        gp = _num(r["games_played"]) or 0
-        if not r["name"] or gp <= 0:
+        gp = _games(r.get("games_played"))
+        if not str(r.get("name") or "").strip() or not gp:
             continue
-        xg, ga = _num(r["xGoals"]) or 0, _num(r["goals"]) or 0
-        out[pkey(r["name"])] = {**r, "games": int(gp), "xg": xg, "goals": ga,
-                                "gsax": round(xg - ga, 2),
-                                "gsax_per_game": round((xg - ga) / gp, 3)}
+        xg, ga = _count(r.get("xGoals")), _count(r.get("goals"))
+        if xg is None or ga is None:
+            continue
+        row = {**r, "games": gp, "xg": xg, "goals": ga,
+               "gsax": round(xg - ga, 2),
+               "gsax_per_game": round((xg - ga) / gp, 3)}
+        old = out.get(pkey(r["name"]))
+        if old is None or gp > old["games"]:
+            out[pkey(r["name"])] = row
     return out
 
 
 @lru_cache(maxsize=4)
 def lines(min_icetime=600):
+    floor = _count(min_icetime)
+    floor = 600 if floor is None else floor
     rows = []
     for r in _read("moneypuck_lines_2026.csv"):
-        ice = _num(r["icetime"]) or 0
-        if ice < min_icetime:
+        ice = _count(r.get("icetime")) or 0
+        if ice < floor or not str(r.get("name") or "").strip():
             continue
-        rows.append({**r, "icetime_s": ice, "xg_pct": _num(r["xGoalsPercentage"])})
+        rows.append({**r, "icetime_s": ice, "xg_pct": _pct(r.get("xGoalsPercentage"))})
     return sorted(rows, key=lambda r: -r["icetime_s"])
 
 
@@ -102,10 +135,10 @@ def _prior_rows():
                               ("Shots on Goal", "I_F_shotsOnGoal"),
                               ("Hits", "I_F_hits"),
                               ("Blocked Shots", "shotsBlockedByPlayer")):
-            v = _num(r.get(field))
+            v = _count(r.get(field))
             if v is not None:
                 per_game[market] = round(v / gp, 4)
-        a = (_num(r["I_F_primaryAssists"]) or 0) + (_num(r["I_F_secondaryAssists"]) or 0)
+        a = (_count(r.get("I_F_primaryAssists")) or 0) + (_count(r.get("I_F_secondaryAssists")) or 0)
         per_game["Assists"] = round(a / gp, 4)
         rows.append({"league": "NHL", "season": SEASON, "player_name": r["name"],
                      "player_key": key, "team": r["team"], "position": r["position"],
@@ -120,7 +153,8 @@ def _prior_rows():
         rows.append({"league": "NHL", "season": SEASON, "player_name": r["name"],
                      "player_key": key, "team": r["team"], "position": "G",
                      "games": r["games"],
-                     "per_game": {"Saves": round(((_num(r["ongoal"]) or 0) - r["goals"]) / r["games"], 4)},
+                     "per_game": ({"Saves": round(((_count(r.get("ongoal")) or 0) - r["goals"]) / r["games"], 4)}
+                         if (_count(r.get("ongoal")) or 0) >= r["goals"] else {}),
                      "shooting": {},
                      "totals": {"xg_against": r["xg"], "goals_against": r["goals"],
                                 "gsax": r["gsax"], "gsax_per_game": r["gsax_per_game"],
@@ -171,10 +205,12 @@ def context_notes(name, market, game_time=None):
                      f"({gl['gsax_per_game']:+.2f}/gm, {gl['games']} gp) — context only")
     if sk:
         team = teams().get(sk["team"])
-        if team and team["xg_pct"] is not None:
+        if team and team.get("xg_pct") is not None and team.get("corsi_pct") is not None:
             notes.append(f"MoneyPuck {SNAPSHOT_DATE}: {sk['team']} team xG% "
                          f"{team['xg_pct']:.1%}, Corsi {team['corsi_pct']:.1%} — context only")
-        if market in ("Goals", "Points", "Shots on Goal") and sk["xg_per60"] is not None:
+        if market in ("Goals", "Points", "Shots on Goal") and sk.get("xg_per60") is not None \
+                and sk.get("shots_per60") is not None and sk.get("goals") is not None \
+                and sk.get("xg") is not None:
             notes.append(f"MoneyPuck {SNAPSHOT_DATE}: xG/60 {sk['xg_per60']:.2f}, "
                          f"shots/60 {sk['shots_per60']:.1f}, goals {sk['goals']:.0f} vs "
                          f"xG {sk['xg']:.1f} — context only")

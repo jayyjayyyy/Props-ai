@@ -126,10 +126,13 @@ def to_num(raw):
 
 def value(market, stats):
     v = stat_value(stats, market)
-    if v is None and market == "Total Bases" and stats.get("hits") is not None:
-        h, d, t, hr = (stats.get(k) or 0 for k in ("hits", "doubles", "triples", "homeRuns"))
-        v = float(h) + float(d) + 2 * float(t) + 3 * float(hr)
-    return v
+    if v is None and market == "Total Bases" and isinstance(stats, dict) \
+            and stats.get("hits") is not None:
+        parts = [to_num(stats.get(k)) for k in ("hits", "doubles", "triples", "homeRuns")]
+        if parts[0] is not None and all(x is None or x >= 0 for x in parts):
+            h, d, t, hr = (x or 0 for x in parts)
+            v = h + d + 2 * t + 3 * hr
+    return v if v is None or (isinstance(v, (int, float)) and math.isfinite(v)) else None
 
 
 def _stored_log(espn_path, pid):
@@ -670,12 +673,22 @@ def dvp_from_logs(rows, kind, grp, market, now=None, pos_map=None):
     Gates: position coverage, freshness, enough teams/games. Recency
     half-life 21 days; per-game allowed pace-normalized like allowed().
     """
-    now = now or datetime.now(timezone.utc)
+    if not isinstance(now, datetime):
+        now = datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
     per_game = {}   # (defending, event) -> [allowed, group_minutes, date]
     dated = []
     eligible = covered = 0
-    for r in rows or []:
-        if r.get("played") is False:
+    seen_players = set()
+    if not isinstance(pos_map, dict):
+        pos_map = None
+    for r in rows if isinstance(rows, (list, tuple)) else []:
+        if not isinstance(r, dict):
+            continue
+        if r.get("played") is False or str(r.get("played")).lower() in ("false", "0", "no"):
+            continue
+        if not isinstance(r.get("stats"), dict):
             continue
         stats = dict(r.get("stats") or {})
         for k, v in list(stats.items()):
@@ -710,6 +723,21 @@ def dvp_from_logs(rows, kind, grp, market, now=None, pos_map=None):
             continue
         if gd.tzinfo is None:
             gd = gd.replace(tzinfo=timezone.utc)
+        # Stored logs are history: a future-dated row is corruption (or a
+        # schedule row), and letting it set `newest` would also defeat the
+        # freshness gate. Allow a day of timezone/date-only slack. Very old
+        # rows outside every DvP window must not inflate game counts.
+        if gd > now + timedelta(days=1) or gd < now - timedelta(days=45):
+            eligible -= 1; covered -= 1
+            continue
+        identity = str(r.get("player_id") or r.get("player_key")
+                       or r.get("player_name") or "").strip().lower()
+        if identity:
+            dedupe_key = (eid, defending, identity)
+            if dedupe_key in seen_players:
+                eligible -= 1; covered -= 1
+                continue
+            seen_players.add(dedupe_key)
         dated.append(gd)
         entry = per_game.setdefault((defending, eid), [0.0, 0.0, gd])
         entry[0] += v
@@ -737,7 +765,7 @@ def dvp_from_logs(rows, kind, grp, market, now=None, pos_map=None):
         return None
     base_w = sum(w for xs in by_team.values() for _v, w in xs)
     baseline = sum(v * w for xs in by_team.values() for v, w in xs) / base_w if base_w else 0
-    if not baseline:
+    if not baseline or baseline <= 0 or not math.isfinite(baseline):
         return None
     out = {}
     for t, xs in by_team.items():
@@ -782,7 +810,7 @@ def _dvp_rows(league):
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     try:
         rows = core._paged("props_player_game_logs", {
-            "select": "espn_event_id,game_date,position,opponent_id,played,stats,player_name,player_key",
+            "select": "espn_event_id,game_date,position,opponent_id,played,stats,player_id,player_name,player_key",
             "league": f"eq.{league}", "game_date": f"gte.{since}",
             "played": "eq.true",
             "order": "game_date.desc,espn_event_id.asc,player_key.asc"}, cap=60000)

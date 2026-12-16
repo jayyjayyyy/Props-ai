@@ -41,6 +41,7 @@ summary. The CSV in the repo is the seed/source of truth either way.
 import argparse
 import csv
 import json
+import math
 import os
 import re
 import sys
@@ -94,19 +95,26 @@ def _clean_header(h):
 
 
 def _num(v):
+    if isinstance(v, bool):
+        return None
     try:
-        return float(str(v).replace(",", "").strip())
+        f = float(str(v).replace(",", "").strip())
     except (TypeError, ValueError):
         return None
+    return f if math.isfinite(f) else None
 
 
 def _pct(made, attempted):
-    return round(made / attempted, 4) if made is not None and attempted else None
+    if made is None or not attempted or made < 0 or attempted < 0 or made > attempted:
+        return None
+    return round(made / attempted, 4)
 
 
 def parse_row(raw):
     """One CSV row (either header style) -> prior dict, or None if unusable
     (no name, or games missing/zero -- a rate over 0 games is not a prior)."""
+    if not isinstance(raw, dict):
+        return None
     row = {}
     for k, v in raw.items():
         canon = ALIASES.get(_clean_header(k)) or ALIASES.get(str(k).strip().lower())
@@ -114,9 +122,11 @@ def parse_row(raw):
             row[canon] = v
     name = str(row.get("name") or "").strip()
     games = _num(row.get("games"))
-    if not name or not games or games <= 0:
+    if not name or not games or games <= 0 or games > 200 or not float(games).is_integer():
         return None
-    totals = {f: _num(row.get(f)) for f in TOTAL_FIELDS}
+    games = int(games)
+    totals = {f: (v if v is not None and v >= 0 else None)
+              for f, v in ((f, _num(row.get(f))) for f in TOTAL_FIELDS)}
     per_game = {}
     for market, fields in MARKET_TOTALS.items():
         vals = [totals[f] for f in fields]
@@ -132,9 +142,11 @@ def parse_row(raw):
         # usual 0.44 free-throw possession factor -- an approximation).
         "efg_pct": (round((totals["fg_made"] + 0.5 * totals["fg3_made"]) / fga, 4)
                     if totals["fg_made"] is not None and totals["fg3_made"] is not None
-                    and fga else None),
+                    and fga and totals["fg_made"] <= fga
+                    and totals["fg3_made"] <= totals["fg_made"] else None),
         "ts_pct": (round(totals["points"] / (2 * (fga + 0.44 * fta)), 4)
-                   if totals["points"] is not None and fga and fta is not None else None),
+                   if totals["points"] is not None and fga and fta is not None
+                   and totals["fg_made"] is not None and totals["fg_made"] <= fga else None),
         "three_rate": _pct(totals["fg3_attempted"], fga),   # share of shots from 3
         "ft_rate": _pct(fta, fga),                          # FTA per FGA
     }
@@ -143,7 +155,7 @@ def parse_row(raw):
         "player_name": name, "player_key": pkey(name),
         "team": str(row.get("team") or "").strip(),
         "position": str(row.get("position") or "").strip(),
-        "games": int(games),
+        "games": games,
         "per_game": per_game, "shooting": shooting, "totals": totals,
         "player_ranking": _num(row.get("player_ranking_2025")),
         "rank_per_game": _num(row.get("rank_per_game_2025")),
@@ -199,9 +211,10 @@ def match_rate(priors, known_names):
 def prior_strength(prior_games, strength=PRIOR_STRENGTH):
     """Pseudo-games this prior is worth: full strength at 50+ prior games,
     proportionally less for thin samples."""
-    if not prior_games or prior_games <= 0:
+    pg, st = _num(prior_games), _num(strength)
+    if not pg or pg <= 0 or st is None or st < 0:
         return 0.0
-    return strength * min(1.0, prior_games / FULL_STRENGTH_GAMES)
+    return st * min(1.0, pg / FULL_STRENGTH_GAMES)
 
 
 def prior_weight(prior_games, current_games, strength=PRIOR_STRENGTH):
@@ -210,16 +223,17 @@ def prior_weight(prior_games, current_games, strength=PRIOR_STRENGTH):
     s = prior_strength(prior_games, strength)
     if s <= 0:
         return 0.0
-    return s / (s + max(0, current_games or 0))
+    return s / (s + max(0.0, _num(current_games) or 0.0)) if s else 0.0
 
 
 def blend(prior_rate, current_rate, prior_games, current_games,
           strength=PRIOR_STRENGTH):
     """Shrinkage blend of a prior per-game rate with a current-season rate.
     With no current games yet this is the prior; it decays from there."""
+    prior_rate, current_rate = _num(prior_rate), _num(current_rate)
     if prior_rate is None:
         return current_rate
-    if current_rate is None or not current_games:
+    if current_rate is None or not _num(current_games):
         return prior_rate
     w = prior_weight(prior_games, current_games, strength)
     return w * prior_rate + (1 - w) * current_rate
@@ -229,8 +243,8 @@ def prior_for(priors, name, market, current_games=0, current_rate=None):
     """Documented hook for a future model pass: (blended_rate, prior_weight)
     for one player/market, or (current_rate, 0.0) when there is no prior.
     Not called by model.py in this PR (see module docstring: double-count)."""
-    prior = priors.get(pkey(name))
-    if not prior or market not in prior["per_game"]:
+    prior = (priors or {}).get(pkey(name)) if isinstance(priors, dict) else None
+    if not isinstance(prior, dict) or market not in (prior.get("per_game") or {}):
         return current_rate, 0.0
     rate = blend(prior["per_game"][market], current_rate,
                  prior["games"], current_games)
@@ -241,7 +255,7 @@ def upsert_priors(priors, upsert=None):
     """Write priors to props_player_priors (idempotent on league/season/
     player_key). Uses SUPABASE_URL / SUPABASE_KEY unless upsert is injected."""
     rows = [{**p, "fetched_at": datetime.now(timezone.utc).isoformat()}
-            for p in priors.values()]
+            for p in (priors or {}).values() if isinstance(p, dict)]
     if upsert is None:
         from backfill_5wk import make_upsert, supabase_env
         url, key = supabase_env()
