@@ -382,12 +382,16 @@ def health_banner():
         bits.extend(warns2)
         # Game memory: stored finals + player stat lines per league and
         # how current capture is (auto_backfill saves this each pull).
-        from logutil import finals_memory_lines
+        from logutil import finals_memory_lines, history_lines
         mem = core.setting("finals_memory") if core.SB_ON else None
         mem_info, mem_warns = finals_memory_lines(
             mem, datetime.now(timezone.utc))
         info.extend(mem_info)
         bits.extend(mem_warns)
+        # Historical warehouse coverage (history_warehouse.py saves it
+        # each pull): seasons loaded per league, accuracy flags.
+        hist = core.setting("history_warehouse") if core.SB_ON else None
+        info.extend(history_lines(hist))
     except Exception:
         info = []
     if bits:

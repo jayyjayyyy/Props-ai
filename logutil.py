@@ -310,3 +310,35 @@ def finals_memory_lines(status, now):
             warns.append("game memory lagging for " + ", ".join(lagging)
                          + f" (not current through {_fmt_day(yesterday)})")
     return info, warns
+
+
+def history_lines(status):
+    """Plain-English historical-warehouse coverage line from the
+    history_warehouse setting the scheduled pull saves: seasons loaded
+    per league and any season flagged not training-grade by the
+    accuracy gate. Pure; returns [] until the first pull saves it."""
+    st = _as_dict(status)
+    if not st:
+        return []
+    per = st.get("per_league") if isinstance(st.get("per_league"), dict) else {}
+    bits = []
+    for lg in ["NBA", "NHL", "NFL", "NCAAF", "NCAAB", "MLB"]:
+        c = per.get(lg) if isinstance(per.get(lg), dict) else {}
+        if c.get("seasons_total"):
+            bits.append(f"{lg} {c.get('seasons_done', 0)}/{c['seasons_total']} seasons")
+    if not bits:
+        return []
+    line = "History warehouse: " + " \u00b7 ".join(bits)
+    if st.get("complete"):
+        line += " \u00b7 complete"
+    else:
+        line += " \u00b7 loading a piece each auto-pull"
+    flagged = []
+    for lg, c in per.items():
+        if isinstance(c, dict):
+            flagged += c.get("not_training_grade") or []
+    if flagged:
+        line += (" \u00b7 accuracy check flagged "
+                 + ", ".join(sorted(flagged)[:4])
+                 + " (stored, not used for training)")
+    return [line]

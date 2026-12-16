@@ -696,6 +696,15 @@ def main():
         auto_backfill.run_from_pull(core)
     except Exception as e:
         print("auto-backfill failed (will retry next pull):", e)
+    # 7. Historical stats warehouse (history_warehouse.py): free
+    # multi-season reference data, bounded budget, zero odds credits,
+    # never fatal. Reference/training data only -- live probabilities
+    # do not read it until the walk-forward gate passes.
+    try:
+        import history_warehouse
+        history_warehouse.run_from_pull(core)
+    except Exception as e:
+        print("history warehouse failed (will retry next pull):", e)
     if not failures:
         try:
             core.save_setting("pull_ok_at", datetime.now(timezone.utc).isoformat())
