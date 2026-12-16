@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+<script>
+// Bidirectional Streamlit component: persists the remember-me token on this
+// device and hands it back to Python. Unlike components.html (sandboxed
+// srcdoc iframe, opaque origin, cookies/localStorage never reach the app),
+// a declared component runs same-origin with the app, so storage here is
+// the app's own and survives across visits.
+(function () {
+  var lastSent = null;
+
+  function send(type, extra) {
+    var msg = { isStreamlitMessage: true, type: type };
+    for (var k in extra) msg[k] = extra[k];
+    window.parent.postMessage(msg, "*");
+  }
+
+  function cookieValue(name) {
+    var parts = document.cookie ? document.cookie.split(";") : [];
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i].trim();
+      if (p.indexOf(name + "=") === 0) return p.slice(name.length + 1);
+    }
+    return "";
+  }
+
+  function handle(args) {
+    var name = args.cookie || "bba_remember";
+    var stored = "";
+    try { stored = window.localStorage.getItem(name) || ""; } catch (e) {}
+    if (!stored) stored = cookieValue(name);
+
+    if (args.op === "set" && args.token) {
+      stored = args.token;
+      try { window.localStorage.setItem(name, stored); } catch (e) {}
+      try {
+        document.cookie = name + "=" + stored + "; max-age=" +
+          (args.max_age || 7776000) + "; path=/; secure; samesite=lax";
+      } catch (e) {}
+    } else if (args.op === "clear") {
+      stored = "";
+      try { window.localStorage.removeItem(name); } catch (e) {}
+      try {
+        document.cookie = name + "=; max-age=0; path=/; secure; samesite=lax";
+      } catch (e) {}
+    }
+
+    var value = { token: stored, op_done: args.op_id || 0 };
+    var fingerprint = JSON.stringify(value);
+    if (fingerprint !== lastSent) {
+      lastSent = fingerprint;
+      send("streamlit:setComponentValue", { value: value });
+    }
+  }
+
+  window.addEventListener("message", function (event) {
+    var data = event.data || {};
+    if (data.type === "streamlit:render") handle(data.args || {});
+  });
+
+  send("streamlit:componentReady", { apiVersion: 1 });
+  send("streamlit:setFrameHeight", { height: 0 });
+})();
+</script>
+</body>
+</html>
