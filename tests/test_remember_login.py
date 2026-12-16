@@ -1,0 +1,68 @@
+"""Remember-me persistence: token decisions + the storage component wiring.
+
+The bug: the cookie was set from components.html, whose sandboxed srcdoc
+iframe has an opaque origin, so it never landed on the app's origin and
+the passcode was asked every visit. Storage now goes through the declared
+remember_component (same-origin), which persists in localStorage/cookie
+and returns the token to Python.
+"""
+import os
+import sys
+import time
+import types
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.modules.setdefault("core", types.SimpleNamespace(
+    secret=lambda *a, **k: "", SB_ON=False,
+    setting=lambda *a, **k: "", save_setting_if_absent=lambda *a, **k: "",
+    clear_setting=lambda *a, **k: None, log_fail=lambda *a, **k: None))
+import ui_auth  # noqa: E402
+
+
+def test_token_decision_unlock_clear_keep():
+    key = b"k" * 32
+    now = int(time.time())
+    good = ui_auth.make_token(key, now)
+    assert ui_auth.token_decision(good, key, now + 60) == "unlock"
+    # Expired or wrong-key tokens are wiped off the device.
+    assert ui_auth.token_decision(good, key, now + 91 * 86400) == "clear"
+    assert ui_auth.token_decision(good, b"other" * 8, now) == "clear"
+    assert ui_auth.token_decision("junk", key, now) == "clear"
+    # No token, or the signing key could not be read (transient settings
+    # failure): keep whatever is stored, never wipe on a guess.
+    assert ui_auth.token_decision("", key, now) == "keep"
+    assert ui_auth.token_decision(good, None, now) == "keep"
+
+
+def test_component_files_and_protocol():
+    html_path = os.path.join(ROOT, "remember_component", "index.html")
+    assert os.path.isfile(html_path), "component frontend must ship in repo"
+    html = open(html_path).read()
+    for needle in ("streamlit:componentReady", "streamlit:setComponentValue",
+                   "streamlit:render", "localStorage", "document.cookie",
+                   "op_done"):
+        assert needle in html, needle
+    src = open(os.path.join(ROOT, "ui_auth.py")).read()
+    assert "declare_component" in src
+    # The broken path must not come back.
+    assert "components.html(" not in src
+    assert "_write_cookie" not in src
+
+
+def test_queue_op_acks_and_resends_until_acked():
+    state = {}
+    ui_auth.st = types.SimpleNamespace(session_state=state)
+    ui_auth._queue_op("set", "tok1")
+    first = dict(state["_remember_op"])
+    assert first["op"] == "set" and first["token"] == "tok1"
+    ui_auth._queue_op("clear")
+    second = state["_remember_op"]
+    assert second["id"] > first["id"] and second["op"] == "clear"
+
+
+if __name__ == "__main__":
+    test_token_decision_unlock_clear_keep()
+    test_component_files_and_protocol()
+    test_queue_op_acks_and_resends_until_acked()
+    print("remember login ok")

@@ -4,11 +4,17 @@ The passcode lives in APP_PIN (or a SHA-256 hex digest in APP_PIN_HASH), in the
 environment or Streamlit secrets. It is not in source, not in the URL, and not
 written back to the URL. Five failures lock this client out for 15 minutes.
 
-Keep me signed in: after the passcode, this device gets a signed cookie that opens the app for
-REMEMBER_DAYS, and each visit pushes that out again. The cookie holds only an expiry time and a
+Keep me signed in: after the passcode, this device stores a signed token that opens the app for
+REMEMBER_DAYS, and each visit pushes that out again. The token holds only an expiry time and a
 signature, never the passcode. It's signed with a random key kept in the props_settings table
 (or APP_SESSION_SECRET, if set) mixed with the passcode, so changing the passcode, or Sign out on all
 devices in Settings, ends every remembered sign-in.
+
+Storage goes through remember_component/, a real bidirectional Streamlit component. The old
+approach set document.cookie from components.html, whose sandboxed srcdoc iframe has an opaque
+origin: the cookie never landed on the app's origin, so st.context.cookies never saw it and the
+passcode was asked every visit. The component iframe is same-origin, so it can persist the token
+in localStorage (and as a cookie) and hand it back to Python on the next visit.
 """
 import hashlib
 import hmac
@@ -129,23 +135,74 @@ def _cookie():
         return ""
 
 
-def _write_cookie():
-    """Set or clear the cookie on this device. Runs a one-line script in a hidden frame."""
-    op = st.session_state.pop("_cookie_op", None)
-    if not op:
-        return
-    import streamlit.components.v1 as components
-    if op[0] == "set":
-        js = f'document.cookie = "{COOKIE}={op[1]}; max-age={REMEMBER_DAYS * 86400}; path=/; secure; samesite=lax";'
-    else:
-        js = f'document.cookie = "{COOKIE}=; max-age=0; path=/; secure; samesite=lax";'
-    components.html(f"<script>{js}</script>", height=0)
+_component = None
+
+
+def _remember_component():
+    global _component
+    if _component is None:
+        import streamlit.components.v1 as components
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "remember_component")
+        _component = components.declare_component("bba_remember_v2", path=path)
+    return _component
+
+
+def _queue_op(op, token=""):
+    """Queue a store/clear for the device; kept until the component acks it,
+    so a rerun mid-write re-sends the same op instead of losing it."""
+    n = int(st.session_state.get("_remember_op_n") or 0) + 1
+    st.session_state["_remember_op_n"] = n
+    st.session_state["_remember_op"] = {"id": n, "op": op, "token": token}
+
+
+def _device_token():
+    """Render the storage component once and return (token, acked).
+
+    token is None while the component has not answered yet this session,
+    else the stored token ("" when the device holds none). A queued op is
+    sent with the render and dropped once the component acks its id.
+    """
+    pending = st.session_state.get("_remember_op") or {}
+    try:
+        value = _remember_component()(
+            op=pending.get("op") or "read",
+            token=pending.get("token") or "",
+            op_id=pending.get("id") or 0,
+            cookie=COOKIE,
+            max_age=REMEMBER_DAYS * 86400,
+            key="bba_remember_device",
+            default=None,
+        )
+    except Exception as exc:  # component unavailable: fall back to passcode
+        core.log_fail("remember_component", exc)
+        return "", True
+    if not isinstance(value, dict):
+        return None, False
+    if pending and value.get("op_done") == pending.get("id"):
+        st.session_state.pop("_remember_op", None)
+    tok = value.get("token")
+    return (tok if isinstance(tok, str) else ""), True
+
+
+def token_decision(token, key, now=None):
+    """What to do with a stored token: "unlock", "clear", or "keep".
+
+    "keep" when the signing key could not be read (transient settings
+    failure): the token may still be good, so never wipe it on a guess.
+    """
+    if not token:
+        return "keep"
+    if not key:
+        return "keep"
+    return "unlock" if token_ok(token, key, now) else "clear"
 
 
 def sign_out(everywhere=False):
     st.session_state.unlocked = False
-    st.session_state.signed_out = True   # this tab still carries the old cookie until it reloads
-    st.session_state["_cookie_op"] = ("clear",)
+    st.session_state.signed_out = True   # ignore any token until the clear lands
+    st.session_state["_remember_checked"] = True
+    _queue_op("clear")
     if everywhere and core.SB_ON:
         core.clear_setting(_KEY_SETTING)   # a new key is made at the next sign-in
 
@@ -169,21 +226,38 @@ def gate():
     except Exception:
         pass
     if st.session_state.get("unlocked"):
-        _write_cookie()
+        if st.session_state.get("_remember_op"):
+            _device_token()   # deliver/ack the queued store or clear
+        if st.session_state.pop("_remember_failed", False):
+            st.warning("Keep me signed in could not save on this device "
+                       "(sign-in storage is unavailable), so the passcode "
+                       "will be asked again next visit.")
         return
-    tok = "" if st.session_state.get("signed_out") else _cookie()
-    if tok:
-        key = _remember_key(create=False)
-        if token_ok(tok, key):
-            st.session_state.unlocked = True
-            st.session_state["_cookie_op"] = ("set", make_token(key))   # push the expiry out again
-            _write_cookie()
-            return
+    if not st.session_state.get("signed_out"):
+        # Legacy cookie first (instant when present), then device storage.
+        tok = _cookie()
+        if not tok and not st.session_state.get("_remember_checked"):
+            tok, answered = _device_token()
+            if answered:
+                st.session_state["_remember_checked"] = True
+            tok = tok or ""
+        if tok:
+            key = _remember_key(create=False)
+            decision = token_decision(tok, key)
+            if decision == "unlock":
+                st.session_state.unlocked = True
+                st.session_state["_remember_checked"] = True
+                _queue_op("set", make_token(key))   # push the expiry out again
+                _device_token()
+                return
+            if decision == "clear":
+                _queue_op("clear")   # expired/revoked: wipe it off the device
     st.markdown(
         '<div class="lock-hero"><div class="mark">Better Bets <i>AI</i></div>'
         '<p>Locked. The passcode stays on this screen.</p></div>',
         unsafe_allow_html=True)
-    _write_cookie()   # a sign-out clears the cookie here
+    if st.session_state.get("_remember_op"):
+        _device_token()   # a sign-out / revoked token clears here
     if not _configured_hash():
         st.error("Set APP_PIN in the Streamlit secrets (or the server environment) to open this page. "
                  "The passcode is not stored in the app.")
@@ -202,10 +276,14 @@ def gate():
         if pin_ok(code):
             st.session_state.unlocked = True
             st.session_state.signed_out = False
+            st.session_state["_remember_checked"] = True
             _FAILS.pop(key, None)
-            rk = _remember_key() if remember else None
-            if rk:
-                st.session_state["_cookie_op"] = ("set", make_token(rk))
+            if remember:
+                rk = _remember_key()
+                if rk:
+                    _queue_op("set", make_token(rk))
+                else:
+                    st.session_state["_remember_failed"] = True
             st.rerun()
         _FAILS.setdefault(key, []).append(time.time())
         if _wait(key):
