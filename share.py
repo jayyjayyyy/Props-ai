@@ -1,6 +1,8 @@
 """Shareable pick card: a 1080x1350 PNG in the app's ticket style."""
 import io
+import math
 import os
+import re
 
 import requests
 from PIL import Image, ImageDraw, ImageFont
@@ -19,11 +21,38 @@ def level(p):
     return MISS if p < 40 else HEAT if p < 55 else "#B7E36B" if p < 66 else HIT
 
 
+def _text(x, cap=120):
+    """Any payload field -> safe display text (None/numbers/dicts and
+    5,000-char names used to crash or overflow the card)."""
+    if x is None:
+        return ""
+    return " ".join(str(x).split())[:cap]
+
+
+def _pct(x, default=None):
+    if isinstance(x, bool):
+        return default
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return default
+    return min(max(f, 0.0), 100.0) if math.isfinite(f) else default
+
+
 def _headshot(url, size):
-    if not url:
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
         return None
     try:
-        im = Image.open(io.BytesIO(requests.get(url, timeout=8).content)).convert("RGBA")
+        # Bounded download + pixel cap: a giant or hostile image URL
+        # must not hang/OOM the share render.
+        with requests.get(url, timeout=8, stream=True) as resp:
+            data = resp.raw.read(2_000_001, decode_content=True)
+        if len(data) > 2_000_000:
+            return None
+        im = Image.open(io.BytesIO(data))
+        if im.size[0] * im.size[1] > 25_000_000:
+            return None
+        im = im.convert("RGBA")
     except Exception:
         return None
     w, h = im.size
@@ -49,6 +78,18 @@ def _fit(draw, text, name, size, max_w):
 
 def card_png(*, title, pick, prob, odds, book, game, when, verdict="", verdict_col=HIT, head="",
              l10=None, gates=None, model=None, units=None):
+    title, pick = _text(title, 80), _text(pick, 80)
+    game, when = _text(game, 80), _text(when, 40)
+    odds, book = _text(odds, 20), _text(book, 40)
+    verdict = _text(verdict, 40)
+    if not (isinstance(verdict_col, str)
+            and re.fullmatch(r"#[0-9A-Fa-f]{6}", verdict_col)):
+        verdict_col = HIT
+    prob = _pct(prob, 0.0)
+    model = _pct(model)
+    units = units if isinstance(units, (int, float)) \
+        and not isinstance(units, bool) and math.isfinite(units) \
+        and 0 < units <= 100 else None
     W, H_ = 1080, 1350
     im = Image.new("RGB", (W, H_), NIGHT)
     d = ImageDraw.Draw(im)
@@ -93,7 +134,9 @@ def card_png(*, title, pick, prob, odds, book, game, when, verdict="", verdict_c
     nx = 100 + d.textlength(num, font=big)
     d.text((nx + 8, y + 18), "%", font=FONT("BigShoulders-Black", 120), fill=col)
     d.text((nx + 120, y - 92), "to hit", font=FONT("Barlow-SemiBold", 40), fill=FOG)
-    d.text((nx + 120, y - 30), odds, font=FONT("BigShoulders-ExtraBold", 84), fill=CHALK)
+    d.text((nx + 120, y - 30), odds,
+           font=_fit(d, odds, "BigShoulders-ExtraBold", 84, W - nx - 220),
+           fill=CHALK)
     d.text((nx + 120, y + 66), f"at {book}", font=_fit(d, f"at {book}", "Barlow-SemiBold", 40, W - nx - 220), fill=FOG)
     if model:
         d.text((nx + 120, y + 118), f"Stats model {model:.0f}%", font=FONT("Barlow-SemiBold", 34),
@@ -102,20 +145,31 @@ def card_png(*, title, pick, prob, odds, book, game, when, verdict="", verdict_c
     d.rounded_rectangle((100, y + 180, 100 + (W - 200) * prob / 100, y + 196), radius=8, fill=col)
     # last 10 + model
     y2 = y + 240
-    if l10:
+    if isinstance(l10, (list, tuple)) and l10:
         d.text((100, y2), "Last 10", font=FONT("Barlow-SemiBold", 34), fill=FOG)
-        for i, h in enumerate(l10[-10:]):
+        for i, h in enumerate(list(l10)[-10:]):
             x0 = 260 + i * 52
             d.rounded_rectangle((x0, y2 + 4, x0 + 40, y2 + 44), radius=8, fill=HIT if h else MISS)
 
     # gates
-    if gates:
+    if isinstance(gates, (list, tuple)) and gates:
         gx, gy = 100, y2 + 82
         gf = FONT("Barlow-SemiBold", 30)
-        for name, state in gates:
+        for pair in gates[:12]:
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                continue
+            name, state = _text(pair[0], 24), pair[1]
+            if not name:
+                continue
             tw = d.textlength(name, font=gf)
+            if gx + tw + 40 > W - 100:  # wrap instead of running off-card
+                gx, gy = 100, gy + 66
+                if gy + 54 > bot - 10:
+                    break
             d.rounded_rectangle((gx, gy, gx + tw + 40, gy + 54), radius=12, fill="#1F3049")
-            d.ellipse((gx + 14, gy + 20, gx + 28, gy + 34), fill=GATE_COL.get(state, FOG))
+            d.ellipse((gx + 14, gy + 20, gx + 28, gy + 34),
+                      fill=GATE_COL.get(state, FOG)
+                      if isinstance(state, str) else FOG)
             d.text((gx + 34, gy + 9), name, font=gf, fill=CHALK)
             gx += tw + 52
     d.text((W // 2, H_ - 80), "Estimates, not guarantees. Bet responsibly.", font=FONT("Barlow-Regular", 30),

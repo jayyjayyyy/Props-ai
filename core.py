@@ -3002,13 +3002,28 @@ def card_key(r):
     name is (a 1H spread never merges with the full-game spread).
     Selection goes through the canonical name key, so a book spelling
     "Doncic" and another spelling it with the accent still combine."""
-    r = r or {}
-    sel = str(r.get("selection") or r.get("player/team") or r.get("side") or "")
+    r = r if isinstance(r, dict) else {}
+    sel = str(r.get("selection") or r.get("player/team") or "")
+    if not sel.strip():
+        # No selection: fall back to the pick text, never the side --
+        # keying on "Over" collapsed every unnamed Over in a game into
+        # one card. A row with neither stays its own card.
+        sel = str(r.get("pick") or "")
+    if not sel.strip():
+        sel = f"\x00row{id(r)}"
     # player_key strips digits; keep them so distinct selections that
     # differ only by a number never collapse into one card.
     digits = "".join(ch for ch in sel if ch.isdigit())
-    return (r.get("event_id"), r.get("market") or "",
-            pkey(sel) + digits, r.get("side") or "")
+    # Game identity: event id when present (int/str spellings unify),
+    # else the game label -- two different games that both lost their
+    # event id must not merge into one card.
+    event = r.get("event_id")
+    game = str(event) if event not in (None, "") else \
+        " ".join(str(r.get("game") or "").lower().split())
+    side = " ".join(str(r.get("side") or "").lower().split())
+    side = {"o": "over", "u": "under"}.get(side, side)
+    market = " ".join(str(r.get("market") or "").lower().split())
+    return (game, market, pkey(sel) + digits, side)
 
 
 def _hit_chance(r):
@@ -3045,9 +3060,14 @@ def _card_option(bucket):
     kalshi = None
     if isinstance(kq, dict) and isinstance(kq.get("ask_cents"), (int, float)) \
             and math.isfinite(kq["ask_cents"]) and 0 < kq["ask_cents"] < 100:
+        kev = kq.get("ev")
         kalshi = {"ask_cents": int(round(kq["ask_cents"])),
-                  "depth": kq.get("depth"), "ev": kq.get("ev"),
-                  "action": kq.get("action") or "YES",
+                  "depth": kq.get("depth") if isinstance(
+                      kq.get("depth"), (int, float))
+                  and math.isfinite(kq["depth"]) else None,
+                  "ev": float(kev) if isinstance(kev, (int, float))
+                  and math.isfinite(kev) else None,
+                  "action": str(kq.get("action") or "YES")[:10],
                   "thin": bool(kq.get("thin"))}
     p = canonical_prob(rep)
     q = push_prob(rep) or 0.0
@@ -3091,9 +3111,51 @@ def combine_cards(rows):
     alt headlines. Idempotent: re-combining combined cards keeps their
     options instead of collapsing them to the headline alone."""
     groups, order = {}, []
+    expanded = []
     for r in rows or []:
         if not isinstance(r, dict):
             continue
+        opts = r.get("options")
+        if isinstance(opts, list) and opts and all(
+                isinstance(o, dict) for o in opts):
+            # Already combined: expand every option back to a row so
+            # re-combining (even duplicate combined cards) keeps every
+            # line instead of collapsing to the headline alone.
+            for o in opts:
+                expanded.append({**r, "point": o.get("point"),
+                                 "price": o.get("price"),
+                                 "book": o.get("book") or "",
+                                 "prices": {b["book"]: b["price"]
+                                            for b in o.get("books") or []
+                                            if isinstance(b, dict)
+                                            and b.get("book")},
+                                 "prob": o.get("prob"), "ev": o.get("ev"),
+                                 "verdict": o.get("verdict"),
+                                 "alt": o.get("alt"),
+                                 "alt_only": o.get("alt_only"),
+                                 "kalshi": o.get("kalshi"),
+                                 "pick": o.get("pick") or r.get("pick"),
+                                 # Keep this line's own push chance;
+                                 # the headline's model/sim push is for
+                                 # a different line.
+                                 "push_prob": (o["push_pct"] / 100.0
+                                               if isinstance(o.get("push_pct"),
+                                                             (int, float))
+                                               else None),
+                                 "push_est": False,
+                                 "model": {k: v for k, v in
+                                           (r.get("model") or {}).items()
+                                           if k != "push_prob"}
+                                 if isinstance(r.get("model"), dict)
+                                 else r.get("model"),
+                                 "sim": {k: v for k, v in
+                                         (r.get("sim") or {}).items()
+                                         if k != "push"}
+                                 if isinstance(r.get("sim"), dict)
+                                 else r.get("sim")})
+            continue
+        expanded.append(r)
+    for r in expanded:
         k = card_key(r)
         if k not in groups:
             groups[k] = []
@@ -3102,32 +3164,54 @@ def combine_cards(rows):
     cards = []
     for k in order:
         rs = groups[k]
-        if len(rs) == 1 and rs[0].get("options"):
-            cards.append(rs[0])          # already combined; keep options
-            continue
         buckets = {}
         for r in rs:
             pt = r.get("point")
+            if isinstance(pt, bool):
+                pt = None
+            elif isinstance(pt, str):
+                try:
+                    pt = float(pt)
+                except ValueError:
+                    pt = None
             pt = float(pt) if isinstance(pt, (int, float)) and math.isfinite(pt) else None
             b = buckets.setdefault(pt, {"point": pt, "prices": {}, "kalshi": None,
                                         "alt_only": True, "rep": None})
-            for book, price in (r.get("prices") or {}).items():
-                if pricing.valid_american(price):
-                    b["prices"][book] = max(price, b["prices"].get(book, -10 ** 6))
+            prices = r.get("prices")
+            if isinstance(prices, dict):
+                for book, price in prices.items():
+                    # A saved board can carry "-105" as a string: valid
+                    # per valid_american, but max(str, int) crashed the
+                    # whole board. Coerce once, here.
+                    if book and pricing.valid_american(price):
+                        book = str(book)
+                        b["prices"][book] = max(int(float(price)),
+                                                b["prices"].get(book, -10 ** 6))
             if r.get("book") and pricing.valid_american(r.get("price")):
-                b["prices"][r["book"]] = max(r["price"],
-                                             b["prices"].get(r["book"], -10 ** 6))
+                book = str(r["book"])
+                b["prices"][book] = max(int(float(r["price"])),
+                                        b["prices"].get(book, -10 ** 6))
             kq = r.get("kalshi") or {}
             if isinstance(kq, dict) and isinstance(kq.get("ask_cents"), (int, float)) \
-                    and math.isfinite(kq["ask_cents"]):
+                    and math.isfinite(kq["ask_cents"]) \
+                    and 0 < kq["ask_cents"] < 100:
+                # Only a real ask competes: a glitch 0-cent ask used to
+                # win the bucket, then get dropped, hiding a valid ask.
                 if b["kalshi"] is None or kq["ask_cents"] < b["kalshi"]["ask_cents"]:
                     b["kalshi"] = kq
             if not r.get("alt_only"):
                 b["alt_only"] = False
             rep = b["rep"]
-            score = (pricing.valid_american(r.get("price")),
-                     r.get("price") if pricing.valid_american(r.get("price")) else -10 ** 6,
-                     r.get("books") or 0)
+            n_books = r.get("books")
+            n_books = n_books if isinstance(n_books, (int, float)) \
+                and math.isfinite(n_books) else 0
+            # Representative = a row that actually carries the shipped
+            # prob first (a best-price duplicate with no prob used to
+            # headline the option as "no chance known"), then price.
+            score = (canonical_prob(r) is not None,
+                     pricing.valid_american(r.get("price")),
+                     int(float(r["price"])) if pricing.valid_american(r.get("price")) else -10 ** 6,
+                     n_books)
             if rep is None or score > b["_score"]:
                 b["rep"], b["_score"] = r, score
         options = [_card_option(b) for b in buckets.values()]
@@ -3151,12 +3235,14 @@ def combine_cards(rows):
         # "alt line" and never silently becomes the displayed bet).
         options = [headline] + [o for o in options if o is not headline]
         card = dict(headline["_rep"])
-        if headline["price"] is not None and headline["price"] != card.get("price"):
-            card["price"] = headline["price"]
-            card["book"] = headline["book"]
-            card["best odds"] = fmt_odds(headline["price"])
-            if headline["ev"] is not None:
-                card["ev"] = headline["ev"]
+        # The card always shows the headline option's price/book/EV --
+        # including when the price matches but a different book offers
+        # it, and clearing a glitch price when no book prices the line.
+        card["price"] = headline["price"]
+        card["book"] = headline["book"]
+        card["best odds"] = fmt_odds(headline["price"]) \
+            if headline["price"] is not None else ""
+        card["ev"] = headline["ev"]
         head_ev = _option_ev(headline)
         best_value = None
         for o in options:

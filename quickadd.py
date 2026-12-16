@@ -89,11 +89,11 @@ def _clean_line(raw):
     return t
 
 
-_ODDS_TAIL = re.compile(r"\(?([+-]\d{3,5})\)?\s*$")
+_ODDS_TAIL = re.compile(r"\(?([+-]\d{3,6})\)?\s*$")
 _STAKE_RE = re.compile(r"(?:stake|bet|wager)\s*:?\s*\$?\s*([\d,]+(?:\.\d{1,2})?)", re.I)
 _TO_WIN_RE = re.compile(r"\$\s*([\d,]+(?:\.\d{1,2})?)\s*(?:to win|wins?|pays)\b", re.I)
 _TOTAL_ODDS_RE = re.compile(
-    r"(?:total odds|parlay odds|combined odds|odds)\s*:?\s*([+-]\d{3,5})", re.I)
+    r"(?:total odds|parlay odds|combined odds|odds)\s*:?\s*([+-]\d{3,6})", re.I)
 _SKIP_RE = re.compile(
     r"^(\d+-leg parlay|single bet|app chance|potential payout|payout|"
     r"to win|total payout|placed|bet id|ticket|sgp|same game parlay)\b", re.I)
@@ -119,6 +119,9 @@ def _parse_leg(t):
     """One cleaned line -> leg dict or None."""
     t, tail_odds = _strip_tail(t)
     odds = tail_odds
+    if re.search(r"[+-]0+\s*$", t):
+        return None  # "... -0" is not odds; show it as unread, don't
+        # invent a spread leg out of the line before it
     m = _ODDS_TAIL.search(t)
     if m:
         # Trailing American odds ("... points -110", "Celtics -3.5 -110",
@@ -196,7 +199,7 @@ def _parse_leg(t):
         return _leg(player=m.group(1).strip(), market=mk, side=side,
                     line=float(m.group(3)), odds=odds)
     m = re.match(r"^(.+?)\s+(\d+(?:\.\d+)?)\+\s+(.+)$", t)
-    if m and norm_market(m.group(3)):
+    if m and norm_market(m.group(3)) and float(m.group(2)) > 0:
         ln = float(m.group(2))
         return _leg(player=m.group(1).strip(), market=norm_market(m.group(3)),
                     side="Over", line=ln - 0.5 if ln == int(ln) else ln,
@@ -209,15 +212,18 @@ def _parse_leg(t):
     # Team bets: "Celtics ML", "Celtics moneyline", "Celtics to win",
     # "Celtics -3.5", "Celtics +3.5".
     m = re.match(r"^(.+?)\s+(?:ml|moneyline|to win)$", t, re.I)
-    if m:
+    if m and re.search(r"[A-Za-z]", m.group(1)):
         team = m.group(1).strip()
         return _leg(team=team, market="Moneyline", side=team, odds=odds)
     m = re.match(r"^(.+?)\s+([+-]\d+(?:\.\d+)?)$", t)
-    if m and abs(float(m.group(2))) < 100:
+    if m and abs(float(m.group(2))) < 100 \
+            and re.search(r"[A-Za-z]", m.group(1)) \
+            and not re.search(r"[+-]\d", m.group(1)):
         team = m.group(1).strip()
         return _leg(team=team, market="Spread", side=team,
                     line=float(m.group(2)), odds=odds)
-    if odds and re.fullmatch(r"[A-Za-z][A-Za-z .']+", t):
+    if odds and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .']+", t) \
+            and re.search(r"[A-Za-z]", t):
         # "Celtics -150" with the odds already stripped: a moneyline.
         return _leg(team=t, market="Moneyline", side=t, odds=odds)
     return None
@@ -233,7 +239,10 @@ def parse_paste(text):
     """
     legs, unparsed = [], []
     parlay_odds, stake = None, None
-    for raw in re.split(r"[\n;]+", str(text or "")):
+    # A pasted slip is a few lines; cap the work so a huge paste (or a
+    # whole web page) can't turn into thousands of board matches.
+    text = str(text or "")[:20000]
+    for raw in re.split(r"[\n;]+", text):
         t = _clean_line(raw)
         if not t:
             continue
@@ -244,45 +253,62 @@ def parse_paste(text):
         m = _STAKE_RE.search(t)
         if m and not _parse_leg(t):
             try:
-                stake = stake or float(m.group(1).replace(",", ""))
+                amt = float(m.group(1).replace(",", ""))
             except ValueError:
-                pass
+                amt = None
+            if amt == 0:
+                pass  # "$0 stake" furniture; a later real stake wins
+            elif amt is not None and 0 < amt <= 1000000:
+                stake = stake if stake is not None else amt
+            elif amt is not None:
+                unparsed.append(t)  # absurd stake: show it, don't use it
             continue
-        if _SKIP_RE.match(t) or _TO_WIN_RE.search(t) and not _parse_leg(t):
-            if stake is None:
-                m = re.match(r"\$\s*([\d,]+(?:\.\d{1,2})?)\s*(?:to win|wins?|pays)",
-                             t, re.I)
-                if m:
-                    try:
-                        stake = float(m.group(1).replace(",", ""))
-                    except ValueError:
-                        pass
+        if _SKIP_RE.match(t) or (_TO_WIN_RE.search(t)
+                                 and not _parse_leg(t)):
+            # Slip furniture. A "to win" amount is the payout, NOT
+            # the stake -- storing it as stake corrupts ticket P&L.
             continue
         leg = _parse_leg(t)
         if leg:
+            # Exact duplicate legs (double paste) would double-count
+            # the same bet in the parlay/ticket; keep one. Cap the
+            # count too -- no real slip has 30+ legs.
+            key = (leg.get("player"), leg.get("team"), leg.get("market"),
+                   leg.get("side"), leg.get("line"), leg.get("odds"))
+            if key in {(l.get("player"), l.get("team"), l.get("market"),
+                        l.get("side"), l.get("line"), l.get("odds"))
+                       for l in legs}:
+                continue
+            if len(legs) >= 30:
+                unparsed.append(t[:120])
+                continue
             legs.append(leg)
-        elif re.fullmatch(r"[+-]\d{3,5}", t):
+        elif re.fullmatch(r"[+-]\d{3,6}", t):
             parlay_odds = parlay_odds or _odds(t)
         else:
-            unparsed.append(t)
+            unparsed.append(t[:200])
     return {"legs": legs, "parlay_odds": parlay_odds, "stake": stake,
-            "unparsed": unparsed}
+            "unparsed": unparsed[:30]}
 
 
 def leg_label(leg):
-    who = (leg or {}).get("player") or (leg or {}).get("team") or ""
-    mk = (leg or {}).get("market") or ""
-    side = (leg or {}).get("side") or ""
-    line = (leg or {}).get("line")
+    leg = leg if isinstance(leg, dict) else {}
+    who = str(leg.get("player") or leg.get("team") or "")[:80]
+    mk = str(leg.get("market") or "")[:40]
+    side = str(leg.get("side") or "")[:80]
     bits = [who, mk]
     if mk not in ("Moneyline",) and side and side != who:
         bits.append(side)
-    if line is not None:
-        bits.append(f"{float(line):+g}" if mk == "Spread" else f"{float(line):g}")
+    try:
+        line = float(leg.get("line"))
+        if math.isfinite(line):
+            bits.append(f"{line:+g}" if mk == "Spread" else f"{line:g}")
+    except (TypeError, ValueError):
+        pass
     label = " ".join(b for b in bits if b)
-    if (leg or {}).get("odds"):
-        o = int(leg["odds"])
-        label += f" ({o:+d})"
+    odds = _odds(leg.get("odds"))
+    if odds:
+        label += f" ({odds:+d})"
     return label or "Bet"
 
 
@@ -304,8 +330,15 @@ def parse_favorites(raw):
     if isinstance(data, dict):
         for kind in out:
             seen = set()
-            for name in data.get(kind) or []:
-                name = " ".join(str(name).split())[:60]
+            names = data.get(kind)
+            # A corrupted string here used to pin one favorite per
+            # letter ("LeBron" -> L, e, B, r...); a number crashed.
+            if not isinstance(names, (list, tuple)):
+                continue
+            for name in names[:200]:
+                if not isinstance(name, str):
+                    continue
+                name = " ".join(name.split())[:60]
                 if name and _name_key(name) not in seen:
                     seen.add(_name_key(name))
                     out[kind].append(name)
@@ -332,6 +365,8 @@ def toggle_favorite(favs, kind, name):
 
 def is_favorite(row, favs):
     """Row matches a pinned player (selection) or team (either side)."""
+    if not isinstance(row, dict):
+        return False
     favs = parse_favorites(favs)
     if not (favs["players"] or favs["teams"]):
         return False
@@ -354,7 +389,7 @@ def is_favorite(row, favs):
 
 def favorites_first(rows, favs):
     """Stable partition: pinned rows first, original order kept inside."""
-    rows = list(rows or [])
+    rows = list(rows) if isinstance(rows, (list, tuple)) else []
     if not (parse_favorites(favs)["players"] or
             parse_favorites(favs)["teams"]):
         return rows
@@ -385,15 +420,23 @@ def _clean_view_settings(settings):
             out[k] = bool(v)
         elif k == "markets":
             if isinstance(v, dict):
-                out[k] = {str(mk)[:40]: [str(x)[:60] for x in mv][:30]
-                          for mk, mv in v.items() if isinstance(mv, list)}
-        else:  # numeric sliders
+                out[k] = {str(mk)[:40]: [x[:60] for x in mv
+                                         if isinstance(x, str)][:30]
+                          for mk, mv in list(v.items())[:30]
+                          if isinstance(mv, list)}
+        else:  # numeric sliders, clamped to the slider ranges in
+            # app.py -- an out-of-range stored value crashes the
+            # Streamlit slider when the view is applied.
+            if isinstance(v, bool):
+                continue
             try:
                 f = float(v)
             except (TypeError, ValueError):
                 continue
             if math.isfinite(f):
-                out[k] = f
+                lo, hi = {"min_prob": (50, 85), "h2h_min": (0.40, 0.70),
+                          "stale_min": (5, 120)}.get(k, (None, None))
+                out[k] = min(max(f, lo), hi) if lo is not None else f
     return out
 
 
@@ -407,7 +450,7 @@ def parse_views(raw):
             data = None
     out, seen = [], set()
     if isinstance(data, list):
-        for v in data:
+        for v in data[:100]:
             if not isinstance(v, dict):
                 continue
             name = " ".join(str(v.get("name") or "").split())[:40]
