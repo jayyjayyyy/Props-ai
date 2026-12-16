@@ -960,13 +960,24 @@ def _espn_day_ttl(day, now=None):
     return 6 * 3600 if d <= now.astimezone(LOCAL_TZ).date() - timedelta(days=2) else 30
 
 
+# ESPN's college scoreboards list only featured (mostly ranked) games
+# unless asked for every Division I game. Without these, ~14 of 15
+# college boards a night never matched a result, sat ungraded for 3
+# days, and filled the oldest-first grading queue ahead of the NBA
+# (Dec 16: 31 college boards queued ahead of that night's first NBA game).
+ESPN_DAY_EXTRA = {
+    "basketball/mens-college-basketball": {"groups": "50", "limit": "1000"},
+    "football/college-football": {"groups": "80", "limit": "1000"},
+}
+
+
 def espn_day(espn_path, day):
     key = (espn_path, day)
     hit = _ESPN_DAY_MEMO.get(key)
     if hit and time.time() - hit[0] <= _espn_day_ttl(day):
         return hit[1]
     try:
-        data, _ = get(f"{ESPN}/{espn_path}/scoreboard", dates=day)
+        data, _ = get(f"{ESPN}/{espn_path}/scoreboard", dates=day, **ESPN_DAY_EXTRA.get(espn_path, {}))
         events = data.get("events", [])
     except Exception as _exc:
         _ESPN_FAILS[0] += 1
@@ -1922,6 +1933,13 @@ def _num(x, scale=1.0):
     return round(v, 4) if v is not None and math.isfinite(v) else None
 
 
+# How many ungraded boards one run lists (ids and teams only, no rows).
+# Grading used to list exactly max_games, oldest first, so boards ESPN
+# couldn't match yet (postponed games, unmatched college games) took
+# every slot for 3 days and newer games waited behind them.
+GRADE_LIST_LIMIT = 300
+
+
 def grade_boards(max_games=20):
     """After each game finishes, grade EVERY bet on its last pre-game board (not just the picks) and save
     the board's numbers next to the result in props_outcomes. learn() trains on these, so the model's
@@ -1937,15 +1955,17 @@ def grade_boards(max_games=20):
         boards = sb("GET", "props_board", params={
             "select": "event_id,sport,home_team,away_team,commence_time,pulled_at",
             "graded_at": "is.null", "commence_time": f"lt.{cutoff}",
-            "order": "commence_time.asc", "limit": str(max_games)}) or []
+            "order": "commence_time.asc", "limit": str(max(max_games, GRADE_LIST_LIMIT))}) or []
     except Exception as _exc:
         log_fail("core", _exc)
         return 0, 0
-    games = saved = 0
+    games = saved = loaded = 0
     for b in boards:
         sport = b["sport"]
         if sport not in SPORTS:
             continue
+        if loaded >= max_games:
+            break  # the rest wait for the next run; matching above costs no rows
         espn = SPORTS[sport][1]
         fails0 = _ESPN_FAILS[0]
         try:
@@ -1966,6 +1986,7 @@ def grade_boards(max_games=20):
                     log_fail("core", _exc)
                     pass
             continue
+        loaded += 1  # a finished game: its rows get read and graded (the slow part)
         if "rows" not in b:
             try:  # one board's rows at a time
                 got = sb("GET", "props_board", params={
@@ -2038,6 +2059,53 @@ def grade_boards(max_games=20):
         games += 1
         saved += len(out)
     return games, saved
+
+
+# Saved boards are the biggest thing in the database (an NBA board is
+# ~1.6 MB of rows; Dec 16 alone was 27 MB) and Supabase's free plan stops
+# at 500 MB. Once a game is graded, every bet on its board is copied into
+# props_outcomes, which is what learning reads (calibration, the market
+# guard, check/book weights, the sim's CAL refit, the accuracy check).
+# Nothing reads a graded board's rows again: load_boards() reads only
+# upcoming games and grade_boards() only ungraded ones. So a week after
+# grading, the board's rows are cleared. Kept: the board's row itself
+# (teams, times, graded_at, ctx) and its raw odds. Boards that were
+# closed without any outcomes saved (postponed / never matched) keep
+# their rows, since nothing learned from them yet.
+TRIM_BOARDS_AFTER_DAYS = 7
+
+
+def trim_graded_boards(max_boards=40, now=None):
+    """Clear the rows of boards graded into props_outcomes over a week ago.
+    Returns how many boards were trimmed. Never raises."""
+    if not SB_ON:
+        return 0
+    now = now or datetime.now(timezone.utc)
+    cutoff = (now - timedelta(days=TRIM_BOARDS_AFTER_DAYS)).isoformat()
+    try:
+        boards = sb("GET", "props_board", params={
+            "select": "event_id", "graded_at": "not.is.null", "rows": "not.is.null",
+            "commence_time": f"lt.{cutoff}", "order": "commence_time.asc",
+            "limit": str(max_boards)}) or []
+    except Exception as _exc:
+        log_fail("core.trim_graded_boards", _exc)
+        return 0
+    trimmed = 0
+    for b in boards:
+        eid = b.get("event_id")
+        if not eid:
+            continue
+        try:
+            have = sb("GET", "props_outcomes", params={
+                "select": "pick_key", "event_id": f"eq.{eid}", "limit": "1"}) or []
+            if not have:
+                continue  # nothing from this board was learned yet: keep it
+            sb("PATCH", "props_board", params={"event_id": f"eq.{eid}", "graded_at": "not.is.null"},
+               json={"rows": None}, prefer="return=minimal")
+            trimmed += 1
+        except Exception as _exc:
+            log_fail("core.trim_graded_boards", _exc)
+    return trimmed
 
 
 # ---------- the 5 gates ----------

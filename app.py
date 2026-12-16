@@ -6158,20 +6158,19 @@ def sim_tab(sport):
     labels = ["📰 Injuries & matchups", "👥 Teammate splits", "🏟️ Game sim", "📊 Totals & moneyline"]
     if st.session_state.get("show_flex"):
         labels.insert(2, "🎯 Flex picks")
-    tabs = st.tabs(labels)
-    with tabs[0]:
-        sim_report(sport, D)
-    with tabs[1]:
-        sim_splits(sport, D)
-    n = 2
-    if st.session_state.get("show_flex"):
-        with tabs[2]:
-            sim_flex(sport, D)
-        n = 3
-    with tabs[n]:
-        sim_game(sport, D)
-    with tabs[n + 1]:
-        sim_totals(sport, D)
+    # One part at a time, like the main sections: st.tabs ran all four on
+    # every tap, so opening Injuries also simulated every game's total
+    # (~13 of the ~17 seconds the Sim took to open, Dec 16).
+    key = f"sim_part_{sport}"
+    if st.session_state.get(key) not in labels:
+        st.session_state[key] = st.session_state.get(f"sim_last_{sport}") \
+            if st.session_state.get(f"sim_last_{sport}") in labels else labels[0]
+    part = st.segmented_control("Sim part", labels, key=key, label_visibility="collapsed")
+    if part is None:  # tapping the open part again un-picks it; keep showing it
+        part = st.session_state.get(f"sim_last_{sport}") or labels[0]
+    st.session_state[f"sim_last_{sport}"] = part
+    {"📰 Injuries & matchups": sim_report, "👥 Teammate splits": sim_splits, "🎯 Flex picks": sim_flex,
+     "🏟️ Game sim": sim_game, "📊 Totals & moneyline": sim_totals}[part](sport, D)
 
 
 # ---------- UI ----------
