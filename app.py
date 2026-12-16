@@ -46,7 +46,7 @@ for _mod in (core, model, share):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "quickadd"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, parlay_math, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -60,6 +60,7 @@ import ui_panels  # noqa: E402
 import validation  # noqa: E402
 import experience  # noqa: E402
 import ease  # noqa: E402
+import quickadd  # noqa: E402
 import demo_board  # noqa: E402
 for _mod in (ui_auth, ui_panels, demo_board):
     try:
@@ -1925,6 +1926,14 @@ def show(picks, highlight, tab, limit=8, compact=False):
     legs = st.session_state.setdefault("parlay", {})
     seen = set()
     picks = [r for r in picks if not (pk(r) in seen or seen.add(pk(r)))]
+    # 📌 Pinned players/teams surface first, but never above a higher
+    # verdict tier (a pinned HIGH % still sits below every PLAY).
+    _favs = favorites()
+    if _favs["players"] or _favs["teams"]:
+        _tier = {"PLAY": 0, "HIGH": 1}
+        picks = sorted(picks, key=lambda r: (
+            _tier.get(signals.effective_verdict(r), 2),
+            not quickadd.is_favorite(r, _favs)))
     scores = scores_for_rows(picks[:limit])
     for r in picks[:limit]:
         k = pk(r)
@@ -1942,6 +1951,15 @@ def show(picks, highlight, tab, limit=8, compact=False):
                 placed_it(r, f"{tab}_{k}")
             with c:
                 with st.popover("⋯ More", width="stretch"):
+                    _pin_kind, _pin_name = pin_target(r)
+                    _pinned = quickadd.is_favorite(r, favorites())
+                    st.button("📌 Pinned — tap to unpin" if _pinned else
+                              f"📌 Pin {_pin_name}",
+                              key=f"pin_{tab}_{k}", width="stretch",
+                              on_click=_toggle_pin, args=(_pin_kind, _pin_name),
+                              help="Pinned players/teams show first in "
+                                   "highlights, Scan and Every player.")
+                    st.divider()
                     st.caption("⭐ Watch this price")
                     _watch_form(r, f"{tab}_{k}")
                     st.divider()
@@ -1985,6 +2003,7 @@ def parlay_tab(rows, n_games):
     st.caption("Add picks with ➕ on any card, or let the app build one. Same-game legs are "
                "simulated together, because their results are linked (a QB's yards and his WR's "
                "yards rise together). The payout is priced at one book that offers every leg.")
+    quickadd_ui()
     c1, c2, c3 = st.columns([2, 1, 1])
     n = c1.slider("Legs", 2, 6, 3, help="Auto-build uses one leg per game so legs stay "
                   f"independent, so it can use at most {n_games} (games loaded).")
@@ -2882,8 +2901,10 @@ def game_view(gv, min_prob):
     keep = lambda r: (not picked or r["market"] in picked) and \
         (view != "🔥 + ✅" or r.get("verdict") in ("PLAY", "HIGH")) and (view != "✅ only" or r.get("verdict") == "PLAY")
 
+    _favs = favorites()
     hl = sorted([r for r in rows if r.get("verdict") in ("PLAY", "HIGH") and keep(r)],
-                key=lambda r: (r["verdict"] != "PLAY", -r["prob"]))
+                key=lambda r: (r["verdict"] != "PLAY",
+                               not quickadd.is_favorite(r, _favs), -r["prob"]))
     st.subheader("Highlighted bets")
     st.caption("✅ PLAY = every check passed. A failed check is not a play. "
                f"🔥 HIGH % = {min_prob}%+ to hit and clears the matchup and situation checks, but the "
@@ -2913,11 +2934,15 @@ def game_view(gv, min_prob):
     if view != "All":
         players = {k: [r for r in rows if r["selection"] == k and r["market"] not in TEAM_MARKETS
                        and (not picked or r["market"] in picked)] for k in players}
-    items = sorted(players.items(), key=lambda kv: (best_verdict(kv[1]), -max(r["prob"] for r in kv[1])))
+    items = sorted(players.items(), key=lambda kv: (
+        not quickadd.is_favorite({"selection": kv[0]}, _favs),
+        best_verdict(kv[1]), -max(r["prob"] for r in kv[1])))
     items = [kv for kv in items if not search or search.lower() in kv[0].lower()]
     if items:
-        st.markdown("".join(player_html(n, rs, i < 2 and best_verdict(rs) <= 1) for i, (n, rs) in enumerate(items)),
-                    unsafe_allow_html=True)
+        st.markdown("".join(player_html(("📌 " if quickadd.is_favorite(
+            {"selection": n}, _favs) else "") + n, rs,
+            i < 2 and best_verdict(rs) <= 1) for i, (n, rs) in enumerate(items)),
+            unsafe_allow_html=True)
     else:
         st.caption("No players match." if (search or picked or view != "All") else "No player props posted yet.")
 
@@ -4349,6 +4374,37 @@ def settings_tab():
         except Exception as exc:
             st.error(plain_db_error(exc, "alert settings"))
 
+    st.subheader("📌 Pinned players & teams")
+    st.caption("Pinned players and teams show first in highlights, Scan "
+               "and Every player. Pin from any card's ⋯ More menu, or "
+               "add a name here.")
+    _favs = favorites()
+    for _kind, _label in (("players", "Players"), ("teams", "Teams")):
+        if _favs[_kind]:
+            st.markdown(f"**{_label}**")
+            for _name in _favs[_kind]:
+                _a, _b = st.columns([4, 1])
+                _a.markdown(f"📌 {_name}")
+                _b.button("Unpin", key=f"unpin_{_kind}_{_name}",
+                          on_click=_toggle_pin, args=(_kind, _name),
+                          width="stretch")
+    _a, _b = st.columns(2)
+    _new_player = _a.text_input("Pin a player", key="pin_new_player",
+                                placeholder="Jayson Tatum")
+    _new_team = _b.text_input("Pin a team", key="pin_new_team",
+                              placeholder="Boston Celtics")
+    _a, _b = st.columns(2)
+    if _a.button("📌 Pin player", width="stretch",
+                 disabled=not _new_player.strip()):
+        _toggle_pin("players", _new_player.strip())
+        st.rerun()
+    if _b.button("📌 Pin team", width="stretch",
+                 disabled=not _new_team.strip()):
+        _toggle_pin("teams", _new_team.strip())
+        st.rerun()
+    if not (_favs["players"] or _favs["teams"]):
+        st.caption("Nothing pinned yet.")
+
     st.subheader("Odds API key")
     st.caption("The key from the-odds-api.com that pulls every sportsbook's prices. A key saved here "
                "replaces the one in the server settings for the app and the scheduled pulls.")
@@ -4550,6 +4606,197 @@ def save_ui_prefs(**kw):
             core.save_setting("ui_prefs", json.dumps(prefs))
         except Exception:
             pass
+
+
+# ---------- 📌 favorites + 💾 saved views (props_settings JSON) ----------
+
+def favorites():
+    """Pinned players/teams, cached per session; saved to props_settings."""
+    if "favorites" not in st.session_state:
+        raw = core.setting(quickadd.FAVORITES_SETTING_KEY) if SB_ON else None
+        st.session_state.favorites = quickadd.parse_favorites(raw)
+    return st.session_state.favorites
+
+
+def _save_favorites(favs):
+    st.session_state.favorites = quickadd.parse_favorites(favs)
+    if SB_ON:
+        try:
+            core.save_setting(quickadd.FAVORITES_SETTING_KEY,
+                              quickadd.favorites_json(favs))
+        except Exception as e:
+            st.toast(f"Couldn't save pins: {plain_db_error(e, 'pins')}")
+
+
+def pin_target(r):
+    """(kind, name) a card's 📌 button pins: team markets pin the team."""
+    name = r.get("selection") or r.get("player/team") or ""
+    kind = "teams" if r.get("market") in TEAM_MARKETS else "players"
+    return kind, name
+
+
+def _toggle_pin(kind, name):
+    favs, pinned = quickadd.toggle_favorite(favorites(), kind, name)
+    _save_favorites(favs)
+    st.toast(f"📌 Pinned {name} — it shows first now" if pinned
+             else f"Unpinned {name}")
+
+
+def saved_views():
+    if "saved_views" not in st.session_state:
+        raw = core.setting(quickadd.VIEWS_SETTING_KEY) if SB_ON else None
+        st.session_state.saved_views = quickadd.parse_views(raw)
+    return st.session_state.saved_views
+
+
+def _save_views(views):
+    st.session_state.saved_views = quickadd.parse_views(views)
+    if SB_ON:
+        try:
+            core.save_setting(quickadd.VIEWS_SETTING_KEY,
+                              quickadd.views_json(views))
+            return True
+        except Exception as e:
+            st.error(plain_db_error(e, "saved views"))
+    return False
+
+
+def quickadd_ui():
+    """📋 Paste a slip -> confirm the legs -> add to parlay or save ticket.
+
+    Parsing is offline/tolerant (quickadd.parse_paste); Gemini slip
+    parsing is only a fallback when nothing readable was found. Nothing
+    is added or saved until Justin confirms the checked legs.
+    """
+    if st.session_state.get("qa_done"):
+        # Outside the expander: it collapses on rerun and would hide this.
+        st.success(st.session_state.pop("qa_done"))
+    with st.expander("📋 Quick-add — paste a slip"):
+        st.caption("Paste a bet or parlay from your book (one leg per line). "
+                   "Check the legs it found, then add them to this parlay "
+                   "or save the whole thing as a ticket. Nothing is saved "
+                   "until you tap.")
+        text = st.text_area(
+            "Slip", key="qa_text", height=110, label_visibility="collapsed",
+            placeholder="LeBron James over 25.5 points -110\n"
+                        "Celtics -3.5 -110\nJokic 10+ rebounds -150")
+        if st.button("Read slip", type="primary", width="stretch",
+                     disabled=not text.strip(), key="qa_read"):
+            parsed = quickadd.parse_paste(text)
+            note = ""
+            if not parsed["legs"]:
+                try:  # Gemini fallback for shapes the offline parser misses
+                    ai, note = slip.parse(text.strip())
+                    if ai.get("legs"):
+                        parsed = {**ai, "stake": parsed["stake"],
+                                  "unparsed": []}
+                except Exception:
+                    pass
+            order = [st.session_state.get("sport")] + \
+                [s for s in SPORTS if s != st.session_state.get("sport")]
+            matched = []
+            with st.spinner("Matching legs to tonight's boards…"):
+                for leg in parsed["legs"]:
+                    sports = [leg["sport"]] if leg.get("sport") else order
+                    try:
+                        matched.append(read_leg(leg, sports))
+                    except Exception:
+                        matched.append(None)
+            st.session_state.qa = {"parsed": parsed, "matched": matched,
+                                   "hash": hashlib.sha256(
+                                       text.encode()).hexdigest()[:12]}
+            st.session_state.pop("qa_done", None)
+        qa = st.session_state.get("qa")
+        if not qa:
+            return
+        parsed, matched = qa["parsed"], qa["matched"]
+        if parsed.get("unparsed"):
+            st.warning("Couldn't read: " + " · ".join(parsed["unparsed"]) +
+                       " — fix the wording and read it again, or leave "
+                       "those legs out.")
+        if not parsed["legs"]:
+            st.info("No legs found. Try one per line, like "
+                    "“Tatum over 27.5 points -115”.")
+            return
+        st.markdown("**Confirm the legs** — uncheck any you don't want:")
+        checked = []
+        for i, (leg, row) in enumerate(zip(parsed["legs"], matched)):
+            if row:
+                note = f" — {row['prob']:.0f}% to hit"
+                if row.get("note"):
+                    note += f" · {row['note']}"
+            else:
+                note = (" — ⚠️ couldn't match to a pulled board (open that "
+                        "game in Tonight first); it can still save on a "
+                        "ticket, ungraded")
+            checked.append(st.checkbox(
+                quickadd.leg_label(leg) + note, value=True,
+                key=f"qa_leg_{qa['hash']}_{i}"))
+        a, b = st.columns(2)
+        stake = a.number_input("Stake $ (optional)", min_value=0.0,
+                               value=float(parsed.get("stake") or 0.0),
+                               step=5.0, key=f"qa_stake_{qa['hash']}")
+        odds = b.text_input("Total odds (optional)",
+                            value=(f"{parsed['parlay_odds']:+d}"
+                                   if parsed.get("parlay_odds") else ""),
+                            placeholder="+650", key=f"qa_odds_{qa['hash']}")
+        picked = [(leg, row) for leg, row, on in
+                  zip(parsed["legs"], matched, checked) if on]
+        c, d = st.columns(2)
+        if c.button("➕ Add to parlay", type="primary", width="stretch",
+                    key="qa_add", disabled=not picked):
+            legs = st.session_state.setdefault("parlay", {})
+            added = skipped = 0
+            for leg, row in picked:
+                if not row:
+                    skipped += 1
+                elif pk(row) in legs:
+                    skipped += 1
+                else:
+                    legs[pk(row)] = row
+                    added += 1
+            st.session_state.qa_done = (
+                f"✅ Added {added} leg(s) to your parlay below."
+                + (f" {skipped} skipped (unmatched or already in)."
+                   if skipped else ""))
+            st.session_state.pop("qa", None)
+            st.rerun()
+        if d.button("💾 Save as ticket", width="stretch", key="qa_save",
+                    disabled=not picked or not SB_ON,
+                    help=None if SB_ON else
+                    "Turn on Supabase in ⚙️ Settings to save tickets"):
+            rows = []
+            for leg, row in picked:
+                if row:
+                    rows.extend(_ticket_rows([row]))
+                else:  # unmatched: keep it on the ticket, ungraded
+                    who = leg.get("player") or leg.get("team") or leg["side"]
+                    rows.append({
+                        "market": leg["market"], "selection": who,
+                        "side": leg["side"], "point": leg.get("line"),
+                        "price": leg.get("odds"), "prob": None,
+                        "pick": quickadd.leg_label(leg), "game": "",
+                        "sport": st.session_state.get("sport")})
+            price = parse_odds(odds) if odds.strip() else None
+            if odds.strip() and price is None:
+                st.error("Total odds look off. Use American odds like "
+                         "+650, or leave it empty.")
+                return
+            err = core.save_ticket(rows, price=price, stake=stake or None,
+                                   source="text")
+            refresh_record()
+            if err and "already saved" in err:
+                st.session_state.qa_done = "✅ Already saved: this slip is in your tickets."
+            elif err and not err.startswith(tuple("0123456789")):
+                st.error(err)
+                return
+            else:
+                st.session_state.qa_done = (
+                    f"✅ Saved {len(rows)}-leg ticket. It's graded after "
+                    "the games and shows in 📈 Record."
+                    + (f" ⚠️ {err}" if err else ""))
+            st.session_state.pop("qa", None)
+            st.rerun()
 
 
 def auto_pull_on():
@@ -5256,6 +5503,24 @@ if DEMO:
 counts = {sp: games_tonight(sp) for sp in SPORTS}
 st.markdown(ui_panels.slate_html(counts), unsafe_allow_html=True)
 today = datetime.now(LOCAL_TZ).date()
+_pending_view = st.session_state.pop("pending_view", None)
+if _pending_view:
+    _view = next((v for v in saved_views()
+                  if v["name"].lower() == str(_pending_view).lower()), None)
+    if _view:
+        save_ui_prefs(**_view["settings"])
+        if _view["settings"].get("sport") in SPORTS:
+            if st.session_state.get("sport") != _view["settings"]["sport"]:
+                st.session_state.pop("game", None)
+                st.session_state.pop("gv", None)
+            st.session_state.sport = _view["settings"]["sport"]
+        for _k in [k for k in st.session_state
+                   if k in ("sport_pills", "profile_name", "f_h2h",
+                            "f_min_prob", "f_alts", "f_sharp",
+                            "f_exchanges", "f_stale", "f_density")
+                   or k.startswith("mk_")]:
+            st.session_state.pop(_k, None)
+        st.toast(f"▶️ View applied: {_view['name']}")
 _prefs = ui_prefs()
 if "sport" not in st.session_state:
     # Reopen on Justin's last sport; only fall back to most-games when unset.
@@ -5287,7 +5552,7 @@ with st.sidebar:
                             horizontal=True, key="profile_name")
     core.ACTIVE_PROFILE = profile_name
     if profile_name == "justin":
-        core.H2H_MIN = st.slider("Head-to-head minimum", 0.40, 0.70, float(_prefs.get("h2h_min") or 0.55), 0.05,
+        core.H2H_MIN = st.slider("Head-to-head minimum", 0.40, 0.70, float(_prefs.get("h2h_min") or 0.55), 0.05, key="f_h2h",
                                  help="Hit rate vs this opponent, once there are 2+ games. "
                                       "55% means he has beaten them more often than not. "
                                       "The old bar was 34%, which a 1-for-3 clears.")
@@ -5296,7 +5561,7 @@ with st.sidebar:
                    "NHL player props off, NHL moneylines need starting goalies.")
     else:
         core.H2H_MIN = None
-    min_prob = st.slider("Highlight bets that hit at least (%)", 50, 85, int(_prefs.get("min_prob") or 60),
+    min_prob = st.slider("Highlight bets that hit at least (%)", 50, 85, int(_prefs.get("min_prob") or 60), key="f_min_prob",
                          help="🔥 HIGH % on the Standard profile. Justin's profile uses hard checks instead, "
                               "including a 70% model floor on player props.")
     _prop_opts = PROP_MARKETS[sport]
@@ -5314,12 +5579,12 @@ with st.sidebar:
                              format_func=lambda k: MARKET_NAMES.get(k, k), key=f"mk_{sport}_{profile_name}",
                              help="Each prop type costs API credits per game opened. "
                                   "NHL player props start off in Justin's profile.")
-    alts = st.toggle("Include alt lines", value=bool(_prefs.get("alts")),
+    alts = st.toggle("Include alt lines", value=bool(_prefs.get("alts")), key="f_alts",
                      help="Every line books hang (e.g. 19.5 → 34.5 points). Sharpens the % and finds "
                           "mispriced lines. Roughly doubles credits per game.")
-    sharp = st.toggle("Include Pinnacle (sharpest odds)", value=_prefs.get("sharp", True) is not False,
+    sharp = st.toggle("Include Pinnacle (sharpest odds)", value=_prefs.get("sharp", True) is not False, key="f_sharp",
                       help="Most accurate line in the market. +1x credits per pull.")
-    exchanges = st.toggle("Include exchanges (Kalshi, Novig…)", value=bool(_prefs.get("exchanges")),
+    exchanges = st.toggle("Include exchanges (Kalshi, Novig…)", value=bool(_prefs.get("exchanges")), key="f_exchanges",
                           help="Exchanges are sharp and add accuracy. +1x credits per pull.")
     tp_saved = core.team_props_on()
     team_props = st.toggle("Include team props", value=tp_saved, key="team_props",
@@ -5335,11 +5600,11 @@ with st.sidebar:
     except Exception:
         pass
     st.caption(core.learn_mod.blend_line())
-    stale_min = st.slider("Drop prices older than (min)", 5, 120, int(_prefs.get("stale_min") or 30),
+    stale_min = st.slider("Drop prices older than (min)", 5, 120, int(_prefs.get("stale_min") or 30), key="f_stale",
                           help="A book that hasn't updated since news broke can show fake value")
     _dens_opts = ["auto", "compact", "full"]
     density = st.segmented_control(
-        "Card density", _dens_opts,
+        "Card density", _dens_opts, key="f_density",
         default=_prefs.get("density") if _prefs.get("density") in _dens_opts else "auto",
         format_func=lambda k: {"auto": "Auto (compact)", "compact": "Compact", "full": "Full"}[k],
         help="Auto is compact (phone-first): folds why/stats into one tap and "
@@ -5353,6 +5618,39 @@ with st.sidebar:
     max_games = st.slider("Games to scan", 1, 8, 3, help="Fewer games = fewer API credits used")
     min_ev = st.slider("Min edge / EV (%)", 0.0, 10.0, 2.5, 0.5)
     hide_flagged = st.toggle("Hide picks with alerts", value=False)
+    st.divider()
+    st.caption("💾 Saved views — your filters, one tap")
+    _views = saved_views()
+    if _views:
+        _pick = st.selectbox("Saved view", [v["name"] for v in _views],
+                             key="view_pick", label_visibility="collapsed")
+        _a, _b = st.columns(2)
+        if _a.button("▶️ Apply view", width="stretch", type="primary"):
+            st.session_state.pending_view = _pick
+            st.rerun()
+        if _b.button("🗑️ Delete", width="stretch"):
+            if _save_views(quickadd.delete_view(_views, _pick)):
+                st.toast(f"Deleted view “{_pick}”")
+            st.rerun()
+    else:
+        st.caption("No saved views yet. Set the filters how you like "
+                   "them, name it, and save — sport, profile, markets "
+                   "and sliders all come back in one tap.")
+    _vname = st.text_input("View name", key="view_name",
+                           placeholder="NBA plays only",
+                           label_visibility="collapsed")
+    if st.button("💾 Save current filters as a view", width="stretch",
+                 disabled=not _vname.strip()):
+        _settings = quickadd.view_settings({
+            "sport": sport, "profile": profile_name, "min_prob": min_prob,
+            "h2h_min": core.H2H_MIN, "alts": alts, "sharp": sharp,
+            "exchanges": exchanges, "stale_min": stale_min,
+            "density": density or "auto",
+            "markets": {**(_prefs.get("markets") or {}),
+                        f"{sport}:{profile_name}": markets}})
+        if _save_views(quickadd.upsert_view(_views, _vname, _settings)):
+            st.toast(f"💾 Saved view “{_vname.strip()}”")
+        st.rerun()
 
 
 if not core.odds_key():  # no key anywhere yet: go straight to the place to add one
