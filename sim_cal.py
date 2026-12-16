@@ -39,6 +39,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 
 import learn as learn_mod
+from pricing import post_tip, time_key
 
 SETTING_KEY = "sim_cal_v1"
 MIN_TRAIN_EFF = 250.0     # effective (group-weighted) rows to fit a bucket
@@ -122,13 +123,13 @@ def samples(rows):
         b = bucket_of(r)
         if p is None or not b:
             continue
-        pulled, start = r.get("board_pulled_at"), r.get("commence_time")
-        if pulled and start and str(pulled) >= str(start):
+        start = r.get("commence_time")
+        if post_tip(r.get("board_pulled_at"), start):
             continue  # leakage guard
         out.append((b, r.get("sport") or "", p,
                     1.0 if r["result"] in ("win", "hit") else 0.0,
                     str(start or ""), gw, str(r.get("event_id") or "")))
-    out.sort(key=lambda s: s[4])
+    out.sort(key=lambda s: time_key(s[4]))
     return out
 
 
@@ -159,14 +160,14 @@ def over_samples(rows):
                 raw_over = raw_side if over_side else 1.0 - raw_side
         if raw_over is None:
             continue
-        pulled, start = r.get("board_pulled_at"), r.get("commence_time")
-        if pulled and start and str(pulled) >= str(start):
+        start = r.get("commence_time")
+        if post_tip(r.get("board_pulled_at"), start):
             continue
         y_side = 1.0 if r["result"] in ("win", "hit") else 0.0
         out.append((b, r.get("sport") or "", raw_over,
                     y_side if over_side else 1.0 - y_side,
                     str(start or ""), gw, str(r.get("event_id") or "")))
-    out.sort(key=lambda s: s[4])
+    out.sort(key=lambda s: time_key(s[4]))
     return out
 
 

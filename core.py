@@ -4027,8 +4027,8 @@ def _learn_impl():
         log_fail("sim_cal load", _exc)
     done = _graded_picks()
     # Post-tip boards must never train production parameters.
-    done = [p for p in done if not (p.get("board_pulled_at") and p.get("commence_time")
-            and str(p["board_pulled_at"]) >= str(p["commence_time"]))]
+    done = [p for p in done
+            if not pricing.post_tip(p.get("board_pulled_at"), p.get("commence_time"))]
     oldest = list(reversed(done))
     LEARNED_WEIGHT.clear()
     model.CHECK_W.clear()

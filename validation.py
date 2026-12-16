@@ -17,7 +17,7 @@ from collections import defaultdict
 
 import learn as learn_mod
 import signals as signals_mod
-from pricing import canonical_prob
+from pricing import canonical_prob, post_tip, time_key
 
 FROZEN_FRACTION = 0.15
 PRICE_BUCKETS = ((0.0, 0.40), (0.40, 0.50), (0.50, 0.60), (0.60, 0.70),
@@ -52,27 +52,36 @@ def _y(row):
 
 
 def _when(row):
-    return str(row.get("commence_time") or row.get("date") or "")
+    return time_key(row.get("commence_time") or row.get("date"))
 
 
 def usable(rows):
     out = []
     for r in rows or []:
+        if not isinstance(r, dict):
+            continue
         p, y = _p(r), _y(r)
         if p is None or y is None or not 0 < p < 1:
             continue
-        pulled, start = r.get("board_pulled_at"), r.get("commence_time")
-        if pulled and start and str(pulled) >= str(start):
+        if post_tip(r.get("board_pulled_at"), r.get("commence_time")):
             continue  # post-tip board: leakage, same guard as sim_cal/backtest
         out.append({**r, "_p": min(0.995, max(0.005, p)), "_y": y})
     out.sort(key=lambda r: (_when(r), str(r.get("pick_key") or "")))
     return out
 
 
+def _finite_prob_y(y):
+    try:
+        y = float(y)
+    except (TypeError, ValueError):
+        return False
+    return y in (0.0, 1.0)
+
+
 def metrics(pairs):
     """pairs: [(p, y)]. Reliability/ECE/log-loss/Brier."""
     pairs = [(min(0.995, max(0.005, float(p))), float(y)) for p, y in pairs
-             if _finite_prob(p) is not None and math.isfinite(float(y))]
+             if _finite_prob(p) is not None and _finite_prob_y(y)]
     n = len(pairs)
     if not n:
         return {"n": 0, "ece": None, "log_loss": None, "brier": None, "reliability": [],

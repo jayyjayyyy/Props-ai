@@ -341,11 +341,11 @@ def autopsy_row(row):
     else:
         cause, why = "variance", "No saved flag explains it; treat it as variance, not a broken check."
     return {"label": pick_label(row), "cause": cause, "why": why,
-            "actual": row.get("actual"), "point": row.get("point")}
+            "actual": _num(row.get("actual")), "point": _num(row.get("point"))}
 
 
 def autopsy(rows, limit=12):
-    losses = [r for r in rows or [] if r.get("result") == "loss"]
+    losses = [r for r in rows or [] if isinstance(r, dict) and r.get("result") == "loss"]
     items = [autopsy_row(r) for r in losses[:limit]]
     counts = defaultdict(int)
     for it in items:

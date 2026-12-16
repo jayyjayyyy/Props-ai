@@ -69,7 +69,8 @@ def fit_platt(ps, ys, steps=30, weights=None, prior_strength=8.0):
     """
     a, b = 0.0, 1.0
     pairs = [(p, y, w) for p, y, w in zip(ps, ys, weights or [1.0] * len(ps))
-             if _prob(p) is not None and _finite(y) is not None and _finite(w)]
+             if _prob(p) is not None and _finite(y) in (0.0, 1.0)
+             and _finite(w) is not None and _finite(w) > 0]
     ps = [x[0] for x in pairs]; ys = [x[1] for x in pairs]
     xs = [_logit(p) for p in ps]
     ws = [x[2] for x in pairs]
@@ -101,7 +102,8 @@ def fit_isotonic(ps, ys, weights=None):
     """Pool-adjacent-violators on (probability, hit). Returns a function p → calibrated p.
     weights: optional weight per bet (the counts below become sums of weights)."""
     pairs = [(p, y, w) for p, y, w in zip(ps, ys, weights or [1.0] * len(ps))
-             if _prob(p) is not None and _finite(y) is not None and _finite(w)]
+             if _prob(p) is not None and _finite(y) in (0.0, 1.0)
+             and _finite(w) is not None and _finite(w) > 0]
     ps = [x[0] for x in pairs]; ys = [x[1] for x in pairs]
     order = sorted(range(len(ps)), key=lambda i: float(ps[i]))
     ws = [x[2] for x in pairs]
@@ -637,7 +639,7 @@ def _ts(s):
 
 def age_weights(times, half_life, now=None):
     """0.5 ** (age in days / half_life) per bet; all 1 without a half-life or a time."""
-    if not half_life:
+    if _finite(half_life) is None or _finite(half_life) <= 0:
         return [1.0] * len(times)
     known = [t for t in times if t is not None]
     now = now if now is not None else (max(known) if known else 0)
@@ -1142,10 +1144,10 @@ def quarter_kelly_units(model_p, ask, frac=0.25, max_units=2.0, contracts=1.0, m
 
 def depth_units(ask, depth, fraction, unit_dollars):
     """Units that stay inside `fraction` of the contracts sitting at the ask."""
-    if depth is None or ask is None or unit_dollars <= 0:
+    vals = [_finite(v) for v in (ask, depth, fraction, unit_dollars)]
+    if any(v is None for v in vals) or vals[3] <= 0 or vals[1] < 0 or vals[2] < 0:
         return None
-    dollars = fraction * float(depth) * float(ask)
-    return dollars / unit_dollars
+    return vals[2] * vals[1] * vals[0] / vals[3]
 
 
 def size_rows(rows, profile, headline_keys=None):
@@ -1161,14 +1163,18 @@ def size_rows(rows, profile, headline_keys=None):
     headline to NO. Non-headline PLAYs keep their verdict (they are the
     card's best-value option) with 0 units.
     """
-    frac = float(profile.get("kelly_frac") or 0.25)
-    max_u = float(profile.get("max_units") or 2)
-    game_cap = float(profile.get("game_cap") or 3)
-    day_cap = float(profile.get("day_cap") or 8)
-    depth_f = float(profile.get("depth_fraction") or 0.25)
-    unit = float(profile.get("unit_dollars") or 10)
-    unknown_cap = profile.get("depth_unknown_max_units")
-    margin = float(profile.get("ev_margin") or 0.0) if profile.get("id") == "justin" else 0.0
+    def _pf(key, default):
+        v = _finite(profile.get(key))
+        return v if v is not None and v > 0 else default
+    frac = _pf("kelly_frac", 0.25)
+    max_u = _pf("max_units", 2)
+    game_cap = _pf("game_cap", 3)
+    day_cap = _pf("day_cap", 8)
+    depth_f = _pf("depth_fraction", 0.25)
+    unit = _pf("unit_dollars", 10)
+    unknown_cap = _finite(profile.get("depth_unknown_max_units"))
+    margin = (_finite(profile.get("ev_margin")) or 0.0) \
+        if profile.get("id") == "justin" else 0.0
     groups = defaultdict(list)
     for r in rows:
         ask = (r.get("kalshi") or {}).get("ask")
@@ -1187,7 +1193,7 @@ def size_rows(rows, profile, headline_keys=None):
             raw = min(raw, cap)
         elif depth is None and unknown_cap is not None:
             # Unknown depth is not unlimited depth.
-            raw = min(raw, float(unknown_cap))
+            raw = min(raw, unknown_cap)
         r["_raw_u"] = raw
         groups[r.get("event_id")].append(r)
     day_left = day_cap
@@ -1312,10 +1318,12 @@ def parse_picks_csv(text):
 
 def roi_table(rows, stake=1.0):
     """Profit at 1 unit per settled bet, by sport and by market. Voids are left out."""
-    from pricing import decimal
+    from pricing import decimal, valid_american
     buckets = defaultdict(lambda: {"n": 0, "wins": 0, "staked": 0.0, "profit": 0.0})
     for r in rows:
-        if r.get("result") not in ("win", "loss") or r.get("price") is None:
+        if not isinstance(r, dict) or r.get("result") not in ("win", "loss"):
+            continue
+        if not valid_american(r.get("price")):
             continue
         profit = stake * (decimal(r["price"]) - 1) if r["result"] == "win" else -stake
         for key in ((r.get("sport") or "?", r.get("market") or "?"), ("All", "All")):

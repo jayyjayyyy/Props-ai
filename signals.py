@@ -19,7 +19,7 @@ price pattern deserves a second look before betting:
 """
 from datetime import datetime
 
-from pricing import canonical_prob
+from pricing import canonical_prob, post_tip, time_key
 
 
 def _num(x):
@@ -210,14 +210,13 @@ def _signal_items(rows):
     for r in rows or []:
         if r.get("result") not in ("win", "loss", "hit"):
             continue
-        pulled, start = r.get("board_pulled_at"), r.get("commence_time")
-        if pulled and start and str(pulled) >= str(start):
+        if post_tip(r.get("board_pulled_at"), r.get("commence_time")):
             continue
         p = _canon_p(r)
         if p is None:
             continue
         usable.append(r)
-    usable.sort(key=lambda r: (str(r.get("commence_time") or ""),
+    usable.sort(key=lambda r: (time_key(r.get("commence_time")),
                                str(r.get("pick_key") or "")))
     counts = {}
     for r in usable:

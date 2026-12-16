@@ -28,7 +28,7 @@ from collections import defaultdict
 import learn as learn_mod
 import signals as signals_mod
 import sim_cal
-from pricing import canonical_prob
+from pricing import canonical_prob, post_tip, time_key
 
 FOLDS = 4
 
@@ -64,14 +64,14 @@ def point_in_time(rows):
     for r in rows or []:
         if _y(r) is None:
             continue
-        pulled, start = r.get("board_pulled_at"), r.get("commence_time")
-        if pulled and start and str(pulled) >= str(start):
+        pulled = r.get("board_pulled_at")
+        if post_tip(pulled, r.get("commence_time")):
             leaked += 1
             continue
         if not pulled:
             unstamped += 1
         usable.append(r)
-    usable.sort(key=lambda r: (str(r.get("commence_time") or ""),
+    usable.sort(key=lambda r: (time_key(r.get("commence_time")),
                                str(r.get("pick_key") or "")))
     return usable, {"rows": len(usable), "leaked_excluded": leaked,
                     "unstamped": unstamped}
