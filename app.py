@@ -33,11 +33,26 @@ for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs,
     except Exception:
         pass
 import freshen  # noqa: E402
-from logutil import redact  # noqa: E402
 # The engine's own helpers come first; if any of them changed, reload the engine too, since
-# it copies names out of them (log_fail, devig, ...).
+# it copies names out of them (log_fail, devig, ...). Freshen BEFORE importing names out of
+# a helper: Streamlit keeps the old module in memory after a deploy, so
+# `from logutil import redact` ahead of this line crashed the whole app when redact was
+# added to the already-loaded logutil (PR #93).
 if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "names")):
     _bsim_new = True
+try:
+    from logutil import redact  # noqa: E402
+except Exception:  # stale/partial deploy: never let a scrubber import kill the app
+    try:
+        import logutil as _logutil  # noqa: E402
+        importlib.reload(_logutil)
+        redact = _logutil.redact
+    except Exception:
+        def redact(text):  # minimal local scrubber until the next clean deploy
+            if text is None:
+                return ""
+            return re.sub(r"(?i)\b(api[_-]?key|token|secret|password|pin)([\"']?\s*[:=]\s*[\"']?)[^\s&;,\'\")\]}]+",
+                          r"\1\2***", str(text))
 if _bsim_new:  # the engine holds the simulator: reload it too so it sees the new version
     core.LOADED_AT = 0
 for _mod in (core, model, share):
