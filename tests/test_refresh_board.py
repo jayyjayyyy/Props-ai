@@ -72,6 +72,47 @@ def test_refresh_button_wiring():
     assert "Automatic pull couldn't check" in auto
 
 
+
+def test_every_clear_target_is_clearable():
+    # Dec 16 screenshot: Refresh failed 0/9 with "'function' object has
+    # no attribute 'clear'" and spent no credits. PR #93's redaction
+    # helper took core.get's @cache(300) decorator, leaving get a plain
+    # function; refresh_tonight_board calls core.get.clear() before
+    # each game, so every game died before the API call. Pin every
+    # function the app/engine calls .clear() on.
+    import model
+    for fn in (core.get, core.list_events, core._graded_picks,
+               core._espn_scoreboard, model.season_log):
+        assert callable(getattr(fn, "clear", None)), fn
+    # And get() really caches until cleared (refresh relies on both).
+    calls = []
+
+    class Resp:
+        headers = {"x-requests-remaining": "4144"}
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"ok": True}
+
+    real_get = core.requests.get
+    core.requests.get = lambda url, params=None, timeout=None: (
+        calls.append(url), Resp())[1]
+    try:
+        core.get.clear()
+        assert core.get("https://example.test/x", apiKey="k") == (
+            {"ok": True}, "4144")
+        assert core.get("https://example.test/x", apiKey="k") == (
+            {"ok": True}, "4144")
+        assert len(calls) == 1, calls          # second hit was cached
+        core.get.clear()                        # the screenshot crash
+        core.get("https://example.test/x", apiKey="k")
+        assert len(calls) == 2, calls          # clear forced a re-pull
+    finally:
+        core.requests.get = real_get
+        core.get.clear()
+
 if __name__ == "__main__":
     for name, fn in sorted(list(globals().items())):
         if name.startswith("test_"):

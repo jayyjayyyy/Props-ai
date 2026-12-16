@@ -524,7 +524,6 @@ def sigma_for(mk, sport, line):
     return SIGMA_FIXED.get(mk, {}).get(sport)
 
 
-@cache(300)
 def _safe_request_error(exc):
     """Same requests exception type/status, but with the credential
     scrubbed from its message: requests embeds the full URL (apiKey
@@ -534,6 +533,7 @@ def _safe_request_error(exc):
     return type(exc)(redact(exc), response=getattr(exc, "response", None))
 
 
+@cache(300)
 def get(url, **params):
     """Cached for 5 minutes so re-runs don't burn API credits."""
     try:
