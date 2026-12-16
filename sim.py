@@ -150,6 +150,45 @@ NHL_STATE = {"Shots on Goal": -0.06, "Goals": -0.03, "Assists": -0.03, "Points":
 # so his saves stop. Priors, not fitted; sample-centred like NHL_STATE.
 NHL_EMPTY_NET = {"Goals": 0.06, "Assists": 0.03, "Points": 0.04,
                  "Shots on Goal": -0.05, "Blocked Shots": 0.04, "Saves": 0.07}
+# Sport-specific coherence factors (priors, not fitted; every factor is
+# mean-1 / sample-centred and spent from the variance budget, so only
+# joint prices move, never a leg's own marginal).
+# MLB: one pitching-night factor per team. The starter's strikeouts load
+# positive on his own team's factor; opposing batters' Hits/Total Bases
+# load negative on it -- a dominant start is the same runs where the
+# other lineup goes quiet, instead of the two legs only meeting through
+# the score. Priors, not fitted.
+MLB_PITCH_SD = 0.10
+MLB_BATTER_LOAD = -0.8    # x MLB_PITCH_SD on the opposing pitching factor
+# NHL shot volume: saves are shots against minus goals against, so the
+# goalie must ride the SAME shot-volume draw as the opposing skaters'
+# Shots on Goal (previously saves only met SOG through pace/score, and
+# a saves over + opponent SOG over parlay priced too independent).
+# Blocked shots also rise with shots against. Priors, not fitted.
+NHL_SHOT_SD = 0.12
+NHL_SHOT_LOAD = {"Shots on Goal": 1.0, "Goals": 0.6, "Assists": 0.5,
+                 "Points": 0.5, "PP Points": 0.4}
+NHL_AGAINST_LOAD = {"Saves": 1.3, "Blocked Shots": 0.8}
+# NFL QB-receiver link: one passing-game factor per team with per-market
+# loadings (replaces the flat shared factor). Anytime TD joins at a
+# partial loading -- a receiver TD is usually a QB pass TD, a rushing TD
+# is not, and the leg does not say which. Priors, not fitted.
+PASS_LINK = {"Pass Yds": 1.0, "Completions": 0.85, "Rec Yds": 0.9,
+             "Receptions": 0.85, "Pass TDs": 0.9, "Anytime TD": 0.65}
+PASS_LINK_SD = 0.12
+# Basketball overtime: close regulation games go to OT, and the extra
+# period lifts BOTH teams' closers together (cross-team correlation the
+# blowout factor cannot make). P(OT) decays with the simulated margin;
+# starters gain roughly an OT's minutes share, bench players lose a
+# little rotation. College: 5 OT minutes on a 40-minute game is a
+# bigger share than 5 on 48, and 5-foul disqualification makes foul
+# trouble and bench short-stints bite harder. Priors, not fitted.
+OT_P0 = {"NBA": 0.20, "NCAAB": 0.18}        # P(OT) at a dead-even margin
+OT_DECAY = {"NBA": 4.0, "NCAAB": 3.5}       # margin points per e-fold
+OT_STARTER = {"NBA": 1.08, "NCAAB": 1.10}
+OT_BENCH = {"NBA": 0.97, "NCAAB": 0.96}
+FOUL_MIX = {"NBA": (FOUL_P, FOUL_CUT), "NCAAB": (0.11, 0.68)}
+BENCH_MIX = {"NBA": (BENCH_P, BENCH_CUT), "NCAAB": (0.13, 0.45)}
 PERIOD_F = {"1H": 0.5, "1Q": 0.25, "1P": 1 / 3}
 PERIOD_SD = {"1H": 0.66, "1Q": 0.45, "1P": 0.55}
 PERIOD_RHO = {"1H": 0.75, "1Q": 0.5, "1P": 0.55}   # how much the period tracks the full game
@@ -314,6 +353,7 @@ class Game:
             self._counts(gp, z_m, z_t)
         self._period, self._form, self._passing, self._team = {}, {}, {}, {}
         self._pace, self._blow_z, self._script_z = None, {}, {}
+        self._pitch_z, self._shot_z, self._pass_z, self._ot_u = {}, {}, {}, None
         self._player_z, self._player_u, self._player_uq = {}, {}, {}
         self._alloc_groups = {}   # (home, family) -> {player: share weight}
         self._alloc_cache = {}    # (home, family, player) -> factor array
@@ -492,6 +532,54 @@ class Game:
                 self._alloc_cache[(key[0], key[1], pl)] = f / max(float(np.mean(f)), 1e-9)
         return self._alloc_cache[ckey]
 
+    def _factor_z(self, store, key, name):
+        if key not in store:
+            store[key] = self._rng(name, key).standard_normal(self.runs)
+        return store[key]
+
+    @staticmethod
+    def _mean1(f):
+        return f / max(float(np.mean(f)), 1e-9)
+
+    def _sport_factor(self, lp):
+        """Mean-1 sport-coherence multiplier for this leg (1.0 if none).
+
+        MLB pitching night, NHL shot volume (own shots / shots against),
+        NFL QB-receiver passing link, basketball overtime scenario.
+        All priors, not fitted; spent from the variance budget in
+        _raw_draw like every other multiplier."""
+        sport, mk, home = self.gp.get("sport"), lp["market"], lp["home"]
+        if sport == "MLB":
+            if mk == "Strikeouts":
+                z = self._factor_z(self._pitch_z, home, "pitching")
+                return self._mean1(np.exp(MLB_PITCH_SD * z - MLB_PITCH_SD ** 2 / 2))
+            if mk in ("Hits", "Total Bases"):
+                z = self._factor_z(self._pitch_z, not home, "pitching")
+                sd = MLB_BATTER_LOAD * MLB_PITCH_SD
+                return self._mean1(np.exp(sd * z - sd ** 2 / 2))
+            return 1.0
+        if sport == "NHL":
+            if mk in NHL_SHOT_LOAD:
+                z = self._factor_z(self._shot_z, home, "shots")
+                sd = NHL_SHOT_LOAD[mk] * NHL_SHOT_SD
+                return self._mean1(np.exp(sd * z - sd ** 2 / 2))
+            if mk in NHL_AGAINST_LOAD:
+                z = self._factor_z(self._shot_z, not home, "shots")
+                sd = NHL_AGAINST_LOAD[mk] * NHL_SHOT_SD
+                return self._mean1(np.exp(sd * z - sd ** 2 / 2))
+            return 1.0
+        if sport in ("NFL", "NCAAF") and mk in PASS_LINK:
+            z = self._factor_z(self._pass_z, home, "passing-link")
+            sd = PASS_LINK[mk] * PASS_LINK_SD
+            return self._mean1(np.exp(sd * z - sd ** 2 / 2))
+        if sport in ("NBA", "NCAAB"):
+            if self._ot_u is None:
+                self._ot_u = self._rng("overtime").random(self.runs)
+            p_ot = OT_P0[sport] * np.exp(-np.abs(self.M) / OT_DECAY[sport])
+            bump = OT_STARTER[sport] if lp.get("starter", True) else OT_BENCH[sport]
+            return self._mean1(np.where(self._ot_u < p_ot, bump, 1.0))
+        return 1.0
+
     def score(self, lp):
         """A number per run; the bet wins where it's above 0 (at the posted line)."""
         if lp["kind"] == "team":
@@ -665,6 +753,21 @@ class Game:
         if mk == "3PM" and (player, "Points") in self._draws:
             pts = self._draws[(player, "Points")][1]
             return np.minimum(self._raw_draw(lp), np.floor(np.maximum(pts, 0) / 3.0))
+        # Total Bases >= Hits in every run (TB = Hits + extra bases):
+        # derive whichever leg is drawn second from the known one, the
+        # same constrained-pair treatment as Goals/Shots on Goal.
+        if mk == "Hits":
+            tb_lp = self._known_lp(player, "Total Bases")
+            if tb_lp is not None:
+                return self._hits_from_tb(lp, tb_lp)
+        if mk == "Total Bases" and (player, "Hits") in self._draws:
+            h_lp, hits = self._draws[(player, "Hits")]
+            extra_mu = float(lp["mu"]) - float(h_lp["mu"])
+            if extra_mu > 0.05:
+                sub = self._synthetic_lp(lp, "Total Bases", extra_mu)
+                sub["phi"] = lp.get("phi") or 0.0
+                return hits + self._raw_draw(sub)
+            return np.maximum(self._raw_draw(lp), hits)
         # Goals are a binomial slice of shots on goal, when SOG is known.
         if mk == "Goals":
             sog_lp = self._known_lp(player, "Shots on Goal")
@@ -680,6 +783,28 @@ class Game:
                 return goals + self._raw_draw(sub)
             return np.maximum(self._raw_draw(lp), goals)
         return self._raw_draw(lp, record_key=(player, mk))
+
+    def _hits_from_tb(self, lp, tb_lp):
+        """Hits ~ Binomial(Total Bases, p_run): p centred on
+        mu_hits/mu_tb with beta heterogeneity sized toward the model's
+        hits variance (a flat binomial is too narrow), so Hits <= TB
+        in every run and the marginal stays close to the model's."""
+        tb = np.maximum(np.round(self.stat(tb_lp)), 0).astype(int)
+        mu_h, mu_t = float(lp["mu"]), max(float(tb_lp["mu"]), 0.01)
+        p = min(max(mu_h / mu_t, 0.005), 0.98)
+        var_t = self._eff_sd(tb_lp) ** 2
+        target = mu_h + (lp.get("phi") or 0.0) * mu_h * mu_h
+        const = mu_t * (p - p * p) + var_t * p * p
+        coef = -mu_t + var_t + mu_t * mu_t
+        v_p = (target - const) / coef if coef > 0 else 0.0
+        v_p = min(max(v_p, 0.0), 0.9 * p * (1 - p))
+        rng = self._rng("hits-binom", lp.get("player"))
+        if v_p > 1e-7:
+            k = p * (1 - p) / v_p - 1.0
+            p_run = rng.beta(max(p * k, 0.05), max((1 - p) * k, 0.05), self.runs)
+        else:
+            p_run = np.full(self.runs, p)
+        return rng.binomial(tb, np.clip(p_run, 0.0, 1.0)).astype(float)
 
     def _goals_from_sog(self, lp, sog_lp):
         """Goals ~ Binomial(SOG, p_run): p centred on mu_goals/mu_sog, with
@@ -793,7 +918,6 @@ class Game:
             if mk in PASSING:
                 tilt = np.clip(1 - 0.006 * mine - 0.00035 * quad, 0.72, 1.35)
                 mult = mult * (tilt / max(float(np.mean(tilt)), 1e-9))
-                mult = mult * self._shared(self._passing, lp["home"], 0.12, "passing")
                 load = SCRIPT_SD
             elif mk in RUSHING:
                 tilt = np.clip(1 + 0.006 * mine + 0.00030 * quad, 0.75, 1.32)
@@ -822,6 +946,9 @@ class Game:
         # Teammate allocation (usage/target/carry/rebound/shot share): the
         # negative-correlation counterpart to the positive team shock above.
         mult = mult * self._alloc_factor(lp)
+        # Sport coherence: MLB pitching night / NHL shot volume /
+        # NFL QB-receiver link / basketball overtime (priors, mean-1).
+        mult = mult * self._sport_factor(lp)
         mult = mult * self._shared(self._form, lp["player"], 0.10, "form")
         # Per-player minutes distribution, shared across his legs: lognormal
         # with his usage CV (capped in leg_params), mean 1. The model's
@@ -843,9 +970,13 @@ class Game:
         # stays the model's -- only the shape gains its second mode.
         mix = 1.0
         if sport in ("NBA", "NCAAB") and lp.get("starter", True):
-            mix = mix * self._mixture(pu, FOUL_P, FOUL_CUT)   # foul trouble / benching
+            # NBA reads the live FOUL_P/FOUL_CUT constants; college is
+            # stronger (5-foul disqualification), see FOUL_MIX.
+            foul = (FOUL_P, FOUL_CUT) if sport == "NBA" else FOUL_MIX[sport]
+            mix = mix * self._mixture(pu, *foul)   # foul trouble / benching
         elif sport in ("NBA", "NCAAB"):
-            mix = mix * self._mixture(pu, BENCH_P, BENCH_CUT)  # short-stint/DNP night
+            bench = (BENCH_P, BENCH_CUT) if sport == "NBA" else BENCH_MIX[sport]
+            mix = mix * self._mixture(pu, *bench)  # short-stint/DNP night
         inj = injury_mixture(lp.get("status"))
         if inj:
             mix = mix * self._mixture(puq, inj[0], inj[1])
