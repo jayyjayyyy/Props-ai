@@ -29,7 +29,7 @@ import pricing
 import profiles
 import signals as signals_mod
 import usage_feeds
-from logutil import log_fail, db_error_info, classify_db_error, note_success, redact
+from logutil import log_fail, db_error_info, classify_db_error, note_success, redact, clear_where
 from pricing import canonical_prob, decimal, devig, fmt_odds, implied
 from names import player_key as _player_key
 
@@ -569,8 +569,15 @@ def sb(method, table, params=None, json=None, prefer=None):
         h["Authorization"] = f"Bearer {SB_KEY}"
     if prefer:
         h["Prefer"] = prefer
-    r = requests.request(method, f"{SB_URL}/rest/v1/{table}", params=params, json=json,
-                         headers=h, timeout=20)
+    try:
+        r = requests.request(method, f"{SB_URL}/rest/v1/{table}", params=params, json=json,
+                             headers=h, timeout=20)
+    except Exception as exc:
+        # Timeouts/connection errors carry no table tag, so a later
+        # success could never clear their banner entry (Dec 16 screenshot:
+        # boards loaded, "core.read_chunk" warning stuck for an hour).
+        exc.db_table = table
+        raise
     if r.status_code >= 400:
         # Attach PostgREST status/code/message (never the key) so callers
         # can tell bad-key (401) from table-permission/RLS (403) from
@@ -4925,15 +4932,23 @@ def load_boards(sport, event_ids=None, strict=False):
     def read_chunk(chunk):
         try:
             return read(chunk), None
-        except Exception as _exc:
-            log_fail("core", _exc)
+        except Exception:
+            pass  # not logged yet: the one-at-a-time retry usually recovers,
+            # and logging here left a stale banner over a loaded board
         rows, failed = [], None
         for eid in chunk:  # one at a time, so one heavy board can't sink the rest
-            try:
-                rows += read([eid])
-            except Exception as _exc:
-                log_fail("core", _exc)
-                failed = _exc
+            for attempt in range(2):  # one retry for a transient timeout/5xx
+                try:
+                    rows += read([eid])
+                    break
+                except Exception as _exc:
+                    status = getattr(_exc, "status_code", None)
+                    if attempt == 0 and (status is None or status == 429 or status >= 500):
+                        time.sleep(0.4)
+                        continue
+                    failed = _exc
+        if failed is not None:
+            log_fail("saved boards", failed)
         return rows, failed
 
     data, failed = [], None
@@ -4957,6 +4972,8 @@ def load_boards(sport, event_ids=None, strict=False):
             "pulled": b["pulled_at"], "markets": tuple(extra.get("markets", [])), "min_prob": None,
             "game": {"id": b["event_id"], "home_team": b["home_team"], "away_team": b["away_team"],
                      "commence_time": b["commence_time"]}}
+    if failed is None:
+        clear_where("core.read_chunk", "saved boards")
     return out
 
 

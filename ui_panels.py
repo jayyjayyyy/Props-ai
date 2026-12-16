@@ -374,8 +374,12 @@ def health_banner():
         last = max(fails, key=lambda f: str(f.get("at") or ""))
         detail = f" — {last['detail']}" if last.get("detail") else ""
         cnt = f" ×{last['count']}" if last.get("count", 1) > 1 else ""
+        where = str(last.get('where') or 'data call')
+        where = {"core.read_chunk": "saved boards",
+                 "core.load_boards": "saved boards"}.get(
+                     where, where.removeprefix("core.").replace("_", " "))
         bits.append(f"{n} data issue{'s' if n != 1 else ''} in the last hour "
-                    f"(last: {last.get('where') or 'data call'}{detail}{cnt})")
+                    f"(last: {where}{detail}{cnt})")
     warns = list(getattr(core, "KALSHI_WARNINGS", []) or [])
     if warns:
         bits.append(str(warns[-1]))
