@@ -75,6 +75,11 @@ TEAM_SD = 0.08
 # Mean-1 lognormal, applied with a per-market loading, sample-centred so each
 # leg's marginal mean is preserved.
 PACE_SD = {"NBA": 0.05, "NCAAB": 0.05, "NHL": 0.04, "NFL": 0.04, "NCAAF": 0.04, "MLB": 0.03}
+# Pace is part of why the total lands high or low, not an independent draw
+# on top of it: the pace z loads on the game-total z (prior rho, not fitted)
+# so player overs cohere with the Game Total leg in the same runs instead
+# of only through team-score elasticity.
+PACE_TOTAL_RHO = 0.5
 PACE_LOADING = {
     "Points": 0.8, "Assists": 0.9, "Rebounds": 0.7, "3PM": 0.8, "Pts+Reb+Ast": 0.8,
     "Pts+Reb": 0.8, "Pts+Ast": 0.8, "Reb+Ast": 0.8, "Steals": 0.6, "Blocks": 0.6,
@@ -119,6 +124,13 @@ SCRIPT_SD = 0.10
 # Per goal of (own) margin; sample-centred, so only the conditional tilt bites.
 NHL_STATE = {"Shots on Goal": -0.06, "Goals": -0.03, "Assists": -0.03, "Points": -0.03,
              "PP Points": -0.03, "Blocked Shots": 0.04, "Hits": 0.02, "Saves": 0.04}
+# Empty-net / goalie-pull script: concentrated at a one-goal margin (half
+# at two), not linear in the margin -- a 4-goal lead has no pull. Leading
+# skaters get the empty-net look, trailing skaters shoot more, the leading
+# goalie faces the push, the trailing goalie is on the bench for the pull
+# so his saves stop. Priors, not fitted; sample-centred like NHL_STATE.
+NHL_EMPTY_NET = {"Goals": 0.06, "Assists": 0.03, "Points": 0.04,
+                 "Shots on Goal": -0.05, "Blocked Shots": 0.04, "Saves": 0.07}
 PERIOD_F = {"1H": 0.5, "1Q": 0.25, "1P": 1 / 3}
 PERIOD_SD = {"1H": 0.66, "1Q": 0.45, "1P": 0.55}
 PERIOD_RHO = {"1H": 0.75, "1Q": 0.5, "1P": 0.55}   # how much the period tracks the full game
@@ -400,7 +412,9 @@ class Game:
         """Shared both-teams tempo multiplier for this market (mean 1)."""
         if self._pace is None:
             sd = PACE_SD.get(self.gp.get("sport"), 0.04)
-            self._pace = np.exp(self._rng("pace").normal(-sd ** 2 / 2, sd, self.runs))
+            e = self._rng("pace").standard_normal(self.runs)
+            z = PACE_TOTAL_RHO * self.z_t + math.sqrt(1 - PACE_TOTAL_RHO ** 2) * e
+            self._pace = np.exp(sd * z - sd ** 2 / 2)
         load = PACE_LOADING.get(market, 0.4)
         f = self._pace ** load
         return f / max(float(np.mean(f)), 1e-9)
@@ -688,7 +702,13 @@ class Game:
 
     def _raw_draw(self, lp, record_key=None):
         g, mk, sport = self.gp, lp["market"], self.gp["sport"]
-        own, opp = (self.H, self.A) if lp["home"] else (self.A, self.H)
+        if sport == "NHL":
+            # Player stats count regulation+OT, not the shootout winner:
+            # elasticity/state read the counting score, so a Goals leg does
+            # not ride the shootout coin flip that settles the moneyline.
+            own, opp = (self.H_count, self.A_count) if lp["home"] else (self.A_count, self.H_count)
+        else:
+            own, opp = (self.H, self.A) if lp["home"] else (self.A, self.H)
         own0 = max((g["total"] + (g["margin"] if lp["home"] else -g["margin"])) / 2, 0.5)
         opp0 = max(g["total"] - own0, 0.5)
         if mk in OPP_DRIVEN:
@@ -757,10 +777,14 @@ class Game:
                     self._script_z[lp["home"]] = self._rng("script", lp["home"]).standard_normal(self.runs)
                 f = np.exp(load * self._script_z[lp["home"]] - load ** 2 / 2)
                 mult = mult * (f / max(float(np.mean(f)), 1e-9))
-        if sport == "NHL" and mk in NHL_STATE:
+        if sport == "NHL" and (mk in NHL_STATE or mk in NHL_EMPTY_NET):
             # Score state on top of the scoring elasticity (Saves already load
             # on opponent scoring above; a leading goalie also faces the push).
-            f = np.clip(1 + NHL_STATE[mk] * mine, 0.8, 1.3)
+            mine_c = self.M_count if lp["home"] else -self.M_count
+            f = np.clip(1 + NHL_STATE.get(mk, 0.0) * mine_c, 0.8, 1.3)
+            pull = np.where(np.abs(mine_c) == 1, np.sign(mine_c),
+                            np.where(np.abs(mine_c) == 2, 0.5 * np.sign(mine_c), 0.0))
+            f = f * np.clip(1 + NHL_EMPTY_NET.get(mk, 0.0) * pull, 0.8, 1.3)
             mult = mult * (f / max(float(np.mean(f)), 1e-9))
         if mk in TEAM_SHOCK:
             mult = mult * self._shared(self._team, lp["home"], TEAM_SD, "team")
