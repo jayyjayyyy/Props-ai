@@ -1119,6 +1119,7 @@ def test_closing_line_uses_the_last_snapshot_even_past_1000_rows():
     fake, _ = _fake_capped_table(snaps)
     saved = core.sb
     core.sb = fake
+    core._SNAP_MEMO.clear()  # another test may have left event e1's snapshots memoized
     try:
         res = core.closing_line_value([{"event_id": "e1", "market": "Points", "selection": "Al", "side": "Over",
                                         "point": 20.5, "price": -110, "commence_time": "2026-12-14T13:30:00Z"}])  # last look within 90m = a close

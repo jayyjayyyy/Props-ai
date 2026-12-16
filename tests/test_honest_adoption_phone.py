@@ -289,24 +289,30 @@ def test_schema_chunks_reproduce_schema_sql():
         assert name[:-4] in readme, name
 
 
-# ---------- D: CI paste-in covers everything exactly once ----------
+# ---------- D: CI paste-in runs every test and compiles every module ----------
+def _ci_block_ok(block, where):
+    run_lines = [l.strip() for l in block.splitlines() if "- run:" in l]
+    assert any(l.endswith("python tests/run_all.py") for l in run_lines), (where, run_lines)
+    compile_lines = [l for l in run_lines if "py_compile" in l]
+    assert len(compile_lines) == 1, where
+    for part in ("jobs/*.py", "bsim/*.py", "tests/*.py"):
+        assert part in compile_lines[0], (where, part)
+    for mod in glob.glob(os.path.join(ROOT, "*.py")):
+        assert os.path.basename(mod) in compile_lines[0], (where, mod)
+
+
 def test_ci_paste_in_covers_all_tests_and_modules():
     doc = _src(os.path.join("docs", "CI_PASTE_IN.md"))
     assert "403" in doc
     block = doc[doc.index("with this consolidated block"):]
     block = block[block.index("```yaml"):block.index("```", block.index("```yaml") + 7)]
-    run_lines = [l.strip() for l in block.splitlines() if "- run:" in l]
-    test_lines = [l for l in run_lines if "tests/test_" in l and "py_compile" not in l]
-    assert len(test_lines) == 6, test_lines                # original + 5 added
-    named = re.findall(r"tests/(test_[a-z0-9_]+\.py)", "\n".join(test_lines))
-    on_disk = sorted(os.path.basename(p)
-                     for p in glob.glob(os.path.join(ROOT, "tests", "test_*.py")))
-    assert sorted(named) == on_disk, (named, on_disk)      # each exactly once
-    compile_lines = [l for l in run_lines if "py_compile" in l]
-    assert len(compile_lines) == 1
-    assert "tests/*.py" in compile_lines[0]
-    for mod in glob.glob(os.path.join(ROOT, "*.py")):
-        assert os.path.basename(mod) in compile_lines[0], mod
+    _ci_block_ok(block, "docs/CI_PASTE_IN.md")
+    # The runner finds every test file by itself.
+    runner = _src(os.path.join("tests", "run_all.py"))
+    assert 'glob.glob(os.path.join(HERE, "test_*.py"))' in runner
+    wf = _src(os.path.join(".github", "workflows", "tests.yml"))
+    if "run_all.py" in wf:          # once the workflow has the paste-in
+        _ci_block_ok(wf, "tests.yml")
 
 
 if __name__ == "__main__":

@@ -28,7 +28,9 @@ def test_few_games_mean_a_wider_spread():
     goals = [0, 1, 0, 0, 2, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1]
     _, _, phi20 = model.outcome_spread(goals, "Goals", "NHL")
     _, _, phi6 = model.outcome_spread(goals[:6], "Goals", "NHL")
-    assert model.nb_phi("Goals", "NHL") < phi20 < phi6
+    # The base spread now comes from his own games (shrunk toward the league
+    # prior), so it can sit below the league number; fewer games still widen it.
+    assert phi20 < phi6
     # A line well above his average is less of a lock for the Under than before.
     p_under, mu = model.model_prob(vals, 30.5, "Under", "Points", sport="NBA")
     old = model.normal_cdf(30.5, mu, raw_sd(vals))
@@ -42,20 +44,16 @@ def test_tonights_tweaks_are_tried_together():
     out = model.evaluate("NBA", "1", "P", "F", "Points", 23.5, "Over", **kw)
     ch = {c["key"]: c for c in out["checks"]}
     assert "blowout" in ch and "rest" in ch
-    st = ch["stack_trial"]
-    assert st["trial"] and "Blowout risk" in st["detail"] and "Rest & travel" in st["detail"]
+    st = ch["stack"]
+    # The tweaks are applied together once, always (not a trial any more).
+    assert not st.get("trial") and "Blowout risk" in st["detail"] and "Rest & travel" in st["detail"]
     # Both cut the projection, so together they cut it more than either one alone.
     assert st["prob"] < min(ch["blowout"]["prob"], ch["rest"]["prob"])
-    model.TRIAL_ON.add("stack")
-    try:
-        on = model.evaluate("NBA", "1", "P", "F", "Points", 23.5, "Over", **kw)
-    finally:
-        model.TRIAL_ON.discard("stack")
-    assert on["prob"] < out["prob"]
-    assert any(c["key"] == "stack" for c in on["checks"])
-    # One tweak alone is not a stack.
+    # Two tweaks move the final chance more than one does.
     one = model.evaluate("NBA", "1", "P", "F", "Points", 23.5, "Over", games=games, spread=-20.0)
-    assert not any(c["key"].startswith("stack") for c in one["checks"])
+    assert out["prob"] < one["prob"]
+    one_st = next(c for c in one["checks"] if c["key"] == "stack")
+    assert "Rest & travel" not in one_st["detail"]
 
 
 def test_sim_uses_the_stats_models_curves():
