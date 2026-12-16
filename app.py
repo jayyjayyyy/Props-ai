@@ -2675,7 +2675,8 @@ def track_record():
     if st.button("Grade finished picks and bets"):
         with st.spinner("Checking final scores and box scores…"):
             g_, n_ = core.grade_boards()
-            st.toast(f"Graded {grade_pending(200)} picks, {grade_bets()} bets and {core.grade_tickets()} tickets, "
+            n_picks = grade_pending(200) + grade_pending(300, oldest_first=True)
+            st.toast(f"Graded {n_picks} picks, {grade_bets()} bets and {core.grade_tickets()} tickets, "
                      f"plus {n_:,} bets from {g_} finished game boards for learning")
             refresh_record()
     bankroll_record_section()
@@ -4977,7 +4978,7 @@ def train_section(sport):
                 saved += n
                 used += u
         bar.progress(1.0, "Grading against box scores…")
-        graded = core.grade_pending(5000)
+        graded = core.grade_pending(5000, oldest_first=True)
         graded += core.grade_boards(200)[1]
         core._graded_picks.clear()
         n_all = core.learn(force=True)
