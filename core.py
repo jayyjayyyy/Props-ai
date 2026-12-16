@@ -1979,8 +1979,9 @@ def grade_boards(max_games=20):
             if espn_down:
                 break
             try:
+                # sport: half/quarter/period lines and the NHL shootout rule need it
                 p = {"market": r["market"], "selection": r["selection"], "side": r["side"], "point": r.get("point"),
-                     "home_team": b["home_team"], "away_team": b["away_team"]}
+                     "home_team": b["home_team"], "away_team": b["away_team"], "sport": sport}
                 k = f"{b['event_id']}|{p['market']}|{p['selection']}|{p['side']}|{p['point']}"
                 if k in seen:
                     continue

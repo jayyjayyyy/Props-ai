@@ -121,3 +121,36 @@ def test_tier_record_and_line():
     line = experience.tier_line(rec)
     assert line == "So far: ✅ PLAY 4-8 (33%, the app said 55%)"  # HIGH has too few
     assert experience.tier_line({}) == ""
+
+
+def test_grade_boards_grades_half_lines():
+    """grade_boards passes the sport to grade_one, so 1H lines grade
+    (they raised KeyError 'sport' on the first real run, Dec 16)."""
+    start = (datetime.now(timezone.utc) - timedelta(hours=6)).isoformat()
+    rows = [{"market": "1H Total", "selection": "Over", "side": "Over", "point": 110.5,
+             "prob": 50.0, "price": -110}]
+    head = {"event_id": "ev1", "sport": "NBA", "home_team": "New York Knicks",
+            "away_team": "Boston Celtics", "commence_time": start, "pulled_at": start}
+    comp = {"status": {"type": {"completed": True}}, "competitors": [
+        {"team": {"displayName": "New York Knicks"}, "homeAway": "home", "score": "112",
+         "linescores": [{"value": 30}, {"value": 28}, {"value": 27}, {"value": 27}]},
+        {"team": {"displayName": "Boston Celtics"}, "homeAway": "away", "score": "105",
+         "linescores": [{"value": 26}, {"value": 25}, {"value": 27}, {"value": 27}]}]}
+    saved = []
+
+    def fake_sb(method, table, params=None, json=None, prefer=None):
+        if method == "GET" and table == "props_board":
+            return [{"rows": rows}] if (params or {}).get("select") == "rows" else [dict(head)]
+        if method == "POST" and table == "props_outcomes":
+            saved.extend(json)
+        return None
+
+    old = core.sb, core.espn_match, core.box_stats, core.SB_ON
+    core.sb, core.espn_match, core.SB_ON = fake_sb, lambda *a: ({"id": "e1"}, comp), True
+    core.box_stats = lambda espn, eid: {}
+    try:
+        games, n = core.grade_boards()
+    finally:
+        core.sb, core.espn_match, core.box_stats, core.SB_ON = old
+    assert (games, n) == (1, 1)
+    assert saved[0]["actual"] == 109.0 and saved[0]["result"] == "loss"  # 58 + 51 under 110.5
