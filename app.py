@@ -1764,11 +1764,32 @@ def odds_key_status(key):
     return core.check_odds_key(key)
 
 
+# Only the columns Record actually reads. select=* dragged book_probs /
+# model_checks-sized JSON for every pick (up to the 50k cap) over the
+# phone connection on every Record load; the big JSON that IS needed
+# (book_probs for Kalshi CLV, model_checks for check accuracy) stays.
+RECORD_PICK_COLS = ("id,pick_key,sport,event_id,game,home_team,away_team,team,"
+                    "commence_time,market,selection,side,point,prob,price,book,ev,"
+                    "alerts,book_probs,verdict,model_prob,model_checks,units,"
+                    "market_prob,sim_prob,p_canonical,p_cal,actual,result,"
+                    "board_pulled_at,graded_at,created_at")
+
+
 @st.cache_data(ttl=120, show_spinner=False)
 def record_picks():
     # Paged: Supabase returns at most 1000 rows a request, so one big read would count only the newest 1000.
-    return core._paged("props_picks", {"select": "*", "order": "commence_time.desc,pick_key.asc"},
-                       cap=50000, strict=True)
+    try:
+        return core._paged("props_picks",
+                           {"select": RECORD_PICK_COLS,
+                            "order": "commence_time.desc,pick_key.asc"},
+                           cap=50000, strict=True)
+    except Exception as e:
+        if getattr(getattr(e, "response", None), "status_code", None) != 400:
+            raise
+        # Older DB missing a newer column (400): fall back to select=*
+        # rather than breaking Record (schema.sql adds the columns).
+        return core._paged("props_picks", {"select": "*", "order": "commence_time.desc,pick_key.asc"},
+                           cap=50000, strict=True)
 
 
 @st.cache_data(ttl=120, show_spinner=False)
