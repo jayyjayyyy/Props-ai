@@ -296,20 +296,31 @@ def game_seed(*parts):
     return int(hashlib.sha256(src.encode()).hexdigest()[:8], 16)
 
 
+def _fin(v, default=None):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
+
+
 def game_params(sport, rows):
     """Projected home margin / total and their SDs: the team model if it has one, else the market."""
     for r in rows:
-        g = (r.get("model") or {}).get("game")
-        if g:
+        g = (r.get("model") or {}).get("game") if isinstance(r, dict) else None
+        if g and all(_fin(g.get(k)) is not None for k in ("margin", "total", "sd", "tsd")) \
+                and _fin(g.get("total")) > 0 and _fin(g.get("sd")) > 0 and _fin(g.get("tsd")) > 0:
             return {"sport": sport, **g, "src": "team model",
                     "event_id": r.get("event_id"), "home": r.get("home"), "away": r.get("away"),
                     "commence": r.get("commence"),
                     "goalie_uncertain": any(r.get("goalie_uncertain") for r in rows)}
     sd, tsd = SPORT.get(sport, (12.0, 15.0))
-    tot = next((r["point"] for r in rows if r["market"] == "Game Total" and not r.get("alt")
-                and r.get("point") is not None), None)
-    sp = next((r for r in rows if r["market"] == "Spread" and not r.get("alt") and r.get("point") is not None
-               and tkey(r["side"]) == tkey(r.get("home", ""))), None)
+    tot = next((_fin(r.get("point")) for r in rows if isinstance(r, dict)
+                and r.get("market") == "Game Total" and not r.get("alt")
+                and _fin(r.get("point")) is not None and _fin(r.get("point")) > 0), None)
+    sp = next((r for r in rows if isinstance(r, dict) and r.get("market") == "Spread"
+               and not r.get("alt") and _fin(r.get("point")) is not None
+               and tkey(r.get("side") or "") == tkey(r.get("home", ""))), None)
     if tot is None:
         return None
     r0 = rows[0] if rows else {}
@@ -372,9 +383,15 @@ def leg_params(r, gp, team_key=None):
         return None
     team_home = team_key == tkey(r.get("home", ""))
     side = r["side"]
-    phi, shift = max(float(m.get("phi") or 0.0), 0.0), m.get("skew_shift")
-    if not (math.isfinite(float(r["point"])) and math.isfinite(float(m.get("prob") or float("nan")))):
+    # A NaN/inf model field must never become a saved sim_leg: NaN mu/sd
+    # prices every run NaN and is invalid JSON for the board save. Reject
+    # the leg (no sim) instead of simulating garbage.
+    prob = _fin(m.get("prob"))
+    if _fin(r.get("point")) is None or prob is None or not 0 < prob < 100:
         return None
+    phi = _fin(m.get("phi"), 0.0)
+    phi = min(max(phi, 0.0), 10.0)
+    shift = _fin(m.get("skew_shift"))
     # DvP interaction (shape only): the model already moved his mean for
     # the matchup (dvp_scale in its stack), but a defense that allows a
     # lot to his position also lets his ceiling games happen, and a
@@ -382,16 +399,22 @@ def leg_params(r, gp, team_key=None):
     # share of the DvP scale and re-solve mu at the adjusted spread, so
     # P(at the line) stays exactly the model's -- only the tails and
     # joint behaviour move. Prior, not fitted.
-    dvp = float(m.get("dvp_scale") or 1.0)
+    dvp = _fin(m.get("dvp_scale"), 1.0)
+    dvp = min(max(dvp, 0.5), 2.0)
     var_scale = min(max(1.0 + 0.5 * (dvp - 1.0), 0.90), 1.10)
-    sd_adj = max(float(m.get("sd", 1.0) or 1.0), 0.01) * math.sqrt(var_scale)
+    sd_raw = _fin(m.get("sd"))
+    if sd_raw is None:
+        return None
+    sd_adj = max(sd_raw, 0.01) * math.sqrt(var_scale)
     phi_adj = phi * var_scale
-    mu = _solve_mu(m["dist"], float(r["point"]), side, m["prob"] / 100, sd_adj, phi_adj, shift)
+    mu = _solve_mu(m["dist"], float(r["point"]), side, prob / 100, sd_adj, phi_adj, shift)
+    if _fin(mu) is None:
+        return None
     return {"kind": "prop", "market": r["market"], "dist": m["dist"], "mu": round(max(mu, 0.01), 3),
             "sd": round(sd_adj, 4), "phi": round(phi_adj, 4), "skew_shift": shift,
             "dvp_scale": round(dvp, 4),
             "home": team_home, "starter": m.get("starter", True),
-            "minutes_cv": min(float(m.get("minutes_cv") or 0.0), 0.35),
+            "minutes_cv": min(max(_fin(m.get("minutes_cv"), 0.0), 0.0), 0.35),
             "status": crosscheck_status(m.get("status"), r.get("status"))[0],
             "status_conflict": crosscheck_status(m.get("status"), r.get("status"))[1],
             "phi_source": m.get("phi_source"), "phi_n": m.get("phi_n"),
@@ -1348,6 +1371,10 @@ def _price(r, g, gp, lp):
     # ~0.5pt of noise, a 5% tail ~0.22pt; deep 100k runs cut it ~3x.
     # Saved so close-call/deep decisions and Record can tell sim noise
     # from a real move instead of treating the rounded % as exact.
+    if not math.isfinite(p):
+        p = 0.5
+    if med is not None and not math.isfinite(med):
+        med = None
     mc_se = math.sqrt(max(p * (1 - p), 0.0) / max(g.runs, 1)) * 100
     r["sim"] = {"prob": round(p * 100, 1), "median": None if med is None else round(med, 1),
                 "runs": g.runs, "src": gp["src"], "push": round(ties * 100, 1),

@@ -9,9 +9,10 @@ minutes, is a void, not a zero.
 
 def _num(v):
     try:
-        return float(v)
+        v = float(v)
     except (TypeError, ValueError):
         return None
+    return v if v == v and abs(v) != float("inf") else None
 
 
 def regulation_score(display, linescores):
@@ -69,7 +70,7 @@ def player_played(athlete, stats):
         if raw is None:
             continue
         s = str(raw).strip().lower()
-        if s in ("", "dnp", "--", "0", "0:00", "00:00", "0.0"):
+        if s in ("", "dnp", "--", "0", "0:00", "00:00", "0.0", "nan", "none"):
             return False
         return True
     # No minutes column: a did-not-play flag would already have returned. Treat a

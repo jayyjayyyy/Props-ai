@@ -10,6 +10,7 @@ learning) reads. It lives here so no consumer needs its own copy that can
 drift from the others.
 """
 import math
+from datetime import datetime, timezone
 
 
 def _finite(x):
@@ -18,6 +19,41 @@ def _finite(x):
     except (TypeError, ValueError):
         return None
     return v if math.isfinite(v) else None
+
+
+def instant(value):
+    """ISO timestamp -> aware datetime, or None. Naive stamps are read as
+    UTC (how the app writes them); offsets are honoured, so comparing two
+    instants never depends on which timezone spelling a feed used.
+    String comparison misordered mixed offsets: a board pulled 15:30-05:00
+    (20:30Z, post-tip) sorted BEFORE a 20:00Z commence and leaked into
+    learning, while a 19:30Z pre-tip pull sorted after a 15:00-05:00
+    commence and was wrongly excluded."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        try:
+            dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+
+
+def post_tip(pulled, start):
+    """True only when both stamps parse and the pull was at/after tip.
+    Missing/unparseable stamps keep the old behaviour (row stays usable;
+    unstamped rows are counted separately where that matters)."""
+    a, b = instant(pulled), instant(start)
+    return a is not None and b is not None and a >= b
+
+
+def time_key(value):
+    """Sort key ordering timestamps by instant across offset spellings;
+    unparseable/missing sorts first, matching the old empty-string order."""
+    dt = instant(value)
+    return dt.timestamp() if dt is not None else float("-inf")
 
 
 def valid_american(odds):
