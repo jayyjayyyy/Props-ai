@@ -894,6 +894,12 @@ def analyze(event, sport, stale_min):
                 "selection": desc or side, "side": side, "point": P, "price": best["price"],
                 "proj": round(proj[(mk, desc)], 1) if (mk, desc) in proj else None,
                 "alt": P != main_pt[(mk, desc, side)],
+                # Every exact quote came from a book's alternate market:
+                # a ladder rung, never a card headline while a main line
+                # exists (combine_cards). A differing main line from one
+                # book (Pinnacle 3.5 vs FanDuel 4.5) is alt=True above
+                # but alt_only=False, so it can headline.
+                "alt_only": all(q["alt"] for q in exact),
                 "book_probs": {b: round(v[0], 4) for b, v in per_book.items()},
                 "prices": prices, "spread_pp": round(spread * 100, 1), "move_pp": 0.0,
                 "one_sided": sum(1 for v in per_book.values() if v[3].get("one_sided")),
@@ -2682,7 +2688,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             if r.get("_profile_stamped"):
                 gate_rules.evaluate(r, active_profile())
                 gate_rules.justin_verdict(r)
-        learn_mod.size_rows(rows, active_profile())
+        learn_mod.size_rows(rows, active_profile(),
+                            headline_keys={pk(r) for r in combine_cards(rows)})
 
 
 THIN_FULL, THIN_K = 20, 5  # 20+ games = full trust in the stats model's edge
@@ -2859,14 +2866,216 @@ def edge_of(r):
     return None if be is None else round((p - be) * 100, 2)
 
 
+# ---------- one card per bet ----------
+# Justin, Dec 16: the same bet at Pinnacle/Kalshi/FanDuel -- and at
+# different lines, e.g. FanDuel Over 4.5 assists vs Pinnacle Over 3.5 --
+# is ONE card, and the card displays the option most likely to hit, not
+# the best price. Rows are already one per exact line with every book's
+# price at that line (analyze), so combining is a grouping of rows by
+# game + player/team + market + side. The headline row is used whole:
+# its verdict, gates, edge, EV and Kelly are the card's, never mixed
+# with another line's numbers. Every other line/book stays on the card
+# as an option, and a materially better-value option is labeled as such
+# so the most-likely headline never silently steers him to a juiced
+# price. Board rows themselves are NOT collapsed: save_board,
+# grade_boards and whole-board learning still see every line.
+BEST_VALUE_MIN_PP = 2.0   # EV points better than headline before labeling
+
+
+def card_key(r):
+    """Identity of one card: same game, player/team, market and side.
+    The line is deliberately not in the key (3.5 and 4.5 combine); the
+    side is (Over and Under stay separate cards), and the full market
+    name is (a 1H spread never merges with the full-game spread).
+    Selection goes through the canonical name key, so a book spelling
+    "Doncic" and another spelling it with the accent still combine."""
+    r = r or {}
+    sel = str(r.get("selection") or r.get("player/team") or r.get("side") or "")
+    # player_key strips digits; keep them so distinct selections that
+    # differ only by a number never collapse into one card.
+    digits = "".join(ch for ch in sel if ch.isdigit())
+    return (r.get("event_id"), r.get("market") or "",
+            pkey(sel) + digits, r.get("side") or "")
+
+
+def _hit_chance(r):
+    """True chance the bet wins (0-1): canonical prob is push-conditional,
+    so a whole line's hit chance is p x (1 - push). Ranking options by p
+    alone would let a whole line outrank a half line it actually loses
+    to more often. None when no shipped prob exists."""
+    p = canonical_prob(r or {})
+    if p is None:
+        return None
+    q = push_prob(r) or 0.0
+    return p * (1.0 - q)
+
+
+def _option_ev(opt):
+    """Best EV (percent) this option offers: sportsbook best price or the
+    Kalshi ask after fees, whichever is better. None when neither priced."""
+    evs = [v for v in (opt.get("ev"), (opt.get("kalshi") or {}).get("ev"))
+           if isinstance(v, (int, float)) and math.isfinite(v)]
+    return max(evs) if evs else None
+
+
+def _card_option(bucket):
+    """One line of a combined card, from every row at that exact point
+    (accent-variant duplicates merge: book prices union, best price and
+    cheapest Kalshi ask win). Malformed prices fail soft per book --
+    they are dropped from the book list, never the whole card."""
+    rep = bucket["rep"]
+    books = sorted(
+        ({"book": b, "price": int(p)} for b, p in bucket["prices"].items()
+         if pricing.valid_american(p)),
+        key=lambda x: -x["price"])
+    kq = bucket.get("kalshi") or {}
+    kalshi = None
+    if isinstance(kq, dict) and isinstance(kq.get("ask_cents"), (int, float)) \
+            and math.isfinite(kq["ask_cents"]) and 0 < kq["ask_cents"] < 100:
+        kalshi = {"ask_cents": int(round(kq["ask_cents"])),
+                  "depth": kq.get("depth"), "ev": kq.get("ev"),
+                  "action": kq.get("action") or "YES",
+                  "thin": bool(kq.get("thin"))}
+    p = canonical_prob(rep)
+    q = push_prob(rep) or 0.0
+    ev = rep.get("ev")
+    ev = float(ev) if isinstance(ev, (int, float)) and math.isfinite(ev) else None
+    # A merged duplicate may carry a better price than the representative
+    # row was judged at; EV follows the price actually shown.
+    if books and p is not None and books[0]["price"] != rep.get("price"):
+        ev = round((1.0 - q) * (p * decimal(books[0]["price"]) - 1) * 100, 1)
+    return {
+        "point": bucket["point"], "pick": rep.get("pick") or "",
+        "side": rep.get("side") or "", "market": rep.get("market") or "",
+        "prob": round(p * 100, 1) if p is not None else None,
+        "hit_pct": round(p * (1.0 - q) * 100, 1) if p is not None else None,
+        "push_pct": round(q * 100, 1) if q else 0.0,
+        "price": books[0]["price"] if books else None,
+        "book": books[0]["book"] if books else (rep.get("book") or ""),
+        "books": books, "kalshi": kalshi, "ev": ev,
+        "verdict": rep.get("verdict"), "alt": bool(rep.get("alt")),
+        "alt_only": bucket["alt_only"],
+        "steam": bool(signals_mod.steam_flag(rep)),
+        "stale": bool(signals_mod.stale_flag(rep)),
+        "_rep": rep,
+    }
+
+
+def combine_cards(rows):
+    """One card per game + player/team + market + side, across every book
+    and every line. Returns headline rows (shallow copies; the board rows
+    are untouched) with "options" (every line, most likely first, each
+    with every book's price at that line and any Kalshi ask) and
+    "best_value" (the option whose EV materially beats the headline's,
+    or None) attached.
+
+    Headline = most likely to hit (true hit chance, push-aware), tie
+    broken by EV then price. Lines that exist only in a book's alternate
+    market never headline while a main-market line exists -- otherwise
+    Over 0.5 at -5000 would headline every card. On older saved boards
+    without that stamp, a deep alt (92%+ to hit) is likewise skipped
+    while a main line exists. If every line is an alt, the most likely
+    alt headlines. Idempotent: re-combining combined cards keeps their
+    options instead of collapsing them to the headline alone."""
+    groups, order = {}, []
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        k = card_key(r)
+        if k not in groups:
+            groups[k] = []
+            order.append(k)
+        groups[k].append(r)
+    cards = []
+    for k in order:
+        rs = groups[k]
+        if len(rs) == 1 and rs[0].get("options"):
+            cards.append(rs[0])          # already combined; keep options
+            continue
+        buckets = {}
+        for r in rs:
+            pt = r.get("point")
+            pt = float(pt) if isinstance(pt, (int, float)) and math.isfinite(pt) else None
+            b = buckets.setdefault(pt, {"point": pt, "prices": {}, "kalshi": None,
+                                        "alt_only": True, "rep": None})
+            for book, price in (r.get("prices") or {}).items():
+                if pricing.valid_american(price):
+                    b["prices"][book] = max(price, b["prices"].get(book, -10 ** 6))
+            if r.get("book") and pricing.valid_american(r.get("price")):
+                b["prices"][r["book"]] = max(r["price"],
+                                             b["prices"].get(r["book"], -10 ** 6))
+            kq = r.get("kalshi") or {}
+            if isinstance(kq, dict) and isinstance(kq.get("ask_cents"), (int, float)) \
+                    and math.isfinite(kq["ask_cents"]):
+                if b["kalshi"] is None or kq["ask_cents"] < b["kalshi"]["ask_cents"]:
+                    b["kalshi"] = kq
+            if not r.get("alt_only"):
+                b["alt_only"] = False
+            rep = b["rep"]
+            score = (pricing.valid_american(r.get("price")),
+                     r.get("price") if pricing.valid_american(r.get("price")) else -10 ** 6,
+                     r.get("books") or 0)
+            if rep is None or score > b["_score"]:
+                b["rep"], b["_score"] = r, score
+        options = [_card_option(b) for b in buckets.values()]
+        options.sort(key=lambda o: (-(o["hit_pct"] if o["hit_pct"] is not None else -1),
+                                    -(_option_ev(o) if _option_ev(o) is not None else -1e9),
+                                    -(o["price"] if o["price"] is not None else -10 ** 6)))
+
+        def _eligible(o):
+            if o["alt_only"]:
+                return False
+            # Older saved boards have no alt_only stamp; a deep alt line
+            # must not headline over the books' main lines there either.
+            if o["alt"] and (o["hit_pct"] or 0) >= 92:
+                return False
+            return True
+
+        headline = next((o for o in options if _eligible(o)), options[0])
+        headline["headline"] = True
+        # Headline first on the card; the rest stay sorted by hit chance
+        # (a deep alt can be likelier than the headline -- it is labeled
+        # "alt line" and never silently becomes the displayed bet).
+        options = [headline] + [o for o in options if o is not headline]
+        card = dict(headline["_rep"])
+        if headline["price"] is not None and headline["price"] != card.get("price"):
+            card["price"] = headline["price"]
+            card["book"] = headline["book"]
+            card["best odds"] = fmt_odds(headline["price"])
+            if headline["ev"] is not None:
+                card["ev"] = headline["ev"]
+        head_ev = _option_ev(headline)
+        best_value = None
+        for o in options:
+            if o is headline:
+                continue
+            ev = _option_ev(o)
+            if ev is None or ev <= 0:
+                continue
+            if head_ev is not None and ev - head_ev < BEST_VALUE_MIN_PP:
+                continue
+            if best_value is None or ev > best_value["ev_best"]:
+                best_value = {**o, "ev_best": ev}
+        for o in options:
+            o.pop("_rep", None)
+        if best_value is not None:
+            best_value.pop("_rep", None)
+        card["options"] = options
+        card["best_value"] = best_value
+        card["card_key"] = k
+        cards.append(card)
+    return cards
+
+
 def rank_best(rows):
     """Tonight's best bets, best first: PLAY before HIGH, then by edge over the price, not by raw
-    chance, so a -800 favourite with no edge doesn't top the list. One line per player (or team)
-    and stat per game: alt lines of the same prop would otherwise fill the list, and they all win
-    or lose together."""
+    chance, so a -800 favourite with no edge doesn't top the list. Cards are combined first
+    (one per player/team + market + side, headline = most likely to hit), then one card per
+    player (or team) and stat per game: the Over and Under of one prop would otherwise both
+    fill the list, and they cannot both be the play."""
     from signals import effective_verdict
     picked = {}
-    for r in rows:
+    for r in combine_cards(rows):
         if effective_verdict(r) not in ("PLAY", "HIGH"):
             continue
         e = edge_of(r)
@@ -3131,9 +3340,19 @@ def scan(sport, max_games, sharp, exchanges, stale_min, min_prob=60, force=False
 
 
 def filtered(rows, min_ev, min_prob, hide_flagged):
-    pool = [r for r in rows if not (hide_flagged and r["alerts"])]
-    value = sorted([r for r in pool if r["ev"] >= min_ev], key=lambda r: -r["ev"])
-    likely = sorted([r for r in pool if r["prob"] >= min_prob], key=lambda r: -r["prob"])
+    """Scan lists over combined cards: one card per bet. Value ranks by
+    the best EV anywhere on the card (headline or its labeled best-value
+    option) so a value alt line is not buried by its most-likely
+    headline; Most likely ranks by the headline chance, which is the
+    most likely option by construction."""
+    pool = [r for r in combine_cards(rows)
+            if not (hide_flagged and r.get("alerts"))]
+    def _ev(r):
+        bv = (r.get("best_value") or {}).get("ev_best")
+        return max(r.get("ev") or -1e9, bv if bv is not None else -1e9)
+    value = sorted([r for r in pool if _ev(r) >= min_ev], key=lambda r: -_ev(r))
+    likely = sorted([r for r in pool if (r.get("prob") or 0) >= min_prob],
+                    key=lambda r: -(r.get("prob") or 0))
     return value, likely
 
 
@@ -4129,10 +4348,21 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
     # The save result travels with the board: alerting on a PLAY whose
     # save failed re-alerts it every pull (known_verdicts never sees it),
     # so jobs/pull.py must be able to tell "saved" from "save failed".
+    # One logged pick per combined card: the headline (most likely to
+    # hit) option. Logging every PLAY/HIGH line counted one prop three
+    # times in the record. Every other row still refreshes, so a line
+    # highlighted before it stopped being the headline (or downgraded)
+    # stops counting as a PLAY instead of lingering in the record.
+    _cards = combine_cards(rows)
+    _headline_pks = {pk(r) for r in _cards}
     save_error = log_picks(
-        [r for r in rows if r["verdict"] in ("PLAY", "HIGH")],
-        refresh=[r for r in rows if r["verdict"] not in ("PLAY", "HIGH")
-                 and not r.get("alt")])
+        [r for r in _cards if r["verdict"] in ("PLAY", "HIGH")],
+        # Non-headline lines refresh as NO: they are options on the card,
+        # not separate highlighted picks, so a previously logged alt-line
+        # PLAY downgrades instead of double-counting beside the headline.
+        refresh=[r if pk(r) in _headline_pks else {**r, "verdict": "NO"}
+                 for r in rows if pk(r) not in _headline_pks
+                 or r["verdict"] not in ("PLAY", "HIGH")])
     pulled = datetime.now(timezone.utc)
     gv = {"id": g["id"], "sport": sport, "game": {k: v for k, v in g.items() if k != "_start"},
           "rows": rows, "ctx": ctx, "inj": inj, "credits": credits, "stale": stale,
@@ -4282,7 +4512,8 @@ def rejudge(gv, min_prob):
         elif prof["id"] != "justin":
             r.pop("profile_checks", None)
     if prof["id"] == "justin":
-        learn_mod.size_rows(gv["rows"], prof)
+        learn_mod.size_rows(gv["rows"], prof,
+                            headline_keys={pk(r) for r in combine_cards(gv["rows"])})
     gv["min_prob"] = min_prob
     return gv
 
