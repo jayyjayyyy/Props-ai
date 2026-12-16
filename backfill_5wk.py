@@ -377,10 +377,83 @@ def load_team_results(league, team_id, weeks=5, limit=100, env=None):
         "order": "game_date.desc", "limit": str(limit)}, env=env)
 
 
+def stored_completed_ids(league, since, env=None):
+    """Event ids already stored as completed WITH player lines, for the
+    tonight-finals sweep to skip re-fetching their box scores. A game
+    stored completed but missing player rows is NOT skipped, so the
+    next sweep retries its box score. Any read failure returns an
+    empty set (re-fetch; upserts are idempotent)."""
+    try:
+        start = (since - timedelta(days=1)).isoformat()
+        games = supabase_get(GAMES_TABLE, {
+            "select": "espn_event_id", "league": f"eq.{league.upper()}",
+            "completed": "eq.true", "game_date": f"gte.{start}",
+            "limit": "5000"}, env=env)
+        if not games:
+            return set()
+        players = supabase_get(PLAYERS_TABLE, {
+            "select": "espn_event_id", "league": f"eq.{league.upper()}",
+            "game_date": f"gte.{start}", "limit": "50000"}, env=env)
+        with_players = {str(r.get("espn_event_id")) for r in players or []}
+        return {str(r.get("espn_event_id")) for r in games} & with_players
+    except Exception:
+        return set()
+
+
+def _count_latest(url, key, table, league, completed_only=False, timeout=20):
+    """(row count, latest game_date) for one league via PostgREST
+    count=exact + a one-row page. Raises on HTTP error."""
+    params = {"select": "game_date", "league": f"eq.{league}",
+              "order": "game_date.desc"}
+    if completed_only:
+        params["completed"] = "eq.true"
+    full = f"{url}/rest/v1/{table}?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(full, headers={
+        **_sb_headers(key, "count=exact"), "Range": "0-0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        rows = json.loads(resp.read().decode("utf-8") or "[]")
+        total = (resp.headers.get("Content-Range") or "").rsplit("/", 1)[-1]
+    return (int(total) if total.isdigit() else None,
+            (rows[0].get("game_date") if rows else None))
+
+
+def stored_counts(env=None):
+    """Per-league stored finals + player-line counts for the app's
+    game-memory status line: {league: {games, player_rows, latest}}.
+    {} when Supabase is not configured; per-league failures degrade
+    to None counts instead of sinking the whole status."""
+    url, key = supabase_env(env)
+    if not (url and key):
+        return {}
+    out = {}
+    for league in LEAGUES:
+        entry = {"games": None, "player_rows": None, "latest": None}
+        try:
+            entry["games"], entry["latest"] = _count_latest(
+                url, key, GAMES_TABLE, league, completed_only=True)
+        except Exception:
+            pass
+        try:
+            entry["player_rows"], _ = _count_latest(
+                url, key, PLAYERS_TABLE, league)
+        except Exception:
+            pass
+        out[league] = entry
+    return out
+
+
 # ---------- the backfill itself ----------
+# A finished game whose box score yields fewer player rows than this is
+# "thin" (ESPN posted a partial/no box score). Counted and logged, not
+# a failure: one boxscore-less game must not wedge a league's refresh,
+# and the recheck day + tonight sweep keep retrying it.
+MIN_PLAYER_ROWS = {"NBA": 10, "NCAAB": 10, "NHL": 24, "NFL": 30,
+                   "NCAAF": 30, "MLB": 18}
+
+
 def run_backfill(leagues=None, weeks=5, end=None, days=None, dry_run=False, include_players=True,
                  max_games=None, delay=0.25, batch_size=500, fetch_json=None,
-                 upsert=None, sleep=time.sleep, log=print):
+                 upsert=None, sleep=time.sleep, log=print, skip_events=None):
     """Fetch the window league by league, day by day; upsert as we go so a
     long NCAAB run that dies halfway keeps its progress (re-run to resume).
 
@@ -405,18 +478,31 @@ def run_backfill(leagues=None, weeks=5, end=None, days=None, dry_run=False, incl
     for league in leagues:
         path, extra = LEAGUES[league]
         stats = {"games": 0, "completed": 0, "player_rows": 0, "summaries": 0,
-                 "failures": 0, "sample_game": None, "sample_player": None}
+                 "failures": 0, "thin_games": 0, "skipped_summaries": 0,
+                 "sample_game": None, "sample_player": None}
         summary[league] = stats
         pending_games, pending_players = [], []
+        # Games stored without a summary this run (skipped as already
+        # captured, summary failed, players off/capped, unfinished):
+        # upserted WITHOUT team_stats/source so merge-duplicates cannot
+        # blank a previously stored box score with {}.
+        pending_games_bare = []
         seen_events = set()  # ESPN occasionally repeats an event across day boards;
         # a duplicate natural key inside one upsert batch would fail the whole batch
 
         def flush():
             if dry_run:
-                pending_games.clear(); pending_players.clear(); return
+                pending_games.clear(); pending_games_bare.clear()
+                pending_players.clear(); return
             if pending_games:
                 upsert(GAMES_TABLE, list(pending_games), GAMES_CONFLICT)
                 pending_games.clear()
+            if pending_games_bare:
+                bare = [{k: v for k, v in g.items()
+                         if k not in ("team_stats", "source")}
+                        for g in pending_games_bare]
+                upsert(GAMES_TABLE, bare, GAMES_CONFLICT)
+                pending_games_bare.clear()
             for i in range(0, len(pending_players), batch_size):
                 upsert(PLAYERS_TABLE, pending_players[i:i + batch_size], PLAYERS_CONFLICT)
             pending_players.clear()
@@ -446,10 +532,13 @@ def run_backfill(leagues=None, weeks=5, end=None, days=None, dry_run=False, incl
                     stats["sample_game"] = {k: game[k] for k in (
                         "espn_event_id", "game_date", "away_team", "away_score",
                         "home_team", "home_score", "completed")}
+                got_summary = False
                 if game["completed"]:
                     stats["completed"] += 1
-                    if include_players and (max_games is None
-                                            or stats["summaries"] < max_games):
+                    if skip_events and game["espn_event_id"] in skip_events:
+                        stats["skipped_summaries"] += 1
+                    elif include_players and (max_games is None
+                                              or stats["summaries"] < max_games):
                         try:
                             doc = fetch_json(f"{ESPN}/{path}/summary",
                                              {"event": game["espn_event_id"]})
@@ -460,6 +549,11 @@ def run_backfill(leagues=None, weeks=5, end=None, days=None, dry_run=False, incl
                             game["source"] = "espn_scoreboard+summary"
                             rows = player_rows(league, game, doc)
                             stats["player_rows"] += len(rows)
+                            if len(rows) < MIN_PLAYER_ROWS.get(league, 10):
+                                stats["thin_games"] += 1
+                                log(f"  {league} game {game['espn_event_id']} "
+                                    f"thin box score: {len(rows)} player rows "
+                                    "(will retry on recheck/sweep)")
                             if rows and stats["sample_player"] is None:
                                 r = rows[0]
                                 stats["sample_player"] = {
@@ -468,17 +562,20 @@ def run_backfill(leagues=None, weeks=5, end=None, days=None, dry_run=False, incl
                                     "home_away": r["home_away"], "played": r["played"],
                                     "stats": dict(list(r["stats"].items())[:6])}
                             pending_players.extend(rows)
+                            got_summary = True
                         except Exception as e:
                             stats["failures"] += 1
                             log(f"  {league} game {game['espn_event_id']} summary FAILED: {e}")
-                pending_games.append(game)
-                if len(pending_players) >= batch_size or len(pending_games) >= batch_size:
+                (pending_games if got_summary else pending_games_bare).append(game)
+                if (len(pending_players) >= batch_size
+                        or len(pending_games) + len(pending_games_bare) >= batch_size):
                     try:
                         flush()
                     except Exception as e:
                         stats["failures"] += 1
                         log(f"  {league} upsert FAILED (re-run to resume): {e}")
-                        pending_games.clear(); pending_players.clear()
+                        pending_games.clear(); pending_games_bare.clear()
+                        pending_players.clear()
             log(f"  {league} {day}: {day_games} games "
                 f"(total {stats['games']}, completed {stats['completed']}, "
                 f"player rows {stats['player_rows']}, failures {stats['failures']})")

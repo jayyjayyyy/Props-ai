@@ -220,3 +220,67 @@ def pull_health_lines(coverage, feeds, now):
         warns.append(f"last pull run recorded {fd['failures']} failure(s) "
                      "(grading/feeds/odds — see push alert)")
     return info, warns
+
+
+def _fmt_day(iso):
+    try:
+        from datetime import date
+        return date.fromisoformat(str(iso)[:10]).strftime("%b %-d")
+    except Exception:
+        return str(iso)[:10]
+
+
+def finals_memory_lines(status, now):
+    """(info, warnings) plain-English game-memory line from the
+    finals_memory setting auto_backfill saves each pull: stored finals
+    and player stat lines per league, how current each league is, and
+    tonight's captures. Pure; `now` is an aware datetime."""
+    st = _as_dict(status)
+    if not st:
+        return [], []
+    info, warns = [], []
+    counts = st.get("counts") if isinstance(st.get("counts"), dict) else {}
+    through = st.get("through") if isinstance(st.get("through"), dict) else {}
+    leagues = ["NBA", "NHL", "NFL", "NCAAF", "NCAAB", "MLB"]
+    bits = []
+    total_games = sum(c.get("games") or 0 for c in counts.values()
+                      if isinstance(c, dict))
+    total_players = sum(c.get("player_rows") or 0 for c in counts.values()
+                        if isinstance(c, dict))
+    if total_games or total_players:
+        bits.append(f"{total_games:,} finals · {total_players:,} player stat lines stored")
+    per_league = []
+    for lg in leagues:
+        c = counts.get(lg) if isinstance(counts.get(lg), dict) else {}
+        label = lg
+        if c.get("player_rows") is not None:
+            label += f" {c['player_rows']:,}"
+        if through.get(lg):
+            label += f" thru {_fmt_day(through[lg])}"
+        elif c.get("latest"):
+            label += f" thru {_fmt_day(c['latest'])}"
+        if c.get("player_rows") is not None or through.get(lg):
+            per_league.append(label)
+    if per_league:
+        bits.append("player lines: " + " · ".join(per_league))
+    done, total = st.get("backfill_done"), st.get("backfill_total")
+    if isinstance(done, int) and isinstance(total, int) and done < total:
+        bits.append(f"5-week backfill {done}/{total} chunks")
+    today = st.get("today_finals") if isinstance(st.get("today_finals"), dict) else {}
+    tonight = sum(v for v in today.values() if isinstance(v, int))
+    if tonight:
+        bits.append(f"{tonight} final{'s' if tonight != 1 else ''} saved tonight")
+    if bits:
+        info.append("Game memory: " + " · ".join(bits))
+    # Stale warning: backfill done but a league's through date lags
+    # yesterday by 4+ days means finals capture is stuck, not quiet.
+    if isinstance(done, int) and isinstance(total, int) and done >= total:
+        from datetime import timedelta
+        yesterday = (now - timedelta(days=1)).date().isoformat()
+        lagging = [lg for lg in leagues
+                   if through.get(lg) and str(through[lg]) < (
+                       now - timedelta(days=5)).date().isoformat()]
+        if lagging:
+            warns.append("game memory lagging for " + ", ".join(lagging)
+                         + f" (not current through {_fmt_day(yesterday)})")
+    return info, warns

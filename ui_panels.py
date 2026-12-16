@@ -266,6 +266,14 @@ def health_banner():
         fd = core.setting("feeds_snapshot") if core.SB_ON else None
         info, warns2 = pull_health_lines(cov, fd, datetime.now(timezone.utc))
         bits.extend(warns2)
+        # Game memory: stored finals + player stat lines per league and
+        # how current capture is (auto_backfill saves this each pull).
+        from logutil import finals_memory_lines
+        mem = core.setting("finals_memory") if core.SB_ON else None
+        mem_info, mem_warns = finals_memory_lines(
+            mem, datetime.now(timezone.utc))
+        info.extend(mem_info)
+        bits.extend(mem_warns)
     except Exception:
         info = []
     if bits:

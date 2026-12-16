@@ -178,7 +178,8 @@ def test_offseason_league_is_graceful_and_max_games_caps():
     out = bf.run_backfill(leagues=["MLB"], weeks=5, end=END, dry_run=True,
                           fetch_json=fetch, delay=0, log=logs.append)
     assert out["MLB"] == {"games": 0, "completed": 0, "player_rows": 0,
-                          "summaries": 0, "failures": 0,
+                          "summaries": 0, "failures": 0, "thin_games": 0,
+                          "skipped_summaries": 0,
                           "sample_game": None, "sample_player": None}
     assert any("off-season" in line for line in logs)
     # max_games caps box-score fetches but still records every game result;
