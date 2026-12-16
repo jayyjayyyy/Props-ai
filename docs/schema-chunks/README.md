@@ -32,6 +32,7 @@ can never drift apart silently.
    | 10-player-game-logs-columns | player-game-logs columns, props_player_priors |
    | 11-player-priors-and-indexes | player-priors columns, indexes |
    | 12-rls-and-grants | RLS enable + revoke/grant on all tables |
+| 13-execution-price | seen_price/seen_book/executed_at on bets+tickets (only needed if 01-12 ran before Dec 15, 2026; fresh installs get it from 05/06) |
 
 ## Phone paste rules (each chunk header repeats these)
 

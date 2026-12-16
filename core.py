@@ -4473,16 +4473,40 @@ def parlay_math(legs, sims=40000):
 
 
 # ---------- bets you actually placed ----------
-def place_bet(r, stake, price, book):
+def _missing_column(e):
+    """PostgREST/Postgres 'column does not exist' -- the seen_*/
+    executed_at migration (schema chunk 13) has not run yet."""
+    t = str(e).lower()
+    return ("pgrst204" in t or "42703" in t or "could not find" in t
+            or ("column" in t and ("does not exist" in t or "not exist" in t)))
+
+
+def place_bet(r, stake, price, book, seen_price=None, seen_book=None):
+    """Save a placed single. price/book/stake are the EXECUTION values
+    Justin actually got; seen_* is what the app showed. ROI/bankroll/
+    tendencies read price (execution); model grading reads the pick."""
     if not SB_ON:
         return "Turn on Supabase to track bets."
     log_picks([r])  # make sure the pick exists so it gets graded
+    row = {"pick_key": pk(r), "sport": r["sport"], "event_id": r["event_id"], "game": r["game"],
+           "commence_time": r["commence"], "market": r["market"], "selection": r["selection"],
+           "side": r["side"], "point": r["point"], "price": int(price), "book": book,
+           "stake": float(stake),
+           "seen_price": int(seen_price) if seen_price else None,
+           "seen_book": seen_book or None,
+           "executed_at": datetime.now(timezone.utc).isoformat()}
     try:
-        sb("POST", "props_bets", prefer="return=minimal", json=[{
-            "pick_key": pk(r), "sport": r["sport"], "event_id": r["event_id"], "game": r["game"],
-            "commence_time": r["commence"], "market": r["market"], "selection": r["selection"],
-            "side": r["side"], "point": r["point"], "price": int(price), "book": book,
-            "stake": float(stake)}])
+        try:
+            sb("POST", "props_bets", prefer="return=minimal", json=[row])
+        except Exception as e:
+            if not _missing_column(e):
+                raise
+            # Pre-migration DB: keep the execution price/book/stake
+            # (the numbers his ROI needs); only the seen side waits
+            # for schema chunk 13.
+            sb("POST", "props_bets", prefer="return=minimal",
+               json=[{k: v for k, v in row.items()
+                      if k not in ("seen_price", "seen_book", "executed_at")}])
     except Exception as e:
         return f"Couldn't save the bet: {e}"
     return None
@@ -4526,7 +4550,8 @@ def grade_bets():
 
 
 # ---------- saved tickets (parlays from a slip photo or typed) ----------
-def save_ticket(rows, sport=None, price=None, stake=None, book=None, source="photo", img_hash=None):
+def save_ticket(rows, sport=None, price=None, stake=None, book=None, source="photo", img_hash=None,
+                seen_price=None, seen_book=None):
     """rows: legs as read by Analyze a bet, or a parlay you placed (source="parlay"). Each gradeable leg is saved as a pick (so it's graded
     from box scores and feeds the learning); the ticket keeps the legs together."""
     if not SB_ON:
@@ -4538,7 +4563,14 @@ def save_ticket(rows, sport=None, price=None, stake=None, book=None, source="pho
             picks.append(r)
         legs.append({"pick_key": pk(r) if ok else None, "label": r.get("pick") or r.get("selection"),
                      "market": r["market"], "selection": r["selection"], "side": r["side"],
-                     "point": r.get("point"), "price": r.get("price"),
+                     "point": r.get("point"),
+                     # price = leg price Justin got (slip/quick-add) or
+                     # the seen leg price (parlay: only the total is
+                     # filled); seen_price = what the app showed.
+                     "price": r.get("execution_price") or r.get("price"),
+                     "seen_price": r.get("seen_price"),
+                     "seen_book": r.get("seen_book"),
+                     "event_id": r.get("event_id"),
                      "prob": round(canonical_prob(r) * 100, 1) if canonical_prob(r) is not None else r.get("prob"),
                      "game": r.get("game", ""), "commence": r.get("commence"), "sport": r.get("sport")})
     err = log_picks(picks)
@@ -4555,16 +4587,32 @@ def save_ticket(rows, sport=None, price=None, stake=None, book=None, source="pho
         price = int(round((dec - 1) * 100)) if dec >= 2 else int(round(-100 / (dec - 1)))
     row = {"sport": sport or (picks[0]["sport"] if picks else None), "source": source, "legs": legs,
            "price": int(price), "stake": float(stake) if stake else None, "book": book,
+           "seen_price": int(seen_price) if seen_price else None,
+           "seen_book": seen_book or None,
+           "executed_at": datetime.now(timezone.utc).isoformat(),
            "first_start": min(starts) if starts else None, "last_start": max(starts) if starts else None,
            "img_hash": img_hash}
     try:
         try:
             sb("POST", "props_tickets", prefer="return=minimal", json=[row])
         except Exception as e:
-            # An older table may only allow the slip sources; save it as typed rather than lose it.
-            if source in ("photo", "text") or not ("23514" in str(e) or "check constraint" in str(e).lower()):
+            if _missing_column(e):
+                # Pre-migration DB (schema chunk 13 not run): execution
+                # price/book/stake still save; seen_* waits. Per-leg
+                # seen prices ride in the legs JSON either way.
+                row = {k: v for k, v in row.items()
+                       if k not in ("seen_price", "seen_book", "executed_at")}
+                try:
+                    sb("POST", "props_tickets", prefer="return=minimal", json=[row])
+                except Exception as e2:
+                    if source in ("photo", "text") or not ("23514" in str(e2) or "check constraint" in str(e2).lower()):
+                        raise
+                    sb("POST", "props_tickets", prefer="return=minimal", json=[{**row, "source": "text"}])
+            elif source in ("photo", "text") or not ("23514" in str(e) or "check constraint" in str(e).lower()):
+                # An older table may only allow the slip sources; save it as typed rather than lose it.
                 raise
-            sb("POST", "props_tickets", prefer="return=minimal", json=[{**row, "source": "text"}])
+            else:
+                sb("POST", "props_tickets", prefer="return=minimal", json=[{**row, "source": "text"}])
     except Exception as e:
         if "duplicate" in str(e).lower() or "409" in str(e):
             return "This slip was already saved."
@@ -4782,6 +4830,22 @@ def closing_line_value(done):
                 "coverage": 0.0 if eligible else None}
     return {"avg": sum(vals) / len(vals), "beat": sum(v > 0 for v in vals) / len(vals),
             "n": len(vals), "eligible": eligible, "coverage": len(vals) / eligible if eligible else None}
+
+
+def execution_clv(bets):
+    """CLV vs the price Justin actually got, on his placed singles.
+
+    Same qualifying-close rule as closing_line_value (last fair look
+    <=90m before start), but the paid side is the bet's execution
+    price -- kept separate from, and labeled apart from, the model
+    picks' CLV-vs-seen. Bets carry the fields closing_line_value
+    reads, so this is that function over his fills."""
+    rows = [b for b in bets or [] if isinstance(b, dict)
+            and b.get("price") is not None and b.get("event_id")
+            and b.get("commence_time")]
+    if not rows:
+        return {"avg": None, "beat": None, "n": 0, "eligible": 0, "coverage": None}
+    return closing_line_value(rows)
 
 
 def kalshi_clv(done):

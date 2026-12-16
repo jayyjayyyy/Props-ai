@@ -355,6 +355,14 @@ def tendencies(bets, tickets=None, min_n=3):
     for b in bets or []:
         if b.get("result") in ("win", "loss"):
             rows.append(b)
+    # Graded tickets count at their EXECUTION price/stake (market
+    # "Parlay / ticket") so tendencies ROI is what Justin actually
+    # got, not the seen leg prices.
+    for t in tickets or []:
+        if t.get("result") in ("win", "loss"):
+            rows.append({"sport": t.get("sport"), "market": "Parlay / ticket",
+                         "result": t["result"], "stake": t.get("stake"),
+                         "price": t.get("price")})
     # Ticket legs count too when they carry sport/market/result.
     for t in tickets or []:
         for leg in t.get("legs") or []:
@@ -410,3 +418,123 @@ def countdown_label(mins):
     if m < 180:
         return f"starts in {int(m // 60)}h {int(m % 60)}m"
     return ""
+
+
+# ---------- execution price: seen vs got ----------
+
+
+def valid_price(x):
+    v = _num(x)
+    return int(v) if v is not None and abs(v) >= 100 else None
+
+
+def implied(price):
+    p = valid_price(price)
+    if p is None:
+        return None
+    return abs(p) / (abs(p) + 100.0) if p < 0 else 100.0 / (p + 100.0)
+
+
+def decimal(price):
+    p = valid_price(price)
+    if p is None:
+        return None
+    return 1.0 + (p / 100.0 if p > 0 else 100.0 / abs(p))
+
+
+def slippage_pp(seen_price, got_price):
+    """Implied-probability points gained vs the seen price.
+
+    +2.0 = the filled price implies 2pts less chance than the app
+    saw (better for Justin); -2.0 = the book moved against him.
+    None when either price is missing/invalid (e.g. slip photos,
+    where the app never showed a price)."""
+    s, g = implied(seen_price), implied(got_price)
+    if s is None or g is None:
+        return None
+    return (s - g) * 100.0
+
+
+def profit(result, stake, price):
+    """Profit at the EXECUTION price. Push/void/open -> 0/None."""
+    st, dec = _num(stake), decimal(price)
+    if st is None or st <= 0 or dec is None:
+        return None
+    if result == "win":
+        return st * (dec - 1.0)
+    if result == "loss":
+        return -st
+    if result in ("push", "void"):
+        return 0.0
+    return None
+
+
+def _rows(bets, tickets):
+    for b in bets or []:
+        if isinstance(b, dict):
+            yield b
+    for t in tickets or []:
+        if isinstance(t, dict):
+            yield t
+
+
+def summary(bets, tickets=None):
+    """Slippage + execution ROI over saved bets and tickets.
+
+    Only rows carrying both a seen and a filled price count toward
+    slippage (pre-capture rows and slip photos are excluded, never
+    assumed zero). Averages are stake-weighted where stake is known,
+    plain otherwise. ``profit_delta`` is graded profit at the filled
+    price minus what the seen price would have paid -- the dollars
+    slippage actually cost or earned."""
+    n = beat = matched = worse = 0
+    wsum = wtot = plain = 0.0
+    staked = graded_staked = exec_profit = profit_delta = 0.0
+    graded = 0
+    for r in _rows(bets, tickets):
+        slip = slippage_pp(r.get("seen_price"), r.get("price"))
+        stake = _num(r.get("stake")) or 0.0
+        if slip is not None:
+            n += 1
+            plain += slip
+            if stake > 0:
+                wsum += slip * stake
+                wtot += stake
+                staked += stake
+            if slip > 0.05:
+                beat += 1
+            elif slip < -0.05:
+                worse += 1
+            else:
+                matched += 1
+        p = profit(r.get("result"), stake, r.get("price"))
+        if p is not None:
+            graded += 1
+            graded_staked += stake
+            exec_profit += p
+            seen_p = profit(r.get("result"), stake, r.get("seen_price"))
+            if seen_p is not None:
+                profit_delta += p - seen_p
+    return {
+        "n": n, "beat": beat, "matched": matched, "worse": worse,
+        "avg_pp": (wsum / wtot if wtot else (plain / n if n else None)),
+        "staked": staked, "graded": graded,
+        "exec_profit": exec_profit,
+        "exec_roi": (exec_profit / graded_staked if graded_staked else None),
+        "profit_delta": profit_delta,
+    }
+
+
+def label(seen_price, got_price, seen_book=None, got_book=None):
+    """One plain line for a card/ticket: 'app saw -110 at FanDuel ·
+    you got -105 (+1.2 pts better)' -- '' when nothing to compare."""
+    slip = slippage_pp(seen_price, got_price)
+    if slip is None:
+        return ""
+    fmt = lambda p: f"{int(p):+d}"
+    seen = f"app saw {fmt(seen_price)}" + (f" at {seen_book}" if seen_book else "")
+    got = f"you got {fmt(got_price)}" + (f" at {got_book}" if got_book and got_book != seen_book else "")
+    if abs(slip) <= 0.05:
+        return f"{seen} · {got} (same price)"
+    word = "better" if slip > 0 else "worse"
+    return f"{seen} · {got} ({slip:+.1f} pts {word})"

@@ -22,6 +22,9 @@ create table if not exists public.props_bets (
   price integer,
   book text,
   stake numeric,
+  seen_price integer,
+  seen_book text,
+  executed_at timestamptz,
   result text,
   graded_at timestamptz,
   created_at timestamptz not null default now()
@@ -40,6 +43,9 @@ alter table public.props_bets add column if not exists point numeric;
 alter table public.props_bets add column if not exists price integer;
 alter table public.props_bets add column if not exists book text;
 alter table public.props_bets add column if not exists stake numeric;
+alter table public.props_bets add column if not exists seen_price integer;
+alter table public.props_bets add column if not exists seen_book text;
+alter table public.props_bets add column if not exists executed_at timestamptz;
 alter table public.props_bets add column if not exists result text;
 alter table public.props_bets add column if not exists graded_at timestamptz;
 alter table public.props_bets add column if not exists created_at timestamptz not null default now();
