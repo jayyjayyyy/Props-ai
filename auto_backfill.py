@@ -14,17 +14,39 @@ failed chunk is logged and skipped for this pull (the rest still run);
 it stays unfinished and retries next pull. A corrupt/future marker date
 resets instead of wedging the backfill forever. The budget is checked
 before starting each chunk. Never raises into the pull.
+
+Finals memory (what Justin sees): on top of the backfill/refresh, each
+pull also sweeps TODAY's board and saves every game that has finished
+(final score + player lines) the same night, skipping box scores
+already stored so repeat pulls stay cheap; unfinished games are stored
+as not-completed and overwritten by tomorrow's refresh. The rolling
+refresh runs per league as soon as that league's newest week is in --
+one permanently failing old chunk must not freeze finals capture --
+and catch-up segments are capped per league so a long gap (app unused,
+pulls down) advances in pieces that fit the pull budget instead of
+re-dying on the same oversized segment. Every run saves a
+`finals_memory` status (per-league through dates, backfill progress,
+tonight's finals, stored counts when available) that the app banner
+shows in plain English.
 """
 import json
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 MARKER_KEY = "auto_backfill_5wk_v1"
 REFRESH_KEY = "auto_refresh_2d_v1"
+MEMORY_KEY = "finals_memory"
 LEAGUES = ["NBA", "NHL", "NFL", "NCAAF", "NCAAB", "MLB"]
 WEEKS = 5
 LOCAL_TZ = ZoneInfo("America/New_York")
+# Catch-up segment caps (days per pull per league). NCAAB plays 100+
+# games a day; a 14-day segment is ~1,500 box-score fetches and cannot
+# finish inside the pull budget, so it would die mid-segment every
+# pull and never advance the through date. Smaller segments always
+# complete and the next pull takes the next piece.
+SEGMENT_DAYS = {"NCAAB": 3, "NCAAF": 7, "MLB": 7}
+DEFAULT_SEGMENT_DAYS = 14
 
 
 def yesterday_et(today=None):
@@ -85,13 +107,16 @@ def _valid_anchor(marker, yesterday, log):
 
 def maybe_run(get_setting, save_setting, run_chunk, upsert_prior,
               budget_s=480, clock=time.monotonic, today=None, log=print,
-              run_refresh=None):
-    """Run unfinished chunks until the time budget is spent, then (once the
-    initial backfill is complete) the daily rolling refresh if wired.
+              run_refresh=None, run_today=None, memory_counts=None):
+    """Run unfinished chunks until the time budget is spent, then the
+    rolling refresh for every league whose newest week is in, then
+    tonight's finals sweep, then save the finals-memory status.
 
     get_setting(key)->raw marker, save_setting(key, json_str),
     run_chunk(league, end_date)->summary dict with failures count,
-    upsert_prior()->count, run_refresh(league, end_date)->summary.
+    upsert_prior()->count, run_refresh(league, end_date, days)->summary,
+    run_today(today_date)->{league: summary}, memory_counts()->
+    {league: {games, player_rows, latest}} (optional, for the status).
     Returns list of units completed this call. Never raises.
     """
     completed = []
@@ -147,17 +172,91 @@ def maybe_run(get_setting, save_setting, run_chunk, upsert_prior,
                 + ", ".join(failed))
         if not next_units(marker):
             log("auto-backfill: 5-week backfill complete")
-            if run_refresh is not None:
-                completed += _rolling_refresh(
-                    get_setting, save_setting, run_refresh, yesterday,
-                    budget_s, start, clock, log, anchor=anchor)
+        # Rolling refresh per league once its newest week is stored.
+        # Waiting for ALL chunks meant one failing old chunk (or a slow
+        # NCAAB week) froze finals capture for every league.
+        done_set = set(marker["done"])
+        refresh_leagues = [lg for lg in LEAGUES if f"{lg}:0" in done_set]
+        if run_refresh is not None and refresh_leagues:
+            completed += _rolling_refresh(
+                get_setting, save_setting, run_refresh, yesterday,
+                budget_s, start, clock, log, anchor=anchor,
+                leagues=refresh_leagues)
+        today_finals = {}
+        if run_today is not None and clock() - start < budget_s:
+            today_finals = _today_sweep(run_today, today or
+                                        datetime.now(LOCAL_TZ).date(), log)
+            completed += [f"today:{lg}" for lg, n in today_finals.items()
+                          if n is not None]
+        _save_memory_status(get_setting, save_setting, marker, anchor,
+                            today_finals, memory_counts, log)
     except Exception as e:
         log(f"auto-backfill: skipped ({e})")
     return completed
 
 
+def _today_sweep(run_today, today, log):
+    """Save today's finished games tonight. Returns {league: finals
+    saved or None on failure}. Never raises."""
+    try:
+        summary = run_today(today) or {}
+    except Exception as e:
+        log(f"finals sweep: failed ({e}); will retry next pull")
+        return {}
+    out = {}
+    for league in LEAGUES:
+        stats = summary.get(league)
+        if not isinstance(stats, dict):
+            continue
+        if stats.get("failures"):
+            log(f"finals sweep: {league} had {stats['failures']} "
+                "failure(s); stored rows kept, retry next pull")
+            out[league] = None
+        else:
+            out[league] = int(stats.get("completed") or 0)
+    saved = sum(n for n in out.values() if n)
+    if saved:
+        log(f"finals sweep: {saved} finished game(s) saved tonight")
+    return out
+
+
+def _save_memory_status(get_setting, save_setting, marker, anchor,
+                        today_finals, memory_counts, log):
+    """Persist the plain-English finals-memory status the banner reads.
+    Counts are best-effort: a failed count query still saves through
+    dates and progress. Never raises."""
+    try:
+        through = {}
+        try:
+            raw = get_setting(REFRESH_KEY)
+            m = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+            if isinstance(m, dict) and isinstance(m.get("through"), dict):
+                through = {str(k): str(v) for k, v in m["through"].items()}
+        except Exception:
+            through = {}
+        counts = {}
+        if memory_counts is not None:
+            try:
+                counts = memory_counts() or {}
+            except Exception as e:
+                log(f"finals memory: counts unavailable ({e})")
+        status = {
+            "at": datetime.now(timezone.utc).isoformat(),
+            "anchor": anchor.isoformat() if anchor else None,
+            "backfill_done": len(marker.get("done") or []),
+            "backfill_total": len(work_units()),
+            "through": through,
+            "today_finals": {k: v for k, v in (today_finals or {}).items()
+                             if v},
+            "counts": counts,
+        }
+        save_setting(MEMORY_KEY, json.dumps(status))
+    except Exception as e:
+        log(f"finals memory: status save failed ({e})")
+
+
 def _rolling_refresh(get_setting, save_setting, run_refresh, yesterday,
-                     budget_s, start, clock, log, anchor=None):
+                     budget_s, start, clock, log, anchor=None, leagues=None):
     """Daily rolling refresh with PER-LEAGUE through-dates.
 
     Old design: one global date + done list; same-day retry recomputed
@@ -186,7 +285,7 @@ def _rolling_refresh(get_setting, save_setting, run_refresh, yesterday,
                                        else old - timedelta(days=2)).isoformat()
             except ValueError:
                 through = {}
-        for league in LEAGUES:
+        for league in (leagues or LEAGUES):
             if clock() - start >= budget_s:
                 log("auto-refresh: budget spent, remaining leagues next pull")
                 break
@@ -197,8 +296,10 @@ def _rolling_refresh(get_setting, save_setting, run_refresh, yesterday,
                 cur = yesterday - timedelta(days=2)
             if cur >= yesterday:
                 continue
-            # Recheck last completed day for corrections; segment <=14d.
-            seg_end = min(yesterday, cur + timedelta(days=13))
+            # Recheck last completed day for corrections; segment capped
+            # per league so catch-up pieces fit the pull budget.
+            cap = SEGMENT_DAYS.get(league, DEFAULT_SEGMENT_DAYS)
+            seg_end = min(yesterday, cur + timedelta(days=cap - 1))
             days = max(2, (seg_end - cur).days + 1)
             try:
                 summary = run_refresh(league, seg_end, days)
@@ -248,6 +349,22 @@ def run_from_pull(core, log=print):
         return backfill_5wk.run_backfill(leagues=[league], days=days, end=end,
                                          log=log)
 
+    def run_today(today):
+        # Tonight's finals: today's board per league, box scores only
+        # for finished games not already stored (repeat pulls are one
+        # scoreboard call per league plus genuinely new finals).
+        out = {}
+        for league in LEAGUES:
+            skip = backfill_5wk.stored_completed_ids(league, today)
+            summary = backfill_5wk.run_backfill(
+                leagues=[league], days=1, end=today, skip_events=skip,
+                log=log)
+            out.update(summary)
+        return out
+
+    def memory_counts():
+        return backfill_5wk.stored_counts()
+
     def upsert_prior(unit="prior"):
         if unit == "prior_nfl_teams":
             import nfl_team_stats
@@ -264,5 +381,6 @@ def run_from_pull(core, log=print):
 
     return maybe_run(core.setting, core.save_setting, run_chunk,
                      upsert_prior, budget_s=budget, log=log,
-                     run_refresh=run_refresh)
+                     run_refresh=run_refresh, run_today=run_today,
+                     memory_counts=memory_counts)
 

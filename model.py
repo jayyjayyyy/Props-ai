@@ -132,10 +132,52 @@ def value(market, stats):
     return v
 
 
+def _stored_log(espn_path, pid):
+    """Player's stored game lines from props_player_game_logs (the
+    finals-memory capture), in season_log's shape. Same stat names as
+    the ESPN gamelog (both are ESPN box-score keys), so projections,
+    rotation context, and priors read them unchanged. [] on any
+    failure or when Supabase is off."""
+    league = DVP_LEAGUE.get(espn_path)
+    if not league or not core.SB_ON or not pid:
+        return []
+    try:
+        rows = core.sb("GET", "props_player_game_logs", params={
+            "select": "espn_event_id,game_date,opponent_id,opponent_abbr,"
+                      "home_away,team_id,stats",
+            "league": f"eq.{league}", "player_id": f"eq.{pid}",
+            "played": "eq.true", "order": "game_date.desc",
+            "limit": "100"}) or []
+    except Exception:
+        return []
+    games = []
+    for r in rows:
+        raw = dict(r.get("stats") or {})
+        nums = {k: to_num(v) for k, v in raw.items()}
+        if not any(v for k, v in nums.items()
+                   if v and "pct" not in k.lower() and "rating" not in k.lower()) \
+                or nums.get("minutes") == 0:
+            continue
+        home = r.get("home_away") == "home"
+        abbr = r.get("opponent_abbr") or ""
+        games.append({"id": str(r.get("espn_event_id") or ""),
+                      "date": r.get("game_date") or "",
+                      "opp_id": str(r.get("opponent_id") or ""),
+                      "opp_abbr": abbr, "opp": ("vs " if home else "@ ") + abbr,
+                      "home": home, "away": not home, "result": "",
+                      "team_id": str(r.get("team_id") or ""),
+                      "team_pts": None, "opp_pts": None,
+                      "stats": raw, "nums": nums, "stored": True})
+    return games
+
+
 @cache(10800)
 def season_log(espn_path, pid):
     """This season + last season (regular + playoffs), newest first, without games he didn't
-    really play (0 minutes / an all-zero line)."""
+    really play (0 minutes / an all-zero line). Stored finals-memory
+    lines fill gaps when the ESPN gamelog is empty, thin, or stale
+    (e.g. last night's final captured before ESPN posts the gamelog,
+    or ESPN is down): merged by event id, ESPN wins ties."""
     base = f"{ESPN_WEB}/{espn_path}/athletes/{pid}/gamelog"
     docs = []
     try:
@@ -148,7 +190,7 @@ def season_log(espn_path, pid):
             except Exception:
                 pass
     except Exception:
-        return []
+        docs = []
     games = {}
     for d in docs:
         names, evmap = d.get("names", []), d.get("events", {})
@@ -186,6 +228,22 @@ def season_log(espn_path, pid):
                                   "team_id": team_id,
                                   "team_pts": tp, "opp_pts": op,
                                   "stats": raw, "nums": nums}
+    # Fill from stored finals memory only when ESPN looks incomplete,
+    # so the common path pays no extra query per player.
+    newest = max((g["date"] for g in games.values()), default="")
+    stale = True
+    if newest:
+        try:
+            t = datetime.fromisoformat(str(newest).replace("Z", "+00:00"))
+            if t.tzinfo is None:
+                t = t.replace(tzinfo=timezone.utc)
+            stale = (datetime.now(timezone.utc) - t).total_seconds() > 36 * 3600
+        except ValueError:
+            stale = True
+    if len(games) < 5 or stale:
+        for g in _stored_log(espn_path, pid):
+            if g["id"] and g["id"] not in games:
+                games[g["id"]] = g
     return sorted(games.values(), key=lambda g: g["date"], reverse=True)
 
 
