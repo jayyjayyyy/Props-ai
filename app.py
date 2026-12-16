@@ -1443,7 +1443,7 @@ def tonight_10s(rows, games):
         snap = experience.tonight_snapshot(rows, games=games, exposure_total=exp_total,
                                            bankroll=cfg["bankroll"])
     except Exception:
-        return
+        return ""
     def cell(title, r, sub=""):
         if not r:
             return f'<div class="ten-c"><small>{title}</small><b>—</b><span>none yet</span></div>'
@@ -1482,15 +1482,16 @@ def tonight_10s(rows, games):
         strip_bits.append(f'<span class="ss-dim">{_esc(exp_s)}</span>')
     st.markdown(H(f'<div class="status-strip">{"".join(strip_bits)}</div>'),
                 unsafe_allow_html=True)
-    with st.expander("⚡ Tonight in 10 seconds — safest, biggest edge", expanded=False):
-        st.markdown(H(
-            '<section class="ten"><div class="ten-g">'
+    # Detail grid is returned, not rendered: best_tonight shows it BELOW
+    # the cards. It repeats the strip + first card, so it must not push
+    # the first pick down a phone screen.
+    return ('<section class="ten"><div class="ten-g">'
             + cell("Best PLAY", snap["best_play"])
             + cell("Safest", snap["safest"])
             + cell("Biggest edge", edge_r, edge_sub)
             + f'<div class="ten-c"><small>Next game</small><b>{_esc(nxt_s or "—")}</b>'
               f'<span>{_esc(exp_s)}</span></div>'
-            + "</div></section>"), unsafe_allow_html=True)
+            + "</div></section>")
 
 
 def read_strip(r):
@@ -1512,8 +1513,8 @@ def read_strip(r):
         bits.append(f'Edge <b style="color:{"#2BD47D" if edge > 0 else "#FF5A5F"}">{edge:+.1f} pts</b>'
                     f' <span class="vr-s">({vs})</span>')
     if evu is not None:
-        bits.append(f'EV <b style="color:{"#2BD47D" if evu > 0 else "#FF5A5F"}">{evu:+.2f}u</b>'
-                    f' <span class="vr-s">per 1u</span>')
+        bits.append(f'Value <b style="color:{"#2BD47D" if evu > 0 else "#FF5A5F"}">{evu:+.2f}u</b>'
+                    f' <span class="vr-s">expected profit per 1u staked</span>')
     if r.get("worth"):
         worth = r["worth"]
         if ui_panels.kalshi_quote(r) and worth == "Plus money":
@@ -1523,7 +1524,7 @@ def read_strip(r):
     stake = f" · {stake:g} units" if stake and v == "PLAY" else ""
     lean_cls = " lean-pass" if lean == "Pass" else ""
     return (f'<div class="vr"><div class="vr-top"><span class="vr-l{lean_cls}" style="color:{col}">{lean}{stake}</span>'
-            f'<span class="vr-c">Conviction <b>{c}</b>/10</span></div><div class="vr-d">{dots}</div>'
+            f'<span class="vr-c">Confidence <b>{c}</b>/10</span></div><div class="vr-d">{dots}</div>'
             f'<div class="vr-b">{" · ".join(bits)}</div></div>')
 
 
@@ -1853,7 +1854,7 @@ def scores_for_games(sport, games):
 
 def card(r, highlight, compact=False, score=None):
     pill = (verdict_pill(r) if highlight == "gate"
-            else f'<span class="vd" style="background:#2BD47D">+{r["ev"]}% EV</span>' if highlight == "ev"
+            else f'<span class="vd" style="background:#2BD47D">+{r["ev"]}% value</span>' if highlight == "ev"
             else f'<span class="vd" style="background:#F2EFE6">{r["agreement"]} agreement</span>')
     player = r["market"] not in TEAM_MARKETS
     pick = r["pick"][len(r["player/team"]):].strip() if r["pick"].startswith(r["player/team"]) else r["pick"]
@@ -1930,12 +1931,12 @@ SHOW_COLS = ["game", "time", "market", "player/team", "pick", "lean", "convictio
              "edge_pp", "ev_units", "worth", "ev", "books", "agreement", "move", "recent", "alerts"]
 COLS = {
     "prob": st.column_config.ProgressColumn("Hit %", format="%.1f%%", min_value=0, max_value=100),
-    "ev": st.column_config.NumberColumn("EV %", format="%+.1f%%"),
+    "ev": st.column_config.NumberColumn("Value %", format="%+.1f%%", help="Expected profit vs the price. Positive = the price is better than fair."),
     "books": st.column_config.NumberColumn("Books"),
     "lean": st.column_config.TextColumn("Verdict"),
-    "conviction": st.column_config.NumberColumn("Conv.", format="%d/10"),
+    "conviction": st.column_config.NumberColumn("Confidence", format="%d/10"),
     "edge_pp": st.column_config.NumberColumn("Edge (pts)", format="%+.1f"),
-    "ev_units": st.column_config.NumberColumn("EV / 1u", format="%+.2f"),
+    "ev_units": st.column_config.NumberColumn("Value / 1u", format="%+.2f", help="Expected profit per 1 unit staked."),
     "worth": st.column_config.TextColumn("Worth"),
 }
 
@@ -2305,7 +2306,9 @@ def parlay_tab(rows, n_games):
     if len(legs) > 1:
         ui_panels.slip_warning(legs)
     if not legs:
-        st.info("No legs yet.")
+        st.info("No legs yet. Tap ➕ Parlay on any card in Tonight, use "
+                "⚡ Best value / 🛡️ Safest above, or paste a slip in "
+                "📋 Quick-add at the top.")
         return
     detail = core.parlay_detail(legs)
     prob, book, dec, indep = detail["prob"], detail["book"], detail["dec"], detail["indep"]
@@ -2937,7 +2940,8 @@ def track_record():
         except Exception:
             _eclv = None
         if _eclv and _eclv.get("n"):
-            st.caption(f"CLV vs the price you got (singles): "
+            st.caption(f"Closing-line value vs the price you got (singles) — "
+                       f"did you beat the price the market closed at? "
                        f"{_eclv['avg']:+.1f} pts on average, "
                        f"{_eclv['beat']:.0%} beat the close "
                        f"({_eclv['n']} bets). Model-pick CLV below is "
@@ -3017,9 +3021,10 @@ def track_record():
         clv = cached_clv(done.head(400).to_dict("records"))
         if clv and clv.get("n"):
             c1, c2, c3 = st.columns(3)
-            c1.metric("Model CLV (vs seen price)", f"{clv['avg']:+.1f} pts",
-                      help="Fair chance at a qualifying close (last pull within 90m of start), "
-                           "minus the chance implied by the price you got.")
+            c1.metric("Beat the closing price (model picks)", f"{clv['avg']:+.1f} pts",
+                      help="Closing-line value: fair chance at the close (last pull within "
+                           "90m of start) minus the chance implied by the price the app saw. "
+                           "Positive over many picks = the app finds prices before they move.")
             c2.metric("Beat the close", f"{clv['beat']:.0%}")
             cov = f" ({clv['coverage']:.0%} of {clv['eligible']})" if clv.get("coverage") is not None else ""
             c3.metric("Picks with a closing price", f"{clv['n']}{cov}")
@@ -3029,7 +3034,7 @@ def track_record():
         kclv = core.kalshi_clv(done.to_dict("records")) if "event_id" in done.columns else None
         if kclv and kclv.get("n"):
             cov = f", {kclv['coverage']:.0%} coverage" if kclv.get("coverage") is not None else ""
-            st.caption(f"Kalshi CLV: {kclv['avg']:+.1f}¢ on average "
+            st.caption(f"Kalshi closing-line value: {kclv['avg']:+.1f}¢ on average "
                        f"({kclv['beat']:.0%} beat the closing ask, {kclv['n']} picks{cov}).")
 
         try:
@@ -3043,8 +3048,9 @@ def track_record():
         except Exception:
             pass
         accuracy_check_panel()
-        st.subheader("Calibration")
-        st.caption("If the probabilities are accurate, each bar pair should be about equal.")
+        st.subheader("Are the %s honest? (calibration)")
+        st.caption("Picks the app called 70% should hit about 70% of the time. "
+                   "Each bar pair should be about equal.")
         done["bucket"] = pd.cut(done["prob"], [0, .4, .5, .55, .6, .65, .7, .75, .8, 1.0])
         cal = done.groupby("bucket", observed=True).agg(
             picks=("hit", "size"), predicted=("prob", "mean"), actual=("hit", "mean"))
@@ -3063,7 +3069,7 @@ def track_record():
 
         check_accuracy(data)
 
-        st.subheader("Walk-forward validation")
+        st.subheader("Does it hold up on newer games? (walk-forward check)")
         try:
             # Whole-board outcomes, not just highlighted picks: scoring
             # PLAY/HIGH only would measure the selection, not calibration.
@@ -3699,7 +3705,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         pool_games = [gv["game"] for gv in _boards]
     pool = core.combine_cards(pool)
     best = core.rank_best(pool)
-    tonight_10s(pool, pool_games)
+    _ten_detail = tonight_10s(pool, pool_games)
     books_seen = sorted({b.get("book") for r in pool for b in (r.get("book_lines") or [])
                          if b.get("book")})
     if have:
@@ -3723,11 +3729,19 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                  f"game{'s' if len(due) != 1 else ''} · up to ~{est} credits)"
                  if due else
                  "🔄 Refresh tonight's board (already fresh — reload saved boards)")
-        if st.button(label, width="stretch", key=f"refresh_tonight_{sport}",
-                     type="primary" if age is not None and age > 60 and not far else "secondary"):
-            st.session_state["refresh_msg"] = (sport, refresh_tonight_board(
-                sport, due, markets, sharp, exchanges, stale_min, min_prob, alts))
-            st.rerun()
+        def _refresh_btn():
+            if st.button(label, width="stretch", key=f"refresh_tonight_{sport}",
+                         type="primary" if age is not None and age > 60 and not far else "secondary"):
+                st.session_state["refresh_msg"] = (sport, refresh_tonight_board(
+                    sport, due, markets, sharp, exchanges, stale_min, min_prob, alts))
+                st.rerun()
+        if age is not None and age > 60 and not far:
+            _refresh_btn()  # stale: refreshing is the next action, keep visible
+        else:
+            # Fresh board: refresh is housekeeping, not something between
+            # Justin and the first pick.
+            with st.expander("🔄 Board is fresh — refresh options", expanded=False):
+                _refresh_btn()
         rm = st.session_state.pop("refresh_msg", None)
         if rm and rm[0] == sport:
             st.caption("🔄 " + rm[1])
@@ -3755,6 +3769,9 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
     if best:
         show(best, "gate", "b", limit=6, compact=True)
         st.caption("Open the game for the full breakdown: charts, every book's price, every line.")
+        if _ten_detail:
+            with st.expander("⚡ Tonight in 10 seconds — safest, biggest edge", expanded=False):
+                st.markdown(H(_ten_detail), unsafe_allow_html=True)
     elif have:
         far_only = games and min((ts(g["commence_time"]) - datetime.now(timezone.utc)).total_seconds() / 60
                                  for g in games) > 180
@@ -4019,11 +4036,12 @@ def tonight_digest(boards, total_games=None, game_ids=None):
     if total_games:
         bits.append(f'<span class="ss-dim">{len(boards)} of {total_games} games pulled</span>')
     if d.get("steam"):
-        bits.append(f"<span>💨 {d['steam']} steam</span>")
+        bits.append(f"<span>💨 {d['steam']} prices moving fast</span>")
     if d.get("stale"):
         bits.append(f"<span>⚠️ {d['stale']} possible stale book — verify price</span>")
     st.markdown(H(f'<div class="status-strip">{"".join(bits)}</div>'),
                 unsafe_allow_html=True)
+    st.caption(experience.verdict_legend())
 def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     sel = st.session_state.get("game")
     if sel and sel["sport"] == sport:
@@ -4110,7 +4128,9 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     if not games:
         st.markdown(ui_panels.empty_html(
             f"No {sport} games up",
-            "Nothing is on the board for this sport. The next slate usually posts the day before."),
+            "Nothing is on the board for this sport. Try another sport above, "
+            "or check 🏁 Recap for last night's scores. The next slate usually "
+            "posts the day before."),
             unsafe_allow_html=True)
         return []
     boards = boards_cached(sport)
@@ -4742,8 +4762,8 @@ def leg_card(r):
 
 def analyze_tab(sport):
     st.subheader("Analyze a bet")
-    st.caption("Paste a bet or parlay, or upload a slip screenshot. You get a lean, a 1–10 conviction, "
-               "the true chance vs what the odds imply, EV per unit, key factors and risks.")
+    st.caption("Paste a bet or parlay, or upload a slip screenshot. You get a plain read: "
+               "how likely it is to hit, whether the price is fair, and the main risks.")
     text = st.text_area("Bet", placeholder="LeBron James over 25.5 points -110\nCeltics -3.5 -110\n"
                         "Jokic 10+ rebounds -150", height=110, label_visibility="collapsed", key="ab_text")
     up = st.file_uploader("…or a slip screenshot", type=["png", "jpg", "jpeg", "webp"], key="ab_img")
@@ -4821,7 +4841,7 @@ def analyze_tab(sport):
           <div class="tk-body"><div class="sb rg">{ring(prob * 100, sub="all hit", size=104, big=True)}</div>
           <div><div class="tk-name">Whole ticket</div>
           <div class="pc-sub">Implied {imp:.1%} · all hit outright {prob:.1%}{" (legs move together)" if abs(prob - indep) > .005 else ""}{f" · {detail['p_no_loss']:.1%} no loss (pushes refund that leg)" if detail["p_no_loss"] > prob + 0.0005 else ""}{f" · {detail['model_only']} model-only leg(s)" if detail["model_only"] else ""}</div>
-          <div class="tk-odds">EV <b style="color:{"#2BD47D" if evu > 0 else "#FF5A5F"}">{evu:+.2f} units</b> per 1 unit{" (approx.)" if detail["approximate"] or detail["push_approx"] else ""}</div>
+          <div class="tk-odds">Value <b style="color:{"#2BD47D" if evu > 0 else "#FF5A5F"}">{evu:+.2f} units</b> expected profit per 1 unit staked{" (approx.)" if detail["approximate"] or detail["push_approx"] else ""}</div>
           <div class="pc-sub">Weakest leg: {min(rows, key=lambda r: r["conviction"])["player/team"]}</div></div></div></div>"""),
                     unsafe_allow_html=True)
     if not stale_inputs:
@@ -6340,45 +6360,51 @@ with st.sidebar:
                              format_func=lambda k: MARKET_NAMES.get(k, k), key=f"mk_{sport}_{profile_name}",
                              help="Each prop type costs API credits per game opened. "
                                   "NHL player props start off in Justin's profile.")
-    alts = st.toggle("Include alt lines", value=bool(_prefs.get("alts")), key="f_alts",
-                     help="Every line books hang (e.g. 19.5 → 34.5 points). Sharpens the % and finds "
-                          "mispriced lines. Roughly doubles credits per game.")
-    sharp = st.toggle("Include Pinnacle (sharpest odds)", value=_prefs.get("sharp", True) is not False, key="f_sharp",
-                      help="Most accurate line in the market. +1x credits per pull.")
-    exchanges = st.toggle("Include exchanges (Kalshi, Novig…)", value=bool(_prefs.get("exchanges")), key="f_exchanges",
-                          help="Exchanges are sharp and add accuracy. +1x credits per pull.")
-    tp_saved = core.team_props_on()
-    team_props = st.toggle("Include team props", value=tp_saved, key="team_props",
-                           help="Team totals plus 1st-half / 1st-quarter (NHL: 1st-period) lines, priced "
-                                "by the team model. Adds a few credits per game.")
-    if team_props != tp_saved and core.SB_ON:
+    # Everyday filters stay visible above; odds-source/credit knobs
+    # fold away — set once, rarely touched, and they were most of
+    # the sidebar scroll on a phone.
+    with st.expander("⚙️ Advanced — odds sources & credits", expanded=False):
+        alts = st.toggle("Include alternate lines (every line, more credits)", value=bool(_prefs.get("alts")), key="f_alts",
+                         help="Every line books hang (e.g. 19.5 → 34.5 points). Sharpens the % and finds "
+                              "mispriced lines. Roughly doubles credits per game.")
+        sharp = st.toggle("Include Pinnacle (sharpest odds)", value=_prefs.get("sharp", True) is not False, key="f_sharp",
+                          help="Most accurate line in the market. +1x credits per pull.")
+        exchanges = st.toggle("Include exchanges (Kalshi, Novig…)", value=bool(_prefs.get("exchanges")), key="f_exchanges",
+                              help="Exchanges are sharp and add accuracy. +1x credits per pull.")
+        tp_saved = core.team_props_on()
+        team_props = st.toggle("Include team props", value=tp_saved, key="team_props",
+                               help="Team totals plus 1st-half / 1st-quarter (NHL: 1st-period) lines, priced "
+                                    "by the team model. Adds a few credits per game.")
+        if team_props != tp_saved and core.SB_ON:
+            try:
+                core.save_setting("team_props", "1" if team_props else "0")
+            except Exception:
+                pass
         try:
-            core.save_setting("team_props", "1" if team_props else "0")
+            core._fit_market_blend([])
         except Exception:
             pass
-    try:
-        core._fit_market_blend([])
-    except Exception:
-        pass
-    st.caption(core.learn_mod.blend_line())
-    stale_min = st.slider("Drop prices older than (min)", 5, 120, int(_prefs.get("stale_min") or 30), key="f_stale",
-                          help="A book that hasn't updated since news broke can show fake value")
-    _dens_opts = ["auto", "compact", "full"]
-    density = st.segmented_control(
-        "Card density", _dens_opts, key="f_density",
-        default=_prefs.get("density") if _prefs.get("density") in _dens_opts else "auto",
-        format_func=lambda k: {"auto": "Auto (compact)", "compact": "Compact", "full": "Full"}[k],
-        help="Auto is compact (phone-first): folds why/stats into one tap and "
-             "shrinks the ring. Full shows charts and every book on each card. "
-             "Failed checks and alerts stay visible either way.")
-    st.toggle("Show Underdog Flex", value=False, key="show_flex",
-              help="Off by default. Justin doesn't use Underdog Flex.")
-    st.caption(f"≈ {credits_per_game(markets, sharp, exchanges, alts)} credits per game pulled")
+        st.caption(core.learn_mod.blend_line())
+        stale_min = st.slider("Drop prices older than (min)", 5, 120, int(_prefs.get("stale_min") or 30), key="f_stale",
+                              help="A book that hasn't updated since news broke can show fake value")
+        _dens_opts = ["auto", "compact", "full"]
+        density = st.segmented_control(
+            "Card density", _dens_opts, key="f_density",
+            default=_prefs.get("density") if _prefs.get("density") in _dens_opts else "auto",
+            format_func=lambda k: {"auto": "Auto (compact)", "compact": "Compact", "full": "Full"}[k],
+            help="Auto is compact (phone-first): folds why/stats into one tap and "
+                 "shrinks the ring. Full shows charts and every book on each card. "
+                 "Failed checks and alerts stay visible either way.")
+        st.toggle("Show Underdog Flex", value=False, key="show_flex",
+                  help="Off by default. Justin doesn't use Underdog Flex.")
+        st.caption(f"≈ {credits_per_game(markets, sharp, exchanges, alts)} credits per game pulled")
     st.divider()
-    st.caption("Multi-game scan")
-    max_games = st.slider("Games to scan", 1, 8, 3, help="Fewer games = fewer API credits used")
-    min_ev = st.slider("Min edge / EV (%)", 0.0, 10.0, 2.5, 0.5)
-    hide_flagged = st.toggle("Hide picks with alerts", value=False)
+    with st.expander("🔍 Scan settings", expanded=False):
+        st.caption("Multi-game scan")
+        max_games = st.slider("Games to scan", 1, 8, 3, help="Fewer games = fewer API credits used")
+        min_ev = st.slider("Minimum value edge (%)", 0.0, 10.0, 2.5, 0.5,
+                           help="Only show bets priced at least this much better than fair. Higher = fewer, stronger picks.")
+        hide_flagged = st.toggle("Hide picks with alerts", value=False)
     st.divider()
     st.caption("💾 Saved views — your filters, one tap")
     _views = saved_views()
@@ -6440,6 +6466,9 @@ with st.container(key="section_nav"):
 if section is None:  # tapping the open section again un-picks it; keep showing it
     section = st.session_state.get("last_section") or SECTIONS[0]
 st.session_state.last_section = section
+_intro = experience.section_intro(section)
+if _intro:
+    st.caption(_intro)
 if section == SECTIONS[0]:
     # Auto-load only on Tonight: opening Record/Settings/Sim must not
     # block on (or spend credits for) a board pull.

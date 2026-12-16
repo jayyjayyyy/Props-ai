@@ -653,3 +653,38 @@ def nightly_accuracy(rows, tz=None, changes=ACCURACY_CHANGES, last=10):
     before = pool(k for k in by if since is None or k < since)
     after = pool(k for k in by if since is not None and k >= since)
     return {"nights": nights[:last], "before": before, "after": after, "since": since}
+
+
+# ---------- plain-English information architecture ----------
+# One short purpose line per section, shown under the nav, so Justin never
+# has to guess what a tab is for. Tonight/Settings get none: Tonight is the
+# home screen (its digest + legend say it) and Settings explains itself.
+SECTION_INTROS = {
+    "🎲 Sim": "Simulated games: injuries, teammate effects, and game totals. "
+              "Use it to sanity-check a bet, not as a second opinion to chase.",
+    "🧾 Analyze a bet": "Paste a bet or slip screenshot and get a plain read: "
+                        "how likely it is, whether the price is fair, and the main risks.",
+    "🧮 Check a prop": "Look up any single player or team line and see how it "
+                       "stacks up against the checks before you bet it.",
+    "🔍 Scan": "Search several games at once for bets that pass the checks. "
+               "Costs more credits than opening one game.",
+    "🎰 Parlay": "Build a parlay from tonight's picks, or paste a slip. "
+                 "The % is the chance every leg hits together.",
+    "🏁 Recap": "Final scores and winners for every game, by night. "
+                "Your picks and bets are marked won or lost on their game.",
+    "📈 Record": "How the app's picks and your own bets have actually done: "
+                 "profit, whether the %s are honest, and whether you beat "
+                 "the closing price.",
+}
+
+
+def section_intro(section):
+    """Purpose line for a section, or '' when the screen explains itself."""
+    return SECTION_INTROS.get(section, "")
+
+
+def verdict_legend():
+    """The three verdicts in plain English, for the first screen."""
+    return ("✅ **PLAY** passed every check · 🔥 **HIGH %** likely to hit, "
+            "but didn't pass everything · ⏳ **Pending** waiting on news "
+            "(lineups, goalies, injuries). No PLAY means pass — don't force a bet.")
