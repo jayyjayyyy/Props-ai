@@ -83,24 +83,29 @@ def parse_appearance(prefs):
             prefs = {}
     if not isinstance(prefs, dict):
         prefs = {}
-    theme = prefs.get("theme") if prefs.get("theme") in THEMES else "night"
-    size = (prefs.get("text_size")
-            if prefs.get("text_size") in TEXT_SIZES else "standard")
+    # isinstance first: an unhashable corrupted value (list/dict)
+    # crashed the `in` check and with it every page load.
+    theme = prefs.get("theme")
+    theme = theme if isinstance(theme, str) and theme in THEMES else "night"
+    size = prefs.get("text_size")
+    size = size if isinstance(size, str) and size in TEXT_SIZES \
+        else "standard"
     return theme, size
 
 
 def appearance_css(theme, text_size):
     """Override CSS injected after the main stylesheet. Always carries
     the skeleton styles; theme/text overrides only when non-default."""
-    theme = theme if theme in THEMES else "night"
-    text_size = text_size if text_size in TEXT_SIZES else "standard"
+    theme = theme if isinstance(theme, str) and theme in THEMES else "night"
+    text_size = text_size if isinstance(text_size, str) \
+        and text_size in TEXT_SIZES else "standard"
     return _SKELETON_CSS + _THEME_CSS[theme] + _TEXT_CSS[text_size]
 
 
 def skeleton_html(label):
     """Pulsing placeholder shaped like a card, shown while a pull runs."""
     return (f'<div class="skel"><div class="skel-lab">'
-            f'{html.escape(str(label))}</div>'
+            f'{html.escape(str(label or "")[:80])}</div>'
             '<div class="skel-bar w60"></div>'
             '<div class="skel-bar"></div>'
             '<div class="skel-bar w80"></div></div>')
@@ -122,6 +127,7 @@ class BoardFallback:
         self._offline = {}
 
     def get(self, sport, load_fn):
+        sport = str(sport)
         try:
             boards = load_fn() or {}
         except Exception:
@@ -132,10 +138,10 @@ class BoardFallback:
         return boards, False
 
     def offline(self, sport):
-        return bool(self._offline.get(sport))
+        return bool(self._offline.get(str(sport)))
 
     def last_good(self, sport):
-        return self._good.get(sport, {})
+        return self._good.get(str(sport), {})
 
 
 def merge_changed(fresh, session, changed):
@@ -151,7 +157,9 @@ def merge_changed(fresh, session, changed):
     """
     fresh = fresh if isinstance(fresh, dict) else {}
     session = session if isinstance(session, dict) else {}
-    diff = {k: v for k, v in (changed or {}).items()
+    if not isinstance(changed, dict):
+        changed = {}
+    diff = {k: v for k, v in changed.items()
             if session.get(k) != v}
     if not diff:
         return None, session, False

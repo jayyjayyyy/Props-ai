@@ -4,6 +4,7 @@ Gemini reads the text or image and returns JSON. Without a Gemini key (or if it 
 a simple parser handles lines like "LeBron James over 25.5 points -110" or "Celtics -3.5 -110".
 """
 import json
+import math
 import os
 import re
 
@@ -28,27 +29,59 @@ SYN = {  # words people type -> the app's market names
     "pass tds": "Pass TDs", "passing tds": "Pass TDs", "completions": "Completions",
     "hits": "Hits", "total bases": "Total Bases", "tb": "Total Bases",
     "strikeouts": "Strikeouts", "ks": "Strikeouts", "k": "Strikeouts",
+    "team total": "Team Total",
     "total": "Game Total", "game total": "Game Total",
 }
 
 
 def norm_market(m):
-    if not m:
+    if not isinstance(m, str) or not m.strip():
         return None
     if m in MARKETS:
         return m
-    k = m.lower().strip()
+    k = " ".join(m.lower().split()).strip(".,")
     if k in SYN:
         return SYN[k]
-    return next((v for s, v in sorted(SYN.items(), key=lambda x: -len(x[0])) if s in k), None)
+    for name in MARKETS:
+        if k == name.lower():
+            return name
+    # Longest synonym as a whole word/phrase only. Bare substring
+    # matching turned any garbage containing "k"/"to"/"pr" into
+    # Strikeouts/Turnovers/Pts+Reb, and "team total" into Game Total.
+    return next((v for s, v in sorted(SYN.items(), key=lambda x: -len(x[0]))
+                 if len(s) >= 3
+                 and re.search(rf"\b{re.escape(s)}\b", k)), None)
 
 
 def to_odds(x):
+    if isinstance(x, bool):
+        return None
     try:
-        v = int(str(x).replace("+", "").replace("−", "-").strip())
-        return v if abs(v) >= 100 else None
+        f = float(str(x).replace("+", "").replace("−", "-")
+                  .replace(",", "").strip())
     except (TypeError, ValueError):
         return None
+    if not math.isfinite(f) or f != int(f):
+        return None
+    v = int(f)
+    return v if 100 <= abs(v) <= 100000 else None
+
+
+def _clean_name(x):
+    if not isinstance(x, str):
+        return None
+    name = " ".join(x.split())[:80]
+    return name or None
+
+
+def _clean_line(x):
+    if isinstance(x, bool) or x is None:
+        return None
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) and abs(f) <= 10000 else None
 
 
 PROMPT = """Read this sports bet (it may be a sportsbook bet-slip screenshot or typed text).
@@ -81,42 +114,55 @@ def ai_parse(text=None, image=None, mime="image/png"):
 
 
 def clean(data):
-    legs = []
-    raw = (data or {}).get("legs") if isinstance(data, dict) else None
-    for x in raw if isinstance(raw, list) else []:
+    """Gemini JSON -> legs the app can trust. Every field is type-
+    checked: a non-string market/sport used to crash the whole parse,
+    and dict/list player names, inf lines, and billion-to-one odds
+    flowed straight into board matching and parlay math."""
+    legs, seen = [], set()
+    raw = data.get("legs") if isinstance(data, dict) else None
+    for x in raw[:100] if isinstance(raw, list) else []:
         if not isinstance(x, dict):
             continue  # Gemini occasionally returns strings/nulls here
         mk = norm_market(x.get("market"))
         if not mk:
             continue
-        side = x.get("side") if isinstance(x.get("side"), str) else ""
+        side = " ".join(x["side"].split())[:80] \
+            if isinstance(x.get("side"), str) else ""
         if side.lower() in ("over", "o"):
             side = "Over"
         elif side.lower() in ("under", "u"):
             side = "Under"
-        line = x.get("line")
-        try:
-            line = float(line) if line is not None else None
-        except (TypeError, ValueError):
-            line = None
-        legs.append({"sport": x.get("sport") if x.get("sport") in core.SPORTS else None,
-                     "player": x.get("player"), "team": x.get("team"), "market": mk, "side": side,
-                     "line": line, "odds": to_odds(x.get("odds"))})
-    return {"legs": legs, "parlay_odds": to_odds((data or {}).get("parlay_odds"))}
+        leg = {"sport": x.get("sport") if isinstance(x.get("sport"), str)
+               and x.get("sport") in core.SPORTS else None,
+               "player": _clean_name(x.get("player")),
+               "team": _clean_name(x.get("team")), "market": mk,
+               "side": side, "line": _clean_line(x.get("line")),
+               "odds": to_odds(x.get("odds"))}
+        key = (leg["player"], leg["team"], mk, side, leg["line"],
+               leg["odds"])
+        if key in seen or len(legs) >= 30:
+            continue  # duplicate leg would double-count in a parlay
+        seen.add(key)
+        legs.append(leg)
+    parlay = to_odds(data.get("parlay_odds")) if isinstance(data, dict) \
+        else None
+    return {"legs": legs, "parlay_odds": parlay}
 
 
-ODDS = r"([+\-−]\d{3,4})"
-PROP_RE = re.compile(rf"^(?P<who>.+?)\s+(?P<side>over|under|o|u)\s*(?P<line>\d+(?:\.\d)?)\s+(?P<mk>[a-z0-9+ \-]+?)"
+ODDS = r"([+\-−]\d{3,6})"
+PROP_RE = re.compile(rf"^(?P<who>.+?)\s+(?P<side>over|under|o|u)\s*(?P<line>\d+(?:\.\d+)?)\s+(?P<mk>[a-z0-9+ \-]+?)"
                      rf"(?:\s+{ODDS})?$", re.I)
-PROP_RE2 = re.compile(rf"^(?P<who>.+?)\s+(?P<line>\d+(?:\.\d)?)\+?\s+(?P<mk>[a-z0-9+ \-]+?)(?:\s+{ODDS})?$", re.I)
+PROP_RE2 = re.compile(rf"^(?P<who>.+?)\s+(?P<line>\d+(?:\.\d+)?)\+?\s+(?P<mk>[a-z0-9+ \-]+?)(?:\s+{ODDS})?$", re.I)
 ML_RE = re.compile(rf"^(?P<team>.+?)\s+(?:ml|moneyline|to win)(?:\s+{ODDS})?$", re.I)
-SPREAD_RE = re.compile(rf"^(?P<team>.+?)\s+(?P<line>[+\-−]\d+(?:\.5)?)(?:\s+{ODDS})?$", re.I)
+SPREAD_RE = re.compile(rf"^(?P<team>.+?)\s+(?P<line>[+\-−]\d+(?:\.\d+)?)(?:\s+{ODDS})?$", re.I)
 
 
 def text_parse(text):
     """One bet per line (or separated by commas / semicolons)."""
-    legs = []
-    for raw in re.split(r"[\n;,]+", text or ""):
+    legs, seen = [], set()
+    if not isinstance(text, str):
+        return {"legs": [], "parlay_odds": None}
+    for raw in re.split(r"[\n;,]+", text[:20000]):
         t = raw.strip().strip("-•* ").replace("−", "-")
         if not t:
             continue
@@ -138,10 +184,30 @@ def text_parse(text):
                          "side": m["team"].strip(), "line": None, "odds": to_odds(m.group(2))})
             continue
         m = SPREAD_RE.match(t)
-        if m:
-            legs.append({"sport": None, "player": None, "team": m["team"].strip(), "market": "Spread",
-                         "side": m["team"].strip(), "line": float(m["line"]), "odds": to_odds(m.group(3))})
-    return {"legs": legs, "parlay_odds": None}
+        if m and re.search(r"[A-Za-z]", m["team"]):
+            line = float(m["line"].replace("−", "-"))
+            if abs(line) >= 100:
+                # "Celtics -150" is a moneyline price, not a -150
+                # spread; it used to parse as the latter.
+                legs.append({"sport": None, "player": None,
+                             "team": m["team"].strip(),
+                             "market": "Moneyline",
+                             "side": m["team"].strip(), "line": None,
+                             "odds": to_odds(m["line"])})
+            else:
+                legs.append({"sport": None, "player": None,
+                             "team": m["team"].strip(),
+                             "market": "Spread",
+                             "side": m["team"].strip(), "line": line,
+                             "odds": to_odds(m.group(3))})
+    out = []
+    for leg in legs:
+        key = (leg["player"], leg["team"], leg["market"], leg["side"],
+               leg["line"], leg["odds"])
+        if key not in seen and len(out) < 30:
+            seen.add(key)
+            out.append(leg)
+    return {"legs": out, "parlay_odds": None}
 
 
 def parse(text=None, image=None, mime="image/png"):

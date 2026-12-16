@@ -400,7 +400,9 @@ RECAP_ESPN_EXTRA = {"NCAAB": (("groups", "50"), ("limit", "1000")),
 def recap_sports_date(start):
     """ET sports-night date for a start datetime: a 12:30am ET start
     belongs to the night before, same rollover ESPN/live_scores use."""
-    if not start:
+    if isinstance(start, str):
+        start = _parse_dt(start)
+    if not isinstance(start, datetime):
         return None
     et = start.astimezone(LOCAL_TZ) if start.tzinfo else start
     return (et - timedelta(days=1)).date() if et.hour < 6 else et.date()
@@ -564,7 +566,7 @@ def recap_summary(games):
 
 def _pick_teams(row):
     home, away = row.get("home_team"), row.get("away_team")
-    if home and away:
+    if isinstance(home, str) and isinstance(away, str) and home and away:
         return away, home
     game = str(row.get("game") or "")
     if " @ " in game:
@@ -579,15 +581,20 @@ def recap_markers(games, picks, bets):
     Matched by league + both team names + sports-night date, so a
     rematch next week never inherits tonight's markers."""
     index = {}
-    for g in games or []:
-        if not isinstance(g, dict) or not g.get("league"):
+    for g in games if isinstance(games, (list, tuple)) else []:
+        if not isinstance(g, dict) or not isinstance(g.get("league"), str):
             continue
         day = recap_sports_date(g.get("start"))
-        index.setdefault((g["league"], _team_full(g.get("away")),
-                          _team_full(g.get("home")), str(day or "")), []).append(g)
+        away, home = _team_full(g.get("away")), _team_full(g.get("home"))
+        if day is None or not away or not home or away == home:
+            # An undated game must not collect markers: an undated
+            # pick used to match it on the empty-string date, which
+            # is exactly the wrong-night leak the date exists to stop.
+            continue
+        league = g["league"].strip().upper()
+        index.setdefault((league, away, home, str(day)), []).append(g)
         # Odds feed and ESPN sometimes swap venue side; index crossed too.
-        index.setdefault((g["league"], _team_full(g.get("home")),
-                          _team_full(g.get("away")), str(day or "")), []).append(g)
+        index.setdefault((league, home, away, str(day)), []).append(g)
     out = {}
 
     def add(row, kind):
@@ -597,24 +604,38 @@ def recap_markers(games, picks, bets):
         if not away or not home:
             return
         day = recap_sports_date(_parse_dt(row.get("commence_time") or row.get("commence")))
-        hits = index.get((str(row.get("sport") or "").upper(), _team_full(away),
-                          _team_full(home), str(day or "")), [])
+        if day is None:
+            return  # undated pick: no night to match, no marker
+        hits = index.get((str(row.get("sport") or "").strip().upper(),
+                          _team_full(away), _team_full(home), str(day)), [])
         if len(hits) != 1:
             return  # doubleheader ambiguity: no marker beats a wrong one
-        result = str(row.get("result") or "").lower()
-        outcome = {"win": "won ✅", "loss": "lost ❌", "push": "pushed",
-                   "void": "void"}.get(result, "not graded yet")
-        what = " ".join(str(x) for x in (row.get("selection"), row.get("side"),
-                                         row.get("point"), row.get("market")) if x not in (None, ""))
-        marker = f"{kind}: {what} — {outcome}" if what else f"{kind} — {outcome}"
-        out.setdefault(id(hits[0]), []).append(marker)
+        result = str(row.get("result") or "").strip().lower()
+        outcome = {"win": "won ✅", "won": "won ✅", "w": "won ✅",
+                   "loss": "lost ❌", "lost": "lost ❌", "l": "lost ❌",
+                   "push": "pushed", "void": "void"}.get(
+                       result, "not graded yet")
+        point = row.get("point")
+        point = f"{point:g}" if isinstance(point, (int, float)) \
+            and not isinstance(point, bool) and math.isfinite(point) \
+            else ""
+        what = " ".join(str(x)[:60] for x in
+                        (row.get("selection"), row.get("side"), point,
+                         row.get("market"))
+                        if isinstance(x, str) and x.strip() or x is point
+                        and point)
+        marker = (f"{kind}: {what} — {outcome}" if what
+                  else f"{kind} — {outcome}")[:160]
+        marks = out.setdefault(id(hits[0]), [])
+        if marker not in marks:  # duplicate rows, one marker
+            marks.append(marker)
 
-    for row in picks or []:
+    for row in picks if isinstance(picks, (list, tuple)) else []:
         if not isinstance(row, dict):
             continue
-        verdict = str(row.get("verdict") or "").upper()
+        verdict = str(row.get("verdict") or "").strip().upper()
         if verdict in ("PLAY", "HIGH"):
             add(row, "⭐ PLAY" if verdict == "PLAY" else "HIGH %")
-    for row in bets or []:
+    for row in bets if isinstance(bets, (list, tuple)) else []:
         add(row, "💵 Your bet")
     return out
