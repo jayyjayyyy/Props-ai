@@ -63,7 +63,8 @@ graded = [
 ]
 curve = bk.bankroll_curve(graded, CFG)
 assert curve["current"] == 1100 and curve["profit"] == 100 and curve["n"] == 3
-assert curve["max_drawdown"] == 50 and abs(curve["roi"] - 100 / 190) < 1e-9
+assert curve["max_drawdown"] == 50 and abs(curve["roi"] - 100 / 150) < 1e-9  # push stake refunded, not ROI stake
+assert curve["staked"] == 150 and curve["refunded_staked"] == 40
 assert curve["points"][0] == ("start", 1000.0) and curve["points"][-1][1] == 1100
 empty = bk.bankroll_curve([], CFG)
 assert empty["current"] == 1000 and empty["roi"] is None

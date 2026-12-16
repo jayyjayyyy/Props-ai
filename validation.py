@@ -27,6 +27,8 @@ PRICE_BUCKETS = ((0.0, 0.40), (0.40, 0.50), (0.50, 0.60), (0.60, 0.70),
 def _finite_prob(v):
     """Probability or None. Pandas turns SQL NULL into NaN, and NaN is not
     None -- every saved-probability read must fall through past it."""
+    if isinstance(v, bool):
+        return None
     try:
         v = float(v)
     except (TypeError, ValueError):
@@ -80,8 +82,14 @@ def _finite_prob_y(y):
 
 def metrics(pairs):
     """pairs: [(p, y)]. Reliability/ECE/log-loss/Brier."""
-    pairs = [(min(0.995, max(0.005, float(p))), float(y)) for p, y in pairs
-             if _finite_prob(p) is not None and _finite_prob_y(y)]
+    clean = []
+    for pair in pairs or []:
+        if not isinstance(pair, (tuple, list)) or len(pair) < 2:
+            continue
+        p, y = _finite_prob(pair[0]), pair[1]
+        if p is not None and _finite_prob_y(y):
+            clean.append((min(0.995, max(0.005, p)), float(y)))
+    pairs = clean
     n = len(pairs)
     if not n:
         return {"n": 0, "ece": None, "log_loss": None, "brier": None, "reliability": [],
@@ -114,7 +122,8 @@ def metrics(pairs):
             return None
         mean = sum(vals) / n
         se = math.sqrt(sum((v - mean) ** 2 for v in vals) / (n - 1) / n)
-        return [round(mean - z * se, 4), round(mean + z * se, 4)]
+        return [round(max(-1.0, mean - z * se), 4),
+                round(min(1.0, mean + z * se), 4)]
     return {"n": n, "ece": round(ece, 4), "log_loss": round(ll, 4),
             "brier": round(br, 4), "reliability": bins,
             "predicted": round(pred, 4), "actual": round(actual, 4),
@@ -122,7 +131,8 @@ def metrics(pairs):
             "actual_ci95": [round(max(0.0, centre - half), 4),
                             round(min(1.0, centre + half), 4)],
             "gap_ci95": _ci([y - p for p, y in pairs]),
-            "brier_ci95": _ci([(p - y) ** 2 for p, y in pairs])}
+            "brier_ci95": ([max(0.0, c[0]), min(1.0, c[1])]
+                           if (c := _ci([(p - y) ** 2 for p, y in pairs])) else None)}
 
 
 def _group_metrics(rows, key_fn):
@@ -147,6 +157,12 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
     model_prob + market_prob, the fold calibrator is applied to it; otherwise
     the saved final p_cal/prob is scored as-is. That distinction is reported.
     """
+    folds = int(folds) if isinstance(folds, (int, float)) and not isinstance(folds, bool) \
+        and math.isfinite(folds) else 4
+    folds = max(0, min(20, folds))
+    frozen_fraction = frozen_fraction if isinstance(frozen_fraction, (int, float)) \
+        and not isinstance(frozen_fraction, bool) and math.isfinite(frozen_fraction) else FROZEN_FRACTION
+    frozen_fraction = min(0.5, max(0.0, float(frozen_fraction)))
     data = usable(rows)
     n = len(data)
     frozen_n = int(n * frozen_fraction) if n >= 40 else 0
@@ -182,14 +198,21 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
     if len(body) >= 40 and folds >= 2:
         # First fold is training-only; remaining body split into test folds.
         first_test = max(20, len(body) // (folds + 1))
+        def _grp_key(r, i):
+            g = r.get("event_id") or r.get("commence_time")
+            return str(g) if g not in (None, "") else ("__row__", i)
         def _snap(i):
-            while 0 < i < len(body) and str(body[i].get("event_id") or body[i].get("commence_time")) == str(body[i-1].get("event_id") or body[i-1].get("commence_time")):
+            # Snap forward only while the SAME event continues; rows with
+            # no event/time are their own group, not one giant "None" game.
+            while 0 < i < len(body) and _grp_key(body[i], i) == _grp_key(body[i-1], i-1):
                 i += 1
             return i
         edges = [_snap(first_test)]
         for k in range(1, folds + 1):
             e = _snap(len(body) if k == folds else first_test + (len(body)-first_test)*k//folds)
             if e > edges[-1]: edges.append(e)
+        if edges[-1] < len(body):
+            edges.append(len(body))
         saved_state = (learn_mod.STATE.get("models"), learn_mod.STATE.get("sport_models"),
                        learn_mod.STATE.get("global_model"))
         try:
@@ -263,9 +286,12 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
 
 def report_lines(report):
     """Short plain lines for the Record screen."""
-    if not report or not report.get("n"):
+    if not isinstance(report, dict) or not report.get("n"):
         return ["No graded rows with a final probability yet."]
-    o, f = report["overall"], report["frozen"]
+    o = report.get("overall") if isinstance(report.get("overall"), dict) else {}
+    f = report.get("frozen") if isinstance(report.get("frozen"), dict) else {}
+    if not o.get("n"):
+        return ["No graded rows with a final probability yet."]
     lines = [
         f"Walk-forward: {o['n']} scored · ECE {o['ece']} · log-loss {o['log_loss']} · Brier {o['brier']}",
         f"Frozen newest slice: {f['n']} · ECE {f['ece']} · log-loss {f['log_loss']} · Brier {f['brier']}",

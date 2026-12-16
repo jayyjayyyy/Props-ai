@@ -32,11 +32,27 @@ LAST_BLEND = {"ran": False, "adopted": [], "waiting": [], "kept": []}
 
 
 def _finite(v):
+    if isinstance(v, bool):
+        return None
     try:
         v = float(v)
     except (TypeError, ValueError):
         return None
     return v if math.isfinite(v) else None
+
+
+def _weight(v):
+    v = _finite(v)
+    return v if v is not None and v > 0 else None
+
+
+def _outcome(v):
+    v = _finite(v)
+    return v if v in (0.0, 1.0) else None
+
+
+def _key(v):
+    return "" if v is None else str(v)
 
 
 def _prob(v):
@@ -54,6 +70,10 @@ def _logit(p):
 
 
 def _sigmoid(z):
+    z = _finite(z)
+    if z is None:
+        return 0.5
+    z = max(-30.0, min(30.0, z))
     if z >= 0:
         ez = math.exp(-z)
         return 1 / (1 + ez)
@@ -68,9 +88,14 @@ def fit_platt(ps, ys, steps=30, weights=None, prior_strength=8.0):
     extreme slopes. prior_strength is in effective bets.
     """
     a, b = 0.0, 1.0
-    pairs = [(p, y, w) for p, y, w in zip(ps, ys, weights or [1.0] * len(ps))
-             if _prob(p) is not None and _finite(y) in (0.0, 1.0)
-             and _finite(w) is not None and _finite(w) > 0]
+    ps, ys = list(ps or []), list(ys or [])
+    prior_strength = _finite(prior_strength)
+    prior_strength = max(0.0, prior_strength) if prior_strength is not None else 8.0
+    steps = int(steps) if _finite(steps) is not None else 30
+    steps = max(0, min(200, steps))
+    pairs = [(_prob(p), _outcome(y), _weight(w)) for p, y, w in
+             zip(ps, ys, weights or [1.0] * len(ps))]
+    pairs = [x for x in pairs if None not in x]
     ps = [x[0] for x in pairs]; ys = [x[1] for x in pairs]
     xs = [_logit(p) for p in ps]
     ws = [x[2] for x in pairs]
@@ -101,9 +126,10 @@ def fit_platt(ps, ys, steps=30, weights=None, prior_strength=8.0):
 def fit_isotonic(ps, ys, weights=None):
     """Pool-adjacent-violators on (probability, hit). Returns a function p → calibrated p.
     weights: optional weight per bet (the counts below become sums of weights)."""
-    pairs = [(p, y, w) for p, y, w in zip(ps, ys, weights or [1.0] * len(ps))
-             if _prob(p) is not None and _finite(y) in (0.0, 1.0)
-             and _finite(w) is not None and _finite(w) > 0]
+    ps, ys = list(ps or []), list(ys or [])
+    pairs = [(_prob(p), _outcome(y), _weight(w)) for p, y, w in
+             zip(ps, ys, weights or [1.0] * len(ps))]
+    pairs = [x for x in pairs if None not in x]
     ps = [x[0] for x in pairs]; ys = [x[1] for x in pairs]
     order = sorted(range(len(ps)), key=lambda i: float(ps[i]))
     ws = [x[2] for x in pairs]
@@ -152,9 +178,13 @@ def _shrink(p_model, p_market, n, k=SHRINK_K, market_w=None):
         return p_market
     if p_market is None:
         return p_model
+    n = _finite(n) or 0.0
+    k = _finite(k)
+    k = k if k is not None and k > 0 else SHRINK_K
+    market_w = _prob(market_w) if market_w is not None else None
     if market_w is not None:
         w = 1 - market_w
-    elif not n or n <= 0:
+    elif n <= 0:
         w = DEFAULT_MODEL_W
     else:
         # Grow from the zero-sample prior toward the cap, never jumping.
@@ -174,13 +204,14 @@ def group_weights(rows):
     can show up as twenty rows that all won or lost together. Counted one by one, those rows make
     every sample look bigger than it is. Rows of one (game, market, player) share a weight of 1.
     Rows without a game id count on their own."""
+    rows = list(rows or [])
     keys = []
     for i, r in enumerate(rows):
-        if not r.get("event_id"):
+        if not isinstance(r, dict) or not r.get("event_id"):
             keys.append(("row", i))
             continue
         who = r.get("selection") if r.get("side") in OU_SIDES else ""
-        keys.append((r["event_id"], r.get("market") or "", who or ""))
+        keys.append((_key(r["event_id"]), _key(r.get("market")), _key(who)))
     size = defaultdict(int)
     for k in keys:
         size[k] += 1
@@ -198,14 +229,22 @@ def over_space(p, y, m, side):
 
 def _wbrier(sample, fn, ws=None):
     """Weighted Brier score of fn(x) against x's hit, where sample rows end with (hit)."""
-    ws = ws or [1.0] * len(sample)
-    tot = sum(ws)
-    return sum(w * (fn(x) - x[-1]) ** 2 for x, w in zip(sample, ws)) / tot if tot else 0.0
+    sample = list(sample or [])
+    ws = list(ws) if ws is not None else [1.0] * len(sample)
+    terms = []
+    for x, w in zip(sample, ws):
+        w, y = _weight(w), _outcome(x[-1]) if isinstance(x, (tuple, list)) and x else None
+        p = _prob(fn(x)) if w is not None and y is not None else None
+        if p is not None:
+            terms.append((w, p, y))
+    tot = sum(w for w, _p, _y in terms)
+    return sum(w * (p - y) ** 2 for w, p, y in terms) / tot if tot else 0.0
 
 
 def n_eff(ws):
     """How many independent bets the weighted rows are worth: the total weight (so twenty rows of
     one game at 1/20 each count as one), and never more than the spread of the weights allows."""
+    ws = [w for w in (_weight(w) for w in (ws or [])) if w is not None]
     tot = sum(ws)
     if not tot:
         return 0.0
@@ -231,10 +270,13 @@ def blocked_split(groups, frac=0.7):
     order; the cut is the group boundary closest to frac of the rows, so a
     huge game straddling the target moves whole to one side. Rows without a
     group (None/"") are their own group and never block anyone."""
-    n = len(groups) if groups is not None else 0
+    groups = list(groups or [])
+    n = len(groups)
     if not n:
         return [], []
-    keys = [g if g not in (None, "") else ("__row__", i) for i, g in enumerate(groups)]
+    frac = _finite(frac)
+    frac = min(0.95, max(0.05, frac)) if frac is not None else 0.7
+    keys = [_key(g) if g not in (None, "") else ("__row__", i) for i, g in enumerate(groups)]
     order, size = [], {}
     for k in keys:
         if k not in size:
@@ -242,8 +284,11 @@ def blocked_split(groups, frac=0.7):
             order.append(k)
         size[k] += 1
     target = frac * n
-    best_cut, best_dist, run = 0, None, 0
-    for cut in range(len(order) + 1):
+    # With 2+ groups both slices must be non-empty: an all-train or
+    # all-holdout "gate" cannot judge anything.
+    lo_cut, hi_cut = (1, len(order) - 1) if len(order) >= 2 else (0, len(order))
+    best_cut, best_dist, run = lo_cut, None, sum(size[order[i]] for i in range(lo_cut))
+    for cut in range(lo_cut, hi_cut + 1):
         dist = abs(run - target)
         if best_dist is None or dist < best_dist:
             best_cut, best_dist = cut, dist
@@ -257,15 +302,18 @@ def blocked_split(groups, frac=0.7):
 
 def _wlogloss(sample, fn, ws=None):
     """Weighted log-loss of fn(x) against x's hit (rows end with hit)."""
-    ws = ws or [1.0] * len(sample)
-    tot = sum(ws)
-    if not tot:
-        return 0.0
-    out = 0.0
+    sample = list(sample or [])
+    ws = list(ws) if ws is not None else [1.0] * len(sample)
+    tot = out = 0.0
     for x, w in zip(sample, ws):
-        p = min(0.995, max(0.005, fn(x)))
-        out += w * -(x[-1] * math.log(p) + (1 - x[-1]) * math.log(1 - p))
-    return out / tot
+        w, y = _weight(w), _outcome(x[-1]) if isinstance(x, (tuple, list)) and x else None
+        p = _prob(fn(x)) if w is not None and y is not None else None
+        if p is None:
+            continue
+        p = min(0.995, max(0.005, p))
+        out += w * -(y * math.log(p) + (1 - y) * math.log(1 - p))
+        tot += w
+    return out / tot if tot else 0.0
 
 
 def _event_groups(rows):
@@ -276,7 +324,8 @@ def _event_groups(rows):
 def _share_weights(groups):
     """1/group-size per row: one game counts once, however many rows it made."""
     size = defaultdict(int)
-    keys = [g if g not in (None, "") else ("__row__", i) for i, g in enumerate(groups)]
+    keys = [_key(g) if g not in (None, "") else ("__row__", i)
+            for i, g in enumerate(groups or [])]
     for k in keys:
         size[k] += 1
     return [1.0 / size[k] for k in keys]
@@ -291,10 +340,16 @@ def pick_blend(pairs, prior=0.8, min_n=MIN_BLEND, weights=None, groups=None):
     event-blocked; weights (group_weights) make min_n an n_eff threshold.
     Otherwise None.
     """
-    ws_all = weights or [1.0] * len(pairs)
-    gs_all = groups if groups is not None else [None] * len(pairs)
-    keep = [(float(a), float(b), float(h), w, g) for (a, b, h), w, g in zip(pairs, ws_all, gs_all)
-            if _prob(a) is not None and _prob(b) is not None and _finite(h) is not None and _finite(w)]
+    pairs = [x for x in (pairs or []) if isinstance(x, (tuple, list)) and len(x) >= 3]
+    prior = _prob(prior)
+    prior = 0.8 if prior is None else prior
+    min_n = _finite(min_n)
+    min_n = max(0.0, min_n) if min_n is not None else MIN_BLEND
+    ws_all = list(weights) if weights is not None else [1.0] * len(pairs)
+    gs_all = list(groups) if groups is not None else [None] * len(pairs)
+    keep = [(_prob(a), _prob(b), _outcome(h), _weight(w), g)
+            for (a, b, h), w, g in zip(pairs, ws_all, gs_all)]
+    keep = [x for x in keep if None not in x[:4]]
     usable = [x[:3] for x in keep]
     ws = [x[3] for x in keep]
     tr_i, ho_i = blocked_split([x[4] for x in keep])
@@ -337,12 +392,16 @@ def pick_blend_close(rows, prior=0.8, min_n=60, weights=None, groups=None):
     there. groups (event id per row) makes the split event-blocked; weights make min_n an
     n_eff threshold. Returns (weight on the market or None, report).
     """
-    ws_all = weights or [1.0] * len(rows)
-    gs_all = groups if groups is not None else [None] * len(rows)
-    keep = [((float(m), float(s), float(h), float(c)), w, g)
-            for (m, s, h, c), w, g in zip(rows, ws_all, gs_all)
-            if _prob(m) is not None and _prob(s) is not None and _finite(h) is not None
-            and _prob(c) is not None and _finite(w)]
+    rows = [x for x in (rows or []) if isinstance(x, (tuple, list)) and len(x) >= 4]
+    prior = _prob(prior)
+    prior = 0.8 if prior is None else prior
+    min_n = _finite(min_n)
+    min_n = max(0.0, min_n) if min_n is not None else 60
+    ws_all = list(weights) if weights is not None else [1.0] * len(rows)
+    gs_all = list(groups) if groups is not None else [None] * len(rows)
+    keep = [((_prob(m), _prob(s), _outcome(h), _prob(c)), _weight(w), g)
+            for (m, s, h, c), w, g in zip(rows, ws_all, gs_all)]
+    keep = [x for x in keep if None not in x[0] and x[1] is not None]
     usable, ws = [x for x, _, _ in keep], [w for _, w, _ in keep]
     tr_i, ho_i = blocked_split([g for _, _, g in keep])
     n_tr, n_ho = n_eff([ws[i] for i in tr_i]), n_eff([ws[i] for i in ho_i])
@@ -414,12 +473,16 @@ def fit_corr_scale(pairs, min_n=MIN_CORR_PAIRS, weights=None, groups=None):
     """
     import numpy as np
     from statistics import NormalDist
-    ws_all = weights or [1.0] * len(pairs)
-    gs_all = groups if groups is not None else [None] * len(pairs)
-    keep = [((float(a), float(b), float(r), float(y)), w, g)
-            for (a, b, r, y), w, g in zip(pairs, ws_all, gs_all)
-            if _prob(a) is not None and _prob(b) is not None and _finite(r)
-            and _finite(y) is not None and _finite(w)]
+    pairs = [x for x in (pairs or []) if isinstance(x, (tuple, list)) and len(x) >= 4]
+    min_n = _finite(min_n)
+    min_n = max(0.0, min_n) if min_n is not None else MIN_CORR_PAIRS
+    ws_all = list(weights) if weights is not None else [1.0] * len(pairs)
+    gs_all = list(groups) if groups is not None else [None] * len(pairs)
+    keep = []
+    for (a, b, r, y), w, g in zip(pairs, ws_all, gs_all):
+        a, b, r, y, w = _prob(a), _prob(b), _finite(r), _outcome(y), _weight(w)
+        if None not in (a, b, r, y, w):
+            keep.append(((a, b, max(-0.95, min(0.95, r)), y), w, g))
     usable, ws = [x for x, _, _ in keep], [w for _, w, _ in keep]
     tr_i, ho_i = blocked_split([g for _, _, g in keep])
     n_tr, n_ho = n_eff([ws[i] for i in tr_i]), n_eff([ws[i] for i in ho_i])
@@ -464,10 +527,19 @@ def fit_momentum(samples, min_n=MIN_MOMENTUM, weights=None, groups=None, shrink_
     weights (one game counts once) make min_n an n_eff threshold in game units; core
     passes both with a game-unit min_n/shrink_k. Returns (lambda or None, report).
     """
-    ws_all = weights or [1.0] * len(samples)
-    gs_all = groups if groups is not None else [None] * len(samples)
-    keep = [((float(x), float(y)), w, g) for (x, y), w, g in zip(samples, ws_all, gs_all)
-            if _finite(x) is not None and _finite(y) is not None and _finite(w)]
+    samples = [x for x in (samples or []) if isinstance(x, (tuple, list)) and len(x) >= 2]
+    min_n = _finite(min_n)
+    min_n = max(0.0, min_n) if min_n is not None else MIN_MOMENTUM
+    shrink_k = _finite(shrink_k)
+    shrink_k = max(0.0, shrink_k) if shrink_k is not None else 200.0
+    ws_all = list(weights) if weights is not None else [1.0] * len(samples)
+    gs_all = list(groups) if groups is not None else [None] * len(samples)
+    keep = []
+    for (x, y), w, g in zip(samples, ws_all, gs_all):
+        x, y, w = _finite(x), _finite(y), _weight(w)
+        # Moves are probability points: |move| > 1 is corrupt, not signal.
+        if None not in (x, y, w) and abs(x) <= 1 and abs(y) <= 1:
+            keep.append(((x, y), w, g))
     usable, ws = [x for x, _, _ in keep], [w for _, w, _ in keep]
     tr_i, ho_i = blocked_split([g for _, _, g in keep])
     n_tr, n_ho = n_eff([ws[i] for i in tr_i]), n_eff([ws[i] for i in ho_i])
@@ -498,12 +570,13 @@ BOOK_SHRINK = 300  # pulls a book's score toward 0 (no better or worse than the 
 
 def _book_probs(row):
     out = {}
-    for b, q in (row.get("book_probs") or {}).items():
+    bp = row.get("book_probs") if isinstance(row, dict) else None
+    for b, q in (bp.items() if isinstance(bp, dict) else []):
         if str(b).startswith(("kalshi", "_")):
             continue
-        q = _finite(q)
+        q = _prob(q)
         if q is not None and 0 < q < 1:
-            out[b] = q
+            out[_key(b)] = q
     return out
 
 
@@ -515,9 +588,13 @@ def _book_scores(rows, weights=None):
     weights (group_weights): alt lines of one player/market in one game share a weight of
     1, and the returned n is that book's n_eff, not its raw row count.
     """
-    ws = weights or [1.0] * len(rows)
+    rows = [r for r in (rows or []) if isinstance(r, dict)]
+    ws = list(weights) if weights is not None else [1.0] * len(rows)
     diffs = defaultdict(list)
     for r, gw in zip(rows, ws):
+        gw = _weight(gw)
+        if gw is None or r.get("result") not in ("win", "loss", "hit"):
+            continue
         y = 1.0 if r.get("result") in ("win", "hit") else 0.0
         bp = _book_probs(r)
         if len(bp) < 3:
@@ -535,9 +612,14 @@ def _book_scores(rows, weights=None):
 
 
 def _weights_from(scores, base=0.24):
+    base = _finite(base)
+    base = base if base is not None and base > 0 else 0.24
     w = {}
-    for b, (d, n) in scores.items():
-        if n < MIN_BOOK_N:   # n is n_eff shared bets, not raw rows
+    for b, dn in (scores.items() if isinstance(scores, dict) else []):
+        if not isinstance(dn, (tuple, list)) or len(dn) < 2:
+            continue
+        d, n = _finite(dn[0]), _finite(dn[1])
+        if d is None or n is None or n < MIN_BOOK_N:
             continue
         d *= n / (n + BOOK_SHRINK)
         w[b] = round(min(2.0, max(0.5, 1 - 20 * d / base)), 3)
@@ -546,15 +628,21 @@ def _weights_from(scores, base=0.24):
 
 def _consensus_scores(rows, weights, row_weights=None):
     """(weighted Brier, weighted log-loss) of the book consensus, or (None, None)."""
-    ws = row_weights or [1.0] * len(rows)
+    rows = [r for r in (rows or []) if isinstance(r, dict)]
+    weights = weights if isinstance(weights, dict) else {}
+    ws = list(row_weights) if row_weights is not None else [1.0] * len(rows)
     err = ll = tot = 0.0
     for r, gw in zip(rows, ws):
+        gw = _weight(gw)
+        if gw is None or r.get("result") not in ("win", "loss", "hit"):
+            continue
         bp = _book_probs(r)
         if len(bp) < 2:
             continue
         y = 1.0 if r.get("result") in ("win", "hit") else 0.0
-        tw = sum(weights.get(b, 1.0) for b in bp)
-        p = min(0.995, max(0.005, sum(weights.get(b, 1.0) * q for b, q in bp.items()) / tw))
+        bw = {b: (_weight(weights.get(b, 1.0)) or 1.0) for b in bp}
+        tw = sum(bw.values())
+        p = min(0.995, max(0.005, sum(bw[b] * q for b, q in bp.items()) / tw))
         err += gw * (p - y) ** 2
         ll += gw * -(y * math.log(p) + (1 - y) * math.log(1 - p))
         tot += gw
@@ -574,7 +662,8 @@ def book_weights(rows):
     under group_weights (one player/market/game counts once, alt lines or not),
     so a board full of alternate lines cannot manufacture a sample.
     """
-    rows = [r for r in rows if r.get("result") in ("win", "loss", "hit")]
+    rows = [r for r in (rows or []) if isinstance(r, dict)
+            and r.get("result") in ("win", "loss", "hit")]
     gw = group_weights(rows)
     tr_i, ho_i = blocked_split(_event_groups(rows))
     train = [rows[i] for i in tr_i]
@@ -641,7 +730,9 @@ def age_weights(times, half_life, now=None):
     """0.5 ** (age in days / half_life) per bet; all 1 without a half-life or a time."""
     if _finite(half_life) is None or _finite(half_life) <= 0:
         return [1.0] * len(times)
+    times = [_finite(t) for t in (times or [])]
     known = [t for t in times if t is not None]
+    now = _finite(now)
     now = now if now is not None else (max(known) if known else 0)
     return [0.5 ** (max(0.0, now - t) / 86400 / half_life) if t is not None else 1.0 for t in times]
 
@@ -658,10 +749,19 @@ def _fit_cal(ps, ys, ws):
 
 
 def _apply_cal(spec, p):
-    if spec["kind"] == "isotonic":
-        return spec["fn"](p)
-    if spec["kind"] == "platt":
-        return _sigmoid(spec["a"] + spec["b"] * _logit(p))
+    p = _prob(p)
+    if p is None or not isinstance(spec, dict):
+        return p
+    try:
+        if spec.get("kind") == "isotonic" and callable(spec.get("fn")):
+            out = _prob(spec["fn"](p))
+            return p if out is None else out
+        if spec.get("kind") == "platt":
+            a, b = _finite(spec.get("a")), _finite(spec.get("b"))
+            if a is not None and b is not None:
+                return _sigmoid(a + max(0.15, min(3.0, b)) * _logit(p))
+    except Exception:
+        return p
     return p
 
 
@@ -670,7 +770,13 @@ def pick_half_life(xs, min_n=MIN_RECENCY, weights=None, groups=None):
     ~30% after fitting on the oldest ~70%, or None when equal weights do as well.
     weights: how much each bet counts (see group_weights). groups: event id per bet,
     making the split event-blocked so one game's alt lines cannot straddle the cut."""
-    gw = weights or [1.0] * len(xs)
+    xs = [(_prob(x[0]), _outcome(x[1]), _finite(x[2]) if len(x) > 2 else None)
+          for x in (xs or []) if isinstance(x, (tuple, list)) and len(x) >= 2]
+    xs = [x for x in xs if x[0] is not None and x[1] is not None]
+    min_n = _finite(min_n)
+    min_n = max(0.0, min_n) if min_n is not None else MIN_RECENCY
+    gw = [_weight(w) or 0.0 for w in (list(weights) if weights is not None else [1.0] * len(xs))]
+    gw = (gw + [1.0] * len(xs))[:len(xs)]
     if n_eff(gw) < min_n or sum(1 for x in xs if x[2] is not None) < 0.8 * len(xs):
         return None, {"adopted": False, "n": round(n_eff(gw)), "reason": f"need {min_n} dated bets"}
     tr_i, ho_i = blocked_split(groups if groups is not None else [None] * len(xs))
@@ -711,13 +817,14 @@ def fit(rows):
     # unified-probability change IS the calibrated/shrunk output -- the
     # calibrator was learning from its own answer and double-shrinking
     # buckets whose rows lack a stats model (team markets, model failures).
-    rows = [r for r in rows or [] if r.get("result") in ("win", "loss", "hit")
+    rows = [r for r in rows or [] if isinstance(r, dict)
+            and r.get("result") in ("win", "loss", "hit")
             and _prob(r.get("model_prob")) is not None]
     for r, gw in zip(rows, group_weights(rows)):
         p = _prob(r.get("model_prob"))
         # Learned on the Over's chance, so a lean toward one side can be corrected.
         p, y, m = over_space(p, 1.0 if r["result"] in ("win", "hit") else 0.0, _market_p(r), r.get("side"))
-        buckets[(r.get("sport") or "", r.get("market") or "")].append(
+        buckets[(_key(r.get("sport")), _key(r.get("market")))].append(
             (p, y, m, _ts(r.get("commence_time")), gw, r.get("side") in OU_SIDES,
              r.get("event_id") or None))
     models = {}
@@ -787,20 +894,21 @@ def fit_skew(rows, skew_markets):
     holdout event-blocked (one game's picks never straddle the cut) and big enough in n_eff
     under group_weights. Rows oldest first."""
     per = defaultdict(list)
-    rows = list(rows or [])
+    skew_markets = {_key(m) for m in (skew_markets or [])}
+    rows = [r for r in (rows or []) if isinstance(r, dict)]
     for r, gw in zip(rows, group_weights(rows)):
-        if r.get("result") not in ("win", "loss", "hit") or r.get("market") not in skew_markets:
+        if r.get("result") not in ("win", "loss", "hit") or _key(r.get("market")) not in skew_markets:
             continue
-        c = r.get("model_checks") or {}
+        c = r.get("model_checks") if isinstance(r.get("model_checks"), dict) else {}
         if _prob(c.get("proj")) is None:
             continue
         if _prob(c.get("skew_trial")) is not None:
-            bell, skew = float(c["proj"]), float(c["skew_trial"])
+            bell, skew = _prob(c["proj"]), _prob(c["skew_trial"])
         elif _prob(c.get("bell")) is not None:
-            bell, skew = float(c["bell"]), float(c["proj"])
+            bell, skew = _prob(c["bell"]), _prob(c["proj"])
         else:
             continue
-        per[r["market"]].append((bell, skew, _y(r), gw, r.get("event_id") or None))
+        per[_key(r.get("market"))].append((bell, skew, _y(r), gw, r.get("event_id") or None))
     on, report = set(), {}
     for mk, xs in per.items():
         ws = [x[3] for x in xs]
@@ -833,14 +941,17 @@ def fit_trials(rows, keys, share):
     off number and the pull-to-50 by a Brier margin on all picks AND on the newest ~30%,
     with that holdout event-blocked and big enough in n_eff under group_weights.
     Rows oldest first."""
+    share = _finite(share)
+    share = min(0.9, max(0.0, share)) if share is not None else TRIAL_SHARE
+    keys = [_key(k) for k in (keys or [])]
     per = defaultdict(list)
-    rows = list(rows or [])
+    rows = [r for r in (rows or []) if isinstance(r, dict)]
     for r, gw in zip(rows, group_weights(rows)):
         if r.get("result") not in ("win", "loss", "hit") or _prob(r.get("model_prob")) is None:
             continue
-        c = r.get("model_checks") or {}
+        c = r.get("model_checks") if isinstance(r.get("model_checks"), dict) else {}
         p = _prob(r["model_prob"])
-        on_q = [float(c[k]) for k in keys if _prob(c.get(k)) is not None]
+        on_q = [_prob(c[k]) for k in keys if _prob(c.get(k)) is not None]
         if len(on_q) * share >= 1:
             continue
         base = (p - share * sum(on_q)) / (1 - share * len(on_q))
@@ -849,7 +960,7 @@ def fit_trials(rows, keys, share):
             q = c.get(k, c.get(f"{k}_trial"))
             if _prob(q) is None:
                 continue
-            with_ = min(0.99, max(0.01, (1 - share) * base + share * float(q)))
+            with_ = min(0.99, max(0.01, (1 - share) * base + share * _prob(q)))
             # Mixing in anything pulls an overconfident number toward 50%, which can score
             # better by itself. So the check also has to beat the same pull toward 50%.
             plain = (1 - share) * base + share * 0.5
@@ -904,13 +1015,15 @@ def market_clv(plays):
     per = defaultdict(list)
     eligible = defaultdict(int)
     ages = defaultdict(lambda: defaultdict(list))
-    for play in plays:
-        sport, mk, close, imp = play[:4]
+    for play in plays or []:
+        if not isinstance(play, (tuple, list)) or len(play) < 4:
+            continue
+        sport, mk, close, imp = _key(play[0]), _key(play[1]), _prob(play[2]), _prob(play[3])
         age = play[4] if len(play) > 4 else None
         eligible[(sport, mk)] += 1
-        if _finite(close) is None or _finite(imp) is None:
+        if close is None or imp is None:
             continue
-        gap = (float(close) - float(imp)) * 100
+        gap = (close - imp) * 100
         per[(sport, mk)].append(gap)
         ages[(sport, mk)][_close_age_bucket(age)].append(gap)
     out = {}
@@ -950,8 +1063,13 @@ def calibrated(model_p, market_p, sport, market, side=None):
         # NaN model (pandas NULL) must not become a 1% "calibration":
         # fall back to the market anchor, or nothing.
         return None if market_p is None else min(0.99, max(0.01, market_p))
-    spec = STATE["models"].get((sport or "", market or ""))
-    parent = (STATE.get("sport_models") or {}).get(sport or "") or STATE.get("global_model")
+    sport, market = _key(sport), _key(market)
+    models = STATE.get("models") if isinstance(STATE.get("models"), dict) else {}
+    sport_models = STATE.get("sport_models") if isinstance(STATE.get("sport_models"), dict) else {}
+    spec = models.get((sport, market))
+    spec = spec if isinstance(spec, dict) else None
+    parent = sport_models.get(sport) or STATE.get("global_model")
+    parent = parent if isinstance(parent, dict) else None
     if not spec and not parent:
         out = _shrink(model_p, market_p, 0)
         return min(0.99, max(0.01, out))
@@ -960,7 +1078,7 @@ def calibrated(model_p, market_p, sport, market, side=None):
         model_p, market_p = 1 - model_p, (None if market_p is None else 1 - market_p)
     if spec:
         raw = _apply_cal(spec, model_p)
-        n = spec.get("n") or 0
+        n = max(0.0, _finite(spec.get("n")) or 0.0)
         if parent and n < 80:
             # Pool thin buckets toward sport/global: weight grows with bucket n.
             w_bucket = n / (n + 40.0)
@@ -968,7 +1086,7 @@ def calibrated(model_p, market_p, sport, market, side=None):
         out = _shrink(raw, market_p, n, market_w=spec.get("market_w"))
     else:
         raw = _apply_cal(parent, model_p)
-        out = _shrink(raw, market_p, min(parent.get("n") or 0, 40))
+        out = _shrink(raw, market_p, min(max(0.0, _finite(parent.get("n")) or 0.0), 40))
     return min(0.99, max(0.01, 1 - out if flip else out))
 
 
@@ -998,10 +1116,21 @@ def reconstruct_prob(checks, base_weights, multipliers=None, user_weights=None,
     full BASE_W -- the one known approximation, same for every candidate.
     Returns None when no usable core check is present.
     """
-    mult = multipliers or {}
-    user = user_weights or {}
+    mult = multipliers if isinstance(multipliers, dict) else {}
+    user = user_weights if isinstance(user_weights, dict) else {}
+    base_weights = base_weights if isinstance(base_weights, dict) else {}
+    stack_keys = {_key(k) for k in (stack_keys or [])}
+    trial_keys = [_key(k) for k in (trial_keys or [])]
+    trial_share = _finite(trial_share)
+    trial_share = min(0.9, max(0.0, trial_share)) if trial_share is not None else TRIAL_SHARE
+    sim_w = _finite(sim_w)
+    sim_w = min(0.95, max(0.0, sim_w)) if sim_w is not None else SIM_W
+    def _mult(d, k):
+        v = _finite(d.get(k, 1.0))
+        return max(0.0, v) if v is not None else 1.0
     q = {}
-    for k, v in (checks or {}).items():
+    for k, v in (checks.items() if isinstance(checks, dict) else []):
+        k = _key(k)
         pv = _prob(v)
         if pv is not None:
             q[k] = pv
@@ -1012,12 +1141,16 @@ def reconstruct_prob(checks, base_weights, multipliers=None, user_weights=None,
             continue
         if has_stack and k in stack_keys:
             continue
-        w = base_weights[k] * mult.get(k, 1.0) * user.get(k, 1.0)
+        bw = _finite(base_weights.get(k))
+        if bw is None or bw <= 0:
+            continue
+        w = bw * _mult(mult, k) * _mult(user, k)
         if w > 0:
             parts.append((v, w))
     if has_stack:
-        w_stack = base_weights.get("proj", 0.30) * mult.get("proj", 1.0) \
-            * user.get("proj", 1.0) + 0.25
+        bw = _finite(base_weights.get("proj", 0.30))
+        w_stack = (bw if bw is not None and bw > 0 else 0.30) * _mult(mult, "proj") \
+            * _mult(user, "proj") + 0.25
         parts.append((q["stack"], w_stack))
     if not parts:
         return None
@@ -1026,7 +1159,7 @@ def reconstruct_prob(checks, base_weights, multipliers=None, user_weights=None,
     if trial_on and len(trial_on) * trial_share < 1:
         prob = (1 - trial_share * len(trial_on)) * prob + trial_share * sum(trial_on)
     if "sim" in q:
-        w = min(0.95, max(0.0, sim_w * mult.get("sim", 1.0) * user.get("sim", 1.0)))
+        w = min(0.95, max(0.0, sim_w * _mult(mult, "sim") * _mult(user, "sim")))
         prob = (1 - w) * prob + w * q["sim"]
     return min(0.99, max(0.01, prob))
 
@@ -1039,7 +1172,9 @@ def effective_check_keys(base_weights, stack_keys=STACK_KEYS):
     so adopting learned values for them would optimize a model that is
     not shipped. sim is included (CHECK_W[sim] scales the sim mix).
     """
-    return [k for k in base_weights if k not in stack_keys] + ["sim"]
+    base_weights = base_weights if isinstance(base_weights, dict) else {}
+    stack_keys = {_key(k) for k in (stack_keys or [])}
+    return [_key(k) for k in base_weights if _key(k) not in stack_keys] + ["sim"]
 
 
 def walk_forward(rows, base_weights, min_train=MIN_TRAIN, user_weights=None):
@@ -1055,10 +1190,16 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN, user_weights=None):
     Returns (weights or None, report).
     """
     global LAST_WF
+    min_train = _finite(min_train)
+    min_train = max(0.0, min_train) if min_train is not None else MIN_TRAIN
+    base_weights = base_weights if isinstance(base_weights, dict) else {}
     usable = []
-    rows = [r for r in rows or [] if r.get("model_checks") and r.get("result") in ("win", "loss", "hit")]
+    rows = [r for r in rows or [] if isinstance(r, dict)
+            and isinstance(r.get("model_checks"), dict)
+            and r.get("result") in ("win", "loss", "hit")]
     for r, gw in zip(rows, group_weights(rows)):
-        checks = {k: float(v) for k, v in r["model_checks"].items() if _prob(v) is not None}
+        checks = {_key(k): _prob(v) for k, v in r["model_checks"].items()
+                  if _prob(v) is not None}
         if reconstruct_prob(checks, base_weights, user_weights=user_weights) is None:
             continue
         usable.append((checks, 1.0 if r["result"] in ("win", "hit") else 0.0, gw,
@@ -1067,7 +1208,7 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN, user_weights=None):
     report = {"n": n_all, "adopted": False, "reason": "", "holdout_brier": None,
               "base_brier": None,
               "effective_keys": effective_check_keys(base_weights),
-              "constrained_keys": sorted(set(base_weights) & STACK_KEYS)}
+              "constrained_keys": sorted({_key(k) for k in base_weights} & STACK_KEYS)}
     tr_i, ho_i = blocked_split([u[3] for u in usable])
     n_tr = n_eff([usable[i][2] for i in tr_i])
     n_ho = n_eff([usable[i][2] for i in ho_i])
@@ -1337,14 +1478,16 @@ def parse_picks_csv(text):
 def roi_table(rows, stake=1.0):
     """Profit at 1 unit per settled bet, by sport and by market. Voids are left out."""
     from pricing import decimal, valid_american
+    stake = _finite(stake)
+    stake = stake if stake is not None and stake > 0 else 1.0
     buckets = defaultdict(lambda: {"n": 0, "wins": 0, "staked": 0.0, "profit": 0.0})
-    for r in rows:
+    for r in rows or []:
         if not isinstance(r, dict) or r.get("result") not in ("win", "loss"):
             continue
         if not valid_american(r.get("price")):
             continue
         profit = stake * (decimal(r["price"]) - 1) if r["result"] == "win" else -stake
-        for key in ((r.get("sport") or "?", r.get("market") or "?"), ("All", "All")):
+        for key in ((_key(r.get("sport")) or "?", _key(r.get("market")) or "?"), ("All", "All")):
             b = buckets[key]
             b["n"] += 1
             b["wins"] += r["result"] == "win"
@@ -1396,10 +1539,12 @@ def _guard_raw(p, m, cap, k):
 
 def guard_spec(sport):
     """(cap, temper, source) in use for a sport."""
-    g = STATE.get("guard") or {}
-    spec = g.get(sport or "") or g.get("*")
-    if spec and not spec.get("kept"):
-        return spec["cap"], spec["k"], "learned"
+    g = STATE.get("guard") if isinstance(STATE.get("guard"), dict) else {}
+    spec = g.get(_key(sport)) or g.get("*")
+    if isinstance(spec, dict) and not spec.get("kept"):
+        cap, k = _finite(spec.get("cap")), _finite(spec.get("k"))
+        if cap is not None and k is not None and 0 <= cap <= 0.25 and 0 <= k <= 1:
+            return cap, k, "learned"
     return GUARD_CAP, 1.0, "default"
 
 
@@ -1444,13 +1589,16 @@ def _pick_guard(xs, ws, groups, min_n):
 def fit_guard(rows, min_n=MIN_GUARD_N):
     """Learn the market guard per sport (and pooled as "*") from graded rows,
     oldest first. Needs the number before the guard, the market and the result."""
-    rows = [r for r in rows or [] if r.get("result") in ("win", "loss", "hit")
+    min_n = _finite(min_n)
+    min_n = max(0.0, min_n) if min_n is not None else MIN_GUARD_N
+    rows = [r for r in rows or [] if isinstance(r, dict)
+            and r.get("result") in ("win", "loss", "hit")
             and _pre_guard(r) is not None and _prob(r.get("market_prob")) is not None]
     by = defaultdict(list)
     for r, gw in zip(rows, group_weights(rows)):
         x = (_pre_guard(r), _prob(r.get("market_prob")), 1.0 if r["result"] in ("win", "hit") else 0.0)
         g = r.get("event_id") or None
-        by[r.get("sport") or ""].append((x, gw, g))
+        by[_key(r.get("sport"))].append((x, gw, g))
         by["*"].append((x, gw, g))
     out, report = {}, {}
     for sport, items in by.items():
@@ -1505,15 +1653,18 @@ def fit_sim_lean(rows, min_n=MIN_SIM_LEAN_N):
     Over space (an Under is its Over turned around), shrunk toward no shift and
     kept only when the newest games agree. Rows oldest first; sim_prob is the
     sim's own number before this correction."""
-    rows = [r for r in rows or [] if r.get("result") in ("win", "loss", "hit")
+    min_n = _finite(min_n)
+    min_n = max(0.0, min_n) if min_n is not None else MIN_SIM_LEAN_N
+    rows = [r for r in rows or [] if isinstance(r, dict)
+            and r.get("result") in ("win", "loss", "hit")
             and _prob(r.get("sim_prob")) is not None and r.get("side") in OU_SIDES]
     by = defaultdict(list)
     for r, gw in zip(rows, group_weights(rows)):
         y = 1.0 if r["result"] in ("win", "hit") else 0.0
         s, y, _m = over_space(_prob(r["sim_prob"]), y, None, r.get("side"))
-        src, sport = _sim_src(r), r.get("sport") or ""
+        src, sport = _sim_src(r), _key(r.get("sport"))
         item = ((s, y), gw, r.get("event_id") or None)
-        by[(sport, r.get("market") or "", src)].append(item)
+        by[(sport, _key(r.get("market")), src)].append(item)
         by[(sport, "*", src)].append(item)
     out, report = {}, {}
     for key, items in by.items():
@@ -1533,12 +1684,13 @@ def fit_sim_lean(rows, min_n=MIN_SIM_LEAN_N):
 
 def sim_lean(sport, market, full):
     """Over-space shift learned for this sim, or 0.0."""
-    lean = STATE.get("sim_lean") or {}
+    lean = STATE.get("sim_lean") if isinstance(STATE.get("sim_lean"), dict) else {}
     src = "full" if full else "light"
-    d = lean.get((sport or "", market or "", src))
+    d = lean.get((_key(sport), _key(market), src))
     if d is None:
-        d = lean.get((sport or "", "*", src))
-    return d or 0.0
+        d = lean.get((_key(sport), "*", src))
+    d = _finite(d)
+    return max(-SIM_LEAN_MAX, min(SIM_LEAN_MAX, d)) if d is not None else 0.0
 
 
 def correct_sim(p_side, side, sport, market, full):

@@ -62,7 +62,7 @@ def point_in_time(rows):
     """(usable oldest-first, stats). Excludes post-tip pulls."""
     usable, leaked, unstamped = [], 0, 0
     for r in rows or []:
-        if _y(r) is None:
+        if not isinstance(r, dict) or _y(r) is None:
             continue
         pulled = r.get("board_pulled_at")
         if post_tip(pulled, r.get("commence_time")):
@@ -79,8 +79,17 @@ def point_in_time(rows):
 
 def metrics(pairs):
     """pairs: [(p, y, w, clv_or_None)] -> log-loss/Brier/ECE/CLV."""
-    pairs = [(min(0.999, max(0.001, p)), y, w, c) for p, y, w, c in pairs
-             if p is not None and y is not None]
+    clean = []
+    for pair in pairs or []:
+        if not isinstance(pair, (tuple, list)) or len(pair) < 4:
+            continue
+        p, y, w, c = _prob(pair[0]), pair[1], learn_mod._weight(pair[2]), pair[3]
+        if p is None or y not in (0.0, 1.0, 0, 1) or isinstance(y, bool) or w is None:
+            continue
+        c = learn_mod._finite(c)
+        c = max(-1.0, min(1.0, c)) if c is not None else None
+        clean.append((min(0.999, max(0.001, p)), float(y), w, c))
+    pairs = clean
     if not pairs:
         return {"n": 0}
     den = sum(w for _p, _y, w, _c in pairs)
@@ -108,11 +117,12 @@ def _clv(row):
     price = row.get("price")
     if close is None or price is None:
         return None
-    try:
-        price = float(price)
-    except (TypeError, ValueError):
+    from pricing import implied as _implied, valid_american
+    if not valid_american(price):
         return None
-    implied = (-price / (-price + 100)) if price < 0 else (100 / (price + 100))
+    implied = _implied(price)
+    if implied is None:
+        return None
     return close - implied
 
 
@@ -120,19 +130,41 @@ def _event_key(r):
     return str(r.get("event_id") or r.get("commence_time") or r.get("pick_key") or "")
 
 def _fold_bounds(rows, folds):
-    """Expanding folds blocked by event: an event never splits train/test."""
-    n=len(rows); bounds=[]
-    for i in range(folds):
-        lo=int(n*(i+1)/(folds+1)); hi=int(n*(i+2)/(folds+1)) if i<folds-1 else n
-        while 0<lo<n and _event_key(rows[lo])==_event_key(rows[lo-1]): lo+=1
-        while 0<hi<n and _event_key(rows[hi])==_event_key(rows[hi-1]): hi+=1
-        if hi>lo and (not bounds or lo>bounds[-1][0]): bounds.append((lo,hi))
-    return bounds
+    """Expanding folds blocked by event: an event never splits train/test.
+    Test slices partition the scored tail exactly once -- a huge event
+    snapping one fold forward must not make the next fold re-score rows,
+    and rows without an event id are their own group, not one giant game."""
+    rows = list(rows or [])
+    n = len(rows)
+    folds = int(folds) if isinstance(folds, (int, float)) and not isinstance(folds, bool) \
+        and math.isfinite(folds) else FOLDS
+    folds = max(1, min(20, folds))
+    if n < 2:
+        return []
+    def key(i):
+        r = rows[i] if isinstance(rows[i], dict) else {}
+        g = r.get("event_id") or r.get("commence_time") or r.get("pick_key")
+        return str(g) if g not in (None, "") else ("__row__", i)
+    def snap(i):
+        while 0 < i < n and key(i) == key(i - 1):
+            i += 1
+        return i
+    edges = []
+    for i in range(folds + 1):
+        e = n if i == folds else snap(int(n * (i + 1) / (folds + 1)))
+        if e and (not edges or e > edges[-1]):
+            edges.append(e)
+    if not edges or edges[-1] < n:
+        edges.append(n)
+    return [(edges[i], edges[i + 1]) for i in range(len(edges) - 1)
+            if edges[i + 1] > edges[i]]
 
 
 def run(rows, base_weights=None, folds=FOLDS, gate_ev=None):
     """Walk-forward backtest. base_weights: model.BASE_W for the weights
     candidate (skipped when None). gate_ev: EV threshold for gate candidate."""
+    gate_ev = learn_mod._finite(gate_ev) if gate_ev is not None else None
+    base_weights = base_weights if isinstance(base_weights, dict) else None
     usable, stats = point_in_time(rows)
     gw = learn_mod.group_weights(usable)
     report = {"point_in_time": stats, "folds": [], "pooled": {},
