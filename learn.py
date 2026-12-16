@@ -1325,3 +1325,189 @@ def roi_table(rows, stake=1.0):
         })
     table.sort(key=lambda r: (r["sport"] != "All", r["sport"], -r["bets"]))
     return table
+
+
+# ---------- market guard: how far the shipped chance may stray from the books ----------
+# Graded boards (Dec 13-16 2026, ~7,600 bets over 45 games) showed the app's
+# number losing to the plain no-vig market, worst where the two disagreed
+# most: rated 5+ points above the books, bets hit 43% against a 48% market.
+# Every cap from 2 to 5 points beat no cap at every temper, so the 5-point cap
+# is on by default; a tighter cap or a pull toward 50% is learned per sport
+# and adopted only when the newest games agree.
+GUARD_CAP = 0.05        # default: never more than 5 points from the market
+GUARD_CAPS = (0.02, 0.03, 0.04, 0.05, 0.07, 0.10)
+GUARD_TEMPERS = (0.6, 0.7, 0.8, 0.9, 1.0)
+MIN_GUARD_N = 60        # effective (game, player, stat) groups in the training slice
+STATE.setdefault("guard", {})
+STATE.setdefault("sim_lean", {})
+LAST_GUARD = {}
+LAST_SIM_LEAN = {}
+
+
+def _guard_raw(p, m, cap, k):
+    if m is not None:
+        p = min(m + cap, max(m - cap, p))
+    p = 0.5 + k * (p - 0.5)
+    return min(0.99, max(0.01, p))
+
+
+def guard_spec(sport):
+    """(cap, temper, source) in use for a sport."""
+    g = STATE.get("guard") or {}
+    spec = g.get(sport or "") or g.get("*")
+    if spec and not spec.get("kept"):
+        return spec["cap"], spec["k"], "learned"
+    return GUARD_CAP, 1.0, "default"
+
+
+def guard(p, market_p, sport):
+    """The shipped chance after the market guard: kept within the learned (or
+    5-point default) distance of the no-vig market, then pulled toward 50% by
+    the learned temper (1.0 = no pull). None in, None out."""
+    p, m = _prob(p), _prob(market_p)
+    if p is None:
+        return None
+    cap, k, _src = guard_spec(sport)
+    return round(_guard_raw(p, m, cap, k), 4)
+
+
+def _pre_guard(r):
+    """The number before the guard: saved since the guard shipped, else the
+    saved prob (older rows had no guard)."""
+    bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+    p = _prob(bp.get("_meta_p_pre_guard"))
+    return p if p is not None else _prob(r.get("prob_db", r.get("prob")))
+
+
+def _pick_guard(xs, ws, groups, min_n):
+    tr, ho = blocked_split(groups)
+    n_tr, n_ho = n_eff([ws[i] for i in tr]), n_eff([ws[i] for i in ho])
+    info = {"n": round(n_eff(ws)), "n_train": round(n_tr), "n_holdout": round(n_ho)}
+    if n_tr < min_n or n_ho < 20:
+        return None, {**info, "adopted": False, "reason": f"need {min_n} in the training slice"}
+
+    def score(cap, k, idx, fn=_wbrier):
+        return fn([xs[i] for i in idx], lambda x: _guard_raw(x[0], x[1], cap, k), [ws[i] for i in idx])
+
+    best = min(((c, k) for c in GUARD_CAPS for k in GUARD_TEMPERS), key=lambda ck: score(*ck, tr))
+    base, new = score(GUARD_CAP, 1.0, ho), score(*best, ho)
+    base_ll, new_ll = score(GUARD_CAP, 1.0, ho, _wlogloss), score(*best, ho, _wlogloss)
+    info.update(cap=best[0], k=best[1], holdout=round(new, 5), default=round(base, 5))
+    if best != (GUARD_CAP, 1.0) and new < base - ADOPT_MARGIN_BRIER and new_ll <= base_ll + LOGLOSS_GUARD:
+        return {"cap": best[0], "k": best[1]}, {**info, "adopted": True}
+    return None, {**info, "adopted": False, "reason": "the default guard did as well on the newest games"}
+
+
+def fit_guard(rows, min_n=MIN_GUARD_N):
+    """Learn the market guard per sport (and pooled as "*") from graded rows,
+    oldest first. Needs the number before the guard, the market and the result."""
+    rows = [r for r in rows or [] if r.get("result") in ("win", "loss", "hit")
+            and _pre_guard(r) is not None and _prob(r.get("market_prob")) is not None]
+    by = defaultdict(list)
+    for r, gw in zip(rows, group_weights(rows)):
+        x = (_pre_guard(r), _prob(r.get("market_prob")), 1.0 if r["result"] in ("win", "hit") else 0.0)
+        g = r.get("event_id") or None
+        by[r.get("sport") or ""].append((x, gw, g))
+        by["*"].append((x, gw, g))
+    out, report = {}, {}
+    for sport, items in by.items():
+        spec, info = _pick_guard([i[0] for i in items], [i[1] for i in items],
+                                 [i[2] for i in items], min_n)
+        report[sport] = info
+        if spec:
+            out[sport] = spec
+        elif sport != "*" and "need" not in (info.get("reason") or ""):
+            # Enough games and the default held up: keep the default here
+            # rather than borrowing the pooled fit.
+            out[sport] = {"cap": GUARD_CAP, "k": 1.0, "kept": True}
+    STATE["guard"] = out
+    LAST_GUARD.clear()
+    LAST_GUARD.update(report)
+    return out, report
+
+
+# ---------- the sim's Over/Under lean ----------
+SIM_LEAN_K = 60          # shrink: a lean measured on n groups keeps n/(n+K) of itself
+SIM_LEAN_MAX = 0.08      # never move the sim more than 8 points
+MIN_SIM_LEAN_N = 40
+
+
+def _sim_src(r):
+    bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+    return "full" if _prob(bp.get("_meta_raw_sim_prob")) is not None else "light"
+
+
+def _fit_lean(xs, ws, groups, min_n):
+    tr, ho = blocked_split(groups)
+    n_tr, n_ho = n_eff([ws[i] for i in tr]), n_eff([ws[i] for i in ho])
+    info = {"n": round(n_eff(ws)), "n_train": round(n_tr), "n_holdout": round(n_ho)}
+    if n_tr < min_n or n_ho < 15:
+        return None, {**info, "adopted": False, "reason": f"need {min_n} in the training slice"}
+    tw = sum(ws[i] for i in tr)
+    raw = sum(ws[i] * (xs[i][1] - xs[i][0]) for i in tr) / tw if tw else 0.0
+    d = max(-SIM_LEAN_MAX, min(SIM_LEAN_MAX, raw * n_tr / (n_tr + SIM_LEAN_K)))
+    hold = [xs[i] for i in ho]
+    hw = [ws[i] for i in ho]
+    base = _wbrier(hold, lambda x: x[0], hw)
+    new = _wbrier(hold, lambda x: min(0.98, max(0.02, x[0] + d)), hw)
+    info.update(shift=round(d, 4), holdout=round(new, 5), before=round(base, 5))
+    if abs(d) >= 0.005 and new < base - ADOPT_MARGIN_BRIER:
+        return round(d, 4), {**info, "adopted": True}
+    return None, {**info, "adopted": False, "reason": "no steady lean on the newest games"}
+
+
+def fit_sim_lean(rows, min_n=MIN_SIM_LEAN_N):
+    """How far the sim's Over chance runs off what Overs actually did, per
+    (sport, market, sim kind), with a (sport, "*", kind) fallback. Learned in
+    Over space (an Under is its Over turned around), shrunk toward no shift and
+    kept only when the newest games agree. Rows oldest first; sim_prob is the
+    sim's own number before this correction."""
+    rows = [r for r in rows or [] if r.get("result") in ("win", "loss", "hit")
+            and _prob(r.get("sim_prob")) is not None and r.get("side") in OU_SIDES]
+    by = defaultdict(list)
+    for r, gw in zip(rows, group_weights(rows)):
+        y = 1.0 if r["result"] in ("win", "hit") else 0.0
+        s, y, _m = over_space(_prob(r["sim_prob"]), y, None, r.get("side"))
+        src, sport = _sim_src(r), r.get("sport") or ""
+        item = ((s, y), gw, r.get("event_id") or None)
+        by[(sport, r.get("market") or "", src)].append(item)
+        by[(sport, "*", src)].append(item)
+    out, report = {}, {}
+    for key, items in by.items():
+        d, info = _fit_lean([i[0] for i in items], [i[1] for i in items], [i[2] for i in items], min_n)
+        report["|".join(key)] = info
+        if d is not None:
+            out[key] = d
+        elif key[1] != "*" and "need" not in (info.get("reason") or ""):
+            # Enough bets and no steady lean: this market keeps the sim as is
+            # rather than borrowing the sport-wide shift.
+            out[key] = 0.0
+    STATE["sim_lean"] = out
+    LAST_SIM_LEAN.clear()
+    LAST_SIM_LEAN.update(report)
+    return out, report
+
+
+def sim_lean(sport, market, full):
+    """Over-space shift learned for this sim, or 0.0."""
+    lean = STATE.get("sim_lean") or {}
+    src = "full" if full else "light"
+    d = lean.get((sport or "", market or "", src))
+    if d is None:
+        d = lean.get((sport or "", "*", src))
+    return d or 0.0
+
+
+def correct_sim(p_side, side, sport, market, full):
+    """The sim's chance for this side after its learned lean. p_side and the
+    result are 0-1."""
+    p = _prob(p_side)
+    if p is None:
+        return None
+    d = sim_lean(sport, market, full)
+    if not d:
+        return p
+    over = side not in UNDER_SIDES
+    po = p if over else 1 - p
+    po = min(0.98, max(0.02, po + d))
+    return po if over else 1 - po

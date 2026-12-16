@@ -271,6 +271,8 @@ def prob_meta(r):
     meta = {
         "_meta_p_canonical": _finite_prob(r.get("p_canonical")),
         "_meta_p_cal": _finite_prob(r.get("p_cal")),
+        # Before the market guard (learn.guard): what fit_guard learns from.
+        "_meta_p_pre_guard": _finite_prob(r.get("p_pre_guard")),
         # Post-CAL sim prob (the refit learns a residual on this; see sim_cal.py).
         "_meta_raw_sim_prob": round(sim_p, 4) if sim_p is not None else None,
         # True pre-CAL raw + dfs bucket (stamped by bsim.engine.prop_checks;
@@ -2341,15 +2343,25 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         if not m or not sm or m.get("kind") == "team":
             continue
         full = sm.get("src") == "full rosters"
+        # The sim's own number stays in sm["prob"] (saved as sim_prob, so the
+        # lean is always learned on the uncorrected sim); the check and the
+        # mix use it after its learned Over/Under lean.
+        adj = learn_mod.correct_sim(sm["prob"] / 100, r.get("side"), sport, r.get("market"), full)
+        adj_pct = round(adj * 100, 1) if adj is not None else sm["prob"]
+        lean_pp = round(adj_pct - sm["prob"], 1)
+        sm["prob_adj"] = adj_pct
+        lean_note = (f" (moved {lean_pp:+.1f} pts for the sim's past "
+                     f"{'Under' if (lean_pp > 0) == (r.get('side') not in learn_mod.UNDER_SIDES) else 'Over'} lean)"
+                     if abs(lean_pp) >= 0.1 else "")
         m["checks"].append({"key": "sim", "label": "Game simulation" + (" (full rosters)" if full else ""),
-                            "prob": sm["prob"] / 100, "n": sm["runs"],
+                            "prob": adj_pct / 100, "n": sm["runs"],
                             "detail": (f"{sm['runs']:,} simulated games with tonight's lineups: median {sm['median']:g}, "
-                                       f"{sm['prob']:.0f}% to hit after calibration" if full else
+                                       f"{adj_pct:.0f}% to hit after calibration" if full else
                                        f"{sm['runs']:,} simulated games: median {sm['median']:g}, "
-                                       f"hits in {sm['prob']:.0f}% of runs")})
+                                       f"hits in {sm['prob']:.0f}% of runs, {adj_pct:.0f}% used") + lean_note})
         w = SIM_W * model.CHECK_W.get("sim", 1.0) * USER_W.get("sim", 1.0)
         m["prob_pre_sim"] = m["prob"]
-        m["prob"] = round((1 - w) * m["prob"] + w * sm["prob"], 1)
+        m["prob"] = round((1 - w) * m["prob"] + w * adj_pct, 1)
 
     order_ladders(rows)
     for r in rows:
@@ -2683,6 +2695,14 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
     if r["p_cal"] is not None and anchor_p is not None:  # few games: pull toward market
         mkt = anchor_p
         r["p_cal"] = round(mkt + (r["p_cal"] - mkt) * thin_factor((r.get("model") or {}).get("n")), 4)
+    if r["p_cal"] is not None:
+        # Market guard: graded boards lose when the number strays far from the
+        # books, so it is held within the learned (default 5-point) distance
+        # of the no-vig market and pulled toward 50% when results say so. The
+        # number before the guard is saved (prob_meta) so the guard is always
+        # learned on it, never on its own output.
+        r["p_pre_guard"] = r["p_cal"]
+        r["p_cal"] = learn_mod.guard(r["p_cal"], anchor_p, sport)
     stamp_canonical(r)
     _refresh_price_risk(r)
     kq = r.get("kalshi")
@@ -2862,7 +2882,8 @@ def set_verdict(r, min_prob):
         r["verdict"] = "PENDING"
     elif st_["Lineup"] == "fail":
         r["verdict"] = "OUT"
-    elif all(st_[k] == "pass" for k in GATES[:4]) and st_["Risk"] != "fail":
+    elif all(st_[k] == "pass" for k in GATES[:4]) and st_["Risk"] != "fail" \
+            and not gate_rules.model_sim_split(r):
         r["verdict"] = "PLAY"
     elif r["prob"] >= min_prob and st_["Matchup"] == "pass" and st_["Situation"] == "pass":
         r["verdict"] = "HIGH"
@@ -3297,7 +3318,7 @@ def tier_picks():
 def _graded_picks():
     return graded_rows("sport,prob,result,book_probs,model_prob,model_checks,"
                        "event_id,commence_time,market,selection,side,point,price,verdict",
-                       optional=("market_prob", "board_pulled_at"))
+                       optional=("market_prob", "board_pulled_at", "sim_prob"))
 
 
 def validation_rows():
@@ -3647,6 +3668,16 @@ def _learn_impl():
     model.CHECK_W.clear()
     BLEND_W.clear()
     learn_mod.fit(oldest)
+    # Market guard and the sim's Over/Under lean: each learned per sport (or
+    # market) and kept only when the newest games agree; defaults otherwise.
+    try:
+        _g, LEARN_REPORT["guard"] = learn_mod.fit_guard(oldest)
+    except Exception as _exc:
+        log_fail("market guard", _exc)
+    try:
+        _l, LEARN_REPORT["sim_lean"] = learn_mod.fit_sim_lean(oldest)
+    except Exception as _exc:
+        log_fail("sim lean", _exc)
     # Line history: the closing line for each graded bet, and how early moves carried on.
     starts = {}
     for p in oldest:
@@ -3788,6 +3819,21 @@ def learn_summary():
     if bw:
         out.append(("Stats model vs the market", "; ".join(f"{k}: {round(v * 100)}% stats model"
                                                             for k, v in sorted(bw.items())) + "."))
+    g = {k: v for k, v in (learn_mod.STATE.get("guard") or {}).items() if k != "*" and not v.get("kept")}
+    if g:
+        out.append(("Market guard", "; ".join(
+            f"{k}: within {v['cap'] * 100:g} pts of the books"
+            + (f", pulled {round((1 - v['k']) * 100)}% toward 50%" if v["k"] < 1 else "")
+            for k, v in sorted(g.items())) + ". Your graded bets showed it helps."))
+    else:
+        out.append(("Market guard", f"Every chance stays within {learn_mod.GUARD_CAP * 100:g} pts of the "
+                    "books. A tighter limit turns on per sport once graded games show it helps."))
+    lean = {k: v for k, v in (learn_mod.STATE.get("sim_lean") or {}).items() if v}
+    if lean:
+        out.append(("Sim lean fixed", "; ".join(
+            f"{s} {m if m != '*' else 'all stats'}"
+            f"{' (full-roster sim)' if src == 'full' else ''}: Overs moved {d * 100:+.1f} pts"
+            for (s, m, src), d in sorted(lean.items())) + ". The sim had been off by that much."))
     return out
 
 

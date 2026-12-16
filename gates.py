@@ -27,6 +27,38 @@ def _age_min(value, now=None):
     return max(0.0, (now - dt).total_seconds() / 60.0)
 
 
+SPLIT_PP = 2.0  # both reads must sit at least this far from the market, on opposite sides
+
+
+def _pct(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    if v != v or v in (float("inf"), float("-inf")):
+        return None
+    return v * 100 if v <= 1 else v
+
+
+def model_sim_split(r):
+    """A plain line when the stats model (before the sim is mixed in) and the
+    sim point opposite ways from the books by SPLIT_PP or more each, else None.
+    On graded boards, the app's number lost most when one of the two strayed
+    far from the market while the other did not, so a split read is no PLAY."""
+    m = r.get("model") or {}
+    sm = r.get("sim") or {}
+    mkt = _pct(r.get("prob_market", r.get("market_prob")))
+    pre = _pct(m.get("prob_pre_sim"))
+    sim = _pct(sm.get("prob_adj", sm.get("prob")))
+    if mkt is None or pre is None or sim is None:
+        return None
+    a, b = pre - mkt, sim - mkt
+    if a * b < 0 and min(abs(a), abs(b)) >= SPLIT_PP:
+        return (f"Stats model {pre:.0f}% and sim {sim:.0f}% point opposite ways "
+                f"from the books' {mkt:.0f}%")
+    return None
+
+
 def _add(out, key, label, status, detail, blocks=True):
     out.append({"key": key, "label": label, "status": status, "detail": detail, "blocks": blocks})
 
@@ -234,6 +266,14 @@ def evaluate(r, profile):
             _add(checks, "goalies", "Starting goalies", "pending", "NHL moneyline needs both starting goalies confirmed")
     else:
         _add(checks, "goalies", "Starting goalies", "na", "Not an NHL moneyline", blocks=False)
+
+    split = model_sim_split(r)
+    if split:
+        _add(checks, "agree", "Model and sim agree", "fail", split)
+    elif (r.get("model") or {}).get("prob_pre_sim") is not None:
+        _add(checks, "agree", "Model and sim agree", "pass", "The stats model and the sim lean the same way")
+    else:
+        _add(checks, "agree", "Model and sim agree", "na", "No sim on this bet", blocks=False)
 
     r["profile_checks"] = checks
     return checks
