@@ -554,16 +554,49 @@ def sb(method, table, params=None, json=None, prefer=None):
 
 # ---------- settings you can change from the app (stored in Supabase) ----------
 _SETTINGS = {"t": 0.0, "v": {}}
+_SETTINGS_LOCK = threading.Lock()
+# Big snapshot values parked in props_settings (MoneyPuck lines/teams,
+# NFL usage, sim CAL, NFL team stats). The bulk settings read used to
+# drag every one of them over the wire once a minute per session even
+# though the app reads most from CSV seeds and the rest at most daily.
+# They are excluded from the bulk read and fetched per key, cached
+# 5 minutes; setting_fresh() still bypasses for read-merge-write.
+BIG_SETTING_KEYS = frozenset({
+    "moneypuck_lines_2026", "moneypuck_teams_2026",
+    "nfl_usage_snapshot_v1", "nfl_team_stats_2026", "sim_cal_v1",
+})
+_BIG_SETTINGS = {}  # name -> (fetched_at, value)
+
+
+def _settings_bulk_read():
+    params = {"select": "key,value",
+              "key": "not.in.(" + ",".join(sorted(BIG_SETTING_KEYS)) + ")"}
+    return {r["key"]: r["value"]
+            for r in sb("GET", "props_settings", params=params) or []}
 
 
 def setting(name):
     """A value saved from the app's Settings tab (checked at most once a minute)."""
     if not SB_ON:
         return None
+    if name in BIG_SETTING_KEYS:
+        hit = _BIG_SETTINGS.get(name)
+        if hit and time.time() - hit[0] <= 300:
+            return hit[1]
+        try:
+            rows = sb("GET", "props_settings",
+                      params={"select": "value", "key": f"eq.{name}"}) or []
+            value = rows[0]["value"] if rows else None
+        except Exception as _exc:
+            log_fail("core", _exc)
+            return hit[1] if hit else None
+        _BIG_SETTINGS[name] = (time.time(), value)
+        return value
     if time.time() - _SETTINGS["t"] > 60:
         try:
-            _SETTINGS["v"] = {r["key"]: r["value"] for r in sb("GET", "props_settings",
-                                                                  params={"select": "key,value"}) or []}
+            fresh = _settings_bulk_read()
+            with _SETTINGS_LOCK:
+                _SETTINGS["v"] = fresh
         except Exception as _exc:
             log_fail("core", _exc)
             pass
@@ -575,17 +608,24 @@ def save_setting(name, value):
     sb("POST", "props_settings", params={"on_conflict": "key"},
        prefer="resolution=merge-duplicates,return=minimal",
        json=[{"key": name, "value": value, "updated_at": datetime.now(timezone.utc).isoformat()}])
-    _SETTINGS["t"] = 0.0
+    # Update the cache in place: the old t=0 forced the NEXT setting()
+    # call to re-download every setting, so each save cost a full read.
+    with _SETTINGS_LOCK:
+        _SETTINGS["v"][name] = value
+    _BIG_SETTINGS[name] = (time.time(), value)
 
 
 def clear_setting(name):
     sb("DELETE", "props_settings", params={"key": f"eq.{name}"})
-    _SETTINGS["t"] = 0.0
+    with _SETTINGS_LOCK:
+        _SETTINGS["v"].pop(name, None)
+    _BIG_SETTINGS.pop(name, None)
 
 
 def setting_fresh(name):
     """setting() without the 60s cache: for read-merge-write saves that
     must not merge over (and clobber) another session's newer value."""
+    _BIG_SETTINGS.pop(name, None)
     _SETTINGS["t"] = 0.0
     return setting(name)
 
@@ -4623,19 +4663,48 @@ def my_bets():
 
 
 # ---------- closing line value ----------
+# Snapshot history for finished games never changes, but Record reruns
+# on every tap and both CLV reads below re-downloaded every snapshot
+# for every graded event each time (chunked 40 events a request, up to
+# 50k rows a chunk). Memoize the fetch per event-id set for 10
+# minutes; callers treat rows as read-only. A failed fetch is not
+# cached, so the next rerun retries instead of serving the failure.
+_SNAP_MEMO = {}
+_SNAP_MEMO_LOCK = threading.Lock()
+
+
+def _clv_snapshots(ids, kind):
+    """Snapshot rows for these events: kind 'fair' (consensus) or
+    'kalshi'. Raises on fetch failure (callers already handle it)."""
+    key = (kind, tuple(ids))
+    hit = _SNAP_MEMO.get(key)
+    if hit and time.time() - hit[0] <= 600:
+        return hit[1]
+    if kind == "kalshi":
+        params0 = {"select": "event_id,market,selection,side,point,best_price,best_book,taken_at",
+                   "best_book": "eq.Kalshi"}
+    else:
+        params0 = {"select": "event_id,market,selection,side,point,fair_prob,taken_at"}
+    snaps = []
+    for i in range(0, len(ids), 40):
+        snaps += _paged_snapshots(
+            {**params0, "event_id": f"in.({','.join(ids[i:i + 40])})"},
+            cap=50000, strict=True)
+    with _SNAP_MEMO_LOCK:
+        if len(_SNAP_MEMO) > 8:
+            _SNAP_MEMO.clear()
+        _SNAP_MEMO[key] = (time.time(), snaps)
+    return snaps
+
+
 def closing_line_value(done):
     """Compare each pick's price with the last fair price seen before the game started."""
     ids = sorted({p["event_id"] for p in done})
-    snaps = []
-    for i in range(0, len(ids), 40):
-        try:
-            snaps += _paged_snapshots({
-                "select": "event_id,market,selection,side,point,fair_prob,taken_at",
-                "event_id": f"in.({','.join(ids[i:i + 40])})"},
-                cap=50000, strict=True)
-        except Exception as _exc:
-            log_fail("core", _exc)
-            return None
+    try:
+        snaps = _clv_snapshots(ids, "fair")
+    except Exception as _exc:
+        log_fail("core", _exc)
+        return None
     hist = defaultdict(list)
     num = lambda x: None if x is None else float(x)
     for s_ in snaps:
@@ -4668,16 +4737,11 @@ def kalshi_clv(done):
     the first Kalshi snapshot. The close is the last Kalshi snapshot before tip.
     """
     ids = sorted({p["event_id"] for p in done if p.get("event_id")})
-    snaps = []
-    for i in range(0, len(ids), 40):
-        try:
-            snaps += _paged_snapshots({
-                "select": "event_id,market,selection,side,point,best_price,best_book,taken_at",
-                "event_id": f"in.({','.join(ids[i:i + 40])})", "best_book": "eq.Kalshi"},
-                cap=50000, strict=True)
-        except Exception as exc:
-            log_fail("kalshi clv", exc)
-            return None
+    try:
+        snaps = _clv_snapshots(ids, "kalshi")
+    except Exception as exc:
+        log_fail("kalshi clv", exc)
+        return None
     hist = defaultdict(list)
     num = lambda x: None if x is None else float(x)
     for s_ in snaps:

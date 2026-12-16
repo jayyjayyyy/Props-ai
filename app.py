@@ -35,7 +35,7 @@ for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs,
 import freshen  # noqa: E402
 # The engine's own helpers come first; if any of them changed, reload the engine too, since
 # it copies names out of them (log_fail, devig, ...).
-if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds", "signals")):
+if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds", "signals", "usage_feeds")):
     _bsim_new = True
 if _bsim_new:  # the engine holds the simulator: reload it too so it sees the new version
     core.LOADED_AT = 0
@@ -1872,8 +1872,35 @@ def placed_it(r, key):
 
 
 # ---- cached reads for the Record and Settings screens ----
-# Streamlit re-runs every tab on each tap, so without these one tap anywhere re-downloads the whole record
-# and re-checks the odds key. Anything that saves a bet, ticket or grade calls refresh_record().
+# Streamlit re-runs the open section on each tap. st.cache_data alone
+# still deep-copies its return value on EVERY call (pickle round-trip),
+# and these payloads are the biggest in the app: saved boards (every
+# row of every game) and the whole pick record. So each read is also
+# memoized in session state for the same TTL and the same objects are
+# handed back between taps; the cache_data layer underneath still
+# serves a fresh session without a database read. Callers must treat
+# results as read-only except rejudge(), whose verdict stamping is
+# idempotent and recomputed from stored gates on every call. Ages are
+# unchanged: board pull times are labeled on screen, and every save /
+# grade / pull path calls the same .clear()s as before.
+def _session_memo(key, ttl, fetch):
+    memo = st.session_state.setdefault("_memo", {})
+    hit = memo.get(key)
+    now = datetime.now(timezone.utc).timestamp()
+    if hit and now - hit[0] <= ttl:
+        return hit[1]
+    value = fetch()
+    memo[key] = (now, value)
+    return value
+
+
+def _memo_clear(*keys):
+    memo = st.session_state.get("_memo") or {}
+    for k in list(memo):
+        if not keys or k in keys or (isinstance(k, tuple) and k and k[0] in keys):
+            memo.pop(k, None)
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def odds_key_status(key):
     return core.check_odds_key(key)
@@ -1891,7 +1918,7 @@ RECORD_PICK_COLS = ("id,pick_key,sport,event_id,game,home_team,away_team,team,"
 
 
 @st.cache_data(ttl=120, show_spinner=False)
-def record_picks():
+def _record_picks_fetch():
     # Paged: Supabase returns at most 1000 rows a request, so one big read would count only the newest 1000.
     try:
         return core._paged("props_picks",
@@ -1908,18 +1935,44 @@ def record_picks():
 
 
 @st.cache_data(ttl=120, show_spinner=False)
-def cached_bets():
+def _bets_fetch():
     return my_bets()
 
 
 @st.cache_data(ttl=120, show_spinner=False)
-def cached_tickets():
+def _tickets_fetch():
     return core.my_tickets()
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def cached_watchlist():
+def _watchlist_fetch():
     return watchlist.list_entries(core.sb)
+
+
+def record_picks():
+    return _session_memo("record_picks", 120, _record_picks_fetch)
+
+
+def cached_bets():
+    return _session_memo("cached_bets", 120, _bets_fetch)
+
+
+def cached_tickets():
+    return _session_memo("cached_tickets", 120, _tickets_fetch)
+
+
+def cached_watchlist():
+    return _session_memo("cached_watchlist", 60, _watchlist_fetch)
+
+
+record_picks.clear = lambda: (_memo_clear("record_picks"),
+                              _record_picks_fetch.clear())
+cached_bets.clear = lambda: (_memo_clear("cached_bets"), _bets_fetch.clear())
+cached_tickets.clear = lambda: (_memo_clear("cached_tickets",
+                                            "ticket_leg_results"),
+                               _tickets_fetch.clear())
+cached_watchlist.clear = lambda: (_memo_clear("cached_watchlist"),
+                                  _watchlist_fetch.clear())
 
 
 def plain_db_error(e, what=None):
@@ -1977,9 +2030,17 @@ def _watch_form(r, key):
                 st.error(plain_db_error(e))
 
 
-@st.cache_data(ttl=300, show_spinner=False)
 def cached_clv(rows):
-    return closing_line_value(rows)
+    # Fingerprint by pick keys: st.cache_data hashed all 400 record
+    # dicts (book_probs JSON included) on every Record rerun just to
+    # find the cached answer. Snapshot rows themselves are memoized
+    # in core._clv_snapshots; refresh_record() clears this too.
+    fp = (len(rows), hash(tuple(r.get("pick_key") for r in rows)))
+    return _session_memo(("cached_clv", fp), 300,
+                         lambda: closing_line_value(rows))
+
+
+cached_clv.clear = lambda: _memo_clear("cached_clv")
 
 
 def refresh_record():
@@ -2491,15 +2552,24 @@ def tickets_section():
     prof = sum(float(t["stake"]) * (decimal(t["price"]) - 1) if t["result"] == "win" else -float(t["stake"])
                for t in staked)
     keys = [l_["pick_key"] for t in tix for l_ in t["legs"] if l_.get("pick_key")]
-    res = {}
-    for i in range(0, len(keys), 40):
-        chunk = ",".join('"' + k.replace('"', '') + '"' for k in keys[i:i + 40])
-        try:
-            for p in sb("GET", "props_picks", params={"select": "pick_key,result,market,side,sport",
-                                                      "pick_key": f"in.({chunk})", "result": "not.is.null"}) or []:
-                res[p["pick_key"]] = p
-        except Exception:
-            pass
+
+    def _leg_results():
+        # Chunked pick_key lookup, memoized by the key set: Record
+        # reruns on every tap and this re-read the same results each
+        # time. refresh_record() (via cached_tickets.clear) drops it.
+        out = {}
+        for i in range(0, len(keys), 40):
+            chunk = ",".join('"' + k.replace('"', '') + '"' for k in keys[i:i + 40])
+            try:
+                for p in sb("GET", "props_picks", params={"select": "pick_key,result,market,side,sport",
+                                                          "pick_key": f"in.({chunk})", "result": "not.is.null"}) or []:
+                    out[p["pick_key"]] = p
+            except Exception:
+                pass
+        return out
+
+    res = _session_memo(("ticket_leg_results", hash(tuple(keys))), 120,
+                        _leg_results)
     legs_done = [res[k] for k in keys if k in res and res[k]["result"] in ("win", "loss")]
     lw = sum(p["result"] == "win" for p in legs_done)
     c1, c2, c3, c4 = st.columns(4)
@@ -3101,14 +3171,24 @@ def _boards_fetch(sport):
 def boards_cached(sport):
     """Saved boards, with last-board resilience: if the database read
     fails, serve the last boards this session loaded (Tonight labels
-    them) instead of an empty slate that reads as "not pulled yet"."""
-    fb = st.session_state.setdefault("board_fallback",
-                                     appearance.BoardFallback())
-    boards, _offline = fb.get(sport, lambda: _boards_fetch(sport))
-    return boards
+    them) instead of an empty slate that reads as "not pulled yet".
+    Session-memoized 90s (same TTL as the fetch cache): Tonight,
+    best-bets, Sim and Parlay each asked for the boards on one rerun,
+    and every cache_data return was a pickle copy of every row."""
+    def fetch():
+        fb = st.session_state.setdefault("board_fallback",
+                                         appearance.BoardFallback())
+        boards, _offline = fb.get(sport, lambda: _boards_fetch(sport))
+        return boards
+    return _session_memo(("boards", sport), 90, fetch)
 
 
-boards_cached.clear = _boards_fetch.clear
+def _boards_clear():
+    _memo_clear("boards")
+    _boards_fetch.clear()
+
+
+boards_cached.clear = _boards_clear
 
 
 def boards_offline(sport):
@@ -4531,6 +4611,7 @@ def _save_key():
     core.get.clear()
     core.list_events.clear()
     st.cache_data.clear()
+    _memo_clear()  # session memo must not outlive a full cache reset
     st.session_state.new_odds_key = ""
     st.session_state.key_msg = ("success", f"Saved. The app and the scheduled pulls now use the key ending {k[-4:]}"
                                 + (f" ({int(float(left)):,} credits left)." if left else "."))
@@ -4544,6 +4625,7 @@ def _reset_key():
         return
     core.get.clear()
     st.cache_data.clear()
+    _memo_clear()  # session memo must not outlive a full cache reset
     st.session_state.key_msg = ("success", "Removed. Back to the key in the server settings.")
 
 

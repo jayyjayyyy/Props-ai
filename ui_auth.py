@@ -16,7 +16,10 @@ import os
 import secrets
 import time
 
-import streamlit as st
+try:
+    import streamlit as st
+except ImportError:  # pure helpers stay importable/testable without Streamlit;
+    st = None       # render functions are only called inside the app
 
 import core
 
