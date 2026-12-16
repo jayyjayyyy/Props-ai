@@ -231,12 +231,17 @@ def football_margins(sport, m, sd):
     return pmf
 
 
-def football_cover(sport, m, sd, point):
-    """Chance this side covers point (0 for the moneyline), given the bet doesn't push."""
+def football_cover_push(sport, m, sd, point):
+    """(chance this side covers point given no push, push chance). Point 0
+    is the moneyline: a tie pushes (books refund it)."""
     pmf = football_margins(sport, m, sd)
     win = sum(v for x, v in pmf.items() if x + point > 0)
     push = sum(v for x, v in pmf.items() if x + point == 0)
-    return win / (1 - push) if push < 1 else 0.5
+    return (win / (1 - push) if push < 1 else 0.5), push
+
+
+def football_cover(sport, m, sd, point):
+    return football_cover_push(sport, m, sd, point)[0]
 
 
 # ---------- hockey and baseball: whole-number scores ----------
@@ -310,8 +315,8 @@ def _grid(sport, mu_home, mu_away, rating_sd, counting=False):
     return grid
 
 
-def count_chance(grid, market, side_is_home, side, point):
-    """Chance of the bet from the score grid, given it doesn't push (a push is a refund)."""
+def count_chance_push(grid, market, side_is_home, side, point):
+    """(chance of the bet from the score grid given no push, push chance)."""
     win = push = 0.0
     for (h, a), v in grid.items():
         mine, theirs = (h, a) if side_is_home else (a, h)
@@ -328,7 +333,11 @@ def count_chance(grid, market, side_is_home, side, point):
             win += v
         elif x == 0:
             push += v
-    return win / (1 - push) if push < 1 else 0.5
+    return (win / (1 - push) if push < 1 else 0.5), push
+
+
+def count_chance(grid, market, side_is_home, side, point):
+    return count_chance_push(grid, market, side_is_home, side, point)[0]
 
 
 # ---------- tonight's starter: goalie (NHL) or pitcher (MLB) ----------
@@ -528,17 +537,20 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
         checks.append({"key": "period", "label": f"{period} share", "prob": None, "n": 0,
                        "detail": f"{f:.0%} of the full-game projection ({margin:+.1f} margin, {tot:.1f} total)"})
     def cond_over(mu, sd, line):
-        """P(over | no push) for a whole-number line; plain P(over) else.
-        A push refunds, so the shipped chance conditions it out -- the
-        NHL/MLB grid and football paths already do."""
+        """(P(over | no push), push chance) for a whole-number line; plain
+        (P(over), 0) else. A push refunds, so the shipped chance
+        conditions it out -- the NHL/MLB grid and football paths already
+        do -- and push_prob carries the mass EV needs."""
         if line is None or not float(line).is_integer() or not sd:
-            return 1 - phi((line - mu) / sd) if sd else 0.5
+            return (1 - phi((line - mu) / sd) if sd else 0.5), 0.0
         p_over = 1 - phi((line + 0.5 - mu) / sd)
         p_under = phi((line - 0.5 - mu) / sd)
-        return p_over / (p_over + p_under) if p_over + p_under > 0 else 0.5
+        push = max(0.0, 1.0 - p_over - p_under)
+        return (p_over / (p_over + p_under) if p_over + p_under > 0 else 0.5), push
+    push_prob = 0.0
     if market == "Game Total":
         proj = pt_
-        p_over = cond_over(proj, ptsd, point)
+        p_over, push_prob = cond_over(proj, ptsd, point)
         p = p_over if side == "Over" else 1 - p_over
         checks.append({"key": "total", "label": "Projected total" + tag, "prob": p, "n": min(h["n"], a["n"]),
                        "detail": f"{proj:.1f} vs the {point:g} line ({how}"
@@ -547,7 +559,7 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
         m = pm if side_is_home else -pm
         proj = (pt_ + m) / 2
         sd_t = math.sqrt(ptsd ** 2 + psd ** 2) / 2
-        p_over = cond_over(proj, sd_t, point)
+        p_over, push_prob = cond_over(proj, sd_t, point)
         p = p_over if side == "Over" else 1 - p_over
         checks.append({"key": "total", "label": "Projected team points" + tag, "prob": p,
                        "n": min(h["n"], a["n"]),
@@ -558,11 +570,17 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
         football = sport in KEY_NUMBERS and not period
         if market == "Spread":
             # Cover = margin over -point; whole-number spreads push.
-            p = football_cover(sport, m, psd, point) if football else \
-                cond_over(m, psd, -float(point or 0))
+            if football:
+                p, push_prob = football_cover_push(sport, m, psd, point)
+            else:
+                p_over, push_prob = cond_over(m, psd, -float(point or 0))
+                p = p_over
             detail = f"Projects {'+' if m >= 0 else ''}{m:.1f} for this side vs {point:+g}"
         else:
-            p = football_cover(sport, m, psd, 0.0) if football else phi(m / psd)
+            if football:
+                p, push_prob = football_cover_push(sport, m, psd, 0.0)
+            else:
+                p, push_prob = phi(m / psd), 0.0
             detail = f"Projects {'+' if m >= 0 else ''}{m:.1f} for this side"
         if football and float(point or 0).is_integer() and abs(float(point or 0)) in (3, 7, 10):
             detail += f" · {abs(point):g} is a key number: games often land exactly there and push"
@@ -572,7 +590,8 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
     if grid is not None and (market == "Moneyline" or point is not None):
         # Hockey and baseball scores are whole numbers: read the chance off the score grid, with
         # pushes refunded and a tie settled by one more goal / run, as books grade it.
-        p = count_chance(grid, market, bool(side_is_home), side, float(point or 0))
+        p, push_prob = count_chance_push(grid, market, bool(side_is_home), side,
+                                         float(point or 0))
         checks[-1]["prob"] = p
         if float(point or 0).is_integer() and market != "Moneyline":
             checks[-1]["detail"] += f" · a whole-number line can push, so this is the chance given no push"
@@ -582,4 +601,5 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
     if n < 10:
         notes.append(f"Only {n} games this season — ratings are rough")
     return {"prob": round(p * 100, 1), "proj": round(proj, 1), "checks": checks, "notes": notes,
-            "confidence": conf, "n": n, "line": point, "side": side, "kind": "team", "game": game}
+            "confidence": conf, "n": n, "line": point, "side": side, "kind": "team", "game": game,
+            "push_prob": round(min(max(push_prob, 0.0), 0.999), 4)}

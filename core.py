@@ -303,6 +303,89 @@ def prob_meta(r):
     return {k: v for k, v in meta.items() if v is not None}
 
 
+def _push_q(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) and 0 <= v < 1 else None
+
+
+def _push_estimate(r, bm, point):
+    """Normal-approx push mass for a whole line with no sim/model number
+    (bsim never stamps one): P(stat lands exactly on the line) from the
+    projection and the market's usual swing. An estimate, labeled as one
+    wherever it is used; still far closer than claiming q=0."""
+    sport = r.get("sport")
+    period, _ = split_market(r.get("market"))
+    scale = math.sqrt(PERIODS.get(period, 1.0))
+    mu = _num((r.get("model") or {}).get("proj"))
+    if mu is None:
+        mu = _num(r.get("proj"))
+    if bm == "Spread" or bm == "Moneyline":
+        line = -float(point or 0)
+        sd = (SIGMA_FIXED.get("spreads", {}).get(sport)
+              or SIGMA_FIXED.get("totals", {}).get(sport) or 12.0) * scale
+        mu = mu if mu is not None else line
+    elif bm in ("Game Total", "Team Total"):
+        line = float(point)
+        sd = (SIGMA_FIXED.get("totals", {}).get(sport) or 12.0) * scale
+        if bm == "Team Total":
+            sd *= 0.62
+        mu = mu if mu is not None else line
+    else:
+        line = float(point)
+        key = {v: k for k, v in MARKET_NAMES.items()}.get(r.get("market"))
+        sd = sigma_for(key, sport, max(abs(line), 0.5)) if key else None
+        sd = sd or max(0.8, 1.2 * math.sqrt(max(abs(line), 0.5)))
+        mu = mu if mu is not None else line
+    if not sd:
+        return None
+    q = N.cdf((line + 0.5 - mu) / sd) - N.cdf((line - 0.5 - mu) / sd)
+    return min(max(q, 0.0), 0.95)
+
+
+def push_info(r):
+    """(push chance q 0-1 or None, source) for a row. Leg probabilities
+    are push-CONDITIONAL (a push refunds), so EV needs q separately.
+    Half-lines and settled-tie moneylines are exactly 0; whole lines take
+    the model/sim mass when stamped, else a labeled estimate. A stamped
+    push_prob from an older board is honored only while the line is still
+    whole -- a line change must not inherit the old line's q."""
+    if not isinstance(r, dict):
+        return None, "unknown"
+    bm = base_market(r.get("market"))
+    point = r.get("point")
+    try:
+        point = float(point) if point is not None else None
+    except (TypeError, ValueError):
+        point = None
+    if bm == "Moneyline" and r.get("sport") not in ("NFL", "NCAAF"):
+        return 0.0, "zero"          # OT/shootout settles the tie
+    if point is not None and not point.is_integer():
+        return 0.0, "zero"          # half-line cannot push
+    if point is None and bm != "Moneyline":
+        return 0.0, "zero"          # Yes/No, anytime TD: no line to land on
+    q = _push_q((r.get("model") or {}).get("push_prob")) \
+        if isinstance(r.get("model"), dict) else None
+    if q is not None:
+        return q, "model"
+    sim = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+    q = _num(sim.get("push"))                # sim.push is a percent
+    if q is not None and 0 < q < 100:
+        return min(q / 100.0, 0.95), "sim"
+    q = _push_q(r.get("push_prob"))
+    if q is not None and not r.get("push_est"):
+        return q, "stamped"
+    q = _push_estimate(r, bm, point)
+    return (q, "estimate") if q is not None else (None, "unknown")
+
+
+def push_prob(r):
+    """Push chance (0-1) or None when it cannot even be estimated."""
+    return push_info(r)[0]
+
+
 def stamp_canonical(r):
     """Stamp the ONE shipped probability onto every field that carries it.
 
@@ -319,13 +402,31 @@ def stamp_canonical(r):
         old = _finite_prob(r.get("prob"))
         if old is not None and abs(old - p) > 0.0005 and "prob_blend" not in r:
             r["prob_blend"] = round(old * 100, 1)
-        r["p_canonical"] = round(p, 4)
-        r["prob_canonical"] = pct
-        r["true_prob"] = pct
+        if r.get("model_only") and r.get("p_cal") is None:
+            # No shipped number exists; stamping the mirrors would make
+            # a model-only estimate masquerade as canonical. prob + ev
+            # still update so parlay/display math stays honest.
+            for k in ("p_canonical", "prob_canonical", "true_prob"):
+                r.pop(k, None)
+        else:
+            r["p_canonical"] = round(p, 4)
+            r["prob_canonical"] = pct
+            r["true_prob"] = pct
         r["prob"] = pct
+        q, src = push_info(r)
+        if q is None:
+            r.pop("push_prob", None)
+            r["push_unknown"] = True
+        else:
+            r["push_prob"] = round(q, 4)
+            r["push_est"] = src == "estimate"
+            r.pop("push_unknown", None)
         if r.get("price") is not None:
             try:
-                r["ev"] = round((p * decimal(r["price"]) - 1) * 100, 1)
+                # p is push-conditional: a push refunds, so EV scales by
+                # the no-push chance. Unknown q keeps the old number and
+                # the push_unknown flag says it is approximate.
+                r["ev"] = round((1 - (q or 0.0)) * (p * decimal(r["price"]) - 1) * 100, 1)
             except (TypeError, ValueError):
                 pass
     return p
@@ -740,7 +841,11 @@ def analyze(event, sport, stale_min):
                 "second_gap_pp": second_gap_pp,
                 "best odds": fmt_odds(best["price"]),
                 "book": best["title"],
-                "ev": round((fair_ex * decimal(best["price"]) - 1) * 100, 1),
+                "ev": round((1 - (push_prob({"market": market, "point": P,
+                                            "sport": sport,
+                                            "proj": proj.get((mk, desc))
+                                            if market not in TEAM_MARKETS else None}) or 0.0))
+                            * (fair_ex * decimal(best["price"]) - 1) * 100, 1),
                 "books": len(per_book),
                 "agreement": "High" if spread < 0.03 else "Medium" if spread < 0.06 else "Low",
                 # raw fields for storage / grading
@@ -812,9 +917,21 @@ def espn_match(espn_path, start, home, away):
                 continue
             seen.add(e.get("id"))
             comp = (e.get("competitions") or [{}])[0]
-            names = [c["team"]["displayName"] for c in comp.get("competitors", [])]
+            try:
+                names = [c["team"]["displayName"] for c in comp.get("competitors", [])]
+            except Exception:
+                continue
             if {tkey(n) for n in names} == keys:
-                hits.append((e, comp, {team_full(n) for n in names} == want))
+                full_match = {team_full(n) for n in names} == want
+                # Nickname-only with full names known both sides and
+                # disagreeing is a different team (Georgia vs Mississippi
+                # State Bulldogs): grading on its box score corrupts the
+                # record, so no match beats a wrong match.
+                if not full_match and len(names) == 2 \
+                        and all(len(n.split()) >= 2 for n in names) \
+                        and len(home.split()) >= 2 and len(away.split()) >= 2:
+                    continue
+                hits.append((e, comp, full_match))
     if not hits:
         return None, None
     full = [h for h in hits if h[2]]
@@ -885,12 +1002,22 @@ def live_scores(sport, games, now=None):
         by_day.setdefault(day, []).append((key, home, away, start))
     out = {}
     for day, day_games in by_day.items():
-        entries = [feeds.parse_score_event(e)
-                   for e in _espn_scoreboard(espn_path, day)]
+        try:
+            entries = [feeds.parse_score_event(e)
+                       for e in _espn_scoreboard(espn_path, day)]
+        except Exception as _exc:
+            log_fail("core.live_scores", _exc, level="debug")
+            continue
         entries = [e for e in entries if e]
         for key, home, away, start in day_games:
-            info = feeds.score_info(
-                feeds.match_score_event(entries, home, away, start), sport)
+            # One bad event/game must not kill the whole slate's scores.
+            try:
+                info = feeds.score_info(
+                    feeds.match_score_event(entries, home, away, start), sport,
+                    home=home, away=away)
+            except Exception as _exc:
+                log_fail("core.live_scores", _exc, level="debug")
+                continue
             if info:
                 out[key] = info
     return out
@@ -1370,7 +1497,7 @@ def apply_momentum(rows):
         if not adj and r["prob"] == r["_mkt0"]:
             continue
         r["prob"] = round(min(99.0, max(1.0, r["_mkt0"] + adj)), 1)
-        r["ev"] = round(r["_ev0"] + (r["prob"] - r["_mkt0"]) / 100 * decimal(r["price"]) * 100, 1)
+        r["ev"] = round(r["_ev0"] + (1 - (push_prob(r) or 0.0)) * (r["prob"] - r["_mkt0"]) / 100 * decimal(r["price"]) * 100, 1)
         r.pop("prob_market", None)
 
 
@@ -1381,9 +1508,12 @@ def _pick_payload(r, now_iso):
         "home_team": r["home"], "away_team": r["away"], "commence_time": r["commence"],
         "market": r["market"], "selection": r["selection"], "side": r["side"],
         "point": r["point"],
-        # None when the ticket line differs from the board line: no shipped
-        # probability exists for that bet, and inventing one poisons learning.
-        "prob": (round(canonical_prob(r), 4) if canonical_prob(r) is not None
+        # None when the ticket line differs from the board line, or the
+        # leg is model-only: no shipped probability exists for that bet,
+        # and inventing one poisons learning (model_prob still saves).
+        "prob": (None if r.get("model_only") and r.get("p_cal") is None
+                 and r.get("p_canonical") is None
+                 else round(canonical_prob(r), 4) if canonical_prob(r) is not None
                  else round(r["prob"] / 100, 4) if r.get("prob") is not None else None),
         "price": r["price"],
         "book": r["book"], "ev": r["ev"], "alerts": r.get("alerts", ""),
@@ -1977,7 +2107,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             r.setdefault("prob_market", r["prob"])
             bw *= thin_factor(r["model"].get("n"))  # few games: lean on the market instead
             new = (1 - bw) * r["prob_market"] + bw * r["model"]["prob"]
-            r["ev"] = round(r["ev"] + (new - r["prob"]) / 100 * decimal(r["price"]) * 100, 1)
+            r["ev"] = round(r["ev"] + (1 - (push_prob(r) or 0.0)) * (new - r["prob"]) / 100 * decimal(r["price"]) * 100, 1)
             r["prob"] = round(new, 1)
 
     import teams  # team rating model: spreads, moneylines, totals
@@ -2063,8 +2193,13 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         for r in rows:
             rs_ = r.pop("rsim", None)
             if rs_ and r.get("model") and r["model"].get("kind") != "team":
-                r["sim"] = {**(r.get("sim") or {}), **rs_,
-                            "push": rs_.get("push", (r.get("sim") or {}).get("push", 0.0))}
+                # bsim never stamps push; defaulting it to 0.0 claimed a
+                # whole line cannot push. Keep the light sim's mass when
+                # there is one, else leave it absent (push_info estimates).
+                merged = {**(r.get("sim") or {}), **rs_}
+                if "push" not in rs_ and (r.get("sim") or {}).get("push") is None:
+                    merged.pop("push", None)
+                r["sim"] = merged
     for r in rows:
         m, sm = r.get("model"), r.get("sim")
         if not m or not sm or m.get("kind") == "team":
@@ -2136,7 +2271,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             sc = MARKET_CLV.get((r.get("sport") or "", r["market"])) or {}
             bar = (f" · bar raised +{bump:g}%: your {r['market']} plays averaged {sc.get('clv', 0):+.1f} pts "
                    f"vs the closing line over {sc.get('n', 0)}")
-        r["price_needed"] = american((1 + ev_min / 100) / p) if p else ""
+        q_ = push_prob(r) or 0.0
+        r["price_needed"] = american((1 + ev_min / (100 * (1 - q_))) / p) if p else ""
         r["kalshi_max"] = kalshi_max_cents(p, ev_min)
         if r.get("move_pp", 0) <= -3:
             gates["Price"] = ("fail", "Market moving against this side")
@@ -2447,7 +2583,8 @@ def _refresh_price_risk(r):
         sc = MARKET_CLV.get((r.get("sport") or "", r.get("market"))) or {}
         bar = (f" · bar raised +{bump:g}%: your {r['market']} plays averaged {sc.get('clv', 0):+.1f} pts "
                f"vs the closing line over {sc.get('n', 0)}")
-    r["price_needed"] = american((1 + ev_min / 100) / p) if p else ""
+    q_ = push_prob(r) or 0.0
+    r["price_needed"] = american((1 + ev_min / (100 * (1 - q_))) / p) if p else ""
     r["kalshi_max"] = kalshi_max_cents(p, ev_min)
     if r.get("move_pp", 0) <= -3:
         gates["Price"] = ("fail", "Market moving against this side")
@@ -2562,7 +2699,7 @@ def order_ladders(rows):
                     continue
                 new = round(new, 1)
                 if put == "prob":
-                    r["ev"] = round(r["ev"] + (new - r["prob"]) / 100 * decimal(r["price"]) * 100, 1) \
+                    r["ev"] = round(r["ev"] + (1 - (push_prob(r) or 0.0)) * (new - r["prob"]) / 100 * decimal(r["price"]) * 100, 1) \
                         if r.get("ev") is not None and r.get("price") is not None else r.get("ev")
                     r["prob"] = new
                     r["ladder"] = True
@@ -2616,7 +2753,9 @@ def score_bet(r):
         r["edge_kind"], r["edge_pp"] = "model", round(true - market, 1)
     else:  # no model for this market: the edge is the best price vs the fair price
         r["edge_kind"], r["edge_pp"] = "price", round(market - imp, 1) if imp is not None else None
-    r["ev_units"] = round(true / 100 * decimal(price) - 1, 2) if price is not None else None
+    q_ = push_prob(r) or 0.0
+    r["ev_units"] = round((1 - q_) * (true / 100 * decimal(price) - 1), 2) \
+        if price is not None else None
     r["worth"] = american(100 / true) if 0 < true < 100 else ""
     st_ = {k: v[0] for k, v in (r.get("gates") or {}).items()}
     c = conviction(r["edge_pp"] or 0, gates=st_, n_risks=len(r.get("risks") or []),
@@ -3011,10 +3150,18 @@ def validation_rows():
     (props_outcomes) plus saved picks not on a board, deduped by pick_key
     via graded_rows. This is the unbiased sample -- validating only on
     PLAY/HIGH picks scores the selection, not the probability."""
-    return graded_rows(
+    rows = graded_rows(
         "sport,market,side,prob,result,book_probs,model_prob,model_checks,verdict,"
         "event_id,commence_time,selection,point,price",
         optional=("market_prob", "board_pulled_at", "ev", "sim_prob"))
+    # Boundary rename: DB prob is a fraction, board prob is a percent, and
+    # a bare value can't say which. prob_db is read as a fraction by
+    # pricing.canonical_prob unconditionally, so validation/backtest/
+    # signals never magnitude-guess a graded row.
+    for r in rows:
+        if "prob" in r:
+            r["prob_db"] = r.pop("prob")
+    return rows
 
 
 LINE_HIST_EVENTS = 400  # most recent graded games whose line history learning reads
@@ -3699,13 +3846,18 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
     add_flags(rows, inj, ctx)
     add_recent([r for r in rows if r["market"] in TEAM_MARKETS], sport, ctx)
     apply_checks(rows, sport, ctx, inj, min_prob)
-    log_picks([r for r in rows if r["verdict"] in ("PLAY", "HIGH")],
-              refresh=[r for r in rows if r["verdict"] not in ("PLAY", "HIGH")
-                       and not r.get("alt")])
+    # The save result travels with the board: alerting on a PLAY whose
+    # save failed re-alerts it every pull (known_verdicts never sees it),
+    # so jobs/pull.py must be able to tell "saved" from "save failed".
+    save_error = log_picks(
+        [r for r in rows if r["verdict"] in ("PLAY", "HIGH")],
+        refresh=[r for r in rows if r["verdict"] not in ("PLAY", "HIGH")
+                 and not r.get("alt")])
     pulled = datetime.now(timezone.utc)
     gv = {"id": g["id"], "sport": sport, "game": {k: v for k, v in g.items() if k != "_start"},
           "rows": rows, "ctx": ctx, "inj": inj, "credits": credits, "stale": stale,
-          "pulled": pulled.isoformat(), "min_prob": min_prob, "markets": tuple(markets), "raw": raw}
+          "pulled": pulled.isoformat(), "min_prob": min_prob, "markets": tuple(markets), "raw": raw,
+          "save_error": save_error}
     if save:
         save_board(gv)
     return gv
@@ -3896,6 +4048,54 @@ def pk(r):
     return f"{r['event_id']}|{r['market']}|{r['selection']}|{r['side']}|{r['point']}"
 
 
+def board_rows_for(boards, name, market, nxt=None, team_name=None):
+    """{side: row} for this player + market from ONE board game, or None.
+
+    Pinned to the player's next game when nxt (model.next_game dict) is
+    known: the opponent must be in the row's game and the board game's
+    start must be the nearest to nxt's date (a doubleheader's game 2 and
+    tomorrow's rematch must not bleed into tonight's check). A board game
+    more than 12h from the next game is a different game, not a match.
+    Without nxt, the earliest-starting matching game wins."""
+    by_event = {}
+    for gv in boards or []:
+        for r in (gv or {}).get("rows") or []:
+            if r.get("market") != market or r.get("alt"):
+                continue
+            if pkey(r.get("selection") or "") != pkey(name or ""):
+                continue
+            by_event.setdefault(r.get("event_id"), {})[r.get("side")] = r
+    if not by_event:
+        return None
+    def start_of(rows):
+        r = next(iter(rows.values()))
+        try:
+            return ts(r.get("commence"))
+        except Exception:
+            return None
+    cands = list(by_event.values())
+    if nxt and nxt.get("date"):
+        try:
+            want = ts(nxt["date"])
+        except Exception:
+            want = None
+        opp = tkey(nxt.get("opp_name") or "")
+        if opp:
+            cands = [rows for rows in cands
+                     if opp in {tkey(next(iter(rows.values())).get("home") or ""),
+                                tkey(next(iter(rows.values())).get("away") or "")}]
+        if want is not None:
+            cands = [rows for rows in cands if start_of(rows) is not None
+                     and abs((start_of(rows) - want).total_seconds()) <= 12 * 3600]
+            if not cands:
+                return None
+            return min(cands, key=lambda rows: abs((start_of(rows) - want).total_seconds()))
+    if not cands:
+        return None
+    far = datetime.max.replace(tzinfo=timezone.utc)
+    return min(cands, key=lambda rows: start_of(rows) or far)
+
+
 def conflict(a, b):
     """True if two legs can never both win."""
     if a["event_id"] != b["event_id"] or a["market"] != b["market"]:
@@ -4036,13 +4236,34 @@ def leg_link(a, b):
 PARLAY_METHOD = {"last": None}  # "sim" when same-game legs were priced from the game simulation
 
 
-def parlay_math(legs, sims=40000):
-    """(chance all legs hit, best single book, its decimal odds, chance if independent).
+def parlay_detail(legs, sims=40000, dec=None):
+    """Push-correct parlay pricing. Leg probs p are push-CONDITIONAL and
+    q is each leg's push chance, so a leg wins outright with w=(1-q)p,
+    pushes (refunds that leg, parlay continues at the reduced payout)
+    with q, and loses otherwise. Returns a dict:
 
-    Leg chances are canonical probabilities. Small-p tails deepen to 100k.
-    """
+      prob       P(every leg wins outright) -- the full-payout chance
+      indep      prob if legs were independent (product of w)
+      prob_cond  P(all hit | no pushes), the old parlay_math number
+      p_no_loss  P(no leg loses) = prob + push-and-rest-win mass
+      book/dec   best single book and its full decimal payout
+      ev         expected profit per unit at dec (push subsets priced at
+                 the reduced payout), or None with no price
+      fair_dec   full-payout decimal that makes ev zero
+      method     "indep" | "sim" | "corr"; push_approx when the joint
+                 came from sim/corr and the push correction is the
+                 approximation prob_cond * prod(1-q) (the joint sim is
+                 not a 3-outcome sim), clamped to the Frechet bounds
+      approximate  any q estimated/unknown, a model-only leg, or nested
+                 legs reduced to the harder one
+
+    Independent legs are exact: ev = prod(w_i d_i + q_i) - 1. With q=0
+    everywhere this is identical to the pre-push math. dec overrides the
+    book payout (a ticket's actual parlay odds); push subsets then pay
+    dec / prod(d_i for pushed legs)."""
     import hashlib
     import numpy as np
+    legs = list(legs or [])
     # Identical/nested legs (Over 20.5 + Over 24.5, same player/market)
     # are one event: the joint chance is the harder leg's chance, not a
     # correlation approximation that understates it (0.577 vs true 0.60).
@@ -4064,42 +4285,79 @@ def parlay_math(legs, sims=40000):
         if harder:
             reduced[key] = l
     legs_p = list(reduced.values()) if len(reduced) < len(legs) else legs
-    probs = [min(max(canonical_prob(l) or l["prob"] / 100, 0.001), 0.999) for l in legs_p]
+    nested = len(legs_p) < len(legs)
+    probs, qs, q_src = [], [], []
+    for l in legs_p:
+        p = canonical_prob(l)
+        if p is None:
+            p = (l.get("prob") or 0) / 100
+        probs.append(min(max(p, 0.001), 0.999))
+        q, src = push_info(l)
+        qs.append(q or 0.0)
+        q_src.append(src)
+    ws = [(1 - q) * p for p, q in zip(probs, qs)]
     if probs and (min(probs) < 0.05 or float(np.prod(probs)) < 0.02):
         sims = max(sims, 100000)
-    indep = float(np.prod(probs)) if probs else 1.0
-    prob = indep
+    indep_cond = float(np.prod(probs)) if probs else 1.0
+    indep = float(np.prod(ws)) if ws else 1.0
+    prob_cond = indep_cond
+    method = "indep"
     n = len(legs_p)
-    # Same-game legs: replay the simulated game when every leg in it has sim inputs.
     groups = defaultdict(list)
     for l in legs_p:
-        groups[l["event_id"]].append(l)
-    if n >= 2 and any(len(g) > 1 for g in groups.values()):
+        groups[l.get("event_id")].append(l)
+    same_game = n >= 2 and any(len(g) > 1 for g in groups.values())
+    if same_game:
         import sim
-        sims_ok = {e: sim.joint(g, runs=max(10000, sims)) for e, g in groups.items() if len(g) > 1}
+        sims_ok = {e: sim.joint(g, runs=max(10000, sims))
+                   for e, g in groups.items() if len(g) > 1}
         if all(v is not None for v in sims_ok.values()):
-            prob = 1.0
+            prob_cond = 1.0
             for e, g in groups.items():
-                prob *= sims_ok[e] if len(g) > 1 else min(max(canonical_prob(g[0]) or g[0]["prob"] / 100, 0.001), 0.999)
-            PARLAY_METHOD["last"] = "sim"
-            n = 0  # skip the rough-correlation fallback below
+                prob_cond *= sims_ok[e] if len(g) > 1 else \
+                    min(max(canonical_prob(g[0]) or (g[0].get("prob") or 0) / 100,
+                            0.001), 0.999)
+            method = "sim"
         else:
-            PARLAY_METHOD["last"] = "corr"
-    if n >= 2 and any(legs_p[i]["event_id"] == legs_p[j]["event_id"]
-                      for i in range(n) for j in range(i + 1, n)):
-        C = np.eye(n)
-        for i in range(n):
-            for j in range(i + 1, n):
-                C[i, j] = C[j, i] = leg_corr(legs_p[i], legs_p[j])
-        w, V = np.linalg.eigh(C)  # make sure it's a valid correlation matrix
-        C = V @ np.diag(np.clip(w, 1e-6, None)) @ V.T
-        d = np.sqrt(np.diag(C))
-        C = C / np.outer(d, d)
-        seed_src = "|".join(str(l.get("event_id")) for l in legs)
-        rng = np.random.default_rng(int(hashlib.sha256(seed_src.encode()).hexdigest()[:8], 16))
-        z = rng.multivariate_normal(np.zeros(n), C, size=sims)
-        cut = np.array([N.inv_cdf(p) for p in probs])
-        prob = float((z < cut).all(axis=1).mean())
+            method = "corr"
+            try:
+                C = np.eye(n)
+                for i in range(n):
+                    for j in range(i + 1, n):
+                        C[i, j] = C[j, i] = leg_corr(legs_p[i], legs_p[j])
+                w_, V = np.linalg.eigh(C)  # make sure it's a valid correlation matrix
+                C = V @ np.diag(np.clip(w_, 1e-6, None)) @ V.T
+                d_ = np.sqrt(np.diag(C))
+                C = C / np.outer(d_, d_)
+                seed_src = "|".join(str(l.get("event_id")) for l in legs)
+                rng = np.random.default_rng(
+                    int(hashlib.sha256(seed_src.encode()).hexdigest()[:8], 16))
+                z = rng.multivariate_normal(np.zeros(n), C, size=sims)
+                cut = np.array([N.inv_cdf(p) for p in probs])
+                prob_cond = float((z < cut).all(axis=1).mean())
+            except Exception as _exc:
+                log_fail("core.parlay_detail", _exc, level="debug")
+                prob_cond, method = indep_cond, "indep"
+    PARLAY_METHOD["last"] = method
+    # Frechet bounds for the outright-win joint: no correlation story can
+    # put it outside [max(0, sum(w)-(n-1)), min(w)].
+    if ws:
+        lo = max(0.0, sum(ws) - (len(ws) - 1))
+        hi = min(ws)
+        prob = min(max(prob_cond * float(np.prod([1 - q for q in qs])), lo), hi) \
+            if method != "indep" else indep
+    else:
+        prob = 1.0
+    # P(no leg loses): exact under independence; correlated keeps the
+    # independent push-and-rest-win mass on top of the joint, clamped to
+    # the Frechet bounds of the not-lose events.
+    rs = [w + q for w, q in zip(ws, qs)]
+    p_no_loss_indep = float(np.prod(rs)) if rs else 1.0
+    if method == "indep" or not rs:
+        p_no_loss = p_no_loss_indep
+    else:
+        lo = max(prob, sum(rs) - (len(rs) - 1))
+        p_no_loss = min(max(prob + (p_no_loss_indep - indep), lo), min(rs), 1.0)
     common = set.intersection(*[set(l.get("prices", {})) for l in legs]) if legs else set()
     best_book, best_dec = None, None
     for b in common:  # a parlay has to be placed at ONE book
@@ -4108,7 +4366,70 @@ def parlay_math(legs, sims=40000):
             dd *= decimal(l["prices"][b])
         if best_dec is None or dd > best_dec:
             best_book, best_dec = b, dd
-    return prob, best_book, best_dec, indep
+    # Per-leg decimals for the reduced legs (push subsets pay the product
+    # of the legs that did not push).
+    leg_decs = []
+    for l in legs_p:
+        price = (l.get("prices") or {}).get(best_book) if best_book else None
+        if price is None:
+            price = l.get("price")
+        d = decimal(price) if price is not None else float("nan")
+        leg_decs.append(d if math.isfinite(d) and d > 1 else None)
+    # Push-subset terms under independence: sum over nonempty S of
+    # P(S pushes, rest win) * prod_{i not in S} d_i. Exact for indep;
+    # the correlated path keeps these terms and only replaces the
+    # full-win mass, which is the labeled approximation.
+    push_terms = 0.0
+    push_ratio = 0.0   # same subsets as a share of an external dec
+    if all(d is not None for d in leg_decs) and 0 < n <= 12:
+        for mask in range(1, 1 << n):
+            p_sub, d_sub, ratio = 1.0, 1.0, 1.0
+            for i in range(n):
+                if mask >> i & 1:
+                    p_sub *= qs[i]
+                    ratio /= leg_decs[i]
+                else:
+                    p_sub *= ws[i]
+                    d_sub *= leg_decs[i]
+            push_terms += p_sub * d_sub
+            push_ratio += p_sub * ratio
+    fair_dec = (1 - push_terms) / prob if prob > 0 and push_terms < 1 else None
+    use_dec = dec if dec is not None else best_dec
+    ev = None
+    if use_dec is not None and math.isfinite(use_dec) and use_dec > 1:
+        if dec is not None:
+            ev = prob * use_dec + use_dec * push_ratio - 1
+        elif method == "indep" and not nested and all(d is not None for d in leg_decs):
+            ev = float(np.prod([w * d + q for w, d, q in zip(ws, leg_decs, qs)])) - 1 \
+                if ws else 0.0
+        else:
+            ev = prob * use_dec + push_terms - 1
+    return {
+        "prob": prob, "indep": indep, "prob_cond": prob_cond,
+        "indep_cond": indep_cond, "p_no_loss": p_no_loss,
+        "book": best_book, "dec": best_dec, "ev": ev, "fair_dec": fair_dec,
+        "method": method,
+        "push_approx": method != "indep" and any(q > 0 for q in qs),
+        "approximate": bool(nested or any(s in ("estimate", "unknown") for s in q_src)
+                            or any(l.get("model_only") for l in legs_p)
+                            or (any(q > 0 for q in qs)
+                                and any(d is None for d in leg_decs))),
+        "push_unknown": any(s == "unknown" for s in q_src),
+        "push_est": any(s == "estimate" for s in q_src),
+        "model_only": sum(1 for l in legs_p if l.get("model_only")),
+        "nested": nested,
+        "legs": [{"p": p, "q": q, "w": w, "d": d, "q_source": src}
+                 for p, q, w, d, src in zip(probs, qs, ws, leg_decs, q_src)],
+    }
+
+
+def parlay_math(legs, sims=40000):
+    """(chance all legs win outright, best single book, its decimal odds,
+    chance if independent). Push-correct: a whole-line leg that pushes
+    does not pay the full payout, so prob is P(all win), not the old
+    push-conditional product. parlay_detail() has EV/fair/no-loss."""
+    d = parlay_detail(legs, sims=sims)
+    return d["prob"], d["book"], d["dec"], d["indep"]
 
 
 # ---------- bets you actually placed ----------

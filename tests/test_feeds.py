@@ -116,3 +116,41 @@ try:
 finally:
     core.requests.get=_real_get; core._espn_scoreboard.clear()
 print("live scores ok")
+
+# ---------- live-score seams: orientation / wrong game / postponed / period ----------
+# ESPN home/away reversed vs the odds feed: scores orient to the odds feed.
+_e=feeds.parse_score_event(_ev("Boston Celtics","BOS",78,"Miami Heat","MIA",74,
+    "in","STATUS_IN_PROGRESS","4:12 - 3rd Quarter"))
+_i=feeds.score_info(_e,"NBA",home="Miami Heat",away="Boston Celtics")
+assert (_i["away_abbr"],_i["away_score"],_i["home_abbr"],_i["home_score"])==("BOS",78,"MIA",74),_i
+_i=feeds.score_info(_e,"NBA",home="Boston Celtics",away="Miami Heat")
+assert (_i["away_abbr"],_i["away_score"],_i["home_abbr"],_i["home_score"])==("MIA",74,"BOS",78),_i
+# Nickname-only match with full names known both sides + mismatch: no game.
+_bull_only=[feeds.parse_score_event(_ev("Mississippi State Bulldogs","MSST",20,
+    "Alabama Crimson Tide","ALA",17,"in","STATUS_IN_PROGRESS","4:12 - 3rd Quarter"))]
+assert feeds.match_score_event(_bull_only,"Georgia Bulldogs","Alabama Crimson Tide",_start) is None
+# Postponed vs live at the same start: the played game wins.
+_both=[feeds.parse_score_event(_ev("Boston Celtics","BOS",0,"Miami Heat","MIA",0,
+        "pre","STATUS_POSTPONED","Postponed",0,"")),
+       feeds.parse_score_event(_ev("Boston Celtics","BOS",78,"Miami Heat","MIA",74,
+        "in","STATUS_IN_PROGRESS","4:12 - 3rd Quarter"))]
+assert feeds.match_score_event(_both,"Boston Celtics","Miami Heat",_start)["type"]=="STATUS_IN_PROGRESS"
+# Period coerced to int-or-None whatever ESPN sends.
+for _per,_want in [("3",3),(3.0,3),("Q3",None),(None,None),(True,None)]:
+    _p=feeds.parse_score_event(_ev("Boston Celtics","BOS",1,"Miami Heat","MIA",2,
+        "in","STATUS_IN_PROGRESS","x",_per,""))
+    assert _p["period"]==_want,(_per,_p)
+# core.live_scores: one bad game does not kill the slate.
+_real_match=feeds.match_score_event
+def _flaky(entries,home,away,start):
+    if home=="New York Knicks": raise RuntimeError("bad event")
+    return _real_match(entries,home,away,start)
+core.requests.get=_fake_get; feeds.match_score_event=_flaky
+try:
+    core._espn_scoreboard.clear(); _calls.clear()
+    _out=core.live_scores("NBA",[("g1","Boston Celtics","Miami Heat","2026-12-16T00:30:00Z"),
+                                 ("g2","New York Knicks","Chicago Bulls","2026-12-16T00:30:00Z")],now=_now)
+    assert "g1" in _out and "g2" not in _out,_out
+finally:
+    feeds.match_score_event=_real_match; core.requests.get=_real_get; core._espn_scoreboard.clear()
+print("live score seams ok")

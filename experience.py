@@ -157,7 +157,8 @@ def _fmt_odds(price):
     return f"+{p}" if p > 0 else str(p)
 
 
-def slip_text(legs, dec=None, book=None, stake=None, prob=None, indep=None):
+def slip_text(legs, dec=None, book=None, stake=None, prob=None, indep=None,
+              detail=None):
     """Book-ready copy/paste slip: legs, lines, odds, stake, payout."""
     legs = list(legs or [])
     lines = [f"{len(legs)}-leg parlay" if len(legs) > 1 else "Single bet"]
@@ -179,7 +180,49 @@ def slip_text(legs, dec=None, book=None, stake=None, prob=None, indep=None):
         if indep is not None and abs(prob - indep) >= 0.002:
             extra = f" ({indep:.1%} if legs were unrelated — they're linked)"
         lines.append(f"App chance all hit: {prob:.1%}{extra}")
+    # Push-correct detail (core.parlay_detail): whole-line legs can push,
+    # refunding that leg while the rest still pays at reduced odds, so
+    # "all hit" understates the no-loss chance and prob x dec overstates EV.
+    if detail and detail.get("p_no_loss") is not None and prob is not None \
+            and detail["p_no_loss"] > prob + 0.0005:
+        lines.append(f"No-loss chance (pushes refund that leg): "
+                     f"{detail['p_no_loss']:.1%}")
+    if detail and detail.get("ev") is not None:
+        approx = " (approx.)" if detail.get("approximate") or \
+            detail.get("push_approx") else ""
+        lines.append(f"Edge: {detail['ev']:+.1%}{approx}")
     return "\n".join(lines)
+
+
+def check_headline(model_prob_pct, board_row, price=None):
+    """Check-a-prop headline numbers. When tonight's board has this exact
+    line, the shipped canonical probability is the headline (ring, fair,
+    edge, EV, conviction, share) and the stats-model number is only a
+    diagnostic -- the old screen headlined the model and called the
+    board's canonical number "Market says", which it is not (it already
+    blends model + market + calibration). No board row: model-only, and
+    labeled so. EV is push-correct via the board row's push chance."""
+    from pricing import canonical_prob, decimal, implied
+    mr = board_row or None
+    p_can = canonical_prob(mr) if mr else None
+    if p_can is not None:
+        prob_pct, source = p_can * 100, "board"
+    else:
+        prob_pct, source = model_prob_pct, "model"
+        mr = None
+    be = implied(price) * 100 if price else None
+    q = 0.0
+    if mr is not None:
+        import core as _core
+        q = _core.push_prob(mr) or 0.0
+    ev_units = None
+    if price and prob_pct is not None:
+        ev_units = round((1 - q) * (prob_pct / 100 * decimal(price) - 1), 2)
+    return {"prob_pct": prob_pct, "source": source, "model_only": source == "model",
+            "model_prob_pct": model_prob_pct, "board_row": mr,
+            "edge_pp": round(prob_pct - be, 1) if be is not None and prob_pct is not None else None,
+            "ev_units": ev_units, "push_prob": q,
+            "fair_pct": prob_pct}
 
 
 def _implied(price):

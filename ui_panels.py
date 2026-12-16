@@ -65,13 +65,13 @@ def kalshi_quote(r):
 
 
 def price_line(r):
-    """Headline price. Cents and implied % on Kalshi. American odds only for a sportsbook."""
-    k = kalshi_quote(r)
-    if not k:
-        odds, book = r.get("best odds") or "", r.get("book") or ""
-        return f"<b>{_esc(odds)}</b> at {_esc(book)}" if book else f"<b>{_esc(odds)}</b>"
-    cents = int(k["ask_cents"])
-    return f"<b>Kalshi</b> · {cents}% implied chance"
+    """Headline price for a sportsbook. Kalshi returns "" — the .kx box
+    right below already shows the ask big, so repeating the implied %
+    here was the same number twice on one card."""
+    if kalshi_quote(r):
+        return ""
+    odds, book = r.get("best odds") or "", r.get("book") or ""
+    return f"<b>{_esc(odds)}</b> at {_esc(book)}" if book else f"<b>{_esc(odds)}</b>"
 
 
 def price_vs(r):
@@ -106,15 +106,37 @@ def spark_html(marks):
     return f'<span class="spark" title="Recent hits">{bars}</span>'
 
 
-def edge_html(r):
-    ev = r.get("ev")
-    if ev is None:
-        edge = r.get("edge_pp")
-        if edge is None:
-            return ""
-        ev = edge
-    width = max(4, min(100, 50 + float(ev) * 4))
-    return f'<div class="edge" title="Edge"><i style="width:{width:.0f}%"></i></div>'
+def edge_html(r, label=True):
+    """Edge bar with its number on it: 'Edge +4.2 pts · EV +0.08u'.
+
+    The bar alone was an unlabeled 8px strip, green even at negative EV.
+    label=False keeps just the bar for full-density cards, where the
+    read strip below already prints edge + EV (no number twice)."""
+    def num(key):
+        try:
+            return float(r[key]) if r.get(key) is not None else None
+        except (TypeError, ValueError):
+            return None
+    edge, evu, ev = num("edge_pp"), num("ev_units"), num("ev")
+    if edge is None and evu is None and ev is None:
+        return ""
+    # Sign that decides red vs green: EV per unit when we have it.
+    sign = evu if evu is not None else ev if ev is not None else edge
+    neg = sign is not None and sign < 0
+    width_src = ev if ev is not None else edge if edge is not None else evu * 100
+    width = max(4, min(100, 50 + width_src * 4))
+    bar = (f'<div class="edge{" neg" if neg else ""}" title="Edge">'
+           f'<i style="width:{width:.0f}%"></i></div>')
+    if not label:
+        return bar
+    bits = []
+    if edge is not None:
+        bits.append(f"Edge <b>{edge:+.1f} pts</b>")
+    if evu is not None:
+        bits.append(f"EV <b>{evu:+.2f}u</b>")
+    elif ev is not None:
+        bits.append(f"EV <b>{ev:+.1f}%</b>")
+    return f'<div class="edge-l{" neg" if neg else ""}">{" · ".join(bits)}</div>' + bar
 
 
 _TOTAL_UNIT = {"NHL": "goals", "MLB": "runs", "NBA": "points",

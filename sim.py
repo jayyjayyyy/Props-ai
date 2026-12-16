@@ -15,6 +15,17 @@ Player stat lines:
   Every new multiplier is mean-1 (sample-centred or centred on the old deterministic
   cut), so the correlations move joint prices without moving each leg's own mean;
   their variance is spent out of the model's phi/sd budget in stat(), not added to it.
+  The stacked multipliers can overshoot that budget on their own (Pass Yds: sim sd
+  87 vs model 55 before this fix), so the combined log-multiplier is scaled down
+  to a capped share of the budget and the residual draw takes the rest -- marginal
+  mean/sd/P-at-line then match the model curve, with the shared factors still
+  shared, just at loadings the model's own dispersion can afford.
+  Combo stats are derived from their components drawn once per player
+  (Pts+Reb+Ast = Points + Rebounds + Assists in every run, goals are a binomial
+  slice of shots on goal, points are 3*3PM plus a residual), and every latent
+  draw comes from a substream seeded by game+player+market, so leg order does
+  not move a leg's price and a 0.01 margin nudge is a common-random-numbers
+  nudge, not a new simulation.
 then a normal draw (yards, points) or Poisson draw (counts) around that. The base is solved so the
 simulator agrees with the stats model's chance at the line before the game-script effects, so the
 sim only moves a prop where the game script itself says it should.
@@ -90,6 +101,38 @@ NHL_STATE = {"Shots on Goal": -0.06, "Goals": -0.03, "Assists": -0.03, "Points":
 PERIOD_F = {"1H": 0.5, "1Q": 0.25, "1P": 1 / 3}
 PERIOD_SD = {"1H": 0.66, "1Q": 0.45, "1P": 0.55}
 PERIOD_RHO = {"1H": 0.75, "1Q": 0.5, "1P": 0.55}   # how much the period tracks the full game
+# Cap on the share of a leg's model variance budget (phi, or (sd/mu)^2) that
+# the stacked game-script multipliers may spend. The rest stays in the
+# residual draw: if the multipliers spent it all, the marginal would be a
+# skewed lognormal with the right sd but P(over at the mean) ~4pp low.
+MULT_BUDGET_SHARE = 0.40
+# Combo markets derived from components drawn once per player per game.
+COMBO_COMPONENTS = {
+    "Pts+Reb+Ast": ("Points", "Rebounds", "Assists"),
+    "Pts+Reb": ("Points", "Rebounds"),
+    "Pts+Ast": ("Points", "Assists"),
+    "Reb+Ast": ("Rebounds", "Assists"),
+    "Rush+Rec Yds": ("Rush Yds", "Rec Yds"),
+}
+# Typical component shares of the combo mean, used only for components with
+# no leg of their own on the board / in the parlay (known components keep
+# their own mu and the unknown ones fill the remainder of the combo mean).
+COMBO_SHARES = {
+    "Pts+Reb+Ast": (0.60, 0.24, 0.16), "Pts+Reb": (0.71, 0.29),
+    "Pts+Ast": (0.76, 0.24), "Reb+Ast": (0.60, 0.40),
+    "Rush+Rec Yds": (0.55, 0.45),
+}
+NHL_POINTS_COMPONENTS = ("Goals", "Assists")   # NHL "Points" = goals + assists
+NHL_POINTS_SHARES = (0.38, 0.62)
+# Synthetic component legs (no leg of their own): typical dispersion.
+_COMPONENT_CV = {"Points": 0.34, "Rush Yds": 0.45, "Rec Yds": 0.50}
+_COMPONENT_PHI = {"Rebounds": 0.087, "Assists": 0.086, "Goals": 1.33}
+# Physical floors for smooth stats (a normal draw can go below zero;
+# flooring does not move P(over) at any posted line above the floor).
+STAT_FLOOR = {"Points": 0.0, "Pts+Reb+Ast": 0.0, "Pts+Reb": 0.0, "Pts+Ast": 0.0,
+              "Reb+Ast": 0.0, "Completions": 0.0, "Saves": 0.0,
+              "Rush Yds": -10.0, "Rec Yds": -10.0, "Rush+Rec Yds": -10.0,
+              "Pass Yds": -20.0}
 
 
 def game_seed(*parts):
@@ -188,10 +231,14 @@ class Game:
     def __init__(self, gp, runs=RUNS, seed=None):
         self.gp, self.runs = gp, runs
         if seed is None:
+            # Seed excludes the continuous margin/total: they are inputs the
+            # same latent game script is read at, so nudging the projection
+            # by 0.01 moves prices by ~0.01 worth (common random numbers),
+            # instead of reseeding the whole simulation.
             seed = game_seed(gp.get("sport"), gp.get("event_id"), gp.get("home"),
-                             gp.get("away"), gp.get("commence"), gp.get("margin"), gp.get("total"))
+                             gp.get("away"), gp.get("commence"))
         self.seed = seed
-        self.rng = np.random.default_rng(seed)
+        self.rng = self._rng("game")
         z_m, z_t = self.rng.standard_normal(runs), self.rng.standard_normal(runs)
         self.z_m, self.z_t = z_m, z_t
         self.M = gp["margin"] + gp["sd"] * z_m           # home margin
@@ -204,7 +251,36 @@ class Game:
         self._period, self._form, self._passing, self._team = {}, {}, {}, {}
         self._pace, self._blow_z, self._script_z = None, {}, {}
         self._player_z, self._player_u, self._player_uq = {}, {}, {}
-        self._stat_cache = {}  # (player, market, mu, ...) -> draw; nested legs share it
+        # Component coherence: one canonical draw per (player, market),
+        # registered up front by run()/joint() so combo legs derive from
+        # the actual component legs regardless of pricing order. Alt legs
+        # on the same stat are monotone transforms of the canonical draw.
+        self._registered = {}   # (player, market) -> [lp, ...]
+        self._canon_lp = {}     # (player, market) -> canonical lp
+        self._draws = {}        # (player, market) -> (lp, array)
+        self._alt_cache = {}    # (player, market, mu, sd, phi, dist) -> array
+        self._draw_lam = {}     # (player, market) -> canonical Poisson rate or None
+
+    def _rng(self, *parts):
+        """Per-stream RNG seeded by game + stream identity (player, market,
+        team...), never by draw order: permuting legs cannot move a price."""
+        return np.random.default_rng(game_seed(self.seed, *parts))
+
+    def register(self, lps):
+        """Declare every prop leg that will be priced in this game, so the
+        canonical draw for each (player, market) and the component legs a
+        combo derives from are chosen from the whole set, deterministically,
+        not from whichever leg happens to be priced first."""
+        for lp in lps or []:
+            if lp and lp.get("kind") == "prop":
+                self._registered.setdefault((lp.get("player"), lp.get("market")), []).append(lp)
+        for key, lst in self._registered.items():
+            if key not in self._canon_lp:
+                # Median-mu leg as canonical (alt ladders bracket it);
+                # tie-breaks make the choice order-independent.
+                ordered = sorted(lst, key=lambda l: (l.get("mu") or 0, l.get("sd") or 0,
+                                                     l.get("phi") or 0, l.get("point") or 0))
+                self._canon_lp[key] = ordered[len(ordered) // 2]
 
     def _counts(self, gp, z_m, z_t):
         """Hockey and baseball: each team scores a whole number of goals or runs, from the same
@@ -223,8 +299,9 @@ class Game:
         mh, ma = mh * f, ma * f
         if gp.get("goalie_uncertain"):
             # Two plausible starters, neither named: same average, wider spread of goals.
-            mh = mh * np.exp(self.rng.normal(-0.01 / 2, 0.1, runs))
-            ma = ma * np.exp(self.rng.normal(-0.01 / 2, 0.1, runs))
+            grng = self._rng("goalie-mix")
+            mh = mh * np.exp(grng.normal(-0.01 / 2, 0.1, runs))
+            ma = ma * np.exp(grng.normal(-0.01 / 2, 0.1, runs))
         s = math.sqrt(gp["sd"] ** 2 + gp["tsd"] ** 2) or 1.0
         erf = np.vectorize(math.erf)
         u_h = 0.5 * (1 + erf((gp["tsd"] * z_t + gp["sd"] * z_m) / s / math.sqrt(2)))
@@ -243,10 +320,10 @@ class Game:
             return out
         H, A = draw(mh, u_h), draw(ma, u_a)
         tie = H == A
-        hw = self.rng.random(runs) < (np.asarray(mh) / (np.asarray(mh) + np.asarray(ma)))
+        hw = self._rng("tie").random(runs) < (np.asarray(mh) / (np.asarray(mh) + np.asarray(ma)))
         if sport == "NHL":
             # Counting score excludes shootout goal; final score includes it.
-            shootout = tie & (self.rng.random(runs) < teams.NHL_SHOOTOUT_SHARE)
+            shootout = tie & (self._rng("shootout").random(runs) < teams.NHL_SHOOTOUT_SHARE)
             ot = tie & ~shootout
             self.H_count = H + (ot & hw)
             self.A_count = A + (ot & ~hw)
@@ -262,22 +339,23 @@ class Game:
     def period(self, p):
         if p not in self._period:
             f, k, rho = PERIOD_F[p], PERIOD_SD[p], PERIOD_RHO[p]
-            e1, e2 = self.rng.standard_normal(self.runs), self.rng.standard_normal(self.runs)
+            prng = self._rng("period", p)
+            e1, e2 = prng.standard_normal(self.runs), prng.standard_normal(self.runs)
             m = f * self.gp["margin"] + k * self.gp["sd"] * (rho * self.z_m + math.sqrt(1 - rho ** 2) * e1)
             t = np.maximum(f * self.gp["total"] + k * self.gp["tsd"] * (rho * self.z_t + math.sqrt(1 - rho ** 2) * e2), 0)
             self._period[p] = (m, t)
         return self._period[p]
 
-    def _shared(self, store, key, sd):
+    def _shared(self, store, key, sd, name):
         if key not in store:
-            store[key] = np.exp(self.rng.normal(-sd ** 2 / 2, sd, self.runs))
+            store[key] = np.exp(self._rng(name, key).normal(-sd ** 2 / 2, sd, self.runs))
         return store[key]
 
     def _pace_factor(self, market):
         """Shared both-teams tempo multiplier for this market (mean 1)."""
         if self._pace is None:
             sd = PACE_SD.get(self.gp.get("sport"), 0.04)
-            self._pace = np.exp(self.rng.normal(-sd ** 2 / 2, sd, self.runs))
+            self._pace = np.exp(self._rng("pace").normal(-sd ** 2 / 2, sd, self.runs))
         load = PACE_LOADING.get(market, 0.4)
         f = self._pace ** load
         return f / max(float(np.mean(f)), 1e-9)
@@ -286,9 +364,10 @@ class Game:
         """Per-player latent draws, shared across all of his legs: a minutes
         z, a foul/bench uniform and a questionable uniform."""
         if player not in self._player_z:
-            self._player_z[player] = self.rng.standard_normal(self.runs)
-            self._player_u[player] = self.rng.random(self.runs)
-            self._player_uq[player] = self.rng.random(self.runs)
+            prng = self._rng("player", player)
+            self._player_z[player] = prng.standard_normal(self.runs)
+            self._player_u[player] = prng.random(self.runs)
+            self._player_uq[player] = prng.random(self.runs)
         return self._player_z[player], self._player_u[player], self._player_uq[player]
 
     @staticmethod
@@ -317,23 +396,230 @@ class Game:
             return mine
         return (self.stat(lp) - lp["point"]) * (1 if lp["side"] in ("Over", "Yes") else -1)
 
-    def stat(self, lp):
-        # Cache per player+market+inputs: two legs on the same stat
-        # (Over 20.5 + Over 25.5) must read the SAME simulated stat, or
-        # joint pricing understates nested parlays.
-        key = (lp.get("player"), lp.get("market"), lp.get("mu"), lp.get("sd"),
-               lp.get("phi"), lp.get("dist"), lp.get("home"), lp.get("starter"),
-               lp.get("status"), lp.get("minutes_cv"), lp.get("skew_shift"))
-        if key not in self._stat_cache:
-            self._stat_cache[key] = self._stat_draw(lp)
-        return self._stat_cache[key]
+    # ---- component coherence -------------------------------------------
+    def _combo_parts(self, lp):
+        """(component markets, shares) if lp is a combo stat, else None."""
+        mk = lp["market"]
+        if mk in COMBO_COMPONENTS:
+            return COMBO_COMPONENTS[mk], COMBO_SHARES[mk]
+        if mk == "Points" and self.gp.get("sport") == "NHL":
+            return NHL_POINTS_COMPONENTS, NHL_POINTS_SHARES
+        return None
 
-    def _stat_draw(self, lp):
+    def _known_lp(self, player, market):
+        """Canonical lp for a component if a leg for it is registered or
+        already drawn, else None."""
+        key = (player, market)
+        if key in self._draws:
+            return self._draws[key][0]
+        return self._canon_lp.get(key)
+
+    def _synthetic_lp(self, base_lp, market, mu):
+        lp = dict(base_lp)
+        lp.update({"market": market, "mu": max(float(mu), 0.01),
+                   "point": max(float(mu), 0.01) - 0.5, "skew_shift": None})
+        if market in _COMPONENT_CV:
+            lp.update({"dist": "normal", "sd": max(_COMPONENT_CV[market] * mu, 0.5),
+                       "phi": 0.0})
+        else:
+            phi = _COMPONENT_PHI.get(market, 0.09)
+            if market == "Assists" and self.gp.get("sport") == "NHL":
+                phi = 0.67
+            lp.update({"dist": "poisson", "phi": phi,
+                       "sd": math.sqrt(max(mu, 0.01) + phi * mu * mu)})
+        return lp
+
+    def stat(self, lp):
+        """Simulated stat per run. One canonical draw per (player, market):
+        alt legs on the same stat are monotone transforms of it (nested,
+        never independent), and combo legs derive from their components."""
+        key = (lp.get("player"), lp.get("market"))
+        if key not in self._draws:
+            canon = self._canon_lp.get(key) or lp
+            self._draws[key] = (canon, self._canonical_draw(canon))
+        canon, x = self._draws[key]
+        if self._same_params(canon, lp):
+            return x
+        return self._alt_transform(canon, x, lp)
+
+    @staticmethod
+    def _same_params(a, b):
+        return (a.get("dist") == b.get("dist")
+                and abs((a.get("mu") or 0) - (b.get("mu") or 0)) < 1e-9
+                and abs((a.get("sd") or 0) - (b.get("sd") or 0)) < 1e-9
+                and abs((a.get("phi") or 0) - (b.get("phi") or 0)) < 1e-9
+                and a.get("home") == b.get("home")
+                and a.get("starter", True) == b.get("starter", True)
+                and a.get("status") == b.get("status")
+                and abs((a.get("minutes_cv") or 0) - (b.get("minutes_cv") or 0)) < 1e-9)
+
+    def _eff_sd(self, lp):
+        if lp.get("dist") == "poisson":
+            mu = max(float(lp.get("mu") or 0.01), 0.01)
+            return math.sqrt(mu + (lp.get("phi") or 0.0) * mu * mu)
+        return max(float(lp.get("sd") or 1.0), 1e-6)
+
+    def _alt_transform(self, canon, x, lp):
+        """Same underlying draw at a different mu/sd/phi: affine in the
+        standardised draw for smooth stats, binomial thinning / Poisson
+        increment for counts. Either way monotone, so Over 25.5 and
+        Under 20.5 on the same stat cannot both land."""
+        akey = (lp.get("player"), lp.get("market"), round(float(lp["mu"]), 4),
+                round(float(lp.get("sd") or 0), 4), round(float(lp.get("phi") or 0), 5),
+                lp.get("dist"))
+        if akey in self._alt_cache:
+            return self._alt_cache[akey]
+        mu_c, mu_a = float(canon["mu"]), float(lp["mu"])
+        lam_c = self._draw_lam.get((lp.get("player"), lp.get("market")))
+        if (canon.get("dist") == "poisson" and lp.get("dist") == "poisson"
+                and mu_c > 0 and lam_c is not None):
+            # Same shared uniform at the scaled rate: x(mu) is nondecreasing
+            # in mu run by run, so nested alt legs cannot both land.
+            u = self._rng("resid", lp.get("player"), lp.get("market")).random(self.runs)
+            out = self._poisson_ppf(u, np.maximum(lam_c * mu_a / mu_c, 0.0))
+        elif canon.get("dist") == "poisson" and lp.get("dist") == "poisson" and mu_c > 0:
+            rng = self._rng("alt", lp.get("player"), lp.get("market"),
+                            round(mu_a, 4), round(float(lp.get("phi") or 0), 5))
+            if mu_a >= mu_c:
+                # Increment rate proportional to the canonical draw's own
+                # level is unknowable; use the canonical mean rate scaled
+                # by the run's relative draw so big nights stay big.
+                lam_inc = max(mu_a - mu_c, 0.0) * np.maximum(x, 0.0) / mu_c \
+                    if mu_c > 0 else np.zeros(self.runs)
+                # E[lam_inc] = mu_a - mu_c when E[x] = mu_c; but x/mu_c
+                # noise double-counts. Blend toward the flat rate: the
+                # increment is a fresh Poisson slice of the same night.
+                lam_inc = 0.5 * lam_inc + 0.5 * max(mu_a - mu_c, 0.0)
+                out = x + rng.poisson(np.maximum(lam_inc, 0.0)).astype(float)
+            else:
+                out = rng.binomial(np.maximum(np.round(x), 0).astype(int),
+                                   min(max(mu_a / mu_c, 0.0), 1.0)).astype(float)
+        else:
+            out = mu_a + self._eff_sd(lp) * (x - mu_c) / self._eff_sd(canon)
+            if lp.get("dist") == "poisson":
+                out = np.maximum(np.round(out), 0.0)
+            elif lp["market"] in STAT_FLOOR:
+                out = np.maximum(out, STAT_FLOOR[lp["market"]])
+        self._alt_cache[akey] = out
+        return out
+
+    def _canonical_draw(self, lp):
+        """Draw the canonical stat, deriving combos / constrained pairs
+        from their components when those are known."""
+        player, mk = lp.get("player"), lp["market"]
+        combo = self._combo_parts(lp)
+        if combo:
+            parts, shares = combo
+            known = {m: self._known_lp(player, m) for m in parts}
+            known_mu = sum(float(k["mu"]) for k in known.values() if k)
+            unknown = [m for m in parts if not known[m]]
+            share_tot = sum(shares[parts.index(m)] for m in unknown) or 1.0
+            remainder = max(float(lp["mu"]) - known_mu, 0.0) if unknown else 0.0
+            total = np.zeros(self.runs)
+            for m, sh in zip(parts, shares):
+                if known[m]:
+                    total = total + self.stat(known[m])
+                else:
+                    mu_m = remainder * sh / share_tot if remainder > 0 \
+                        else float(lp["mu"]) * sh
+                    sub = self._synthetic_lp(lp, m, mu_m)
+                    # Cache as that component's canonical draw, so a later
+                    # leg on the component reads the same runs.
+                    self._draws.setdefault((player, m), (sub, self._canonical_draw(sub)))
+                    total = total + self._draws[(player, m)][1]
+            self._draw_lam[(player, mk)] = None
+            return total
+        # Points = 3*3PM + residual, when a 3PM leg is known.
+        if mk == "Points" and self.gp.get("sport") in ("NBA", "NCAAB"):
+            fg_lp = self._known_lp(player, "3PM")
+            if fg_lp is not None:
+                fg = self.stat(fg_lp)
+                resid_mu = float(lp["mu"]) - 3.0 * float(fg_lp["mu"])
+                if resid_mu > 0.5:
+                    var_fg = self._eff_sd(fg_lp) ** 2
+                    rho = 0.15   # shared form/team/minutes factors, after budget scaling
+                    disc = 9 * rho ** 2 * var_fg + float(lp["sd"]) ** 2 - 9 * var_fg
+                    resid_sd = -3 * rho * math.sqrt(var_fg) + math.sqrt(
+                        max(disc, (0.3 * float(lp["sd"])) ** 2))
+                    resid_sd = min(max(resid_sd, 0.3 * float(lp["sd"])), float(lp["sd"]))
+                    sub = dict(lp, mu=resid_mu, sd=resid_sd)
+                    return 3.0 * fg + np.maximum(self._raw_draw(sub), 0.0)
+                return np.maximum(self._raw_draw(lp), 3.0 * fg)
+        # 3PM drawn after Points (unregistered order): cap at floor(pts/3).
+        if mk == "3PM" and (player, "Points") in self._draws:
+            pts = self._draws[(player, "Points")][1]
+            return np.minimum(self._raw_draw(lp), np.floor(np.maximum(pts, 0) / 3.0))
+        # Goals are a binomial slice of shots on goal, when SOG is known.
+        if mk == "Goals":
+            sog_lp = self._known_lp(player, "Shots on Goal")
+            if sog_lp is not None:
+                return self._goals_from_sog(lp, sog_lp)
+        # SOG drawn after Goals: shots = goals + residual shots.
+        if mk == "Shots on Goal" and (player, "Goals") in self._draws:
+            g_lp, goals = self._draws[(player, "Goals")]
+            extra_mu = float(lp["mu"]) - float(g_lp["mu"])
+            if extra_mu > 0.05:
+                sub = self._synthetic_lp(lp, "Shots on Goal", extra_mu)
+                sub["phi"] = lp.get("phi") or 0.0
+                return goals + self._raw_draw(sub)
+            return np.maximum(self._raw_draw(lp), goals)
+        return self._raw_draw(lp, record_key=(player, mk))
+
+    def _goals_from_sog(self, lp, sog_lp):
+        """Goals ~ Binomial(SOG, p_run): p centred on mu_goals/mu_sog, with
+        beta heterogeneity sized so the goals marginal variance matches the
+        model's NB target (a flat binomial is too narrow for phi ~ 1.33)."""
+        sog = np.maximum(np.round(self.stat(sog_lp)), 0).astype(int)
+        mu_g, mu_s = float(lp["mu"]), max(float(sog_lp["mu"]), 0.01)
+        p = min(max(mu_g / mu_s, 0.005), 0.9)
+        var_s = self._eff_sd(sog_lp) ** 2
+        target = mu_g + (lp.get("phi") or 0.0) * mu_g * mu_g
+        const = mu_s * (p - p * p) + var_s * p * p
+        coef = -mu_s + var_s + mu_s * mu_s
+        v_p = (target - const) / coef if coef > 0 else 0.0
+        v_p = min(max(v_p, 0.0), 0.9 * p * (1 - p))
+        rng = self._rng("goals-binom", lp.get("player"))
+        if v_p > 1e-7:
+            k = p * (1 - p) / v_p - 1.0
+            p_run = rng.beta(max(p * k, 0.05), max((1 - p) * k, 0.05), self.runs)
+        else:
+            p_run = np.full(self.runs, p)
+        return rng.binomial(sog, np.clip(p_run, 0.0, 1.0)).astype(float)
+
+    def _budget_scale(self, mult, lp):
+        """Scale the stacked multiplier's log-variance into its share of
+        the model's variance budget, preserving its mean exactly (the mean
+        carries intentional conditional shifts: blowout minutes, etc.)."""
+        if lp.get("dist") == "poisson":
+            budget = float(lp.get("phi") or 0.0)
+        else:
+            mu = max(float(lp.get("mu") or 0.01), 0.01)
+            budget = (float(lp.get("sd") or 1.0) / mu) ** 2
+        mbar = float(np.mean(mult)) or 1.0
+        cap = MULT_BUDGET_SHARE * budget
+        rel_var = float(np.var(mult)) / mbar ** 2
+        if rel_var <= cap:
+            return mult
+        if cap <= 0:
+            return np.full(self.runs, mbar)
+        d = np.log(np.maximum(mult, 1e-12))
+        d = d - float(np.mean(d))
+        s = math.sqrt(cap / rel_var)
+        out = mult
+        for _ in range(3):
+            out = np.exp(s * d)
+            out *= mbar / max(float(np.mean(out)), 1e-12)
+            rel = float(np.var(out)) / mbar ** 2
+            if rel <= cap * 1.02:
+                break
+            s *= math.sqrt(cap / rel)
+        return out
+
+    def _raw_draw(self, lp, record_key=None):
         g, mk, sport = self.gp, lp["market"], self.gp["sport"]
         own, opp = (self.H, self.A) if lp["home"] else (self.A, self.H)
         own0 = max((g["total"] + (g["margin"] if lp["home"] else -g["margin"])) / 2, 0.5)
         opp0 = max(g["total"] - own0, 0.5)
-        mult = np.ones(self.runs)
         if mk in OPP_DRIVEN:
             elast_f = np.clip(opp / opp0, 0.4, 1.8) ** OPP_DRIVEN[mk]
         elif sport in ("NFL", "NCAAF") and mk in PASSING:
@@ -343,10 +629,15 @@ class Game:
             elast_f = np.clip(self.T / max(g["total"], 1.0), 0.4, 1.8) ** ELAST.get(mk, 0.5)
         else:
             elast_f = np.clip(own / own0, 0.4, 1.8) ** ELAST.get(mk, 0.5)
-        mult *= elast_f
+        # Centre the elasticity on its own mean for every market, including
+        # opponent-driven ones (Saves/Strikeouts): the model's mu already
+        # prices the matchup, so the script factor must not move the mean.
+        # (Uncentred, Saves averaged 26.6 against a mu of 28.)
+        mult = elast_f / max(float(np.mean(elast_f)), 1e-9)
+        intentional = 1.0   # mean shift the script means to keep (blowout)
         mine = self.M if lp["home"] else -self.M
         # Shared pace: both teams' counting stats rise/fall with tempo.
-        mult *= self._pace_factor(mk)
+        mult = mult * self._pace_factor(mk)
         thr = BLOWOUT_AT.get(sport)
         if thr and not lp.get("had_blowout"):
             # Blowout minutes as a shared team scenario, not just a deterministic
@@ -359,16 +650,18 @@ class Game:
             cut = lambda mm: np.clip(1 - 0.015 * (np.abs(mm) - thr), 0.7, 1.0)
             even = g["sd"] * self.z_m
             if lp["home"] not in self._blow_z:
-                self._blow_z[lp["home"]] = self.rng.standard_normal(self.runs)
+                self._blow_z[lp["home"]] = self._rng("blow", lp["home"]).standard_normal(self.runs)
             bz = self._blow_z[lp["home"]]
             sig = np.clip(0.02 + 0.006 * np.maximum(np.abs(mine) - thr, 0.0), 0.02, 0.12)
             if lp.get("starter", True):
                 mean_cut = cut(mine) / max(float(np.mean(cut(even))), 1e-6)
-                mult *= mean_cut * np.exp(sig * bz - sig ** 2 / 2)
+                factor = mean_cut * np.exp(sig * bz - sig ** 2 / 2)
             else:
                 bench = lambda mm: 1 + 0.6 * (1 - cut(mm))
                 mean_bench = bench(mine) / max(float(np.mean(bench(even))), 1e-6)
-                mult *= mean_bench * np.exp(-0.6 * sig * bz - (0.6 * sig) ** 2 / 2)
+                factor = mean_bench * np.exp(-0.6 * sig * bz - (0.6 * sig) ** 2 / 2)
+            intentional = float(np.mean(factor))
+            mult = mult * factor
         if sport in ("NFL", "NCAAF"):
             # Script branching: the pass/run tilt is nonlinear in the margin
             # (garbage time is not just a bigger lead), sample-centred so the
@@ -377,12 +670,12 @@ class Game:
             quad = mine * np.abs(mine)
             if mk in PASSING:
                 tilt = np.clip(1 - 0.006 * mine - 0.00035 * quad, 0.72, 1.35)
-                mult *= tilt / max(float(np.mean(tilt)), 1e-9)
-                mult *= self._shared(self._passing, lp["home"], 0.12)
+                mult = mult * (tilt / max(float(np.mean(tilt)), 1e-9))
+                mult = mult * self._shared(self._passing, lp["home"], 0.12, "passing")
                 load = SCRIPT_SD
             elif mk in RUSHING:
                 tilt = np.clip(1 + 0.006 * mine + 0.00030 * quad, 0.75, 1.32)
-                mult *= tilt / max(float(np.mean(tilt)), 1e-9)
+                mult = mult * (tilt / max(float(np.mean(tilt)), 1e-9))
                 load = -SCRIPT_SD
             elif mk == "Rush+Rec Yds":
                 load = -0.3 * SCRIPT_SD
@@ -390,55 +683,97 @@ class Game:
                 load = 0.0
             if load:
                 if lp["home"] not in self._script_z:
-                    self._script_z[lp["home"]] = self.rng.standard_normal(self.runs)
+                    self._script_z[lp["home"]] = self._rng("script", lp["home"]).standard_normal(self.runs)
                 f = np.exp(load * self._script_z[lp["home"]] - load ** 2 / 2)
-                mult *= f / max(float(np.mean(f)), 1e-9)
+                mult = mult * (f / max(float(np.mean(f)), 1e-9))
         if sport == "NHL" and mk in NHL_STATE:
             # Score state on top of the scoring elasticity (Saves already load
             # on opponent scoring above; a leading goalie also faces the push).
             f = np.clip(1 + NHL_STATE[mk] * mine, 0.8, 1.3)
-            mult *= f / max(float(np.mean(f)), 1e-9)
+            mult = mult * (f / max(float(np.mean(f)), 1e-9))
         if mk in TEAM_SHOCK:
-            mult *= self._shared(self._team, lp["home"], TEAM_SD)
-        mult *= self._shared(self._form, lp["player"], 0.10)
+            mult = mult * self._shared(self._team, lp["home"], TEAM_SD, "team")
+        mult = mult * self._shared(self._form, lp["player"], 0.10, "form")
         # Per-player minutes distribution, shared across his legs: lognormal
-        # with his usage CV (capped in leg_params), mean 1. The model already
-        # put minutes_cv^2 into phi / (minutes_cv*mu)^2 into sd, and the
-        # residual-variance budget below subtracts var(mult) -- which now
-        # includes this factor -- so the minutes variance is spent once, as
-        # correlation, not added on top of the marginal spread.
+        # with his usage CV (capped in leg_params), mean 1. The model's
+        # phi/sd is the TOTAL dispersion (per-game totals already include
+        # the minutes swing; outcome_spread no longer adds cv^2 on top), and
+        # the budget scaling below spends this factor as correlation out of
+        # that total -- total dispersion stays the model's, not less.
         pz, pu, puq = self._player_draws(lp["player"])
         cv = min(float(lp.get("minutes_cv") or 0.0), 0.35)
         if cv > 0:
             f = np.exp(cv * pz - cv ** 2 / 2)
-            mult *= f / max(float(np.mean(f)), 1e-9)
+            mult = mult * (f / max(float(np.mean(f)), 1e-9))
         if sport in ("NBA", "NCAAB") and lp.get("starter", True):
-            mult *= self._mixture(pu, FOUL_P, FOUL_CUT)   # foul trouble / benching
+            mult = mult * self._mixture(pu, FOUL_P, FOUL_CUT)   # foul trouble / benching
         status = str(lp.get("status") or "").lower()
         if any(t in status for t in ("questionable", "doubtful", "pending")):
-            mult *= self._mixture(puq, QUESTIONABLE_P, QUESTIONABLE_CUT)
-        # Center the game-script effects so the sim starts from the stats model's own number.
-        base = elast_f if mk not in OPP_DRIVEN else np.ones(self.runs)
-        mult /= max(float(np.mean(base)), 1e-6)
+            mult = mult * self._mixture(puq, QUESTIONABLE_P, QUESTIONABLE_CUT)
+        # Renormalise to the intentional mean: individually centred factors
+        # still covary (opponent scoring vs NHL score state for a goalie),
+        # and that covariance was dragging marginal means off the model's mu.
+        mult = mult * (intentional / max(float(np.mean(mult)), 1e-12))
+        # Spend the stacked multipliers out of the model budget, not on top
+        # of it: scale their combined log-variance to the capped share and
+        # let the residual draw carry the rest of the model's dispersion.
+        mult = self._budget_scale(mult, lp)
         lam = lp["mu"] * mult
+        rng = self._rng("resid", lp["player"], mk)
         if lp["dist"] == "poisson":
             # The stats model's curve is a negative binomial: a Poisson whose rate swings from game
             # to game. The game script above already swings it some; the rest is drawn here.
-            m_ = float(np.mean(mult)) or 1.0
-            phi_r = max((lp.get("phi") or 0.0) - float(np.var(mult)) / m_ ** 2, 0.0)
+            mbar = float(np.mean(mult)) or 1.0
+            var_m = float(np.var(mult))
+            phi = float(lp.get("phi") or 0.0)
+            phi_r = max((phi * mbar ** 2 - var_m) / (mbar ** 2 + var_m), 0.0)
+            u = rng.random(self.runs)
             if phi_r > 1e-6:
-                lam = lam * self.rng.gamma(1 / phi_r, phi_r, self.runs)
-            return self.rng.poisson(np.maximum(lam, 0)).astype(float)
+                lam = lam * rng.gamma(1 / phi_r, phi_r, self.runs)
+            if record_key is not None:
+                self._draw_lam[record_key] = np.maximum(lam, 0.0)
+            return self._poisson_ppf(u, np.maximum(lam, 0.0))
         extra = float(np.var(mult)) * lp["mu"] ** 2
-        resid = math.sqrt(max(lp["sd"] ** 2 - extra, (0.5 * lp["sd"]) ** 2))
+        resid = math.sqrt(max(lp["sd"] ** 2 - extra, (0.05 * lp["sd"]) ** 2))
         sh = lp.get("skew_shift")
         if sh:
             # Lopsided curve: a shifted gamma with the same average and spread, long right tail.
             k = ((lp["mu"] + sh) / resid) ** 2
             if 0 < k < 5000:
-                z = (self.rng.gamma(k, 1.0, self.runs) - k) / math.sqrt(k)
-                return lam + resid * z
-        return lam + resid * self.rng.standard_normal(self.runs)
+                z = (rng.gamma(k, 1.0, self.runs) - k) / math.sqrt(k)
+                x = lam + resid * z
+            else:
+                x = lam + resid * rng.standard_normal(self.runs)
+        else:
+            x = lam + resid * rng.standard_normal(self.runs)
+        if mk in STAT_FLOOR:
+            x = np.maximum(x, STAT_FLOOR[mk])
+        return x
+
+    @staticmethod
+    def _poisson_ppf(u, lam):
+        """Poisson quantile at shared uniform u: the same u at a higher rate
+        never draws fewer, so alt legs nest and component slices cohere."""
+        lam = np.asarray(lam, dtype=float)
+        out = np.zeros(lam.shape, dtype=float)
+        if not np.any(lam > 0):
+            return out
+        # pmf recurrence, vectorised over runs; k up to a generous tail.
+        kmax = int(np.max(lam) + 12 * math.sqrt(np.max(lam)) + 30)
+        pmf = np.exp(-lam)
+        cdf = pmf.copy()
+        out = np.where(u <= cdf, 0.0, out)
+        done = u <= cdf
+        for k in range(1, kmax + 1):
+            pmf = pmf * lam / k
+            cdf = cdf + pmf
+            hit = (~done) & (u <= cdf)
+            out = np.where(hit, float(k), out)
+            done = done | hit
+            if bool(np.all(done)):
+                break
+        out = np.where(done, out, float(kmax))
+        return out
 
 
 def run(sport, rows, team_of=lambda r: None):
@@ -452,22 +787,29 @@ def run(sport, rows, team_of=lambda r: None):
         gp = game_params(sport, rs)
         if not gp:
             continue
-        g = Game(gp)
-        close = []
+        # Leg params for the whole board first, registered with the game,
+        # so combo legs derive from the actual component legs and alt
+        # ladders share one canonical draw whatever order rows price in.
+        priced = []
         for r in rs:
             try:
                 lp = leg_params(r, gp, team_of(r))
             except Exception:
                 lp = None
-            if not lp:
-                continue
-            r["sim_game"], r["sim_leg"] = gp, lp
+            if lp:
+                r["sim_game"], r["sim_leg"] = gp, lp
+                priced.append((r, lp))
+        g = Game(gp)
+        g.register([lp for _r, lp in priced])
+        close = []
+        for r, lp in priced:
             _price(r, g, gp, lp)
             p_sim = r["sim"]["prob"] / 100
             if close_call(p_sim, r.get("price")) or p_sim < 0.05 or p_sim > 0.95:
                 close.append(r)
         if close:   # close calls at the price: play this game DEEP_RUNS times and re-price them
             g = Game(gp, runs=DEEP_RUNS)
+            g.register([lp for _r, lp in priced])
             for r in close:
                 _price(r, g, gp, r["sim_leg"])
         _enforce_alt_monotone(rs)
@@ -526,10 +868,14 @@ def joint(legs, runs=RUNS):
     if min(probs) < 0.05 or float(np.prod(probs)) < 0.02:
         runs = max(runs, DEEP_RUNS)
     g = Game(legs[0]["sim_game"], runs=runs)
-    jitter = np.random.default_rng(game_seed("joint", *[l.get("event_id") for l in legs]))
+    g.register([l["sim_leg"] for l in legs])
     ok = np.ones(runs, dtype=bool)
     for l, p in zip(legs, probs):
-        sc = g.score(l["sim_leg"]) + jitter.uniform(-1e-6, 1e-6, runs)
+        lp = l["sim_leg"]
+        # Per-leg jitter substream: leg order cannot move the joint price.
+        jitter = g._rng("jitter", lp.get("player"), lp.get("market") or lp.get("base"),
+                        lp.get("point"), lp.get("side"))
+        sc = g.score(lp) + jitter.uniform(-1e-6, 1e-6, runs)
         raw_hit = sc > 0
         raw_p = float(raw_hit.mean())
         # Component event is primary. If canonical calibration moved the leg
