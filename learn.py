@@ -1332,11 +1332,14 @@ def roi_table(rows, stake=1.0):
 # number losing to the plain no-vig market, worst where the two disagreed
 # most: rated 5+ points above the books, bets hit 43% against a 48% market.
 # Every cap from 2 to 5 points beat no cap at every temper, so the 5-point cap
-# is on by default; a tighter cap or a pull toward 50% is learned per sport
-# and adopted only when the newest games agree.
+# is on by default; a tighter cap or a pull toward the books is learned per
+# sport and adopted only when the newest games agree.
+# The pull goes toward the books' number, never toward 50%: pulling an 85%
+# favorite toward 50% moved NBA chances AWAY from the books (Dec 16 board:
+# 70% of rows, 300 past the 5-point cap) and made long shots look like value.
 GUARD_CAP = 0.05        # default: never more than 5 points from the market
 GUARD_CAPS = (0.02, 0.03, 0.04, 0.05, 0.07, 0.10)
-GUARD_TEMPERS = (0.6, 0.7, 0.8, 0.9, 1.0)
+GUARD_TEMPERS = (0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
 MIN_GUARD_N = 60        # effective (game, player, stat) groups in the training slice
 STATE.setdefault("guard", {})
 STATE.setdefault("sim_lean", {})
@@ -1345,9 +1348,13 @@ LAST_SIM_LEAN = {}
 
 
 def _guard_raw(p, m, cap, k):
+    """Pull the app's number toward the books by the temper k (1.0 = no
+    pull), then keep it within cap of them. The result is never further from
+    the books than the app's own number and never on the other side of them.
+    With no market there is nothing to pull toward, so it is left alone."""
     if m is not None:
+        p = m + k * (p - m)
         p = min(m + cap, max(m - cap, p))
-    p = 0.5 + k * (p - 0.5)
     return min(0.99, max(0.01, p))
 
 
@@ -1362,8 +1369,8 @@ def guard_spec(sport):
 
 def guard(p, market_p, sport):
     """The shipped chance after the market guard: kept within the learned (or
-    5-point default) distance of the no-vig market, then pulled toward 50% by
-    the learned temper (1.0 = no pull). None in, None out."""
+    5-point default) distance of the no-vig market after a learned pull toward
+    it (1.0 = no pull). None in, None out."""
     p, m = _prob(p), _prob(market_p)
     if p is None:
         return None

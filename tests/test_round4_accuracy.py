@@ -33,7 +33,7 @@ def test_guard_default_caps_five_points_from_market():
 
 def test_fit_guard_learns_tighter_cap_when_the_model_is_noise():
     """Market is right, the model adds pure noise: the fit should tighten
-    the cap (or pull toward 50%) and the newest games should agree."""
+    the cap (or pull toward the books) and the newest games should agree."""
     _reset()
 
     def mk(rnd, g, pl):
@@ -49,6 +49,31 @@ def test_fit_guard_learns_tighter_cap_when_the_model_is_noise():
     assert report["NBA"]["adopted"], report["NBA"]
     cap, k, src = learn.guard_spec("NBA")
     assert src == "learned" and (cap < learn.GUARD_CAP or k < 1.0)
+    _reset()
+
+
+def test_learned_pull_goes_toward_the_books_not_50():
+    """Dec 16 board: a learned pull toward 50% turned an 85% favorite the app
+    rated 81% into 73%, further from the books and on the other side of them,
+    which made the long shot look like value. The pull must go toward the books."""
+    _reset()
+    learn.STATE["guard"] = {"NBA": {"cap": 0.05, "k": 0.75}}
+    assert learn.guard(0.8093, 0.849, "NBA") == round(0.849 + 0.75 * (0.8093 - 0.849), 4)
+    assert learn.guard(0.6315, 0.642, "NBA") > 0.6315  # moves toward the 64.2% books
+    _reset()
+
+
+def test_guard_never_moves_away_from_or_across_the_books():
+    _reset()
+    rnd = random.Random(3)
+    for spec in ({"cap": 0.05, "k": 0.4}, {"cap": 0.02, "k": 0.9}, {"cap": 0.10, "k": 1.0}):
+        learn.STATE["guard"] = {"NBA": spec}
+        for _ in range(2000):
+            m, p = rnd.uniform(0.03, 0.97), rnd.uniform(0.02, 0.98)
+            g = learn.guard(p, m, "NBA")
+            assert abs(g - m) <= abs(p - m) + 1e-4
+            assert abs(g - m) <= spec["cap"] + 1e-4
+            assert (g - m) * (p - m) >= -1e-8
     _reset()
 
 
