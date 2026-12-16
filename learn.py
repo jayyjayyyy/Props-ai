@@ -1224,19 +1224,37 @@ def size_rows(rows, profile, headline_keys=None):
                               f"(max {game_cap:g}u/game, {day_cap:g}u/day)"})
 
 
+def _cents(v):
+    """A Kalshi price in whole cents 1-99, or None. 0/100+ cannot be a
+    traded ask, and a fractional/string-float cent is corrupt data."""
+    if isinstance(v, bool):
+        return None
+    v = _finite(v)
+    if v is None or abs(v - round(v)) > 1e-9 or not 1 <= v <= 99:
+        return None
+    return int(round(v))
+
+
 def clv_cents(paid_cents, close_cents):
     """Closing-line value in cents. Positive means the contract closed higher than the price paid."""
-    if _finite(paid_cents) is None or _finite(close_cents) is None:
+    paid, close = _cents(paid_cents), _cents(close_cents)
+    if paid is None or close is None:
         return None
-    return int(close_cents) - int(paid_cents)
+    return close - paid
 
 
 def clv_summary(pairs, eligible=None):
     """pairs: (paid_cents, close_cents). Average, beat rate, n and coverage."""
-    pairs = list(pairs or [])
-    vals = [clv_cents(a, b) for a, b in pairs if a is not None and b is not None]
-    vals = [v for v in vals if v is not None]
-    elig = int(eligible) if eligible is not None else len(pairs)
+    vals = []
+    for pair in pairs or []:
+        if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+            continue
+        v = clv_cents(pair[0], pair[1])
+        if v is not None:
+            vals.append(v)
+    elig = _finite(eligible)
+    elig = int(elig) if elig is not None and elig >= 0 else len(vals)
+    elig = max(elig, len(vals))  # coverage can never exceed 100%
     if not vals:
         return {"avg": None, "beat": None, "n": 0, "eligible": elig,
                 "coverage": 0.0 if elig else None} if eligible is not None else None

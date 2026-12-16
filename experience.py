@@ -433,8 +433,15 @@ def countdown_label(mins):
 
 
 def valid_price(x):
+    """A real American price as an int, or None. Non-integer prices are
+    rejected, not truncated: -110.9 silently becoming -110 invents
+    slippage that never happened."""
+    if isinstance(x, bool):
+        return None
     v = _num(x)
-    return int(v) if v is not None and abs(v) >= 100 else None
+    if v is None or abs(v) < 100 or abs(v - round(v)) > 1e-9:
+        return None
+    return int(round(v))
 
 
 def implied(price):
@@ -503,6 +510,8 @@ def summary(bets, tickets=None):
     for r in _rows(bets, tickets):
         slip = slippage_pp(r.get("seen_price"), r.get("price"))
         stake = _num(r.get("stake")) or 0.0
+        if stake < 0:
+            stake = 0.0  # a corrupted negative stake is unknown, not a short
         if slip is not None:
             n += 1
             plain += slip
@@ -519,7 +528,10 @@ def summary(bets, tickets=None):
         p = profit(r.get("result"), stake, r.get("price"))
         if p is not None:
             graded += 1
-            graded_staked += stake
+            # Push/void stakes come back: they belong in the count, not
+            # in the ROI denominator, or a refunded bet dilutes ROI.
+            if r.get("result") in ("win", "loss"):
+                graded_staked += stake
             exec_profit += p
             seen_p = profit(r.get("result"), stake, r.get("seen_price"))
             if seen_p is not None:
@@ -540,7 +552,7 @@ def label(seen_price, got_price, seen_book=None, got_book=None):
     slip = slippage_pp(seen_price, got_price)
     if slip is None:
         return ""
-    fmt = lambda p: f"{int(p):+d}"
+    fmt = lambda p: f"{valid_price(p):+d}"
     seen = f"app saw {fmt(seen_price)}" + (f" at {seen_book}" if seen_book else "")
     got = f"you got {fmt(got_price)}" + (f" at {got_book}" if got_book and got_book != seen_book else "")
     if abs(slip) <= 0.05:

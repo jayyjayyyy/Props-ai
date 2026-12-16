@@ -480,7 +480,14 @@ STAT_KEYS = {
 
 
 def ts(s):
-    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    """Parse an ISO stamp to an aware datetime (naive read as UTC, how
+    the app writes them). A naive/aware pair used to crash line-move
+    and CLV comparisons outright."""
+    if isinstance(s, datetime):
+        dt = s
+    else:
+        dt = datetime.fromisoformat(str(s).strip().replace("Z", "+00:00"))
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
 
 def tkey(name):
@@ -1493,67 +1500,95 @@ def line_moves(rows):
     used to be swallowed (log only), so the scheduled pull counted the
     opening/closing capture as done and the heartbeat stayed green while
     CLV history silently had a hole. Callers that persist-after-pull
-    (jobs/pull.py) now see and report it; other callers may ignore it."""
+    (jobs/pull.py) now see and report it; other callers may ignore it.
+
+    Corrupt history/rows are skipped row by row, never fatal to the
+    pull: a fair_prob stored as percent (55) used to read as a -5445pp
+    move, a naive taken_at crashed the whole comparison, and one
+    Kalshi quote missing ask_cents blocked every snapshot in the batch."""
+    rows = [r for r in (rows or []) if isinstance(r, dict)]
     if not SB_ON or not rows:
         return {"saved": 0, "error": None}
-    ids = sorted({r["event_id"] for r in rows})
+    ids = sorted({str(r["event_id"]) for r in rows if r.get("event_id")})
     try:
         hist = _paged_snapshots({
             "select": "event_id,market,selection,side,point,fair_prob,taken_at",
-            "event_id": f"in.({','.join(ids)})"}, cap=50000, strict=True)
+            "event_id": f"in.({','.join(ids)})"}, cap=50000, strict=True) if ids else []
     except Exception as _exc:
         log_fail("core", _exc)
         hist = []
-    num = lambda x: None if x is None else float(x)
-    lam = MOMENTUM.get("lambda") or 0.0
+    lam = _num(MOMENTUM.get("lambda")) or 0.0
+
+    def _fair(v):
+        v = _num(v)
+        return v if v is not None and 0 < v < 1 else None
+
+    def _key(d):
+        return (d.get("event_id"), d.get("market"), d.get("selection"),
+                d.get("side"))
+
+    clean_hist = []
+    for h in hist or []:
+        if not isinstance(h, dict) or _fair(h.get("fair_prob")) is None:
+            continue
+        try:
+            taken = ts(h.get("taken_at"))
+        except Exception:
+            continue
+        clean_hist.append({**h, "fair_prob": _fair(h["fair_prob"]),
+                           "point": _num(h.get("point")), "_taken": taken})
+    clean_hist.sort(key=lambda h: h["_taken"])
     for r in rows:
         # The pure market number, before any learned adjustment or model blend, so a re-run
         # (refresh_moves) compares and saves the market, not our own opinion of it.
-        r.setdefault("_mkt0", r["prob"])
-        r.setdefault("_ev0", r["ev"])
+        prob = _num(r.get("_mkt0", r.get("prob")))
+        r["_mkt0"] = prob if prob is not None and 0 < prob < 100 else None
+        ev = _num(r.get("_ev0", r.get("ev")))
+        r["_ev0"] = ev if ev is not None else 0.0
         r["move_adj"] = 0.0
+        r["point"] = _num(r.get("point"))
     first_at, first_any, series, last_at = {}, {}, defaultdict(list), {}
-    for h in hist:
-        k = (h["event_id"], h["market"], h["selection"], h["side"])
+    for h in clean_hist:
+        k = _key(h)
         first_any.setdefault(k, h)
-        first_at.setdefault(k + (num(h["point"]),), h)
-        series[k + (num(h["point"]),)].append(h)
-        last_at[k + (num(h["point"]),)] = h
+        first_at.setdefault(k + (h["point"],), h)
+        series[k + (h["point"],)].append(h)
+        last_at[k + (h["point"],)] = h
     current = defaultdict(set)
     for r in rows:
-        current[(r["event_id"], r["market"], r["selection"], r["side"])].add(r["point"])
+        current[_key(r)].add(r["point"])
     now = datetime.now(timezone.utc)
     for r in rows:
-        k = (r["event_id"], r["market"], r["selection"], r["side"])
+        if r["_mkt0"] is None:
+            continue
+        k = _key(r)
         # Recent velocity: last snapshot -> now, pp/hour (display/signals
         # only; momentum learning still uses the opening delta). Duplicate
         # snapshots (same time+fair) collapse first so a double-save can't
         # fake a zero-interval jump.
-        pts = []
+        pts, seen_pts = [], set()
         for h in series.get(k + (r["point"],), []):
-            key = (str(h.get("taken_at")), h.get("fair_prob"))
-            if pts and pts[-1][0] == key:
+            key = (str(h.get("taken_at")), h["fair_prob"])
+            if key in seen_pts:
                 continue
-            pts.append((key, h))
+            seen_pts.add(key)
+            pts.append(h)
         r["snapshots_n"] = len(pts)
         if pts:
-            last = pts[-1][1]
+            last = pts[-1]
             r["last_snapshot_at"] = last.get("taken_at")
-            try:
-                hrs = (now - ts(last["taken_at"])).total_seconds() / 3600.0
-            except Exception:
-                hrs = 0
+            hrs = (now - last["_taken"]).total_seconds() / 3600.0
             if hrs >= 5 / 60:  # under 5m the rate is noise amplification
-                recent = r["_mkt0"] - float(last["fair_prob"]) * 100
+                recent = r["_mkt0"] - last["fair_prob"] * 100
                 r["recent_move_pp"] = round(recent, 2)
                 r["move_velocity_pp_hr"] = round(max(-20.0, min(20.0, recent / hrs)), 2)
         f = first_at.get(k + (r["point"],))
         if f:  # same line as before: did the fair probability move?
-            if now - ts(f["taken_at"]) < timedelta(minutes=10):
+            if now - f["_taken"] < timedelta(minutes=10):
                 continue
-            delta = r["_mkt0"] - float(f["fair_prob"]) * 100
+            delta = r["_mkt0"] - f["fair_prob"] * 100
             if abs(delta) >= 1:
-                r["move"] = f"Opened {float(f['fair_prob']) * 100:.0f}% → now {r['_mkt0']:.0f}%"
+                r["move"] = f"Opened {f['fair_prob'] * 100:.0f}% → now {r['_mkt0']:.0f}%"
                 r["move_pp"] = round(delta, 1)
             if lam:  # learned: part of an early move tends to keep going until the close
                 r["move_adj"] = round(max(-MOMENTUM_CAP_PP, min(MOMENTUM_CAP_PP, lam * delta)), 2)
@@ -1561,7 +1596,7 @@ def line_moves(rows):
                     r["move"] += f" (counted {r['move_adj']:+.1f} pts more: early moves tend to carry on)"
             continue
         f = first_any.get(k)
-        fp = num(f["point"]) if f else None
+        fp = f["point"] if f else None
         # The line we first saw is gone entirely, so the market moved the number.
         if f and fp is not None and r["point"] is not None and fp not in current[k]:
             r["move"] = f"Line moved {fp:g} → {r['point']:g}"
@@ -1571,37 +1606,44 @@ def line_moves(rows):
     try:
         snap, _seen_snap = [], set()
         for r in rows:
-            _sk = (r["event_id"], r["market"], r["selection"], r["side"], r["point"],
-                   round(r["_mkt0"] / 100, 4), r["price"])
+            if r["_mkt0"] is None or not r.get("event_id"):
+                continue
+            _sk = (r["event_id"], r.get("market"), r.get("selection"),
+                   r.get("side"), r["point"],
+                   round(r["_mkt0"] / 100, 4), r.get("price"))
             if _sk in _seen_snap:
                 continue
             _seen_snap.add(_sk)
             # Identical fair chance saved <10m ago carries no new info;
             # skipping it keeps duplicate rows out of closing/CLV history.
-            _last = last_at.get((r["event_id"], r["market"], r["selection"],
-                                 r["side"], r["point"]))
+            _last = last_at.get(_key(r) + (r["point"],))
             _dup = False
             if _last is not None:
-                try:
-                    _age_m = (now - ts(_last["taken_at"])).total_seconds() / 60.0
-                except Exception:
-                    _age_m = None
-                if (_age_m is not None and 0 <= _age_m < 10
-                        and abs(float(_last["fair_prob"]) - r["_mkt0"] / 100) < 0.00005):
+                _age_m = (now - _last["_taken"]).total_seconds() / 60.0
+                if (0 <= _age_m < 10
+                        and abs(_last["fair_prob"] - r["_mkt0"] / 100) < 0.00005):
                     _dup = True  # main row only; a moved Kalshi ask still saves below
             if not _dup:
                 snap.append({
-                    "sport": r["sport"], "event_id": r["event_id"], "market": r["market"],
-                    "selection": r["selection"], "side": r["side"], "point": r["point"],
-                    "fair_prob": round(r["_mkt0"] / 100, 4), "best_price": r["price"],
-                    "best_book": r["book"], "n_books": r["books"]})
-            kq = r.get("kalshi")
-            if kq and kq.get("ask"):
+                    "sport": r.get("sport"), "event_id": r["event_id"],
+                    "market": r.get("market"), "selection": r.get("selection"),
+                    "side": r.get("side"), "point": r["point"],
+                    "fair_prob": round(r["_mkt0"] / 100, 4),
+                    "best_price": r.get("price"), "best_book": r.get("book"),
+                    "n_books": r.get("books")})
+            kq = r.get("kalshi") if isinstance(r.get("kalshi"), dict) else None
+            ask = _fair((kq or {}).get("ask"))
+            if kq and ask is not None:
+                cents = _num(kq.get("ask_cents"))
+                cents = int(round(cents)) if cents is not None \
+                    and 1 <= cents <= 99 else int(round(ask * 100))
                 # Separate row so the book-consensus CLV is unchanged. best_price is the ask in cents.
                 snap.append({
-                    "sport": r["sport"], "event_id": r["event_id"], "market": r["market"],
-                    "selection": "Kalshi|" + (r["selection"] or ""), "side": r["side"], "point": r["point"],
-                    "fair_prob": round(kq["ask"], 4), "best_price": kq["ask_cents"],
+                    "sport": r.get("sport"), "event_id": r["event_id"],
+                    "market": r.get("market"),
+                    "selection": "Kalshi|" + str(r.get("selection") or ""),
+                    "side": r.get("side"), "point": r["point"],
+                    "fair_prob": round(ask, 4), "best_price": cents,
                     "best_book": "Kalshi", "n_books": kq.get("depth") or 0})
         if snap:
             sb("POST", "props_snapshots", json=snap, prefer="return=minimal")
@@ -1612,7 +1654,6 @@ def line_moves(rows):
     apply_momentum(rows)
     return {"saved": _saved, "error": _save_error}
 
-
 MOMENTUM = {"lambda": 0.0, "info": {"adopted": False, "reason": "not run"}}
 MOMENTUM_CAP_PP = 3.0  # most a learned line-move adjustment can shift a chance, in points
 
@@ -1621,13 +1662,17 @@ def apply_momentum(rows):
     """Put each row back on its market number plus the learned line-move adjustment. The model
     blend (apply_checks) runs after this, so it is rebuilt from the adjusted market."""
     for r in rows:
-        if "_mkt0" not in r:
+        if not isinstance(r, dict) or _num(r.get("_mkt0")) is None:
             continue
-        adj = r.get("move_adj") or 0.0
-        if not adj and r["prob"] == r["_mkt0"]:
+        adj = _num(r.get("move_adj")) or 0.0
+        if not adj and r.get("prob") == r["_mkt0"]:
             continue
         r["prob"] = round(min(99.0, max(1.0, r["_mkt0"] + adj)), 1)
-        r["ev"] = round(r["_ev0"] + (1 - (push_prob(r) or 0.0)) * (r["prob"] - r["_mkt0"]) / 100 * decimal(r["price"]) * 100, 1)
+        dec = decimal(r.get("price"))
+        if dec is not None and dec == dec:
+            r["ev"] = round((_num(r.get("_ev0")) or 0.0)
+                            + (1 - (push_prob(r) or 0.0))
+                            * (r["prob"] - r["_mkt0"]) / 100 * dec * 100, 1)
         r.pop("prob_market", None)
 
 
@@ -2191,9 +2236,16 @@ def status_kind(s):
 
 
 def kalshi_max_cents(p, ev_min=None):
-    """Highest Kalshi ask (cents) that still clears the EV gate after the taker fee."""
+    """Highest Kalshi ask (cents) that still clears the EV gate after the
+    taker fee, at the conservative one-contract fee. A probability
+    outside (0, 1) -- e.g. 70 meaning percent -- has no cap, not 99c."""
+    p = _num(p)
+    if p is None or not 0 < p < 1:
+        return None
+    ev_min = EV_MIN if ev_min is None else _num(ev_min)
+    if ev_min is None or ev_min < 0:
+        return None
     best = None
-    ev_min = EV_MIN if ev_min is None else ev_min
     for c in range(1, 100):
         cost = pricing.cost_per_contract(c / 100)
         if cost > 0 and p / cost - 1 >= ev_min / 100:
@@ -2216,6 +2268,11 @@ def active_profile():
 
 
 def american(dec):
+    """Decimal odds -> American string, '' when there is no such price
+    (dec <= 1 divided by zero / priced a certainty)."""
+    dec = _num(dec)
+    if dec is None or dec <= 1:
+        return ""
     return f"+{round((dec - 1) * 100)}" if dec >= 2 else f"{round(-100 / (dec - 1))}"
 
 
@@ -2322,15 +2379,20 @@ def one_book_edge(r, p, ev_min):
     PLAY picks went 18-35 from Dec 12-15 (the app said ~55%), and the ones
     priced at Bovada went 4-15: one book far off the rest was the whole
     "edge", and that book turned out right. So a PLAY also needs the next
-    best price at a different book to clear the EV bar."""
-    second = r.get("second_price")
-    if second is None or p is None:
+    best price at a different book to clear the EV bar. An unreadable
+    second price is not a pass: the corroboration simply does not exist,
+    and "+nan% EV" is not a reason anyone can act on."""
+    second = r.get("second_price") if isinstance(r, dict) else None
+    if second is None:
         return None
-    try:
-        q_ = push_prob(r) or 0.0
-        ev2 = round((1 - q_) * (p * decimal(second) - 1) * 100, 1)
-    except Exception:
-        return None
+    p, ev_min = _num(p), _num(ev_min)
+    if p is None or not 0 < p < 1 or ev_min is None:
+        return "Only one book pays this and the edge cannot be checked"
+    if not pricing.valid_american(second):
+        return (f"Only {r.get('book')} pays this: the next book's price "
+                f"is unreadable, so the edge is uncorroborated")
+    q_ = push_prob(r) or 0.0
+    ev2 = round((1 - q_) * (p * decimal(second) - 1) * 100, 1)
     if ev2 >= ev_min:
         return None
     return (f"Only {r.get('book')} pays this: at {r.get('second_book') or 'the next book'} "
@@ -2607,16 +2669,20 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             bar = (f" · bar raised +{bump:g}%: your {r['market']} plays averaged {sc.get('clv', 0):+.1f} pts "
                    f"vs the closing line over {sc.get('n', 0)}")
         q_ = push_prob(r) or 0.0
-        r["price_needed"] = american((1 + ev_min / (100 * (1 - q_))) / p) if p else ""
+        r["price_needed"] = american((1 + ev_min / (100 * (1 - q_))) / p) \
+            if p and q_ < 0.95 else ""
         r["kalshi_max"] = kalshi_max_cents(p, ev_min)
-        if r.get("move_pp", 0) <= -3:
+        _ev, _move = _num(r.get("ev")), _num(r.get("move_pp"))
+        if _move is not None and _move <= -3:
             gates["Price"] = ("fail", "Market moving against this side")
-        elif r["ev"] >= ev_min and (one_ := one_book_edge(r, p, ev_min)):
+        elif _ev is None:
+            gates["Price"] = ("fail", "EV is unreadable at this price")
+        elif _ev >= ev_min and (one_ := one_book_edge(r, p, ev_min)):
             gates["Price"] = ("fail", one_)
-        elif r["ev"] >= ev_min:
-            gates["Price"] = ("pass", f"{r['ev']:+.1f}% EV at {r['best odds']} ({r['book']})" + bar)
+        elif _ev >= ev_min:
+            gates["Price"] = ("pass", f"{_ev:+.1f}% EV at {r.get('best odds')} ({r.get('book')})" + bar)
         else:
-            gates["Price"] = ("fail", f"{r['ev']:+.1f}% EV — needs {r['price_needed']} or better"
+            gates["Price"] = ("fail", f"{_ev:+.1f}% EV — needs {r['price_needed']} or better"
                               + (f" (Kalshi ≤ {r['kalshi_max']}¢)" if r["kalshi_max"] else "") + bar)
 
         # 3. Matchup / form
@@ -2920,40 +2986,53 @@ def _refresh_price_risk(r):
     the card no longer shows."""
     gates = r.get("gates")
     p = canonical_prob(r)
-    if not gates or p is None or r.get("price") is None:
+    if not isinstance(gates, dict) or not gates or p is None \
+            or r.get("price") is None:
         return
     bump = EV_BUMP.get((r.get("sport") or "", r.get("market")), 0.0)
-    ev_min = EV_MIN + bump
+    bump = _num(bump)
+    ev_min = EV_MIN + bump if bump is not None and bump >= 0 else EV_MIN
     bar = ""
     if bump:
         sc = MARKET_CLV.get((r.get("sport") or "", r.get("market"))) or {}
         bar = (f" · bar raised +{bump:g}%: your {r['market']} plays averaged {sc.get('clv', 0):+.1f} pts "
                f"vs the closing line over {sc.get('n', 0)}")
     q_ = push_prob(r) or 0.0
-    r["price_needed"] = american((1 + ev_min / (100 * (1 - q_))) / p) if p else ""
+    # A push chance near 1 makes the needed price explode toward
+    # +millions; that is not a price anyone can shop for.
+    r["price_needed"] = american((1 + ev_min / (100 * (1 - q_))) / p) \
+        if q_ < 0.95 else ""
     r["kalshi_max"] = kalshi_max_cents(p, ev_min)
-    if r.get("move_pp", 0) <= -3:
+    ev = _num(r.get("ev"))
+    move = _num(r.get("move_pp"))
+    if not pricing.valid_american(r["price"]):
+        gates["Price"] = ("fail", "Best price is unreadable")
+    elif move is not None and move <= -3:
         gates["Price"] = ("fail", "Market moving against this side")
-    elif (r.get("ev") or 0) >= ev_min and (one_ := one_book_edge(r, p, ev_min)):
+    elif ev is None:
+        gates["Price"] = ("fail", "EV is unreadable at this price")
+    elif ev >= ev_min and (one_ := one_book_edge(r, p, ev_min)):
         gates["Price"] = ("fail", one_)
-    elif (r.get("ev") or 0) >= ev_min:
-        gates["Price"] = ("pass", f"{r['ev']:+.1f}% EV at {r['best odds']} ({r['book']})" + bar)
+    elif ev >= ev_min:
+        gates["Price"] = ("pass", f"{ev:+.1f}% EV at {r.get('best odds')} ({r.get('book')})" + bar)
     else:
-        gates["Price"] = ("fail", f"{r['ev']:+.1f}% EV — needs {r['price_needed']} or better"
+        gates["Price"] = ("fail", f"{ev:+.1f}% EV — needs {r['price_needed']} or better"
                           + (f" (Kalshi ≤ {r['kalshi_max']}¢)" if r["kalshi_max"] else "") + bar)
     dd = decimal(r["price"])
-    kelly = (p * dd - 1) / (dd - 1) if dd > 1 else 0
+    kelly = (p * dd - 1) / (dd - 1) if dd is not None and dd == dd and dd > 1 else 0
     r["units"] = round(min(MAX_UNITS, max(0.0, KELLY_FRAC * kelly * 100)) * 4) / 4
     # The ladder pass can move p_cal after _stamp_profile priced the Kalshi
     # fields; beats/ev/model_p must follow the shipped number too.
     kq = r.get("kalshi")
-    if kq and kq.get("ask") is not None:
-        contracts = kq.get("contracts_at_stake") or 1.0
+    if isinstance(kq, dict) and kq.get("ask") is not None:
+        contracts = _num(kq.get("contracts_at_stake")) or 1.0
+        margin = _num(kq.get("margin"))
+        margin = margin if margin is not None and margin >= 0 else 0.0
         kq["model_p"] = p
         kq["beats"] = pricing.beats_ask(p, kq["ask"], contracts=contracts,
-                                        margin=kq.get("margin") or 0.0)
-        ev = pricing.ev_pct(p, kq["ask"], contracts=contracts)
-        kq["ev"] = None if ev is None else round(ev, 1)
+                                        margin=margin)
+        ev_k = pricing.ev_pct(p, kq["ask"], contracts=contracts)
+        kq["ev"] = None if ev_k is None else round(ev_k, 1)
         kq["implied"] = pricing.cost_per_contract(kq["ask"], contracts)
     if r["units"] <= 0:
         gates["Risk"] = ("fail", "Kelly says 0 units at this price")
@@ -2965,17 +3044,21 @@ def _refresh_price_risk(r):
 def edge_of(r):
     """How far his chance clears the price, in points: the calibrated model chance where there is
     one (else the app's chance) minus what the price needs to break even (the Kalshi ask after
-    fees when there is one). None without a price."""
+    fees when there is one). None without a usable chance or price -- a
+    missing probability used to read as 0% and rank as a -52pt edge."""
+    if not isinstance(r, dict):
+        return None
     p = canonical_prob(r)
     if p is None:
-        p = (r.get("prob") or 0) / 100.0
-    kq = r.get("kalshi") or {}
-    be = kq.get("implied") if kq.get("ask") is not None else None
-    if be is None:
-        try:
-            be = implied(r["price"]) if r.get("price") is not None else None
-        except (TypeError, ValueError):
-            be = None
+        prob = _num(r.get("prob"))
+        p = prob / 100.0 if prob is not None and 0 < prob < 100 else None
+    if p is None:
+        return None
+    kq = r.get("kalshi") if isinstance(r.get("kalshi"), dict) else {}
+    be = _num(kq.get("implied")) if kq.get("ask") is not None else None
+    if be is None or not 0 < be < 1:
+        be = implied(r["price"]) if r.get("price") is not None else None
+        be = be if be is not None and be == be and 0 < be < 1 else None
     return None if be is None else round((p - be) * 100, 2)
 
 
@@ -3353,15 +3436,25 @@ def order_ladders(rows):
 
 
 def set_verdict(r, min_prob):
-    st_ = {k: v[0] for k, v in r["gates"].items()}
-    if st_["Lineup"] == "pending":
+    """Standard-profile verdict from the 5 gates. Missing/corrupt gate
+    entries are NO, never a KeyError and never a PLAY/HIGH by default:
+    HIGH still needs Lineup, Matchup and Situation to actually pass."""
+    gates = r.get("gates") if isinstance(r.get("gates"), dict) else {}
+    st_ = {}
+    for k, v in gates.items():
+        st_[k] = v[0] if isinstance(v, (list, tuple)) and v else None
+    prob, min_prob = _num(r.get("prob")), _num(min_prob)
+    if st_.get("Lineup") == "pending":
         r["verdict"] = "PENDING"
-    elif st_["Lineup"] == "fail":
+    elif st_.get("Lineup") == "fail":
         r["verdict"] = "OUT"
-    elif all(st_[k] == "pass" for k in GATES[:4]) and st_["Risk"] != "fail" \
+    elif all(st_.get(k) == "pass" for k in GATES[:4]) \
+            and st_.get("Risk") in ("pass", "caution") \
             and not gate_rules.model_sim_split(r):
         r["verdict"] = "PLAY"
-    elif r["prob"] >= min_prob and st_["Matchup"] == "pass" and st_["Situation"] == "pass":
+    elif prob is not None and min_prob is not None and prob >= min_prob \
+            and st_.get("Lineup") == "pass" \
+            and st_.get("Matchup") == "pass" and st_.get("Situation") == "pass":
         r["verdict"] = "HIGH"
     else:
         r["verdict"] = "NO"
@@ -3376,28 +3469,37 @@ TIER_UNITS = {"Top play": 2.0, "Solid play": 1.0, "Lean": 0.5, "Pass": 0.0, "Wai
 
 
 def score_bet(r):
-    market = r.get("prob_market", r.get("market_prob", r["prob"]))  # pure no-vig anchor
+    prob = _num(r.get("prob"))
+    market = _num(r.get("prob_market", r.get("market_prob", prob)))
+    if market is None:
+        market = prob if prob is not None else 0.0
     m = r.get("model")
     # One canonical probability: calibrated model when stamped, else the
     # market/model fallback in canonical_prob. No second halfway blend.
     p_can = stamp_canonical(r)
-    true = round(p_can * 100, 1) if p_can is not None else r["prob"]
+    true = round(p_can * 100, 1) if p_can is not None else (prob or 0.0)
     r["market_prob"], r["true_prob"] = round(market, 1), true
     price = r.get("price")
     imp = implied(price) * 100 if price is not None else None
+    imp = imp if imp is not None and imp == imp else None
     r["implied"] = round(imp, 1) if imp is not None else None
     if m or r.get("p_cal") is not None:
         r["edge_kind"], r["edge_pp"] = "model", round(true - market, 1)
     else:  # no model for this market: the edge is the best price vs the fair price
         r["edge_kind"], r["edge_pp"] = "price", round(market - imp, 1) if imp is not None else None
     q_ = push_prob(r) or 0.0
-    r["ev_units"] = round((1 - q_) * (true / 100 * decimal(price) - 1), 2) \
-        if price is not None else None
+    dec = decimal(price) if price is not None else None
+    r["ev_units"] = round((1 - q_) * (true / 100 * dec - 1), 2) \
+        if dec is not None and dec == dec else None
     r["worth"] = american(100 / true) if 0 < true < 100 else ""
-    st_ = {k: v[0] for k, v in (r.get("gates") or {}).items()}
+    gates = r.get("gates") if isinstance(r.get("gates"), dict) else {}
+    st_ = {k: (v[0] if isinstance(v, (list, tuple)) and v else None)
+           for k, v in gates.items()}
     c = conviction(r["edge_pp"] or 0, gates=st_, n_risks=len(r.get("risks") or []),
-                   low_agree=r.get("agreement") == "Low", move_pp=r.get("move_pp") or 0,
-                   rest_edge=r.get("rest_edge") or 0, ev_units=r["ev_units"])
+                   low_agree=r.get("agreement") == "Low",
+                   move_pp=_num(r.get("move_pp")) or 0,
+                   rest_edge=_num(r.get("rest_edge")) or 0,
+                   ev_units=r["ev_units"])
     r["conviction"] = c
     r["lean"] = lean_word(c, r.get("verdict"))
     r["tier_units"] = TIER_UNITS[r["lean"]]
@@ -3407,18 +3509,22 @@ def conviction(edge_pp, gates=None, n_risks=0, low_agree=False, confidence=None,
                rest_edge=0, ev_units=None, model_pp=None):
     """1-10. Calibrated to Vantic's example: +4 pts of edge with line move, rest and matchup
     all agreeing and one named risk = 7/10."""
-    gates = gates or {}
+    gates = gates if isinstance(gates, dict) else {}
     if gates.get("Lineup") == "fail":
         return 1
+    edge_pp = _num(edge_pp) or 0.0
+    move_pp = _num(move_pp) or 0.0
+    rest_edge = _num(rest_edge) or 0.0
+    n_risks = _num(n_risks) or 0.0
     s = 5 + max(-3.0, min(3.0, edge_pp / 3))             # 9 pts of edge maxes this out
     s += 0.5 if move_pp >= 3 else -1.0 if move_pp <= -3 else 0      # sharp money with / against
-    s += 0.5 * rest_edge                                   # opponent on a back-to-back, we're rested
+    s += 0.5 * max(-2.0, min(2.0, rest_edge))              # opponent on a back-to-back, we're rested
     s += {"pass": 0.5, "fail": -1.0}.get(gates.get("Matchup"), 0)
     s += -1.0 if gates.get("Situation") == "fail" else 0
     if model_pp is not None:                               # Check a prop: model vs the market's own %
         s += 0.5 if model_pp >= 3 else -1.0 if model_pp < -3 else 0
     s += {"High": 0.5, "Low": -0.5}.get(confidence, 0)
-    s -= min(2.0, n_risks * 0.5)
+    s -= min(2.0, max(0.0, n_risks) * 0.5)
     s -= 1 if low_agree else 0
     if gates.get("Lineup") == "pending":
         s = min(s, 4)
@@ -3882,14 +3988,22 @@ def _line_history(events):
 
 
 def _hist_key(p):
-    pt = p.get("point")
-    return (p.get("event_id"), p.get("market"), p.get("selection"), p.get("side"),
-            None if pt is None else float(pt))
+    if not isinstance(p, dict):
+        return (None, None, None, None, None)
+    return (p.get("event_id"), p.get("market"), p.get("selection"),
+            p.get("side"), _num(p.get("point")))
 
 
 def _hist_vals(h):
-    """Fair chances from timed tuples or legacy float history."""
-    return [float(x[1]) if isinstance(x, (tuple, list)) else float(x) for x in h or []]
+    """Fair chances from timed tuples or legacy float history. Corrupt
+    values (NaN, percent-scale 55) are dropped, not averaged in."""
+    out = []
+    for x in h or []:
+        v = _num(x[1]) if isinstance(x, (tuple, list)) and len(x) > 1 \
+            else _num(x) if not isinstance(x, (tuple, list, dict)) else None
+        if v is not None and 0 < v < 1:
+            out.append(v)
+    return out
 
 
 def _collapse_snaps(h):
@@ -3897,11 +4011,14 @@ def _collapse_snaps(h):
     out, seen = [], set()
     for x in h or []:
         if isinstance(x, (tuple, list)):
-            key = (str(x[0]), float(x[1]))
+            if len(x) < 2:
+                continue
+            key = (str(x[0]), _num(x[1]))
         elif isinstance(x, dict):
-            key = (str(x.get("taken_at")), x.get("fair_prob"), x.get("best_price"))
+            key = (str(x.get("taken_at")), _num(x.get("fair_prob")),
+                   _num(x.get("best_price")))
         else:
-            key = ("legacy", float(x))
+            key = ("legacy", _num(x))
         if key in seen:
             continue
         seen.add(key)
@@ -3918,24 +4035,32 @@ def _close_info(h, commence=None, max_age_min=90):
     pull captured once. Legacy float history (no timestamps, old
     tests/saved data) keeps the >=2 rule — without a time we cannot prove
     the look was near the close. Duplicate snapshots collapse first.
-    """
+    Corrupt values (NaN, percent-scale 55) never qualify as a close."""
     h = _collapse_snaps(h)
     if not h:
         return None, None
-    timed = [x for x in h if isinstance(x, (tuple, list))]
+    max_age = _num(max_age_min)
+    max_age = max_age if max_age is not None and max_age >= 0 else 90
+    timed = []
+    for x in h:
+        if isinstance(x, (tuple, list)) and len(x) >= 2:
+            v = _num(x[1])
+            if v is not None and 0 < v < 1:
+                timed.append((x[0], v))
     if timed:
         if not commence:
-            return (float(timed[-1][1]), None) if len(timed) >= 2 else (None, None)
+            return (timed[-1][1], None) if len(timed) >= 2 else (None, None)
         best = None
         for taken, val in timed:
             try:
                 age = (ts(commence) - ts(taken)).total_seconds() / 60.0
             except Exception:
                 continue
-            if 0 <= age <= max_age_min and (best is None or age < best[1]):
-                best = (float(val), age)
+            if 0 <= age <= max_age and (best is None or age < best[1]):
+                best = (val, age)
         return best if best else (None, None)
-    return (float(h[-1]), None) if len(h) >= 2 else (None, None)
+    vals = _hist_vals(h)
+    return (vals[-1], None) if len(vals) >= 2 else (None, None)
 
 
 def _close_value(h, commence=None, max_age_min=90):
@@ -3956,12 +4081,17 @@ def attach_closes(rows):
     try:
         starts = {}
         for r in rows or []:
-            if r.get("event_id") and r.get("commence_time"):
+            if isinstance(r, dict) and r.get("event_id") \
+                    and r.get("commence_time"):
                 starts[r["event_id"]] = r["commence_time"]
-        recent = sorted(starts.items(), key=lambda kv: kv[1])[-LINE_HIST_EVENTS:]
+        # Sort by instant, not spelling: mixed offsets misorder as text.
+        recent = sorted(starts.items(),
+                        key=lambda kv: pricing.time_key(kv[1]))[-LINE_HIST_EVENTS:]
         info = closing_info(rows, _line_history(tuple(recent)))
         n = 0
         for r in rows or []:
+            if not isinstance(r, dict):
+                continue
             got = info.get(r.get("pick_key"))
             if got:
                 r["close_prob"], r["close_age_min"] = got
@@ -3975,7 +4105,10 @@ def attach_closes(rows):
 def closing_info(rows, hist):
     """{pick_key: (closing fair chance, age_min)} — age feeds CLV buckets."""
     out = {}
-    for p in rows:
+    hist = hist if isinstance(hist, dict) else {}
+    for p in rows or []:
+        if not isinstance(p, dict):
+            continue
         v, age = _close_info(hist.get(_hist_key(p)), p.get("commence_time"))
         if v is not None and p.get("pick_key"):
             out[p["pick_key"]] = (v, age)
@@ -5648,32 +5781,65 @@ def _clv_snapshots(ids, kind):
     return snaps
 
 
+def _snap_before(hist_rows, commence):
+    """Snapshots strictly before commence, oldest first by instant.
+
+    The close is the LAST look before start; trusting list order meant
+    an unordered fetch could pick an hours-old look (or skip a real
+    close entirely), and a naive/aware stamp pair crashed the read."""
+    try:
+        start = ts(commence)
+    except Exception:
+        return []
+    out = []
+    for s_ in _collapse_snaps(hist_rows):
+        if not isinstance(s_, dict):
+            continue
+        try:
+            taken = ts(s_.get("taken_at"))
+        except Exception:
+            continue
+        if taken < start:
+            out.append((taken, s_))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
 def closing_line_value(done):
     """Compare each pick's price with the last fair price seen before the game started."""
-    ids = sorted({p["event_id"] for p in done})
+    done = [p for p in (done or []) if isinstance(p, dict)]
+    ids = sorted({str(p["event_id"]) for p in done if p.get("event_id")})
     try:
-        snaps = _clv_snapshots(ids, "fair")
+        snaps = _clv_snapshots(ids, "fair") if ids else []
     except Exception as _exc:
         log_fail("core", _exc)
         return None
     hist = defaultdict(list)
-    num = lambda x: None if x is None else float(x)
-    for s_ in snaps:
-        hist[(s_["event_id"], s_["market"], s_["selection"], s_["side"], num(s_["point"]))].append(s_)
+    for s_ in snaps or []:
+        if isinstance(s_, dict):
+            hist[(s_.get("event_id"), s_.get("market"), s_.get("selection"),
+                  s_.get("side"), _num(s_.get("point")))].append(s_)
     vals, eligible = [], 0
     for p in done:
-        if p.get("price") is None or not p.get("commence_time"):
+        if p.get("price") is None or not p.get("commence_time") \
+                or not pricing.valid_american(p["price"]):
             continue
         eligible += 1
-        h = hist.get((p["event_id"], p["market"], p["selection"], p["side"], num(p["point"])), [])
-        before = _collapse_snaps([s_ for s_ in h if ts(s_["taken_at"]) < ts(p["commence_time"])])
-        if not before:
-            continue
+        h = hist.get((p.get("event_id"), p.get("market"), p.get("selection"),
+                      p.get("side"), _num(p.get("point"))), [])
+        before = _snap_before(h, p["commence_time"])
         # One timed look <=90m before start IS a close (see _close_info).
-        age = (ts(p["commence_time"]) - ts(before[-1]["taken_at"])).total_seconds() / 60.0
-        if age > 90:
-            continue  # last look too early to call a close
-        vals.append((float(before[-1]["fair_prob"]) - implied(p["price"])) * 100)
+        # Walk newest-first for the first usable fair chance inside the
+        # window; a corrupt last row must not void a real close, and a
+        # percent-scale fair_prob (55) is corrupt, not +5448pp of CLV.
+        for taken, s_ in reversed(before):
+            age = (ts(p["commence_time"]) - taken).total_seconds() / 60.0
+            if age > 90:
+                break  # last look too early to call a close
+            fair = _num(s_.get("fair_prob"))
+            if fair is not None and 0 < fair < 1:
+                vals.append((fair - implied(p["price"])) * 100)
+                break
     if not vals:
         return {"avg": None, "beat": None, "n": 0, "eligible": eligible,
                 "coverage": 0.0 if eligible else None}
@@ -5703,43 +5869,46 @@ def kalshi_clv(done):
     Paid cents come from the pick (book_probs.kalshi_ask_cents) when we logged it, otherwise
     the first Kalshi snapshot. The close is the last Kalshi snapshot before tip.
     """
-    ids = sorted({p["event_id"] for p in done if p.get("event_id")})
+    done = [p for p in (done or []) if isinstance(p, dict)]
+    ids = sorted({str(p["event_id"]) for p in done if p.get("event_id")})
     try:
-        snaps = _clv_snapshots(ids, "kalshi")
+        snaps = _clv_snapshots(ids, "kalshi") if ids else []
     except Exception as exc:
         log_fail("kalshi clv", exc)
         return None
     hist = defaultdict(list)
-    num = lambda x: None if x is None else float(x)
-    for s_ in snaps:
+    for s_ in snaps or []:
+        if not isinstance(s_, dict):
+            continue
         sel = s_.get("selection") or ""
-        if sel.startswith("Kalshi|"):
+        if isinstance(sel, str) and sel.startswith("Kalshi|"):
             sel = sel[len("Kalshi|"):]
-        hist[(s_["event_id"], s_["market"], sel, s_["side"], num(s_["point"]))].append(s_)
+        hist[(s_.get("event_id"), s_.get("market"), sel, s_.get("side"),
+              _num(s_.get("point")))].append(s_)
     pairs, eligible = [], 0
     for p in done:
         if not p.get("commence_time"):
             continue
         eligible += 1
-        h = hist.get((p.get("event_id"), p.get("market"), p.get("selection"), p.get("side"), num(p.get("point"))), [])
-        before = _collapse_snaps([s_ for s_ in h if ts(s_["taken_at"]) < ts(p["commence_time"])])
+        h = hist.get((p.get("event_id"), p.get("market"), p.get("selection"),
+                      p.get("side"), _num(p.get("point"))), [])
+        before = _snap_before(h, p["commence_time"])
         if not before:
             continue
-        age = (ts(p["commence_time"]) - ts(before[-1]["taken_at"])).total_seconds() / 60.0
+        age = (ts(p["commence_time"]) - before[-1][0]).total_seconds() / 60.0
         if age > 90:
             continue
-        paid = None
-        bp = p.get("book_probs") or {}
-        if isinstance(bp, dict) and bp.get("kalshi_ask_cents") is not None:
-            paid = int(bp["kalshi_ask_cents"])
-        elif len(before) >= 2:
-            paid = int(before[0]["best_price"])
-        else:
-            # Single look and no logged paid ask: paid would equal the
-            # close by construction, faking 0 CLV. Skip it.
-            continue
-        close = int(before[-1]["best_price"])
+        bp = p.get("book_probs") if isinstance(p.get("book_probs"), dict) else {}
+        paid = learn_mod._cents(bp.get("kalshi_ask_cents"))
+        if paid is None and len(before) >= 2:
+            paid = learn_mod._cents(before[0][1].get("best_price"))
         if paid is None:
+            # Single look and no logged paid ask: paid would equal the
+            # close by construction, faking 0 CLV. Skip it. Corrupt
+            # cents ("55.5", 0, 150) skip the same way, never crash.
+            continue
+        close = learn_mod._cents(before[-1][1].get("best_price"))
+        if close is None:
             continue
         pairs.append((paid, close))
     return learn_mod.clv_summary(pairs, eligible=eligible)
