@@ -451,6 +451,9 @@ def main():
         # Every game inside the opening window gets main-line snapshots
         # (opening -> closing -> CLV), no clicking required. Only full
         # props boards are watch-only for college (per-game credit cost).
+        events = [e for e in events if isinstance(e, dict) and e.get("id")
+                  and core.pricing.instant(e.get("commence_time")) is not None] \
+            if isinstance(events, list) else []
         upcoming = [e for e in events
                     if now < core.ts(e["commence_time"])
                     < now + timedelta(hours=OPENING_WINDOW_H)]
@@ -507,15 +510,20 @@ def main():
                           all_boards_due=len(due_here) == len(upcoming),
                           last_at=main_last.get(sport, False)):
             main_est = 3 * core.region_count(SHARP, EXCH)
-            if credits_ok(left, main_est):
+            # Credit exhaustion mid-pull: main lines must not eat the
+            # reserve closing-tier boards (<=90m) still need this run.
+            closing_reserve = sum(
+                j["est"] for j in due_here
+                if (core.ts(j["game"]["commence_time"]) - now).total_seconds() <= 90 * 60)
+            if credits_ok(left, main_est + closing_reserve):
                 try:
                     games, left = core.get(f"{core.BASE}/{key}/odds", apiKey=core.odds_key(),
                                            regions=core.regions_for(SHARP, EXCH),
                                            markets="h2h,spreads,totals", oddsFormat="american")
                     rows = []
                     upcoming_ids = {e["id"] for e in upcoming}
-                    for g in games:
-                        if g["id"] in upcoming_ids:
+                    for g in games if isinstance(games, list) else []:
+                        if isinstance(g, dict) and g.get("id") in upcoming_ids:
                             base = {"sport": sport, "event_id": g["id"]}
                             rows += [{**base, **r} for r in core.analyze(g, sport, 30)[0]]
                     snap = core.line_moves(rows) or {}

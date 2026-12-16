@@ -692,7 +692,7 @@ def one_sided_quotes(one_sided, quotes):
         rs = sorted(ratios.get((bk["key"], mk), []))
         hold = min(1.35, max(1.0, rs[len(rs) // 2])) if len(rs) >= ONE_SIDED_REFS else ONE_SIDED_HOLD
         p = min(0.99, implied(o["price"]) / hold)
-        out.append({"_key": (mk, desc, "Yes"), "book": bk["key"], "title": bk["title"],
+        out.append({"_key": (mk, desc, "Yes"), "book": bk["key"], "title": bk.get("title") or bk["key"],
                     "point": o.get("point"), "p": p, "price": o["price"], "w": w * ONE_SIDED_W,
                     "alt": alt, "one_sided": True})
     return out
@@ -733,11 +733,26 @@ def analyze(event, sport, stale_min):
     """Fair probability for every side at every line, from a weighted no-vig consensus.
     Books quoting a slightly different line are converted to this line. Stale quotes
     are dropped. Returns (rows, stale_count)."""
-    books = event.get("bookmakers", [])
-    stamp = lambda bk, m: ts(m.get("last_update") or bk.get("last_update") or "2000-01-01T00:00:00Z")
+    if not isinstance(event, dict):
+        return [], 0
+    try:
+        stale_min = float(stale_min)
+    except (TypeError, ValueError):
+        stale_min = 30.0
+    if not math.isfinite(stale_min) or stale_min < 0:
+        stale_min = 30.0
+    books = [b for b in event.get("bookmakers", []) or [] if isinstance(b, dict)] \
+        if isinstance(event.get("bookmakers", []), list) else []
+    def _markets(bk):
+        ms = bk.get("markets")
+        return [m for m in ms if isinstance(m, dict) and m.get("key")] \
+            if isinstance(ms, list) else []
+    def stamp(bk, m):
+        return pricing.instant(m.get("last_update") or bk.get("last_update")) \
+            or datetime(2000, 1, 1, tzinfo=timezone.utc)
     fresh = {}
     for bk in books:
-        for m in bk["markets"]:
+        for m in _markets(bk):
             t = stamp(bk, m)
             fresh[m["key"]] = max(fresh.get(m["key"], t), t)
 
@@ -754,8 +769,10 @@ def analyze(event, sport, stale_min):
     if not commence or now > commence:
         absolute_cap = None  # historical/fixture pull, not a live PLAY board
     for bk in books:
+        if not bk.get("key"):
+            continue
         w = book_weight(bk["key"])
-        for m in bk["markets"]:
+        for m in _markets(bk):
             if fresh[m["key"]] - stamp(bk, m) > timedelta(minutes=stale_min):
                 stale += 1
                 continue
@@ -764,7 +781,8 @@ def analyze(event, sport, stale_min):
                 continue
             mkey = m["key"].removesuffix("_alternate")  # alt lines feed the same market
             groups = defaultdict(list)
-            for o in m["outcomes"]:
+            for o in [x for x in m.get("outcomes", []) or []
+                      if isinstance(x, dict)] if isinstance(m.get("outcomes", []), list) else []:
                 # A glitch quote (NaN/inf price, -50 "American" odds, NaN
                 # point) must not enter the consensus or be crowned best.
                 if not pricing.valid_american(o.get("price")):
@@ -784,7 +802,7 @@ def analyze(event, sport, stale_min):
                     continue
                 for o, p in zip(outs, devig([o["price"] for o in outs])):
                     quotes[(mkey, desc, o["name"])].append(
-                        {"book": bk["key"], "title": bk["title"], "point": o.get("point"),
+                        {"book": bk["key"], "title": bk.get("title") or bk["key"], "point": o.get("point"),
                          "p": p, "price": o["price"], "w": w, "alt": mkey != m["key"],
                          "stamp": stamp(bk, m)})
     for q in one_sided_quotes(one_sided, quotes):
@@ -1739,7 +1757,8 @@ def _save_picks(payload, refresh_keys=()):
                 # retry) must not overwrite the newer read, and an
                 # unstamped re-log must not overwrite a stamped one.
                 old_stamp, new_stamp = old.get("board_pulled_at"), r.get("board_pulled_at")
-                if old_stamp and (not new_stamp or str(new_stamp) <= str(old_stamp)):
+                old_i, new_i = pricing.instant(old_stamp), pricing.instant(new_stamp)
+                if old_stamp and (new_i is None or (old_i is not None and new_i <= old_i)):
                     continue
                 if r["pick_key"] in refresh_keys and old.get("verdict") not in ("PLAY", "HIGH"):
                     continue  # refresh only downgrades a former highlight
@@ -3602,7 +3621,18 @@ def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_status
             if not ((quiet_400 and status == 400) or status in quiet_statuses):
                 log_fail(f"read {table}", _exc)
             break
-        out += got
+        if not isinstance(got, list):
+            break
+        seen_ids = {r.get("id") for r in out if isinstance(r, dict)}
+        for r in got:
+            # Offset paging under concurrent inserts shifts rows across
+            # page boundaries; the same id twice would double-count.
+            if isinstance(r, dict) and r.get("id") is not None \
+                    and r.get("id") in seen_ids:
+                continue
+            out.append(r)
+            if isinstance(r, dict):
+                seen_ids.add(r.get("id"))
         if len(got) < 1000:
             break
     if len(out) >= cap:
@@ -4285,19 +4315,32 @@ def backtest(weights, edge=0.02):
 def list_events(sport):
     """Upcoming games. The Odds API's events list is free (0 credits)."""
     data, _ = get(f"{BASE}/{SPORTS[sport][0]}/events", apiKey=odds_key())
-    return data
+    if not isinstance(data, list):
+        return []
+    return [e for e in data if isinstance(e, dict) and e.get("id")
+            and pricing.instant(e.get("commence_time")) is not None]
 
 
-def tonight_games(events):
-    """Games that haven't started, on today's date (ET); if none are left today, the next day."""
-    now = datetime.now(timezone.utc)
-    up = sorted((e for e in events if ts(e["commence_time"]) > now), key=lambda e: e["commence_time"])
+def tonight_games(events, now=None):
+    """Games that haven't started, on tonight's ET sports night (a
+    12:30am ET start belongs to the night before, matching Recap);
+    if none are left tonight, the next sports night. Malformed feed
+    rows are skipped, never crash the slate."""
+    now = now or datetime.now(timezone.utc)
+    up = []
+    for e in events if isinstance(events, list) else []:
+        if not isinstance(e, dict) or not e.get("id"):
+            continue
+        start = pricing.instant(e.get("commence_time"))
+        if start is not None and start > now:
+            up.append((start, e))
+    up.sort(key=lambda x: x[0])
     if not up:
         return None, []
-    day = lambda e: ts(e["commence_time"]).astimezone(LOCAL_TZ).date()
-    today = datetime.now(LOCAL_TZ).date()
-    first = today if any(day(e) == today for e in up) else day(up[0])
-    return first, [e for e in up if day(e) == first]
+    day = lambda start: feeds.recap_sports_date(start)
+    today = feeds.recap_sports_date(now)
+    first = today if any(day(s) == today for s, _ in up) else day(up[0][0])
+    return first, [e for s, e in up if day(s) == first]
 
 
 def team_props_on():
@@ -4460,13 +4503,21 @@ def save_board(gv):
     # board destroys the closing read (leakage guards then exclude the
     # game from learning entirely).
     try:
-        if ts(gv["pulled"]) >= ts(g["commence_time"]):
-            old = sb("GET", "props_board", params={
-                "select": "pulled_at,commence_time",
-                "event_id": f"eq.{gv['id']}"}) or []
-            if old and old[0].get("pulled_at") and \
-                    ts(old[0]["pulled_at"]) < ts(g["commence_time"]):
-                return True
+        old = sb("GET", "props_board", params={
+            "select": "pulled_at,commence_time",
+            "event_id": f"eq.{gv['id']}"}) or []
+        old_pulled = pricing.instant(old[0].get("pulled_at")) if old else None
+        new_pulled = pricing.instant(gv.get("pulled"))
+        # Concurrency/idempotency: a slower older pull (or a rerun)
+        # must not overwrite a newer board another run already saved.
+        if old_pulled is not None and new_pulled is not None \
+                and old_pulled >= new_pulled:
+            return True
+        if new_pulled is not None and pricing.instant(g.get("commence_time")) is not None \
+                and new_pulled >= pricing.instant(g["commence_time"]) \
+                and old_pulled is not None \
+                and old_pulled < pricing.instant(g["commence_time"]):
+            return True
     except Exception as _exc:
         log_fail("core.save_board", _exc)
     row = {"event_id": gv["id"], "sport": gv["sport"], "game": f"{g['away_team']} @ {g['home_team']}",
@@ -4891,17 +4942,24 @@ def parlay_detail(legs, sims=40000, dec=None):
     # are one event: the joint chance is the harder leg's chance, not a
     # correlation approximation that understates it (0.577 vs true 0.60).
     # Reduce for probability; the book payout below still prices every leg.
+    legs = [l for l in legs if isinstance(l, dict)]
+    def _pt(l):
+        try:
+            v = float(l.get("point"))
+        except (TypeError, ValueError):
+            return None
+        return v if math.isfinite(v) else None
     reduced = {}
     for l in legs:
         key = (l.get("event_id"), l.get("market"), pkey(l.get("selection") or ""),
                l.get("side"))
-        pt = l.get("point")
+        pt = _pt(l)
         if key not in reduced or pt is None:
             reduced.setdefault(key, l)
             if pt is None:
                 reduced[key] = l
             continue
-        cur = reduced[key].get("point")
+        cur = _pt(reduced[key])
         if cur is None:
             continue
         harder = pt > cur if l.get("side") in ("Over", "Yes") else pt < cur
@@ -4981,13 +5039,23 @@ def parlay_detail(legs, sims=40000, dec=None):
     else:
         lo = max(prob, sum(rs) - (len(rs) - 1))
         p_no_loss = min(max(prob + (p_no_loss_indep - indep), lo), min(rs), 1.0)
-    common = set.intersection(*[set(l.get("prices", {})) for l in legs]) if legs else set()
+    def _prices(l):
+        p = l.get("prices")
+        return p if isinstance(p, dict) else {}
+    common = set.intersection(*[set(_prices(l)) for l in legs]) if legs else set()
     best_book, best_dec = None, None
     for b in common:  # a parlay has to be placed at ONE book
         dd = 1.0
         for l in legs:
-            dd *= decimal(l["prices"][b])
-        if best_dec is None or dd > best_dec:
+            d = decimal(_prices(l).get(b))
+            if not math.isfinite(d) or d <= 1:
+                dd = None
+                break
+            dd *= d
+            if dd > 1e15:  # extreme-leg payout: cap, flag approximate
+                dd = 1e15
+                break
+        if dd is not None and (best_dec is None or dd > best_dec):
             best_book, best_dec = b, dd
     # Per-leg decimals for the reduced legs (push subsets pay the product
     # of the legs that did not push).
@@ -5004,19 +5072,18 @@ def parlay_detail(legs, sims=40000, dec=None):
     # full-win mass, which is the labeled approximation.
     push_terms = 0.0
     push_ratio = 0.0   # same subsets as a share of an external dec
-    if all(d is not None for d in leg_decs) and 0 < n <= 12:
-        for mask in range(1, 1 << n):
-            p_sub, d_sub, ratio = 1.0, 1.0, 1.0
-            for i in range(n):
-                if mask >> i & 1:
-                    p_sub *= qs[i]
-                    ratio /= leg_decs[i]
-                else:
-                    p_sub *= ws[i]
-                    d_sub *= leg_decs[i]
-            push_terms += p_sub * d_sub
-            push_ratio += p_sub * ratio
-    fair_dec = (1 - push_terms) / prob if prob > 0 and push_terms < 1 else None
+    if all(d is not None for d in leg_decs) and n > 0:
+        # Exact subset sums in O(n): prod(w*d+q)-prod(w*d) expands to
+        # every nonempty push subset; the old 2^n enumeration silently
+        # dropped push terms entirely past 12 legs.
+        push_terms = float(np.prod([w * d + q for w, d, q in zip(ws, leg_decs, qs)])
+                           - np.prod([w * d for w, d in zip(ws, leg_decs)]))
+        push_ratio = float(np.prod([w + q / d for w, d, q in zip(ws, leg_decs, qs)])
+                           - np.prod(ws))
+    # Fair full payout D: ev = D*(prob + push_ratio) - 1 (push subsets
+    # pay D / prod(pushed leg decs)). The old (1-push_terms)/prob went
+    # negative/None once push_terms >= 1 on many-leg parlays.
+    fair_dec = 1.0 / (prob + push_ratio) if prob + push_ratio > 0 else None
     use_dec = dec if dec is not None else best_dec
     ev = None
     if use_dec is not None and math.isfinite(use_dec) and use_dec > 1:
@@ -5033,7 +5100,8 @@ def parlay_detail(legs, sims=40000, dec=None):
         "book": best_book, "dec": best_dec, "ev": ev, "fair_dec": fair_dec,
         "method": method,
         "push_approx": method != "indep" and any(q > 0 for q in qs),
-        "approximate": bool(nested or any(s in ("estimate", "unknown") for s in q_src)
+        "approximate": bool(nested or (best_dec is not None and best_dec >= 1e15)
+                            or any(s in ("estimate", "unknown") for s in q_src)
                             or any(l.get("model_only") for l in legs_p)
                             or (any(q > 0 for q in qs)
                                 and any(d is None for d in leg_decs))),
@@ -5070,6 +5138,31 @@ def place_bet(r, stake, price, book, seen_price=None, seen_book=None):
     tendencies read price (execution); model grading reads the pick."""
     if not SB_ON:
         return "Turn on Supabase to track bets."
+    try:
+        stake_f, price_i = float(stake), int(price)
+    except (TypeError, ValueError):
+        return "Stake and odds need to be numbers."
+    if not math.isfinite(stake_f) or stake_f <= 0 \
+            or not pricing.valid_american(price_i):
+        return "Stake and odds look off — check them and save again."
+    stake, price = stake_f, price_i
+    # Idempotency beyond one session: a double-tap / second device /
+    # rerun saving the identical bet inside 2 minutes is a duplicate,
+    # not a second bet (the app's same-session guard can't see it).
+    try:
+        recent = sb("GET", "props_bets", params={
+            "select": "price,stake,book,created_at",
+            "pick_key": f"eq.{pk(r)}", "order": "created_at.desc",
+            "limit": "5"}) or []
+        for old in recent:
+            at = pricing.instant(old.get("created_at"))
+            if at is not None and abs((datetime.now(timezone.utc) - at).total_seconds()) <= 120 \
+                    and old.get("price") == price \
+                    and abs(float(old.get("stake") or 0) - stake) < 0.005 \
+                    and (old.get("book") or None) == (book or None):
+                return "This bet was already saved."
+    except Exception:
+        pass  # lookup failure must not lose a real bet
     log_picks([r])  # make sure the pick exists so it gets graded
     row = {"pick_key": pk(r), "sport": r["sport"], "event_id": r["event_id"], "game": r["game"],
            "commence_time": r["commence"], "market": r["market"], "selection": r["selection"],
@@ -5139,6 +5232,25 @@ def save_ticket(rows, sport=None, price=None, stake=None, book=None, source="pho
     from box scores and feeds the learning); the ticket keeps the legs together."""
     if not SB_ON:
         return "Turn on Supabase to save tickets."
+    rows = [r for r in rows or [] if isinstance(r, dict)
+            and r.get("market") and r.get("selection") and r.get("side")]
+    if not rows:
+        return "No legs to save on that ticket."
+    if stake is not None:
+        try:
+            stake = float(stake)
+        except (TypeError, ValueError):
+            return "Stake needs to be a number."
+        if not math.isfinite(stake) or stake < 0:
+            return "Stake looks off — check it and save again."
+        stake = stake or None
+    if price is not None:
+        try:
+            price = int(price)
+        except (TypeError, ValueError):
+            return "Odds need to be American odds like +250."
+        if not pricing.valid_american(price) or abs(price) > 10_000_000:
+            return "Odds look off — check them and save again."
     picks, legs = [], []
     for r in rows:
         ok = all(r.get(k) for k in ("event_id", "home", "away", "commence", "sport"))
@@ -5166,8 +5278,30 @@ def save_ticket(rows, sport=None, price=None, stake=None, book=None, source="pho
             # A misread or glitched leg price (-50, blank, NaN) would turn the
             # whole parlay price into NaN and fail the save; price it at -110.
             d = decimal(r.get("price"))
-            dec *= d if math.isfinite(d) else decimal(-110)
+            dec *= d if math.isfinite(d) and d > 1 else decimal(-110)
+            dec = min(dec, 1e9)  # extreme legs: never an int-overflow price
         price = int(round((dec - 1) * 100)) if dec >= 2 else int(round(-100 / (dec - 1)))
+    # Duplicate window (see place_bet): identical legs+price+stake
+    # saved inside 2 minutes from another session/device/rerun.
+    try:
+        sig = [(l.get("pick_key"), l.get("label"), l.get("market"),
+                l.get("selection"), l.get("side"), l.get("point")) for l in legs]
+        recent = sb("GET", "props_tickets", params={
+            "select": "legs,price,stake,book,created_at,source",
+            "source": f"eq.{source}", "order": "created_at.desc",
+            "limit": "20"}) or []
+        for old in recent:
+            at = pricing.instant(old.get("created_at"))
+            old_sig = [(l.get("pick_key"), l.get("label"), l.get("market"),
+                        l.get("selection"), l.get("side"), l.get("point"))
+                       for l in old.get("legs") or [] if isinstance(l, dict)]
+            if at is not None and abs((datetime.now(timezone.utc) - at).total_seconds()) <= 120 \
+                    and old_sig == sig and old.get("price") == price \
+                    and (old.get("book") or None) == (book or None) \
+                    and abs(float(old.get("stake") or 0) - float(stake or 0)) < 0.005:
+                return "This slip was already saved."
+    except Exception:
+        pass
     row = {"sport": sport or (picks[0]["sport"] if picks else None), "source": source, "legs": legs,
            "price": int(price), "stake": float(stake) if stake else None, "book": book,
            "seen_price": int(seen_price) if seen_price else None,
@@ -5214,6 +5348,9 @@ def grade_tickets():
     except Exception as _exc:
         log_fail("core.grade_tickets", _exc, optional=True)
         return 0
+    tix = [t for t in tix if isinstance(t, dict) and isinstance(t.get("legs"), list)]
+    for t in tix:
+        t["legs"] = [l_ for l_ in t["legs"] if isinstance(l_, dict)]
     keys = sorted({l_["pick_key"] for t in tix for l_ in t["legs"] if l_.get("pick_key")})
     res = {}
     for i in range(0, len(keys), 40):
