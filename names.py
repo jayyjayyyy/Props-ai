@@ -24,7 +24,7 @@ _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
 # Curated nickname -> full first name. Both spellings map to the same key;
 # keep this small and unambiguous (no Mike/Michael-style collisions).
 _FIRST_ALIAS = {
-    "nic": "nicolas", "mo": "mohamed", "cam": "cameron",
+    "nic": "nicolas", "cam": "cameron",
     "mitch": "mitchell", "gui": "guilherme", "bones": "nahshon",
     "sasha": "aleksandar", "bub": "carlton", "tank": "nathaniel",
     "hollywood": "marquise",
@@ -61,6 +61,13 @@ def player_key(name):
         else:
             merged.append(words[i])
             i += 1
+    # A lone leading initial joins the next word: "D Angelo" must key
+    # like "D'Angelo" -> "dangelo" (the merge above kept it separate,
+    # so the join silently missed). "J Smith" -> "jsmith" stays
+    # distinct from "John Smith".
+    if len(merged) > 1 and (merged[0] in ("d", "de")
+                            or (len(merged[0]) == 1 and len(merged[1]) > 1)):
+        merged = [merged[0] + merged[1]] + merged[2:]
     if merged and merged[0] in _FIRST_ALIAS:
         merged[0] = _FIRST_ALIAS[merged[0]]
     return " ".join(merged)

@@ -41,7 +41,8 @@ def parse_config(raw):
             except (KeyError, TypeError, ValueError):
                 continue
             if math.isfinite(v) and v > 0:
-                cfg[k] = v
+                # A corrupted 500% cap silently disabled every cap.
+                cfg[k] = min(v, 100.0) if k.endswith("_pct") else v
     return cfg
 
 
@@ -59,6 +60,8 @@ def config_errors(cfg):
             v = float("nan")
         if not math.isfinite(v) or v <= 0:
             errs.append(f"{lab} must be more than 0.")
+        elif k.endswith("_pct") and v > 100:
+            errs.append(f"{lab} can't be over 100%.")
     return errs
 
 
@@ -93,12 +96,21 @@ def stake_for_units(units, cfg, open_exposure=0.0):
         units = 0.0
     if not math.isfinite(units) or units <= 0:
         return 0.0, None
+    cfg = parse_config(cfg)
     dollars = units * cfg["unit_dollars"]
     capped = None
     bet_cap = cfg["bankroll"] * cfg["max_bet_pct"] / 100.0
     if dollars > bet_cap:
         dollars, capped = bet_cap, "bet"
-    day_left = cfg["bankroll"] * cfg["max_day_pct"] / 100.0 - float(open_exposure or 0)
+    try:
+        open_f = float(open_exposure or 0)
+    except (TypeError, ValueError):
+        open_f = 0.0
+    if not math.isfinite(open_f) or open_f < 0:
+        # NaN exposure made day_left NaN and every comparison False,
+        # so the day cap never bit.
+        open_f = 0.0
+    day_left = cfg["bankroll"] * cfg["max_day_pct"] / 100.0 - open_f
     if dollars > day_left:
         dollars, capped = max(0.0, day_left), "day"
     return _money(dollars), capped
@@ -120,7 +132,7 @@ def profit_for(result, stake, price):
         stake = float(stake or 0)
     except (TypeError, ValueError):
         stake = 0.0
-    if not math.isfinite(stake):
+    if not math.isfinite(stake) or stake < 0:
         stake = 0.0
     if result == "loss":
         return -stake
@@ -131,6 +143,8 @@ def profit_for(result, stake, price):
 
 
 def _legs_of(item):
+    if not isinstance(item, dict):
+        return []
     legs = item.get("legs")
     if isinstance(legs, list) and legs:
         return [l for l in legs if isinstance(l, dict)]
@@ -171,7 +185,12 @@ def exposure(items):
     """Total at risk + by-game/by-player/by-market (equal-split allocation)."""
     by_game, by_player, by_market = defaultdict(float), defaultdict(float), defaultdict(float)
     total = 0.0
+    items = [it for it in items or [] if isinstance(it, dict)
+             and isinstance(it.get("stake"), (int, float))
+             and math.isfinite(it["stake"]) and it["stake"] > 0]
     for it in items:
+        it = {**it, "legs": [l for l in it.get("legs") or []
+                             if isinstance(l, dict)]}
         total += it["stake"]
         for k, v in _split(it["stake"], [l.get("game") for l in it["legs"]]).items():
             by_game[k] += v
@@ -192,6 +211,18 @@ def _pct(dollars, cfg):
 
 def overlap_warnings(items, cfg):
     """Concentration warnings for the current open book. Strings, worst first."""
+    cfg = parse_config(cfg)
+    items = [dict(it) for it in items or [] if isinstance(it, dict)]
+    for it in items:
+        it.setdefault("legs", [])
+        it["legs"] = [l for l in it["legs"] if isinstance(l, dict)] \
+            if isinstance(it["legs"], list) else []
+        try:
+            it["stake"] = float(it.get("stake") or 0)
+        except (TypeError, ValueError):
+            it["stake"] = 0.0
+        if not math.isfinite(it["stake"]) or it["stake"] < 0:
+            it["stake"] = 0.0
     exp = exposure(items)
     warns = []
     day_cap = cfg["bankroll"] * cfg["max_day_pct"] / 100.0
@@ -237,7 +268,8 @@ def candidate_warnings(items, legs, stake, cfg):
         stake_f = 0.0
     cand = {"kind": "candidate", "stake": stake_f,
             "legs": [{"game": l.get("game"), "selection": l.get("selection")
-                      or l.get("player/team"), "market": l.get("market")} for l in legs or []]}
+                      or l.get("player/team"), "market": l.get("market")}
+                     for l in legs or [] if isinstance(l, dict)]}
     before = set(overlap_warnings(items, cfg))
     after = overlap_warnings(items + [cand], cfg) if cand["stake"] > 0 else \
         overlap_warnings(items + [{**cand, "stake": 0.01}], cfg)

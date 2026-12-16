@@ -66,18 +66,30 @@ def alert_worthy(row, prefs):
     return prob >= float(prefs.get("min_prob") or 0)
 
 
+def _prob(row):
+    try:
+        p = float((row or {}).get("prob"))
+    except (TypeError, ValueError):
+        return 0.0
+    return p if math.isfinite(p) else 0.0
+
+
 def alert_line(row):
     """One plain-English line for a PLAY/HIGH row (digest or single push)."""
     who = "" if str(row.get("pick", "")).startswith(str(row.get("player/team", ""))) \
         else f"{row.get('player/team', '')} "
     lab = "✅ PLAY" if row.get("verdict") == "PLAY" else "🔥 HIGH %"
-    units = f" · {row['units']:g}u" if row.get("verdict") == "PLAY" and row.get("units") else ""
+    try:
+        _u = float(row.get("units"))
+    except (TypeError, ValueError):
+        _u = 0.0
+    units = f" · {_u:g}u" if row.get("verdict") == "PLAY" and math.isfinite(_u) and _u else ""
     try:
         ev = f" · {float(row['ev']):+.1f}% EV"
     except (KeyError, TypeError, ValueError):
         ev = ""
     return (f"{lab}: {who}{row.get('pick', '')} {row.get('market', '')} — "
-            f"{float(row.get('prob') or 0):.0f}% to hit · {row.get('best odds', '')} "
+            f"{_prob(row):.0f}% to hit · {row.get('best odds', '')} "
             f"at {row.get('book', '')}{ev}{units}\n"
             f"   {row.get('game', '')} · {row.get('time', '')}")
 
@@ -88,8 +100,8 @@ def digest_push(rows, watch_lines=(), cap=10):
     rows: new PLAY/HIGH rows (already sensitivity-filtered).
     watch_lines: pre-formatted watchlist-hit lines.
     """
-    rows = sorted(rows or [], key=lambda r: (r.get("verdict") != "PLAY",
-                                             -float(r.get("prob") or 0)))
+    rows = sorted([r for r in rows or [] if isinstance(r, dict)],
+                  key=lambda r: (r.get("verdict") != "PLAY", -_prob(r)))
     watch_lines = list(watch_lines or [])
     if not rows and not watch_lines:
         return None
@@ -130,11 +142,15 @@ def stake_ladder(cfg, dec=None, open_exposure=0.0,
                 out[-1]["capped"] = capped
             continue
         rung = {"units": float(u), "dollars": dollars, "capped": capped,
-                "pct": 100.0 * dollars / cfg["bankroll"] if cfg.get("bankroll") else 0.0,
+                "pct": 100.0 * dollars / bankroll.parse_config(cfg)["bankroll"],
                 "payout": None, "profit": None}
-        if dec and math.isfinite(float(dec)) and float(dec) > 1:
-            rung["payout"] = round(dollars * float(dec), 2)
-            rung["profit"] = round(dollars * (float(dec) - 1), 2)
+        try:
+            dec_f = float(dec) if dec else None
+        except (TypeError, ValueError):
+            dec_f = None
+        if dec_f and math.isfinite(dec_f) and dec_f > 1:
+            rung["payout"] = round(dollars * dec_f, 2)
+            rung["profit"] = round(dollars * (dec_f - 1), 2)
         out.append(rung)
     return out
 

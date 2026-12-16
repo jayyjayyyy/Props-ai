@@ -73,22 +73,25 @@ _TEAM_OVER = re.compile(r"^(.+?)\s+over\s+(\d+(?:\.\d+)?)", re.I)
 
 
 def _dollars(v):
-    if v is None or v == "":
+    if v is None or v == "" or isinstance(v, bool):
         return None
     try:
         x = float(v)
     except (TypeError, ValueError):
         return None
+    if not math.isfinite(x) or x < 0:
+        return None
     if x > 1.5:  # a cents quote slipped into a dollars field
         x = x / 100.0
-    return x
+    return x if x <= 1 else None
 
 
 def _size(v):
     try:
-        return float(v)
+        x = float(v)
     except (TypeError, ValueError):
         return None
+    return x if math.isfinite(x) and x >= 0 else None
 
 
 def line_from_text(*parts):
@@ -96,7 +99,7 @@ def line_from_text(*parts):
 
     '20+' and '4+' are over 19.5 and over 3.5. 'over 5.5' is 5.5. The ticker is not read.
     """
-    text = " ".join(p for p in parts if p)
+    text = " ".join(str(p) for p in parts if p)
     if not text:
         return None
     # A trailing "20+" on a player line wins over an earlier number in the title.
@@ -145,8 +148,10 @@ def parse_market(m, sport, market, kind):
 
     `kind` is player, ml, spread, total, or team. The ticker suffix is ignored.
     """
-    sub = m.get("yes_sub_title") or ""
-    title = m.get("title") or ""
+    if not isinstance(m, dict):
+        return None
+    sub = str(m.get("yes_sub_title") or "")
+    title = str(m.get("title") or "")
     yes_ask = _dollars(m.get("yes_ask_dollars"))
     if yes_ask is None:
         yes_ask = _dollars(m.get("yes_ask"))
@@ -218,7 +223,7 @@ def parse_market(m, sport, market, kind):
 def _pages(series_ticker, session=None):
     """Every open market in a series. Returns (markets, warnings)."""
     get = (session or requests).get
-    out, warnings, cursor, pages = [], [], "", 0
+    out, warnings, cursor, pages, seen_cursors = [], [], "", 0, set()
     while True:
         pages += 1
         if pages > SAFETY_PAGES:
@@ -232,10 +237,13 @@ def _pages(series_ticker, session=None):
         r = get(f"{API}/markets", params=params, headers=HEADERS, timeout=30)
         r.raise_for_status()
         j = r.json()
-        out += j.get("markets") or []
-        cursor = j.get("cursor") or ""
-        if not cursor:
+        markets = j.get("markets") if isinstance(j, dict) else None
+        out += [m for m in markets if isinstance(m, dict)] if isinstance(markets, list) else []
+        new_cursor = j.get("cursor") if isinstance(j, dict) else None
+        cursor = new_cursor if isinstance(new_cursor, str) else ""
+        if not cursor or cursor in seen_cursors:
             break
+        seen_cursors.add(cursor)
     return out, warnings
 
 
@@ -279,6 +287,9 @@ def _team_hit(short, full):
         return "los angeles " + t[3:] if t.startswith("la ") else t
     a, b = norm_team(short), norm_team(full)
     if not a or not b:
+        return False
+    # Bare "Sox" suffix-matches both Boston and Chicago; never guess.
+    if a in ("sox", "city", "united") and a != b:
         return False
     if a == b:
         return True
@@ -383,7 +394,11 @@ def _same_game(q, row, abbr):
 def _line_ok(q, point):
     if q.get("line") is None or point is None:
         return q.get("line") is None and point is None
-    return abs(float(q["line"]) - float(point)) < 0.011
+    try:
+        a, b = float(q["line"]), float(point)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(a) and math.isfinite(b) and abs(a - b) < 0.011
 
 
 def match_quote(row, quotes, abbr=None):
@@ -392,9 +407,18 @@ def match_quote(row, quotes, abbr=None):
     Overs and the favorite's spread buy YES. Unders and the other side of a spread buy NO.
     Moneylines buy YES on that team's contract when it exists.
     """
+    if not isinstance(row, dict):
+        return None
     market = row.get("market")
     side = row.get("side") or ""
     point = row.get("point")
+    try:
+        point = None if point is None else float(point)
+    except (TypeError, ValueError):
+        return None
+    if point is not None and not math.isfinite(point):
+        return None
+    quotes = [q for q in quotes or [] if isinstance(q, dict)]
     # Surname+initial is only a fallback when it identifies one distinct
     # player in this market/game; otherwise J. Smith vs John Smith is a guess.
     fuzzy_names = {
@@ -482,7 +506,8 @@ def _order(q, action, ask, depth):
         "action": action,
         "ask": ask,
         "ask_cents": int(round(ask * 100)),
-        "depth": None if depth is None else int(math.floor(depth)),
+        "depth": None if depth is None or not math.isfinite(depth)
+        else int(math.floor(max(0.0, depth))),
         "thin": thin,
         "cost": cost,
         "implied": cost,

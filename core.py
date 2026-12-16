@@ -573,8 +573,12 @@ _BIG_SETTINGS = {}  # name -> (fetched_at, value)
 def _settings_bulk_read():
     params = {"select": "key,value",
               "key": "not.in.(" + ",".join(sorted(BIG_SETTING_KEYS)) + ")"}
-    return {r["key"]: r["value"]
-            for r in sb("GET", "props_settings", params=params) or []}
+    rows = sb("GET", "props_settings", params=params) or []
+    # One malformed row (or a non-list payload) used to crash every
+    # setting() read app-wide; skip anything that isn't a key/value row.
+    return {r["key"]: r.get("value") for r in rows
+            if isinstance(r, dict) and isinstance(r.get("key"), str)} \
+        if isinstance(rows, list) else {}
 
 
 def setting(name):
@@ -588,7 +592,8 @@ def setting(name):
         try:
             rows = sb("GET", "props_settings",
                       params={"select": "value", "key": f"eq.{name}"}) or []
-            value = rows[0]["value"] if rows else None
+            value = rows[0].get("value") if isinstance(rows, list) and rows \
+                and isinstance(rows[0], dict) else None
         except Exception as _exc:
             log_fail("core", _exc)
             return hit[1] if hit else None
@@ -647,7 +652,8 @@ def save_setting_if_absent(name, value):
 
 def odds_key():
     """The Odds API key: the one saved in the app wins, otherwise the one in the server secrets."""
-    return setting("odds_api_key") or ODDS_KEY
+    saved = setting("odds_api_key")
+    return saved.strip() if isinstance(saved, str) and saved.strip() else ODDS_KEY
 
 
 def check_odds_key(key):
@@ -1844,7 +1850,9 @@ def grade_pending(limit=80, oldest_first=False):
         return 0
     graded, boxes = 0, {}
     give_up = datetime.now(timezone.utc) - timedelta(days=3)
-    for p in pend:
+    for p in pend if isinstance(pend, list) else []:
+        if not isinstance(p, dict) or p.get("sport") not in SPORTS:
+            continue
         res, actual = None, None
         fails0 = _ESPN_FAILS[0]
         try:
@@ -1865,8 +1873,11 @@ def grade_pending(limit=80, oldest_first=False):
         if res is None:
             # Still can't be graded 3 days after the game: mark it void (like a scratched bet) so it stops
             # being retried. Void picks don't count in the record or the learning; you can still edit it.
-            if ts(p["commence_time"]) >= give_up:
-                continue
+            try:
+                if ts(p["commence_time"]) >= give_up:
+                    continue
+            except Exception:
+                continue  # unparseable start: never void on a guess
             res = "void"
         body = {"result": res, "actual": actual,
                 "graded_at": datetime.now(timezone.utc).isoformat()}
@@ -1905,19 +1916,33 @@ def grade_one(p, espn, e, comp, boxes):
     """(result, actual number) for one bet on a finished game, or (None, None) if it can't be graded.
     The actual number is the stat, the game/team total, or the side's margin. boxes caches box scores by
     ESPN event id, so a whole board costs one box-score call."""
-    pt = None if p["point"] is None else float(p["point"])
-    if p["market"] in TEAM_MARKETS:
+    if not isinstance(p, dict) or not isinstance(comp, dict) or not isinstance(e, dict):
+        return None, None
+    try:
+        pt = None if p.get("point") is None else float(p["point"])
+    except (TypeError, ValueError):
+        return None, None
+    if pt is not None and not math.isfinite(pt):
+        return None, None
+    if p.get("market") in TEAM_MARKETS:
         period, bm = split_market(p["market"])
         sc = []  # (ESPN team name, home/away, points) - a list, so two teams with one nickname both count
-        for c in comp.get("competitors", []):
+        for c in comp.get("competitors") or []:
+            if not isinstance(c, dict) or not isinstance(c.get("team"), dict):
+                return None, None
             raw = c.get("score")
-            display = float(raw.get("value", 0) if isinstance(raw, dict) else raw or 0)
+            try:
+                display = float(raw.get("value", 0) if isinstance(raw, dict) else raw or 0)
+            except (TypeError, ValueError):
+                return None, None
+            if not math.isfinite(display):
+                return None, None
             if period:
                 v = period_points(_lines(c), period, p["sport"])
             else:
                 # NHL totals and spreads drop the shootout goal ESPN adds to the winner.
                 v = grading.counting_score(display, c.get("linescores"), p.get("sport"), bm)
-            sc.append((c["team"]["displayName"], c.get("homeAway", ""), v))
+            sc.append((c["team"].get("displayName") or "", c.get("homeAway", ""), v))
         if any(v is None for _, _, v in sc):
             return None, None  # period scores not posted yet
         if bm == "Game Total":
@@ -1938,22 +1963,23 @@ def grade_one(p, espn, e, comp, boxes):
         if val is None or line is None:
             return None, None
     else:
-        if e["id"] not in boxes:
+        if e.get("id") not in boxes:
             fails0 = _ESPN_FAILS[0]
-            bx = box_stats(espn, e["id"])
+            bx = box_stats(espn, e.get("id"))
             if _ESPN_FAILS[0] != fails0:
                 raise EspnUnavailable("box score")  # don't cache a failed read for the whole game
-            boxes[e["id"]] = bx
-        d = boxes[e["id"]].get(pkey(p["selection"]))
+            boxes[e.get("id")] = bx
+        d = boxes[e.get("id")].get(pkey(p.get("selection"))) \
+            if isinstance(boxes.get(e.get("id")), dict) else None
         if d is not None and (d.get("__played") == "0" or not grading.player_played({}, d)):
             return "void", None  # listed, but did not play
-        val = actual = stat_value(d, p["market"]) if d else None
+        val = actual = stat_value(d, p.get("market")) if d else None
         if val is None:
             return None, None  # can't find the player - leave for manual grading
         line = pt if pt is not None else 0.5
     if val is None or line is None or not math.isfinite(val) or not math.isfinite(line):
         return None, None  # a NaN actual is ungraded, never a phantom push
-    if p["side"] in ("Under", "No"):
+    if p.get("side") in ("Under", "No"):
         res = "win" if val < line else "loss" if val > line else "push"
     else:
         res = "win" if val > line else "loss" if val < line else "push"
@@ -3382,9 +3408,12 @@ def reuse_min():
     """How old a saved pull can be before the app spends credits on a new one (Settings)."""
     v = setting("reuse_min")
     try:
-        return int(float(v)) if v not in (None, "") else 10 ** 6
-    except (TypeError, ValueError):
+        n = int(float(v)) if v not in (None, "") else 10 ** 6
+    except (TypeError, ValueError, OverflowError):
         return 10 ** 6
+    # A corrupted negative/zero window re-pulled (and re-billed) every
+    # game on every open; clamp to the offered choices' span.
+    return min(max(n, 45), 10 ** 6)
 
 
 def scan(sport, max_games, sharp, exchanges, stale_min, min_prob=60, force=False):
@@ -4239,9 +4268,16 @@ def load_user_weights():
     raw = setting("model_weights")
     try:
         d = json.loads(raw) if isinstance(raw, str) else (raw or {})
-        USER_W.update({k: min(3.0, max(0.0, float(v))) for k, v in d.items()})
     except (TypeError, ValueError):
-        pass
+        d = {}
+    if isinstance(d, dict):
+        for k, v in d.items():
+            try:
+                w = float(v)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(w):
+                USER_W[k] = min(3.0, max(0.0, w))
 
 
 @cache(600)
@@ -5358,7 +5394,8 @@ def grade_tickets():
         try:
             for p in sb("GET", "props_picks", params={"select": "pick_key,result", "pick_key": f"in.({chunk})",
                                                       "result": "not.is.null"}) or []:
-                res[p["pick_key"]] = p["result"]
+                if isinstance(p, dict) and p.get("pick_key"):
+                    res[p["pick_key"]] = p.get("result")
         except Exception as _exc:
             log_fail("core", _exc)
             pass
@@ -5368,14 +5405,19 @@ def grade_tickets():
         if not lr:
             continue
         vals = list(lr.values())
+        # Legs with no pick_key can't be graded here; ignoring them
+        # graded a ticket "win" while an unkeyed leg was still live.
+        unkeyed = any(not l_.get("pick_key") for l_ in t["legs"])
         if "loss" in vals:
             out = "loss"
-        elif None in vals:
+        elif None in vals or unkeyed:
             continue
         elif all(v in ("push", "void") for v in vals):
             out = "push"
-        else:
+        elif all(v in ("win", "push", "void") for v in vals):
             out = "win"
+        else:
+            continue  # unknown result string: never guess a win
         try:
             sb("PATCH", "props_tickets", params={"id": f"eq.{t['id']}"},
                json={"result": out, "leg_results": lr, "graded_at": datetime.now(timezone.utc).isoformat()})
