@@ -92,3 +92,43 @@ def test_efficiency_decomposition_isolates_pace():
     exp2 = core.efficiency_expected_total(mixed)
     assert exp2 is not None and exp2 < expected - 5.0, exp2
     assert core.efficiency_expected_total([[{"for": 1, "against": 1}]]) is None
+
+
+def test_injury_zero_mean_exact_across_tags():
+    # Zero runs nest inside the short-night mixture, so naive
+    # 1/(1-p) rescaling overshot the mean by +0.3-1.2%.
+    for status in ("pending", "questionable", "doubtful"):
+        means = []
+        for s in range(6):
+            g = _game(eid=f"zero-mean-{s}")
+            lp = _lp("Points", "star", 25.0, dist="normal", sd=8.0,
+                     phi=0.0, status=status)
+            g.register([lp])
+            means.append(float(np.mean(g.stat(lp))))
+        assert abs(float(np.mean(means)) - 25.0) < 0.12, (status, means)
+
+
+def test_status_crosscheck_out_wins_and_flags():
+    assert sim.crosscheck_status("out", "questionable") == ("out", True)
+    assert sim.crosscheck_status("Inactive", None) == ("out", False)
+    assert sim.crosscheck_status("without restriction", "probable") == \
+        ("probable", False)
+    assert sim.injury_zero_prob("out") == sim.injury_zero_prob("doubtful")
+
+
+def test_efficiency_robust_and_recency_weighted():
+    import core
+    even = [[{"for": 120.0, "against": 120.0}] * 10,
+            [{"for": 120.0, "against": 120.0}] * 10]
+    assert abs(core.efficiency_expected_total(even) - 240.0) < 1.0
+    # Bad data returns None (pace falls back), never NaN/KeyError.
+    assert core.efficiency_expected_total(
+        [[{"for": float("nan"), "against": 1.0}] * 10, even[1]]) is None
+    assert core.efficiency_expected_total(
+        [[{"for": 120.0}] * 10, even[1]]) is None
+    # Newest-first: recent scoring surge rates higher than the same
+    # games in reverse order.
+    surge = [{"for": 135.0 - i * 5, "against": 120.0} for i in range(10)]
+    hi = core.efficiency_expected_total([surge, even[1]])
+    lo = core.efficiency_expected_total([list(reversed(surge)), even[1]])
+    assert hi > lo + 2.0, (hi, lo)

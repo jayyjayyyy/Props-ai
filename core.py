@@ -2195,23 +2195,44 @@ def efficiency_expected_total(team_game_lists):
     with tonight's defence removes the schedule part; without
     possession data the teams' own pace still sits inside their
     ratings, so pace_ratio is a residual, not a pure tempo read.
-    None when either side is too thin."""
-    lists = [g for g in team_game_lists if g and len(g) >= 3]
+    Games are newest-first (team_games order) and recency-weighted
+    (half-life 5 games) so recent form counts more than a month-old
+    blowout; shrinkage uses the effective (weighted) sample size.
+    None when either side is too thin or any score is missing/non-finite
+    (a NaN here used to propagate into pace_ratio)."""
+    lists = []
+    for lst in team_game_lists or []:
+        if not lst or len(lst) < 3:
+            continue
+        rows = []
+        for g in lst:
+            try:
+                f, a = float(g["for"]), float(g["against"])
+            except (KeyError, TypeError, ValueError):
+                return None
+            if not (math.isfinite(f) and math.isfinite(a)) or f < 0 or a < 0:
+                return None
+            rows.append((f, a))
+        lists.append(rows)
     if len(lists) < 2:
         return None
-    league = sum(g["for"] for lst in lists for g in lst) / \
-        max(sum(len(lst) for lst in lists), 1)
+    weights = [[0.5 ** (i / 5.0) for i in range(len(rows))]
+               for rows in lists[:2]]
+    league = sum(w * f for rows, ws in zip(lists[:2], weights)
+                 for (f, _a), w in zip(rows, ws)) / \
+        max(sum(sum(ws) for ws in weights), 1e-9)
     if league <= 0:
         return None
     ratings = []
-    for lst in lists[:2]:
-        n = len(lst)
-        off = (sum(g["for"] for g in lst) + 5 * league) / (n + 5)
-        dfn = (sum(g["against"] for g in lst) + 5 * league) / (n + 5)
+    for rows, ws in zip(lists[:2], weights):
+        n_eff = sum(ws)
+        off = (sum(w * f for (f, _a), w in zip(rows, ws))
+               + 5 * league) / (n_eff + 5)
+        dfn = (sum(w * a for (_f, a), w in zip(rows, ws))
+               + 5 * league) / (n_eff + 5)
         ratings.append((off, dfn))
     (off_a, def_a), (off_b, def_b) = ratings
     return off_a * def_b / league + off_b * def_a / league
-
 
 def pace_ratio(espn, c, total_line):
     """Pace residual: market total vs the efficiency-expected total.
