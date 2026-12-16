@@ -4,8 +4,40 @@ Failures are also kept in memory so the app can show a stale/failed badge.
 The passcode and API keys must never be passed as the message.
 """
 import logging
+import re
 import sys
 import time
+
+# requests exception strings embed the full URL, and The Odds API key
+# travels as ?apiKey=... -- so an unhandled 401/connection error used to
+# print the live key into the app error banner, Streamlit/Actions logs,
+# and the ntfy failure push. redact() is the single scrubber every
+# error-text sink goes through; it must never mangle ordinary messages.
+_SECRET_PATTERNS = (
+    (re.compile(r"(?i)\bBearer\s+[^\s,'\")\]}]+"), "Bearer ***"),
+        # apiKey=..., access_token: ..., "password": "...", pin=...
+    (re.compile(r"(?i)\b(api[_-]?key|apikey|access[_-]?token|auth[_-]?token|"
+                r"refresh[_-]?token|token|secret|password|passwd|pin|"
+                r"authorization|session[_-]?secret)([\"']?\s*[:=]\s*[\"']?)"
+                r"[^\s&;,'\")\]}]+"), r"\1\2***"),
+    # bare ?key=... / &key=... (Google-style), but not PostgREST key=eq.x
+    (re.compile(r"(?i)([?&]key=)(?!eq\.)[^\s&;,'\")\]}]+"), r"\1***"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), "***"),
+    (re.compile(r"\bsb_(?:secret|publishable)_[A-Za-z0-9_-]+"), "***"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"), "***"),
+    (re.compile(r"(https?://)[^/@\s:]+:[^/@\s]+@"), r"\1***@"),
+)
+
+
+def redact(text):
+    """Error/log text with credential values scrubbed. Non-strings are
+    stringified (exceptions included); None becomes ''."""
+    if text is None:
+        return ""
+    out = str(text)
+    for pat, repl in _SECRET_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
 
 log = logging.getLogger("propsai")
 if not log.handlers:
@@ -25,7 +57,7 @@ def log_fail(where, exc, level="warning", optional=False):
             where = f"core.{sys._getframe(1).f_code.co_name}"
         except Exception:
             pass
-    text = f"{where} failed: {exc}"
+    text = f"{where} failed: {redact(exc)}"
     getattr(log, level if level in ("debug", "info", "warning", "error") else "warning")(text)
     if level == "debug":
         return
@@ -48,7 +80,7 @@ def log_fail(where, exc, level="warning", optional=False):
             if detail:
                 f["detail"] = detail
             return
-    FAILURES.append({"where": str(where), "error": str(exc)[:240], "at": time.time(),
+    FAILURES.append({"where": str(where), "error": redact(exc)[:240], "at": time.time(),
                      "count": 1, "optional": bool(optional), "detail": detail,
                      "key": key, "table": table})
     del FAILURES[:-40]
@@ -77,7 +109,7 @@ def db_error_info(exc):
                 message = body.get("message") or body.get("hint") or body.get("details")
         except Exception:
             pass
-    return status, (str(code) if code else None), (str(message)[:240] if message else str(exc)[:240])
+    return status, (str(code) if code else None), (redact(message)[:240] if message else redact(exc)[:240])
 
 
 def classify_db_error(exc, what=None, table=None, key_kind=None):

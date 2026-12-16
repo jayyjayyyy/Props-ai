@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import core  # noqa: E402
+from logutil import redact  # noqa: E402
 import ease  # noqa: E402
 import watchlist  # noqa: E402
 
@@ -415,7 +416,7 @@ def main():
     try:
         clicked, watched = watchlist.tracked_event_id_sets(core.sb)
     except Exception as e:
-        print("tracked games lookup failed:", e)
+        print("tracked games lookup failed:", redact(e))
         clicked, watched = set(), set()
     tracked = clicked | watched  # closing capture; cadence differs below
     _watch_rows, _closing_ids, _alert_rows = [], set(), []
@@ -455,8 +456,8 @@ def main():
         try:
             events = core.list_events(sport)
         except Exception as e:
-            print(sport, "events failed:", e)
-            failures.append(f"{sport} events: {e}")
+            print(sport, "events failed:", redact(e))
+            failures.append(f"{sport} events: {redact(e)}")
             continue
         # Every game inside the opening window gets main-line snapshots
         # (opening -> closing -> CLV), no clicking required. Only full
@@ -494,8 +495,8 @@ def main():
                 # Partial sport failure: board due-ness is unknown (don't
                 # re-pull blind), but main-line opening/closing snapshots
                 # below must still land for this sport.
-                print(sport, "load boards failed:", e)
-                failures.append(f"{sport} load boards: {e}")
+                print(sport, "load boards failed:", redact(e))
+                failures.append(f"{sport} load boards: {redact(e)}")
                 boards = None
         every = scheduled_every_min(PROPS_EVERY_MIN, core.reuse_min())
         markets = core.PROP_MARKETS[sport][:core.DEFAULT_PROPS[sport]]
@@ -549,7 +550,7 @@ def main():
                         # Not saved = not captured: record it, don't stamp
                         # last-success, so the next run retries the save.
                         failures.append(f"{sport} main-line snapshots: {snap['error']}")
-                        print(sport, "main-line snapshot save failed:", snap["error"])
+                        print(sport, "main-line snapshot save failed:", redact(snap["error"]))
                     else:
                         main_pulled += 1
                         main_line_games += len({r["event_id"] for r in rows})
@@ -563,8 +564,8 @@ def main():
                     print(sport, "main lines:", len(rows), "credits left:", left)
                 except Exception as e:
                     left = refresh_credits()  # known balance or fail closed
-                    print(sport, "main lines failed:", e)
-                    failures.append(f"{sport} main lines: {e}")
+                    print(sport, "main lines failed:", redact(e))
+                    failures.append(f"{sport} main lines: {redact(e)}")
             else:
                 main_skipped += 1
                 print(sport, "main lines skipped: credits unknown/below floor")
@@ -585,8 +586,8 @@ def main():
             gv = fn(sport, g, markets, SHARP, EXCH, 30, MIN_PROB, alts=ALTS, team_props=TEAM_PROPS)
         except Exception as e:
             left = refresh_credits()
-            print(sport, g["id"], "board failed:", e, "credits left:", left)
-            failures.append(f"{sport} {g.get('id')}: {e}")
+            print(sport, g["id"], "board failed:", redact(e), "credits left:", left)
+            failures.append(f"{sport} {g.get('id')}: {redact(e)}")
             return "failed"
         left = core.parse_credits(gv.get("credits"))
         if left is None:
@@ -636,7 +637,7 @@ def main():
         if merged != (fresh if isinstance(fresh, dict) else {}):
             core.save_setting("main_lines_last", merged)
     except Exception as e:
-        print("main-lines last-success save failed (non-fatal):", e)
+        print("main-lines last-success save failed (non-fatal):", redact(e))
     coverage["board_every_min"] = scheduled_every_min(PROPS_EVERY_MIN,
                                                       core.reuse_min())
     print("pull coverage:", coverage)
@@ -644,7 +645,7 @@ def main():
         core.save_setting("pull_coverage",
                           {"at": datetime.now(timezone.utc).isoformat(), **coverage})
     except Exception as e:
-        print("pull coverage save failed (non-fatal):", e)
+        print("pull coverage save failed (non-fatal):", redact(e))
 
     # 3b. One alert push for the whole run: new PLAY/HIGH rows from every
     # sport plus watchlist price-target hits, filtered by Settings ->
@@ -669,22 +670,22 @@ def main():
             except Exception as e:
                 # Push may have gone out unrecorded: surface it (heartbeat
                 # must not stay green) but still mark watchlist/closing.
-                failures.append(f"alert ledger save: {e}")
+                failures.append(f"alert ledger save: {redact(e)}")
         if sent:
             print("alert pushes sent:", sent, f"({prefs['mode']})",
                   "watchlist hits:", len(hits))
         try:
             watchlist.mark_hits(core.sb, marked, now=now)
         except Exception as e:
-            failures.append(f"watchlist mark: {e}")
+            failures.append(f"watchlist mark: {redact(e)}")
         for eid in _closing_ids:
             try:
                 watchlist.mark_closing(core.sb, eid, when=now)
             except Exception as e:
-                failures.append(f"closing mark {eid}: {e}")
+                failures.append(f"closing mark {eid}: {redact(e)}")
     except Exception as e:
-        print("alert/watchlist check failed:", e)
-        failures.append(f"alerts: {e}")  # a silent alert outage kept heartbeat green
+        print("alert/watchlist check failed:", redact(e))
+        failures.append(f"alerts: {redact(e)}")  # a silent alert outage kept heartbeat green
 
     # 4. Grading.
     try:
@@ -693,8 +694,8 @@ def main():
         g, n = core.grade_boards()
         print("graded boards:", g, "games,", n, "bets saved for learning")
     except Exception as e:
-        print("grading failed:", e)
-        failures.append(f"grading: {e}")
+        print("grading failed:", redact(e))
+        failures.append(f"grading: {redact(e)}")
     # 5. CLV, computed and saved automatically after grading: model CLV
     # over the last 14 days of graded picks vs the qualifying close
     # (last fair look <=90m before start). Saved to props_settings so
@@ -713,8 +714,8 @@ def main():
                 "window_days": 14, **clv})
             print("CLV saved:", clv)
     except Exception as e:
-        print("CLV save failed (will retry next pull):", e)
-        failures.append(f"clv: {e}")
+        print("CLV save failed (will retry next pull):", redact(e))
+        failures.append(f"clv: {redact(e)}")
     # 6. One-time 5-week stats backfill (auto_backfill.py): bounded chunks
     # after all odds/grading work, progress in props_settings, never fatal.
     try:
@@ -728,22 +729,22 @@ def main():
             "closing_pulled": coverage.get("closing_pulled"),
             "credits_left": left})
     except Exception as e:
-        print("feeds snapshot failed (non-fatal):", e)
+        print("feeds snapshot failed (non-fatal):", redact(e))
     try:
         import usage_feeds
         print("NFL usage snapshot:", usage_feeds.refresh_snapshot(core))
     except Exception as e:
-        print("NFL usage snapshot failed (non-fatal):", e)
+        print("NFL usage snapshot failed (non-fatal):", redact(e))
     try:
         import sim_cal
         sim_cal.refit_from_core(core)
     except Exception as e:
-        print("sim CAL refit failed (will retry next pull):", e)
+        print("sim CAL refit failed (will retry next pull):", redact(e))
     try:
         import auto_backfill
         auto_backfill.run_from_pull(core)
     except Exception as e:
-        print("auto-backfill failed (will retry next pull):", e)
+        print("auto-backfill failed (will retry next pull):", redact(e))
     # 7. Historical stats warehouse (history_warehouse.py): free
     # multi-season reference data, bounded budget, zero odds credits,
     # never fatal. Reference/training data only -- live probabilities
@@ -752,7 +753,7 @@ def main():
         import history_warehouse
         history_warehouse.run_from_pull(core)
     except Exception as e:
-        print("history warehouse failed (will retry next pull):", e)
+        print("history warehouse failed (will retry next pull):", redact(e))
     # 8. Shadow trainer (shadow_trainer.py): refits history-trained
     # challengers as warehouse chunks land, shadow-scores upcoming
     # picks, grades them when finals land. Bounded budget, zero odds
@@ -762,13 +763,13 @@ def main():
         import shadow_trainer
         shadow_trainer.run_from_pull(core)
     except Exception as e:
-        print("shadow trainer failed (will retry next pull):", e)
+        print("shadow trainer failed (will retry next pull):", redact(e))
     if not failures:
         try:
             core.save_setting("pull_ok_at", datetime.now(timezone.utc).isoformat())
         except Exception as e:
-            print("could not save pull heartbeat:", e)
-            failures.append(f"heartbeat: {e}")
+            print("could not save pull heartbeat:", redact(e))
+            failures.append(f"heartbeat: {redact(e)}")
     if failures:
         core.notify("Odds pull had failures", "\n".join(failures)[:1500], tags="warning")
         print("failures:", len(failures))
