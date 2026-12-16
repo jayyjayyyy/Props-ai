@@ -61,6 +61,7 @@ import validation  # noqa: E402
 import experience  # noqa: E402
 import ease  # noqa: E402
 import quickadd  # noqa: E402
+execution = experience  # seen-vs-got helpers live in experience.py
 import appearance  # noqa: E402
 import demo_board  # noqa: E402
 for _mod in (ui_auth, ui_panels, demo_board):
@@ -1872,6 +1873,9 @@ def placed_it(r, key):
         stake = st.number_input("Stake ($)", min_value=1.0, value=max(1.0, sugg or 10.0),
                                 step=5.0, key=f"stk_{key}")
         exposure_candidate_warnings([r], stake)
+        st.caption(f"App saw {r['best odds']} at {r['book']}. If your book "
+                   "moved, fix the odds/book below — your ROI uses what "
+                   "you actually got.")
         odds = st.text_input("Odds you got", value=r["best odds"], key=f"odd_{key}")
         book = st.text_input("Where", value=r["book"], key=f"bk_{key}")
         if st.button("Save bet", key=f"sv_{key}", type="primary", width="stretch"):
@@ -1879,7 +1883,7 @@ def placed_it(r, key):
             if price is None:
                 st.error("Odds look off — use American odds like -110 or +125.")
             else:
-                err = place_bet(r, stake, price, book)
+                err = place_bet(r, stake, price, book, seen_price=parse_odds(r["best odds"]), seen_book=r["book"])
                 if not err:
                     st.session_state.setdefault("placed_keys", set()).add(pk(r))
                     refresh_record()
@@ -2379,6 +2383,9 @@ def place_bet_ui(legs, dec, book):
                              + (f" — clipped by your {rung['capped']} cap"
                                 if rung["capped"] else "")
                              + (f" · pays ${rung['payout']:,.2f}" if rung["payout"] else "")))
+    if book and dec and dec > 1:
+        st.caption(f"App saw {american(dec)} at {book}. If your book moved, "
+                   "fix the odds/book below — one tap saves it unchanged.")
     a, b, c = st.columns(3)
     odds = a.text_input("Odds you got", value=american(dec) if book and dec and dec > 1 else "",
                         placeholder="+250", key=f"pb_odds_{zlib.crc32(sig.encode())}")
@@ -2397,8 +2404,16 @@ def place_bet_ui(legs, dec, book):
         return
     if price is None and book and dec and dec > 1:
         price = _american_int(dec)
-    err = core.save_ticket([dict(l) for l in legs], price=price, stake=stake or None,
-                           book=where.strip() or None, source="parlay")
+    seen_rows = []
+    for l in legs:
+        d = dict(l)
+        d["seen_price"] = d.get("price")
+        d["seen_book"] = d.get("book")
+        seen_rows.append(d)
+    err = core.save_ticket(seen_rows, price=price, stake=stake or None,
+                           book=where.strip() or None, source="parlay",
+                           seen_price=_american_int(dec) if book and dec and dec > 1 else None,
+                           seen_book=book or None)
     refresh_record()
     if err and not err.startswith(tuple("0123456789")):
         st.error(err)
@@ -2611,7 +2626,9 @@ def tickets_section():
             f'{l_["label"]} {l_["market"]}{"" if l_.get("pick_key") else " (not graded)"}</span>' for l_ in t["legs"])
         when = ts(t["created_at"]).astimezone(LOCAL_TZ).strftime("%b %-d")
         st.markdown(H(f'<div class="leg"><div>{icon} <b>{len(t["legs"])}-leg</b> {fmt_odds(t["price"]) if t.get("price") else ""}'
-                      f'{" · $" + format(float(t["stake"]), "g") if t.get("stake") else ""} · {when}{legs_}</div></div>'),
+                      f'{" · $" + format(float(t["stake"]), "g") if t.get("stake") else ""} · {when}'
+                      f'{"<br><span>" + execution.label(t.get("seen_price"), t.get("price"), t.get("seen_book"), t.get("book")) + "</span>" if execution.label(t.get("seen_price"), t.get("price"), t.get("seen_book"), t.get("book")) else ""}'
+                      f'{legs_}</div></div>'),
                     unsafe_allow_html=True)
     if len(legs_done) >= 5:
         st.markdown("**What your legs say for next week**")
@@ -2664,6 +2681,30 @@ def track_record():
     bankroll_record_section()
     tickets_section()
 
+    _exec = execution.summary(cached_bets(), cached_tickets())
+    if _exec["n"]:
+        st.subheader("🎯 Price you got vs price the app saw")
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Avg slippage", f"{_exec['avg_pp']:+.1f} pts",
+                  help="Stake-weighted. Positive = you got better prices "
+                       "than the app showed; negative = the book moved "
+                       "against you before you bet.")
+        c2.metric("Better / same / worse",
+                  f"{_exec['beat']} / {_exec['matched']} / {_exec['worse']}",
+                  f"{_exec['n']} bets with both prices")
+        c3.metric("Slippage profit", f"${_exec['profit_delta']:+,.2f}",
+                  help="Graded profit at the price you got, minus what "
+                       "the app-seen price would have paid.")
+        try:
+            _eclv = core.execution_clv(cached_bets())
+        except Exception:
+            _eclv = None
+        if _eclv and _eclv.get("n"):
+            st.caption(f"CLV vs the price you got (singles): "
+                       f"{_eclv['avg']:+.1f} pts on average, "
+                       f"{_eclv['beat']:.0%} beat the close "
+                       f"({_eclv['n']} bets). Model-pick CLV below is "
+                       "vs the seen price — kept separate on purpose.")
     st.subheader("💵 My bets")
     bets = pd.DataFrame(cached_bets())
     if bets.empty:
@@ -2680,7 +2721,9 @@ def track_record():
         c3.metric("Profit", f"${pl:+,.2f}")
         staked_done = done_b["stake"].sum()
         c4.metric("ROI", f"{pl / staked_done:+.1%}" if staked_done else "—")
-        show_b = bets[["game", "market", "selection", "side", "point", "price", "book", "stake", "result"]].copy()
+        _cols = ["game", "market", "selection", "side", "point", "seen_price", "price", "book", "stake", "result"]
+        show_b = bets[[c for c in _cols if c in bets.columns]].copy()
+        show_b = show_b.rename(columns={"seen_price": "app saw", "price": "you got"})
         show_b["result"] = show_b["result"].fillna("open")
         st.dataframe(show_b, hide_index=True, width="stretch")
     try:
@@ -2737,7 +2780,7 @@ def track_record():
         clv = cached_clv(done.head(400).to_dict("records"))
         if clv and clv.get("n"):
             c1, c2, c3 = st.columns(3)
-            c1.metric("Avg closing line value", f"{clv['avg']:+.1f} pts",
+            c1.metric("Model CLV (vs seen price)", f"{clv['avg']:+.1f} pts",
                       help="Fair chance at a qualifying close (last pull within 90m of start), "
                            "minus the chance implied by the price you got.")
             c2.metric("Beat the close", f"{clv['beat']:.0%}")
@@ -4489,7 +4532,12 @@ def _ticket_rows(rows):
             for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob",
                       "prob", "ev", "verdict", "push_prob", "push_est"):
                 r[k] = None
+        # Seen = board price the app showed; execution = the slip's
+        # price for this leg, when the slip carried one.
+        r["seen_price"] = r.get("price")
+        r["seen_book"] = r.get("book")
         if leg.get("odds"):
+            r["execution_price"] = leg["odds"]
             r["price"] = leg["odds"]
         r["pick"] = f"{r['selection']} {r['side']} {'' if r.get('point') is None else format(float(r['point']), 'g')}".strip()
         out.append(r)
@@ -4505,10 +4553,13 @@ def save_ticket_ui(ab, rows, legs):
         return
     st.markdown("**💾 Save this ticket**: it's graded automatically after the games (next morning at the "
                 "latest), and every leg feeds the learning for next week.")
-    a, b = st.columns(2)
+    a, b, c = st.columns(3)
     stake = a.number_input("Stake $ (optional)", min_value=0.0, value=0.0, step=5.0,
                            key=f"tk_stake_{h or ab.get('text_hash')}")
-    book = b.text_input("Book (optional)", placeholder="FanDuel, Underdog…",
+    _slip_odds = ab["parsed"].get("parlay_odds")
+    odds = b.text_input("Odds you got", value=f"{_slip_odds:+d}" if _slip_odds else "",
+                        placeholder="+650", key=f"tk_odds_{h or ab.get('text_hash')}")
+    book = c.text_input("Book (optional)", placeholder="FanDuel, Underdog…",
                         key=f"tk_book_{h or ab.get('text_hash')}")
     exposure_candidate_warnings(rows, stake)
     go = st.button("Save ticket", type="primary", width="stretch",
@@ -4516,7 +4567,11 @@ def save_ticket_ui(ab, rows, legs):
     auto = h and st.session_state.get("auto_save_slips", True) and not ab.get("tried")
     if go or auto:
         ab["tried"] = True
-        err = core.save_ticket(_ticket_rows(rows), price=ab["parsed"].get("parlay_odds"),
+        price = parse_odds(odds) if odds.strip() else ab["parsed"].get("parlay_odds")
+        if odds.strip() and price is None:
+            st.error("Odds look off. Use American odds like +650, or leave it empty.")
+            return
+        err = core.save_ticket(_ticket_rows(rows), price=price,
                                stake=stake or None, book=book or None, source="photo" if h else "text",
                                img_hash=h)
         n = len(rows)
@@ -5110,14 +5165,16 @@ def quickadd_ui():
             checked.append(st.checkbox(
                 quickadd.leg_label(leg) + note, value=True,
                 key=f"qa_leg_{qa['hash']}_{i}"))
-        a, b = st.columns(2)
+        a, b, c = st.columns(3)
         stake = a.number_input("Stake $ (optional)", min_value=0.0,
                                value=float(parsed.get("stake") or 0.0),
                                step=5.0, key=f"qa_stake_{qa['hash']}")
-        odds = b.text_input("Total odds (optional)",
+        odds = b.text_input("Odds you got (optional)",
                             value=(f"{parsed['parlay_odds']:+d}"
                                    if parsed.get("parlay_odds") else ""),
                             placeholder="+650", key=f"qa_odds_{qa['hash']}")
+        qa_book = c.text_input("Book (optional)", placeholder="FanDuel…",
+                               key=f"qa_book_{qa['hash']}")
         picked = [(leg, row) for leg, row, on in
                   zip(parsed["legs"], matched, checked) if on]
         c, d = st.columns(2)
@@ -5144,24 +5201,39 @@ def quickadd_ui():
                     help=None if SB_ON else
                     "Turn on Supabase in ⚙️ Settings to save tickets"):
             rows = []
+            seen_dec = 1.0
+            seen_ok = bool(picked)
             for leg, row in picked:
                 if row:
-                    rows.extend(_ticket_rows([row]))
+                    r2 = dict(row)
+                    r2["_leg"] = {**(row.get("_leg") or {}),
+                                  "odds": leg.get("odds")}
+                    rows.extend(_ticket_rows([r2]))
+                    if row.get("price"):
+                        seen_dec *= execution.decimal(row["price"]) or 1.0
+                    else:
+                        seen_ok = False
                 else:  # unmatched: keep it on the ticket, ungraded
+                    seen_ok = False
                     who = leg.get("player") or leg.get("team") or leg["side"]
                     rows.append({
                         "market": leg["market"], "selection": who,
                         "side": leg["side"], "point": leg.get("line"),
-                        "price": leg.get("odds"), "prob": None,
+                        "price": leg.get("odds"),
+                        "execution_price": leg.get("odds"), "prob": None,
                         "pick": quickadd.leg_label(leg), "game": "",
                         "sport": st.session_state.get("sport")})
             price = parse_odds(odds) if odds.strip() else None
             if odds.strip() and price is None:
-                st.error("Total odds look off. Use American odds like "
+                st.error("Odds look off. Use American odds like "
                          "+650, or leave it empty.")
                 return
+            seen_price = _american_int(seen_dec) if seen_ok and seen_dec > 1 else None
+            if price is None:
+                price = seen_price
             err = core.save_ticket(rows, price=price, stake=stake or None,
-                                   source="text")
+                                   book=qa_book.strip() or None,
+                                   source="text", seen_price=seen_price)
             refresh_record()
             if err and "already saved" in err:
                 st.session_state.qa_done = "✅ Already saved: this slip is in your tickets."

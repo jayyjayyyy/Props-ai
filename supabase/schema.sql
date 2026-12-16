@@ -229,6 +229,9 @@ create table if not exists public.props_bets (
   price integer,
   book text,
   stake numeric,
+  seen_price integer,
+  seen_book text,
+  executed_at timestamptz,
   result text,
   graded_at timestamptz,
   created_at timestamptz not null default now()
@@ -247,6 +250,9 @@ alter table public.props_bets add column if not exists point numeric;
 alter table public.props_bets add column if not exists price integer;
 alter table public.props_bets add column if not exists book text;
 alter table public.props_bets add column if not exists stake numeric;
+alter table public.props_bets add column if not exists seen_price integer;
+alter table public.props_bets add column if not exists seen_book text;
+alter table public.props_bets add column if not exists executed_at timestamptz;
 alter table public.props_bets add column if not exists result text;
 alter table public.props_bets add column if not exists graded_at timestamptz;
 alter table public.props_bets add column if not exists created_at timestamptz not null default now();
@@ -259,6 +265,9 @@ create table if not exists public.props_tickets (
   price integer,
   stake numeric,
   book text,
+  seen_price integer,
+  seen_book text,
+  executed_at timestamptz,
   first_start timestamptz,
   last_start timestamptz,
   img_hash text,
@@ -275,6 +284,9 @@ alter table public.props_tickets add column if not exists legs jsonb;
 alter table public.props_tickets add column if not exists price integer;
 alter table public.props_tickets add column if not exists stake numeric;
 alter table public.props_tickets add column if not exists book text;
+alter table public.props_tickets add column if not exists seen_price integer;
+alter table public.props_tickets add column if not exists seen_book text;
+alter table public.props_tickets add column if not exists executed_at timestamptz;
 alter table public.props_tickets add column if not exists first_start timestamptz;
 alter table public.props_tickets add column if not exists last_start timestamptz;
 alter table public.props_tickets add column if not exists img_hash text;
