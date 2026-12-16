@@ -562,7 +562,7 @@ def sb(method, table, params=None, json=None, prefer=None):
 
 
 # ---------- settings you can change from the app (stored in Supabase) ----------
-_SETTINGS = {"t": 0.0, "v": {}}
+_SETTINGS = {"t": 0.0, "v": {}, "gen": 0, "local": {}}
 _SETTINGS_LOCK = threading.Lock()
 # Big snapshot values parked in props_settings (MoneyPuck lines/teams,
 # NFL usage, sim CAL, NFL team stats). The bulk settings read used to
@@ -607,14 +607,21 @@ def setting(name):
         _BIG_SETTINGS[name] = (time.time(), value)
         return value
     if time.time() - _SETTINGS["t"] > 60:
+        with _SETTINGS_LOCK:
+            gen = _SETTINGS["gen"]
         try:
             fresh = _settings_bulk_read()
             with _SETTINGS_LOCK:
+                # A save that landed while the bulk read was in flight is
+                # newer than the read: overlay it instead of clobbering.
+                if _SETTINGS["gen"] != gen:
+                    fresh = {**fresh, **_SETTINGS["local"]}
                 _SETTINGS["v"] = fresh
+                _SETTINGS["t"] = time.time()
         except Exception as _exc:
             log_fail("core", _exc)
-            pass
-        _SETTINGS["t"] = time.time()
+            # Don't stamp t on failure: that served stale settings for a
+            # full minute after a transient read error.
     return _SETTINGS["v"].get(name)
 
 
@@ -626,6 +633,8 @@ def save_setting(name, value):
     # call to re-download every setting, so each save cost a full read.
     with _SETTINGS_LOCK:
         _SETTINGS["v"][name] = value
+        _SETTINGS["local"][name] = value
+        _SETTINGS["gen"] += 1
     _BIG_SETTINGS[name] = (time.time(), value)
 
 
@@ -633,6 +642,8 @@ def clear_setting(name):
     sb("DELETE", "props_settings", params={"key": f"eq.{name}"})
     with _SETTINGS_LOCK:
         _SETTINGS["v"].pop(name, None)
+        _SETTINGS["local"].pop(name, None)
+        _SETTINGS["gen"] += 1
     _BIG_SETTINGS.pop(name, None)
 
 
@@ -1516,7 +1527,7 @@ def line_moves(rows):
             "event_id": f"in.({','.join(ids)})"}, cap=50000, strict=True) if ids else []
     except Exception as _exc:
         log_fail("core", _exc)
-        hist = []
+        hist = None  # unknown history: dedupe can't run (see save below)
     lam = _num(MOMENTUM.get("lambda")) or 0.0
 
     def _fair(v):
@@ -1610,7 +1621,7 @@ def line_moves(rows):
                 continue
             _sk = (r["event_id"], r.get("market"), r.get("selection"),
                    r.get("side"), r["point"],
-                   round(r["_mkt0"] / 100, 4), r.get("price"))
+                   round(r["_mkt0"] / 100, 4))  # price differed -> dup rows saved
             if _sk in _seen_snap:
                 continue
             _seen_snap.add(_sk)
@@ -1634,6 +1645,19 @@ def line_moves(rows):
             kq = r.get("kalshi") if isinstance(r.get("kalshi"), dict) else None
             ask = _fair((kq or {}).get("ask"))
             if kq and ask is not None:
+                _kk = (r["event_id"], r.get("market"),
+                       "Kalshi|" + str(r.get("selection") or ""),
+                       r.get("side"), r["point"], round(ask, 4))
+                if _kk in _seen_snap:
+                    continue
+                _seen_snap.add(_kk)
+                _klast = last_at.get((r["event_id"], r.get("market"),
+                                      "Kalshi|" + str(r.get("selection") or ""),
+                                      r.get("side"), r["point"]))
+                if _klast is not None:
+                    _kage = (now - _klast["_taken"]).total_seconds() / 60.0
+                    if 0 <= _kage < 10 and abs(_klast["fair_prob"] - ask) < 0.00005:
+                        continue  # unchanged Kalshi ask re-saved every pull
                 cents = _num(kq.get("ask_cents"))
                 cents = int(round(cents)) if cents is not None \
                     and 1 <= cents <= 99 else int(round(ask * 100))
@@ -1645,6 +1669,11 @@ def line_moves(rows):
                     "side": r.get("side"), "point": r["point"],
                     "fair_prob": round(ask, 4), "best_price": cents,
                     "best_book": "Kalshi", "n_books": kq.get("depth") or 0})
+        if hist is None and snap:
+            # History read failed: saving blind duplicates opening/closing
+            # rows and reported success, keeping the heartbeat green.
+            _save_error = "snapshot history read failed; snapshots skipped"
+            snap = []
         if snap:
             sb("POST", "props_snapshots", json=snap, prefer="return=minimal")
             _saved = len(snap)
@@ -1893,11 +1922,13 @@ def grade_pending(limit=80, oldest_first=False):
     except Exception as _exc:
         log_fail("core", _exc)
         return 0
-    graded, boxes = 0, {}
+    graded, boxes, _seen_ids = 0, {}, set()
     give_up = datetime.now(timezone.utc) - timedelta(days=3)
     for p in pend if isinstance(pend, list) else []:
-        if not isinstance(p, dict) or p.get("sport") not in SPORTS:
-            continue
+        if not isinstance(p, dict) or p.get("sport") not in SPORTS \
+                or p.get("id") is None or p["id"] in _seen_ids:
+            continue  # duplicate rows patched/counted twice
+        _seen_ids.add(p["id"])
         res, actual = None, None
         fails0 = _ESPN_FAILS[0]
         try:
@@ -2066,8 +2097,10 @@ def grade_boards(max_games=20):
         log_fail("core", _exc)
         return 0, 0
     games = saved = loaded = 0
-    for b in boards:
-        sport = b["sport"]
+    for b in boards if isinstance(boards, list) else []:
+        if not isinstance(b, dict) or not b.get("event_id"):
+            continue  # one malformed board row crashed the whole batch
+        sport = b.get("sport")
         if sport not in SPORTS:
             continue
         if loaded >= max_games:
@@ -2092,7 +2125,6 @@ def grade_boards(max_games=20):
                     log_fail("core", _exc)
                     pass
             continue
-        loaded += 1  # a finished game: its rows get read and graded (the slow part)
         if "rows" not in b:
             try:  # one board's rows at a time
                 got = sb("GET", "props_board", params={
@@ -2100,11 +2132,16 @@ def grade_boards(max_games=20):
             except Exception as _exc:
                 log_fail("core", _exc)
                 continue  # try this board again on a later run
-            b["rows"] = (got[0] or {}).get("rows") if got else []
+            b["rows"] = (got[0] or {}).get("rows") if got and isinstance(got, list) \
+                and isinstance(got[0], dict) else []
+        loaded += 1  # count only once rows are actually in hand
         boxes, out, seen = {}, [], set()
         game = f"{b['away_team']} @ {b['home_team']}"
         espn_down = False
-        for r in b.get("rows") or []:
+        for r in b.get("rows") if isinstance(b.get("rows"), list) else []:
+            if not isinstance(r, dict) or not r.get("market") \
+                    or not r.get("selection") or not r.get("side"):
+                continue
             if espn_down:
                 break
             try:
@@ -2124,7 +2161,12 @@ def grade_boards(max_games=20):
                 continue
             if res is None:
                 continue
-            m, sm = r.get("model") or {}, r.get("sim") or {}
+            m = r.get("model") if isinstance(r.get("model"), dict) else {}
+            sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+            try:
+                price_v = int(float(r["price"])) if r.get("price") is not None else None
+            except (TypeError, ValueError, OverflowError):
+                price_v = None  # junk price crashed the batch mid-board
             out.append({
                 "pick_key": k, "sport": sport, "event_id": b["event_id"], "game": game,
                 "commence_time": b["commence_time"], "market": p["market"], "selection": p["selection"],
@@ -2132,8 +2174,8 @@ def grade_boards(max_games=20):
                 "prob": round(canonical_prob(r), 4) if canonical_prob(r) is not None else _num(r.get("prob"), 100), "ev": _num(r.get("ev")),
                 "market_prob": _num(r.get("market_prob", r.get("prob_market")), 100),
                 "true_prob": _num(r.get("true_prob"), 100), "edge_pp": _num(r.get("edge_pp")),
-                "price": int(r["price"]) if r.get("price") is not None else None, "book": r.get("book"),
-                "book_probs": {**(r.get("book_probs") or {}), **prob_meta(r)},
+                "price": price_v, "book": r.get("book"),
+                "book_probs": {**(r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}), **prob_meta(r)},
                 "model_prob": _num(m.get("prob"), 100) if m else None,
                 "model_checks": {c["key"]: round(float(c["prob"]), 4) for c in m.get("checks") or []
                                  if c.get("key") and _finite_prob(c.get("prob")) is not None} if m else None,
@@ -5488,6 +5530,13 @@ def grade_bets():
     except Exception as _exc:
         log_fail("core", _exc)
         return 0
+    bets = [b for b in bets if isinstance(b, dict) and b.get("id") is not None
+            and isinstance(b.get("pick_key"), str)] if isinstance(bets, list) else []
+    _seen_b, _uniq_b = set(), []
+    for b in bets:
+        if b["id"] not in _seen_b:
+            _seen_b.add(b["id"]); _uniq_b.append(b)
+    bets = _uniq_b
     if not bets:
         return 0
     keys = sorted({b["pick_key"] for b in bets})
@@ -5498,7 +5547,9 @@ def grade_bets():
             for p in sb("GET", "props_picks", params={"select": "pick_key,result",
                                                       "pick_key": f"in.({chunk})",
                                                       "result": "not.is.null"}) or []:
-                res[p["pick_key"]] = p["result"]
+                if isinstance(p, dict) and p.get("pick_key") \
+                        and p.get("result") in ("win", "loss", "push", "void"):
+                    res[p["pick_key"]] = p["result"]  # junk result copied onto bets
         except Exception as _exc:
             log_fail("core", _exc)
             pass
@@ -5638,7 +5689,13 @@ def grade_tickets():
     except Exception as _exc:
         log_fail("core.grade_tickets", _exc, optional=True)
         return 0
-    tix = [t for t in tix if isinstance(t, dict) and isinstance(t.get("legs"), list)]
+    tix = [t for t in tix if isinstance(t, dict) and t.get("id") is not None
+           and isinstance(t.get("legs"), list)] if isinstance(tix, list) else []
+    _seen_t, _uniq_t = set(), []
+    for t in tix:
+        if t["id"] not in _seen_t:
+            _seen_t.add(t["id"]); _uniq_t.append(t)
+    tix = _uniq_t
     for t in tix:
         t["legs"] = [l_ for l_ in t["legs"] if isinstance(l_, dict)]
     keys = sorted({l_["pick_key"] for t in tix for l_ in t["legs"] if l_.get("pick_key")})

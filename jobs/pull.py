@@ -34,7 +34,7 @@ import ease  # noqa: E402
 import watchlist  # noqa: E402
 
 env = lambda k, d: os.environ.get(k) or d
-SPORTS = [s.strip() for s in env("PULL_SPORTS", "NBA,NHL,NFL,NCAAB,NCAAF,MLB").split(",") if s.strip()]
+SPORTS = list(dict.fromkeys(s.strip().upper() for s in env("PULL_SPORTS", "NBA,NHL,NFL,NCAAB,NCAAF,MLB").split(",") if s.strip()))  # dupes would pull/alert twice
 # Opening-line window: main lines are snapshotted for every game this far
 # out, so tomorrow's games (and NFL games days ahead once inside it) get a
 # true opening look without Justin clicking anything. Full props boards
@@ -49,15 +49,16 @@ BOARD_WINDOW_H = 14
 # PULL_WATCH_ONLY to "none" to pull every college game again.
 WATCH_ONLY = {s.strip() for s in env("PULL_WATCH_ONLY", "NCAAB,NCAAF").split(",")
               if s.strip() and s.strip().lower() != "none"}
-def _env_int(k, d):
+def _env_int(k, d, lo=None, hi=None):
     try:
-        return int(env(k, str(d)))
-    except ValueError:
+        v = int(float(env(k, str(d))))
+    except (ValueError, OverflowError):
         return d
-PROPS_EVERY_MIN = _env_int("PROPS_EVERY_MIN", 240)
-PREGAME_MIN = _env_int("PREGAME_MIN", 75)
-MIN_CREDITS = max(0, _env_int("MIN_CREDITS", 1500))
-MIN_PROB = _env_int("MIN_PROB", 60)
+    return max(lo, min(hi, v)) if lo is not None else v
+PROPS_EVERY_MIN = _env_int("PROPS_EVERY_MIN", 240, 30, 1440)
+PREGAME_MIN = _env_int("PREGAME_MIN", 75, 0, 720)
+MIN_CREDITS = _env_int("MIN_CREDITS", 1500, 0, 10**9)
+MIN_PROB = _env_int("MIN_PROB", 60, 0, 100)
 ALERT_HIGH = env("ALERT_HIGH", "1") == "1"
 SHARP = env("PULL_SHARP", "1") == "1"
 EXCH = env("PULL_EXCHANGES", "0") == "1"
@@ -152,16 +153,17 @@ def _ledger_state(v):
 def _prune_ledger(ledger, now=None):
     now = now or datetime.now(timezone.utc)
     keep = {}
+    stamped = []
     for k, v in ledger.items():
         stamp = str(k).rsplit("|", 1)[-1]
         try:
             age = (now - core.ts(stamp)).total_seconds()
         except Exception:
-            age = 0
-        if age <= ALERT_LEDGER_DAYS * 86400:
-            keep[k] = v
-    if len(keep) > ALERT_LEDGER_MAX:
-        keep = dict(list(keep.items())[-ALERT_LEDGER_MAX:])
+            continue  # unparseable stamp: age 0 kept it (and its pending retry) forever
+        if -3600 <= age <= ALERT_LEDGER_DAYS * 86400:  # future stamps expire too
+            stamped.append((age, k, v))
+    stamped.sort(key=lambda x: x[0], reverse=True)  # oldest first...
+    keep = {k: v for _age, k, v in stamped[-ALERT_LEDGER_MAX:]}  # ...cap keeps newest
     return keep
 
 
@@ -220,16 +222,23 @@ def send_alerts(rows, watch_hits, prefs, notify, app_url="", sent_rows=None):
     """
     if prefs.get("mode") == "off":
         return 0, []
-    worthy = [r for r in rows or [] if ease.alert_worthy(r, prefs)]
+    worthy = [r for r in rows or [] if isinstance(r, dict) and ease.alert_worthy(r, prefs)]
     if prefs.get("mode") == "each":
         sent = 0
-        for r in sorted(worthy, key=lambda r: (r["verdict"] != "PLAY",
-                                               -float(r.get("prob") or 0)))[:12]:
-            lab = "✅ PLAY" if r["verdict"] == "PLAY" else "🔥 HIGH %"
-            who = "" if r["pick"].startswith(r["player/team"]) else f"{r['player/team']} "
-            if notify(f"{lab}: {who}{r['pick']} {r['market']}",
+        def _prob(r):
+            try:
+                v = float(r.get("prob") or 0)
+            except (TypeError, ValueError):
+                return 0.0
+            return v if v == v and abs(v) != float("inf") else 0.0
+        for r in sorted(worthy, key=lambda r: (r.get("verdict") != "PLAY",
+                                               -_prob(r)))[:12]:
+            lab = "✅ PLAY" if r.get("verdict") == "PLAY" else "🔥 HIGH %"
+            pick, who_name = str(r.get("pick") or ""), str(r.get("player/team") or "")
+            who = "" if pick.startswith(who_name) else f"{who_name} "
+            if notify(f"{lab}: {who}{pick} {r.get('market') or ''}",
                       ease.alert_line(r).split(" — ", 1)[-1],
-                      tags="white_check_mark" if r["verdict"] == "PLAY" else "fire",
+                      tags="white_check_mark" if r.get("verdict") == "PLAY" else "fire",
                       click=app_url):
                 sent += 1
                 if sent_rows is not None:
@@ -260,9 +269,10 @@ def _heartbeat_gap():
     if not raw:
         return None
     try:
-        return (datetime.now(timezone.utc) - core.ts(raw)).total_seconds() / 60
+        gap = (datetime.now(timezone.utc) - core.ts(raw)).total_seconds() / 60
     except (TypeError, ValueError):
-        return None
+        return float("inf")  # corrupt stamp is not a healthy heartbeat
+    return gap if gap >= -5 else float("inf")  # far-future stamp likewise
 
 def only_tracked(sport, events, tracked, watch_only=None):
     """(events to pull, how many were skipped). A watch-only sport keeps only
@@ -454,6 +464,11 @@ def main():
         events = [e for e in events if isinstance(e, dict) and e.get("id")
                   and core.pricing.instant(e.get("commence_time")) is not None] \
             if isinstance(events, list) else []
+        _seen_ev, _uniq = set(), []
+        for e in events:  # duplicate event rows would pull/alert the game twice
+            if e["id"] not in _seen_ev:
+                _seen_ev.add(e["id"]); _uniq.append(e)
+        events = _uniq
         upcoming = [e for e in events
                     if now < core.ts(e["commence_time"])
                     < now + timedelta(hours=OPENING_WINDOW_H)]
@@ -476,13 +491,16 @@ def main():
             try:
                 boards = core.load_boards(sport, [e["id"] for e in soon], strict=True)
             except Exception as e:
+                # Partial sport failure: board due-ness is unknown (don't
+                # re-pull blind), but main-line opening/closing snapshots
+                # below must still land for this sport.
                 print(sport, "load boards failed:", e)
                 failures.append(f"{sport} load boards: {e}")
-                continue
+                boards = None
         every = scheduled_every_min(PROPS_EVERY_MIN, core.reuse_min())
         markets = core.PROP_MARKETS[sport][:core.DEFAULT_PROPS[sport]]
         due_here = []
-        for g in soon:
+        for g in soon if boards is not None else []:
             mins_to_start = (core.ts(g["commence_time"]) - now).total_seconds() / 60
             b = boards.get(g["id"])
             age = core.board_age_min(b) if b else None
@@ -606,7 +624,17 @@ def main():
     coverage["main_line_games"] = main_line_games
     coverage["snapshot_rows_saved"] = snapshot_rows_saved
     try:
-        core.save_setting("main_lines_last", main_last)
+        # Merge over a fresh read (newest stamp per sport wins): saving
+        # this run's stale dict whole would clobber a concurrent run's
+        # newer per-sport stamps and re-spend main-line credits.
+        fresh = core.setting_fresh("main_lines_last")
+        merged = dict(fresh) if isinstance(fresh, dict) else {}
+        for sport_, stamp in main_last.items():
+            cur = merged.get(sport_)
+            if not cur or str(stamp) > str(cur):
+                merged[sport_] = stamp
+        if merged != (fresh if isinstance(fresh, dict) else {}):
+            core.save_setting("main_lines_last", merged)
     except Exception as e:
         print("main-lines last-success save failed (non-fatal):", e)
     coverage["board_every_min"] = scheduled_every_min(PROPS_EVERY_MIN,
@@ -635,16 +663,28 @@ def main():
         sent, marked = send_alerts(alert_rows, hits, prefs, core.notify,
                                    app_url=APP_URL, sent_rows=sent_rows)
         if prefs.get("mode") != "off" and worthy:
-            core.save_setting(ALERT_LEDGER_KEY,
-                              record_alerts(ledger, worthy, sent_rows))
+            try:
+                core.save_setting(ALERT_LEDGER_KEY,
+                                  record_alerts(ledger, worthy, sent_rows))
+            except Exception as e:
+                # Push may have gone out unrecorded: surface it (heartbeat
+                # must not stay green) but still mark watchlist/closing.
+                failures.append(f"alert ledger save: {e}")
         if sent:
             print("alert pushes sent:", sent, f"({prefs['mode']})",
                   "watchlist hits:", len(hits))
-        watchlist.mark_hits(core.sb, marked, now=now)
+        try:
+            watchlist.mark_hits(core.sb, marked, now=now)
+        except Exception as e:
+            failures.append(f"watchlist mark: {e}")
         for eid in _closing_ids:
-            watchlist.mark_closing(core.sb, eid, when=now)
+            try:
+                watchlist.mark_closing(core.sb, eid, when=now)
+            except Exception as e:
+                failures.append(f"closing mark {eid}: {e}")
     except Exception as e:
         print("alert/watchlist check failed:", e)
+        failures.append(f"alerts: {e}")  # a silent alert outage kept heartbeat green
 
     # 4. Grading.
     try:
