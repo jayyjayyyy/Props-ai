@@ -61,7 +61,7 @@ assert '"line snapshots:' in _src and '"board save failed"' in _src
 assert "return True" in _src.split("def save_board")[1].split("def ")[0]
 _pull_src = open(os.path.join(ROOT, "jobs", "pull.py")).read()
 # every upcoming game snapshotted, not just board-eligible/tracked ones
-assert "if g[\"id\"] in upcoming_ids" in _pull_src
+assert "g.get(\"id\") in upcoming_ids" in _pull_src
 assert "len(due_here) == len(upcoming)" in _pull_src
 # CLV auto-computed + saved after grading; last-success only on save
 assert '"clv_status"' in _pull_src and "closing_line_value(graded)" in _pull_src

@@ -56,11 +56,18 @@ def parse_probables(comp):
     """{team displayName: {name,id,status}} from scoreboard competitors.
     status: 'confirmed' | 'probable' | '' (ESPN status.type)."""
     out={}
-    for c in (comp or {}).get("competitors",[]):
-        nm=(c.get("team") or {}).get("displayName","")
-        for p in (c.get("probables") or [])[:1]:  # first probable = starter; keep name/status paired
+    comps = comp.get("competitors") if isinstance(comp, dict) else None
+    for c in comps if isinstance(comps, list) else []:
+        if not isinstance(c, dict):
+            continue
+        nm=(c.get("team") or {}).get("displayName","") if isinstance(c.get("team"), dict) else ""
+        probs = c.get("probables") if isinstance(c.get("probables"), list) else []
+        for p in [x for x in probs if isinstance(x, dict)][:1]:
             ath=p.get("athlete") or {}
-            st=((p.get("status") or {}).get("type") or "").lower()
+            if not isinstance(ath, dict):
+                ath = {}
+            st=((p.get("status") or {}).get("type") or "").lower() \
+                if isinstance(p.get("status"), dict) else ""
             out[nm]={"name":ath.get("displayName",""),"id":str(ath.get("id","")),
                      "status":st if st in ("confirmed","probable") else (st or "probable")}
     return out
@@ -69,10 +76,21 @@ def parse_lineup_summary(summary):
     """Starters/inactives from ESPN summary boxscore when posted (usually near tip).
     Returns {player_key: {starter, active, did_not_play}}; empty pre-lineup."""
     out={}
-    for team in ((summary or {}).get("boxscore") or {}).get("players",[]) or []:
-        for grp in team.get("statistics",[]) or []:
-            for a in grp.get("athletes",[]) or []:
-                nm=((a.get("athlete") or {}).get("displayName") or "").strip()
+    box = summary.get("boxscore") if isinstance(summary, dict) else None
+    teams = box.get("players") if isinstance(box, dict) else None
+    for team in teams if isinstance(teams, list) else []:
+        if not isinstance(team, dict):
+            continue
+        grps = team.get("statistics") if isinstance(team.get("statistics"), list) else []
+        for grp in grps:
+            if not isinstance(grp, dict):
+                continue
+            aths = grp.get("athletes") if isinstance(grp.get("athletes"), list) else []
+            for a in aths:
+                if not isinstance(a, dict):
+                    continue
+                nm=((a.get("athlete") or {}).get("displayName") or "").strip() \
+                    if isinstance(a.get("athlete"), dict) else ""
                 if not nm: continue
                 if a.get("starter") is None and a.get("active") is None and not a.get("didNotPlay"):
                     continue
@@ -99,19 +117,36 @@ def rest_travel(start, prev_games, city):
 
 def weather_pick(hourly,target):
     """Kickoff-hour row from Open-Meteo hourly dict; target aware datetime."""
+    if not isinstance(hourly, dict) or not isinstance(target, datetime):
+        return None
     times=hourly.get("time") or []
-    if not times: return None
-    parsed=[datetime.fromisoformat(t).replace(tzinfo=timezone.utc) for t in times]
-    i=min(range(len(parsed)),key=lambda k:abs(parsed[k]-target))
+    if not isinstance(times, list) or not times: return None
+    parsed=[]
+    for t in times:
+        try:
+            parsed.append(datetime.fromisoformat(str(t)).replace(tzinfo=timezone.utc))
+        except (TypeError, ValueError):
+            parsed.append(None)
+    if not any(parsed): return None
+    if target.tzinfo is None:
+        target = target.replace(tzinfo=timezone.utc)
+    i=min((k for k in range(len(parsed)) if parsed[k] is not None),
+          key=lambda k:abs(parsed[k]-target))
     if abs((parsed[i]-target).total_seconds())>3*3600: return None  # forecast doesn't reach kickoff
     def v(k):
         s=hourly.get(k) or []
         return s[i] if i<len(s) else None
-    if v("wind_speed_10m") is None or v("temperature_2m") is None: return None
-    temp=v("temperature_2m")
+    def _fin(x):
+        try:
+            f=float(x)
+        except (TypeError, ValueError):
+            return None
+        return f if math.isfinite(f) else None
+    if _fin(v("wind_speed_10m")) is None or _fin(v("temperature_2m")) is None: return None
+    temp=_fin(v("temperature_2m"))
     return {"temp_f":round(temp),
             "rain_pct":v("precipitation_probability"),
-            "wind_mph":round(v("wind_speed_10m")),"gust_mph":round(v("wind_gusts_10m") or 0),
+            "wind_mph":round(_fin(v("wind_speed_10m"))),"gust_mph":round(_fin(v("wind_gusts_10m")) or 0),
             "precip_in":v("precipitation")}
 
 # ---------- live scores (display only; never feeds pricing) ----------
@@ -198,9 +233,14 @@ def match_score_event(entries, home, away, start):
     want = {_team_full(home), _team_full(away)}
     hits = []
     for e in entries or []:
-        if not e:
+        if not isinstance(e, dict):
             continue
-        names = [e["home"]["name"], e["away"]["name"]]
+        try:
+            names = [e["home"]["name"], e["away"]["name"]]
+        except (KeyError, TypeError):
+            continue
+        if not all(isinstance(n, str) and n for n in names):
+            continue
         if {_team_key(n) for n in names} == keys and len(keys) == 2:
             full_match = {_team_full(n) for n in names} == want
             # Nickname-only match with full names known on both sides and
@@ -485,7 +525,7 @@ def merge_recap(stored, espn):
     (fresher) wins, with stored fields filling any blanks."""
     by_key = {}
     for game in list(stored or []) + list(espn or []):
-        if not game:
+        if not isinstance(game, dict) or not game.get("league"):
             continue
         key = _recap_key(game)
         old = by_key.get(key)
@@ -501,10 +541,14 @@ def merge_recap(stored, espn):
                 merged[field] = value
         by_key[key] = _recap_finish(merged)
     games = list(by_key.values())
+    def _start_key(g):
+        st = g.get("start")
+        if isinstance(st, datetime):
+            return (st.replace(tzinfo=timezone.utc) if st.tzinfo is None else st).timestamp()
+        return float("inf")
     games.sort(key=lambda g: (RECAP_LEAGUES.index(g["league"])
-                              if g["league"] in RECAP_LEAGUES else 99,
-                              g.get("start") or datetime.max.replace(tzinfo=timezone.utc),
-                              g.get("away") or ""))
+                              if g.get("league") in RECAP_LEAGUES else 99,
+                              _start_key(g), str(g.get("away") or "")))
     return games
 
 
@@ -536,6 +580,8 @@ def recap_markers(games, picks, bets):
     rematch next week never inherits tonight's markers."""
     index = {}
     for g in games or []:
+        if not isinstance(g, dict) or not g.get("league"):
+            continue
         day = recap_sports_date(g.get("start"))
         index.setdefault((g["league"], _team_full(g.get("away")),
                           _team_full(g.get("home")), str(day or "")), []).append(g)
@@ -545,6 +591,8 @@ def recap_markers(games, picks, bets):
     out = {}
 
     def add(row, kind):
+        if not isinstance(row, dict):
+            return
         away, home = _pick_teams(row)
         if not away or not home:
             return
@@ -562,6 +610,8 @@ def recap_markers(games, picks, bets):
         out.setdefault(id(hits[0]), []).append(marker)
 
     for row in picks or []:
+        if not isinstance(row, dict):
+            continue
         verdict = str(row.get("verdict") or "").upper()
         if verdict in ("PLAY", "HIGH"):
             add(row, "⭐ PLAY" if verdict == "PLAY" else "HIGH %")
