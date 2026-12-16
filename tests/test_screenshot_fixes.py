@@ -69,3 +69,20 @@ assert ui_panels.kalshi_label({"market": "Moneyline", "selection": "Boston Bruin
 _gates = open(os.path.join(os.path.dirname(__file__), "..", "gates.py")).read()
 assert "kq['ticker']" not in _gates, "raw ticker back in check details"
 print("card outline + labels ok")
+
+# --- Dec 15 6:53pm screenshot: Best 4 PLAYs -> parlay crashed ---
+# _open_parlay assigned st.session_state.section inline from Tonight's
+# buttons, after the nav segmented_control (key="section") had already
+# instantiated -> StreamlitWidgetAlreadyInstantiatedError. It must queue
+# pending_section, applied before the nav widget is created.
+_open = _app.split("def _open_parlay():")[1].split("def slip_bar")[0]
+assert "st.session_state.section" not in _open, \
+    "_open_parlay assigns the nav widget key inline again (crash)"
+assert 'st.session_state.pending_section = "🎰 Parlay"' in _open
+_nav = _app.split("SECTIONS = [")[1].split("pools = st.session_state")[0]
+assert _nav.index('pop("pending_section"') < _nav.index('key="section"'), \
+    "pending_section must be applied before the nav widget is created"
+# Both inline Tonight buttons and the slip-bar callback route through it.
+assert _app.count("_open_parlay()") == 3  # def + Best + Safest
+assert "on_click=_open_parlay" in _app
+print("parlay nav jump ok")

@@ -2085,7 +2085,13 @@ def parlay_chat_section(legs, summary):
 
 
 def _open_parlay():
-    st.session_state.section = "🎰 Parlay"
+    # "section" is the nav segmented_control's widget key, already
+    # instantiated by the time Tonight's Best/Safest buttons run inline,
+    # so assigning it here raises StreamlitWidgetAlreadyInstantiatedError
+    # (Dec 15 screenshot). Queue the jump instead: the nav block applies
+    # pending_section before creating the widget on the rerun. Works from
+    # the slip bar's on_click callback too (applied on that same rerun).
+    st.session_state.pending_section = "🎰 Parlay"
     st.session_state.last_section = "🎰 Parlay"
 
 
@@ -5170,6 +5176,11 @@ save_ui_prefs(sport=sport, profile=profile_name, min_prob=min_prob,
 # so each tap re-drew the whole app; a picker runs only the section that's open.
 SECTIONS = ["🏟️ Tonight", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
             "🔍 Scan", "🎰 Parlay", "📈 Record", "⚙️ Settings"]
+# Apply a queued section jump (e.g. Tonight's Best 4 PLAYs -> parlay)
+# BEFORE the nav widget exists; assigning its key afterwards crashes.
+_pending_section = st.session_state.pop("pending_section", None)
+if _pending_section in SECTIONS:
+    st.session_state.section = _pending_section
 if st.session_state.get("section") not in SECTIONS:
     st.session_state.section = st.session_state.get("last_section") or SECTIONS[0]
 with st.container(key="section_nav"):
