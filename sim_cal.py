@@ -568,7 +568,16 @@ def report_lines(report):
              f"(holdout-gated, min {MIN_TRAIN_EFF:.0f} eff. train / "
              f"{MIN_HOLDOUT_EFF:.0f} holdout per bucket)."]
     for b, info in sorted((report.get("buckets") or {}).items()):
-        lines.append(f"  {b}: n_eff {info.get('n_eff')} — {info.get('reason') or ''}"
+        # Readiness in plain terms: how many more effective rows until
+        # the gate can even judge (train is the oldest 70%, holdout the
+        # newest 30%, so total needed is roughly max(250/0.7, 100/0.3)).
+        tr = float(info.get("train_eff") or 0)
+        ho = float(info.get("holdout_eff") or 0)
+        need = max(MIN_TRAIN_EFF / 0.7, MIN_HOLDOUT_EFF / 0.3)
+        have = tr + ho
+        ready_bit = ("gate can judge now" if tr >= MIN_TRAIN_EFF and ho >= MIN_HOLDOUT_EFF
+                     else f"~{max(need - have, 0):.0f} more eff. rows to judge")
+        lines.append(f"  {b}: n_eff {info.get('n_eff')} ({ready_bit}) — {info.get('reason') or ''}"
                      + (f" via {info['source']}" if info.get("source") else ""))
         dinfo = info.get("direct") or {}
         if dinfo and info.get("source") != "direct":

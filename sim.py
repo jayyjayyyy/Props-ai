@@ -114,9 +114,28 @@ ALLOC_FAMILY = {  # market -> (family, mu scale to a common share unit)
     "Rush Yds": ("carries", 1.0),
     "Shots on Goal": ("shots", 1.0), "Goals": ("shots", 8.0),
 }
-# Questionable tag: same idea, bigger mixture. The model already cut his mean
-# for the tag (TAG_SCALE), so this is variance/correlation only, mean 1.
-QUESTIONABLE_P, QUESTIONABLE_CUT = 0.30, 0.70
+# Injury tag: same idea, graded by tag. The model already cut his mean
+# for the tag (TAG_SCALE: doubtful 0.85, pending/questionable 0.95), so
+# this is variance/correlation only, mean 1 -- but a doubtful player who
+# suits up has a much wider minutes range than a probable one, and the
+# old single 30%x0.70 mixture priced them identically. Priors, not fitted:
+# (short-night probability, minutes cut in that scenario), renormalised
+# to mean 1 by _mixture so marginals stay the model's.
+INJURY_MIX = {"probable": (0.10, 0.85), "pending": (0.20, 0.80),
+              "questionable": (0.30, 0.70), "day-to-day": (0.30, 0.70),
+              "game-time": (0.30, 0.70), "gtd": (0.30, 0.70),
+              "doubtful": (0.45, 0.60)}
+QUESTIONABLE_P, QUESTIONABLE_CUT = INJURY_MIX["questionable"]
+
+
+def injury_mixture(status):
+    """(p, cut) short-night mixture for an injury status, or None."""
+    s = str(status or "").lower()
+    for tag in ("doubtful", "questionable", "day-to-day", "game-time",
+                "gtd", "probable", "pending"):
+        if tag in s:
+            return INJURY_MIX[tag]
+    return None
 # NFL script shock: one draw per team, pass and rush load with opposite signs,
 # so a pass-heavy script is a run-light script in the same runs.
 SCRIPT_SD = 0.10
@@ -247,9 +266,21 @@ def leg_params(r, gp, team_key=None):
     team_home = team_key == tkey(r.get("home", ""))
     side = r["side"]
     phi, shift = (m.get("phi") or 0.0), m.get("skew_shift")
-    mu = _solve_mu(m["dist"], float(r["point"]), side, m["prob"] / 100, m.get("sd", 1.0), phi, shift)
+    # DvP interaction (shape only): the model already moved his mean for
+    # the matchup (dvp_scale in its stack), but a defense that allows a
+    # lot to his position also lets his ceiling games happen, and a
+    # stingy one compresses them. Scale dispersion by a damped prior
+    # share of the DvP scale and re-solve mu at the adjusted spread, so
+    # P(at the line) stays exactly the model's -- only the tails and
+    # joint behaviour move. Prior, not fitted.
+    dvp = float(m.get("dvp_scale") or 1.0)
+    var_scale = min(max(1.0 + 0.5 * (dvp - 1.0), 0.90), 1.10)
+    sd_adj = float(m.get("sd", 1.0) or 1.0) * math.sqrt(var_scale)
+    phi_adj = phi * var_scale
+    mu = _solve_mu(m["dist"], float(r["point"]), side, m["prob"] / 100, sd_adj, phi_adj, shift)
     return {"kind": "prop", "market": r["market"], "dist": m["dist"], "mu": round(max(mu, 0.01), 3),
-            "sd": m.get("sd", 1.0), "phi": phi, "skew_shift": shift,
+            "sd": round(sd_adj, 4), "phi": round(phi_adj, 4), "skew_shift": shift,
+            "dvp_scale": round(dvp, 4),
             "home": team_home, "starter": m.get("starter", True),
             "minutes_cv": min(float(m.get("minutes_cv") or 0.0), 0.35),
             "status": m.get("status") or r.get("status"),
@@ -815,9 +846,9 @@ class Game:
             mix = mix * self._mixture(pu, FOUL_P, FOUL_CUT)   # foul trouble / benching
         elif sport in ("NBA", "NCAAB"):
             mix = mix * self._mixture(pu, BENCH_P, BENCH_CUT)  # short-stint/DNP night
-        status = str(lp.get("status") or "").lower()
-        if any(t in status for t in ("questionable", "doubtful", "pending")):
-            mix = mix * self._mixture(puq, QUESTIONABLE_P, QUESTIONABLE_CUT)
+        inj = injury_mixture(lp.get("status"))
+        if inj:
+            mix = mix * self._mixture(puq, inj[0], inj[1])
         # Renormalise to the intentional mean: individually centred factors
         # still covary (opponent scoring vs NHL score state for a goalie),
         # and that covariance was dragging marginal means off the model's mu.
@@ -969,8 +1000,14 @@ def _price(r, g, gp, lp):
     # Push-conditional like the stats model it blends into: a push refunds,
     # it is not a loss. Unconditional here dragged whole-line probs down.
     p = float(np.mean(sc > 0)) / (1 - ties) if ties < 1 else 0.5
+    # Monte Carlo standard error (pts): at 10k runs a 50% leg carries
+    # ~0.5pt of noise, a 5% tail ~0.22pt; deep 100k runs cut it ~3x.
+    # Saved so close-call/deep decisions and Record can tell sim noise
+    # from a real move instead of treating the rounded % as exact.
+    mc_se = math.sqrt(max(p * (1 - p), 0.0) / max(g.runs, 1)) * 100
     r["sim"] = {"prob": round(p * 100, 1), "median": None if med is None else round(med, 1),
-                "runs": g.runs, "src": gp["src"], "push": round(ties * 100, 1)}
+                "runs": g.runs, "src": gp["src"], "push": round(ties * 100, 1),
+                "mc_se": round(mc_se, 2)}
 
 
 def joint(legs, runs=RUNS):

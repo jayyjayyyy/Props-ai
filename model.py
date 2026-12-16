@@ -1335,10 +1335,11 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     uk0 = USAGE_STAT.get(kind, (None,))[0]
     if uk0:
         used = [g["nums"].get(uk0) for g in games[:15] if g["nums"].get(uk0)]
-        if len(used) >= 5 and sum(used) > 0:
-            mean_u = sum(used) / len(used)
-            var_u = sum((x - mean_u) ** 2 for x in used) / len(used)
-            minutes_cv = min(0.35, (var_u ** 0.5) / mean_u) if mean_u else 0.0
+        # Recency-weighted, unbiased, shrunk to a typical rotation CV:
+        # the raw last-15 population CV understated variance yet swung
+        # on one short-stint outlier (sim_dist.fitted_usage_cv).
+        minutes_cv = sim_dist.fitted_usage_cv(
+            used, weights=[0.9 ** i for i in range(len(used))])
     mp_kw = {"weights": rec_w[:20], "minutes_cv": minutes_cv}
     checks, blend, notes = [], [], []
     W = lambda key, w: w * CHECK_W.get(key, 1.0) * core.USER_W.get(key, 1.0)
@@ -1726,10 +1727,12 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             boost = min(0.10, 0.04 * len(hits_))
             scaled("defout", "Opponent missing defenders", 1 + boost, 0.12,
                    "Out: " + ", ".join(d["name"] for d in hits_[:3]) + f" → +{boost:.0%} to projection")
+    dvp_scale = 1.0
     if opp_id:
         dfn = defense_factor(espn_path, kind, str(opp_id), group_of(kind, pos), market)
         if dfn:
             scale = 1 + 0.6 * (dfn["factor"] - 1)
+            dvp_scale = scale
             stack.append((f"{opp_abbr or 'Opponent'} defense", scale))
             p_def, _ = model_prob(vals[:20], line, side, market, scale, sport=sport, **mp_kw)
             blend.append((p_def, W("defense", 0.18)))
@@ -1912,7 +1915,8 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     disp = dispersion_info(vals[:20], market, sport, weights=rec_w[:20])
     return {"prob": round(prob * 100, 1), "proj": round(mu_adj, 1), "mu": round(mu, 2),
             "mu_adj": round(mu_adj, 2), "context_scale": round(tot_sc, 4),
-            "minutes_cv": round(minutes_cv, 3), "checks": checks, "notes": notes,
+            "minutes_cv": round(minutes_cv, 3), "dvp_scale": round(dvp_scale, 4),
+            "checks": checks, "notes": notes,
             "line": line, "side": side, "sd": round(max(sd20, 1.0), 2),
             "dist": "normal" if is_continuous(market, sport) else "poisson",
             "phi": round(phi_pred, 4), "skew_shift": skew_sh,
