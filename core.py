@@ -2698,7 +2698,7 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
     if r["p_cal"] is not None:
         # Market guard: graded boards lose when the number strays far from the
         # books, so it is held within the learned (default 5-point) distance
-        # of the no-vig market and pulled toward 50% when results say so. The
+        # of the no-vig market and pulled toward it when results say so. The
         # number before the guard is saved (prob_meta) so the guard is always
         # learned on it, never on its own output.
         r["p_pre_guard"] = r["p_cal"]
@@ -3823,7 +3823,7 @@ def learn_summary():
     if g:
         out.append(("Market guard", "; ".join(
             f"{k}: within {v['cap'] * 100:g} pts of the books"
-            + (f", pulled {round((1 - v['k']) * 100)}% toward 50%" if v["k"] < 1 else "")
+            + (f", pulled {round((1 - v['k']) * 100)}% toward the books" if v["k"] < 1 else "")
             for k, v in sorted(g.items())) + ". Your graded bets showed it helps."))
     else:
         out.append(("Market guard", f"Every chance stays within {learn_mod.GUARD_CAP * 100:g} pts of the "
