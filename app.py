@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 
 st.set_page_config(page_title="Better Bets AI", layout="wide",
@@ -3921,6 +3922,40 @@ def credits_per_game(markets, sharp, exchanges, alts):
     return n * regions
 
 
+def _pull_games_parallel(jobs, on_done=None, workers=3):
+    """Run per-game pulls concurrently (network + sim bound), results in
+    job order as (gv, None) / (None, exception). Games are independent:
+    shared caches are lock-guarded, learn() is memoized under its lock,
+    and each game saves its own board. Callers pre-budget credits for
+    the whole slate before this runs, so parallelism cannot overspend
+    beyond the estimate they already approved. Sequential pulls made a
+    9-game NBA slate wait on 9 full odds+context+sim pipelines in a row.
+    on_done(done_count, label) fires on the calling thread for progress."""
+    results = [None] * len(jobs)
+    if len(jobs) <= 1:
+        for i, (label, fn) in enumerate(jobs):
+            try:
+                results[i] = (fn(), None)
+            except Exception as e:
+                results[i] = (None, e)
+            if on_done:
+                on_done(i + 1, label)
+        return results
+    with ThreadPoolExecutor(min(workers, len(jobs))) as ex:
+        futs = {ex.submit(fn): i for i, (_label, fn) in enumerate(jobs)}
+        done = 0
+        for fut in as_completed(futs):
+            i = futs[fut]
+            try:
+                results[i] = (fut.result(), None)
+            except Exception as e:
+                results[i] = (None, e)
+            done += 1
+            if on_done:
+                on_done(done, jobs[i][0])
+    return results
+
+
 def refresh_tonight_board(sport, due, markets, sharp, exchanges, stale_min, min_prob, alts):
     """🔄 Refresh tonight's board: re-pull only the stale games (moved
     markets only, via core.refresh_game) under the same credit floor and
@@ -3954,28 +3989,33 @@ def refresh_tonight_board(sport, due, markets, sharp, exchanges, stale_min, min_
         return f"⚠️ Didn't refresh: {limited} ({left:,} left)."
     done, failed, last_left, err = 0, 0, left, ""
     bar = st.progress(0.0, "Refreshing tonight's board…")
-    for i, g in enumerate(due):
-        bar.progress(i / len(due), f"Refreshing {g['away_team']} @ {g['home_team']}")
-        try:
-            core.get.clear()  # never stamp cached quotes as fresh
-            gv = core.refresh_game(sport, g, markets, sharp, exchanges, stale_min,
-                                   min_prob, alts=alts,
-                                   team_props=st.session_state.get("team_props", True))
+    _tp = st.session_state.get("team_props", True)
+
+    def _job(g):
+        def run():
+            core.evict_cached_odds(g["id"])  # never stamp cached quotes as fresh
+            return core.refresh_game(sport, g, markets, sharp, exchanges, stale_min,
+                                     min_prob, alts=alts, team_props=_tp)
+        return (f"{g['away_team']} @ {g['home_team']}", run)
+
+    for gv, e in _pull_games_parallel(
+            [_job(g) for g in due],
+            on_done=lambda n, label: bar.progress(
+                n / len(due), f"Refreshed {n} of {len(due)} games")):
+        if e is None:
             done += 1
             c = core.parse_credits(gv.get("credits"))
             if c is not None:
-                last_left = c
-            if last_left < AUTO_FLOOR:
-                limited = limited or f"stopped early at {last_left:,} credits"
-                break
-        except requests.HTTPError as e:
+                last_left = min(last_left, c)
+        elif isinstance(e, requests.HTTPError):
             failed += 1
             err = f"Odds API error: {e}"
-            break
-        except Exception as e:
+        else:
             failed += 1
             core.log_fail(f"{sport} board refresh", e)
             err = f"{type(e).__name__}: {e}"
+    if last_left < AUTO_FLOOR:
+        limited = limited or f"credits down to {last_left:,}"
     bar.progress(1.0)
     boards_cached.clear()
     odds_key_status.clear()
@@ -4399,7 +4439,7 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                 gv = stored  # saved pull: costs no credits
         if refresh or not gv:
             if refresh:
-                core.get.clear()
+                core.evict_cached_odds(sel["id"])
             _skel = skeleton("Pulling every book's odds, injuries, "
                              "game logs and matchups…")
             with st.spinner("Pulling every book's odds, injuries, game logs and matchups, then "
@@ -6594,38 +6634,44 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             if not due:
                 return
     done, failed = 0, 0
+    _tp = ui_guard.repair_bool_state(st.session_state, "team_props", True)
     with st.status(f"Getting tonight's {sport} games ready: {len(due)} to pull…", expanded=False) as box:
         bar = st.progress(0.0)
-        for i, (g, kind) in enumerate(due):
-            bar.progress(i / len(due), f"{ui_guard.text(g.get('away_team'))} @ {ui_guard.text(g.get('home_team'))}: odds, injuries, lineups, matchups")
-            try:
+
+        def _job(g, kind):
+            def run():
                 if kind == "refresh":
-                    core.get.clear()  # never stamp cached quotes as fresh
+                    core.evict_cached_odds(g["id"])  # never stamp cached quotes as fresh
                 fn = load_game if kind == "new" else core.refresh_game
-                gv = fn(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=alts,
-                        team_props=ui_guard.repair_bool_state(
-                            st.session_state, "team_props", True))
+                return fn(sport, g, markets, sharp, exchanges, stale_min, min_prob,
+                          alts=alts, team_props=_tp)
+            return (f"{ui_guard.text(g.get('away_team'))} @ {ui_guard.text(g.get('home_team'))}", run)
+
+        _left_after = []
+        for (g, _kind), (gv, e) in zip(due, _pull_games_parallel(
+                [_job(g, kind) for g, kind in due],
+                on_done=lambda n, label: bar.progress(
+                    n / len(due), f"{label}: odds, injuries, lineups, matchups"))):
+            if e is None:
                 done += 1
                 c = core.parse_credits(
                     gv.get("credits") if isinstance(gv, dict) else None)
                 c = ui_guard.finite(c, None)
                 if c is not None:
-                    c = int(c)
-                if c is None:
-                    box.write("Stopped early: credit balance unknown after pull.")
-                    break
-                if c < AUTO_FLOOR:
-                    box.write(f"Stopped early: credits down to {c:,}.")
-                    break
-            except Exception as e:
+                    _left_after.append(int(c))
+            else:
                 failed += 1
                 if isinstance(e, requests.HTTPError):
                     box.write(f"Odds API error: {e}")
-                    break
-                # say why a game failed instead of failing quietly
-                core.log_fail(f"{sport} game pull", e)
-                if failed == 1:
-                    box.write(f"{ui_guard.text(g.get('away_team'))} @ {ui_guard.text(g.get('home_team'))} failed: {type(e).__name__}: {ui_guard.text(e, 300)}")
+                else:
+                    # say why a game failed instead of failing quietly
+                    core.log_fail(f"{sport} game pull", e)
+                    if failed == 1:
+                        box.write(f"{ui_guard.text(g.get('away_team'))} @ {ui_guard.text(g.get('home_team'))} failed: {type(e).__name__}: {ui_guard.text(e, 300)}")
+        if done and not _left_after:
+            box.write("Credit balance unknown after pull.")
+        elif _left_after and min(_left_after) < AUTO_FLOOR:
+            box.write(f"Credits down to {min(_left_after):,}.")
         bar.progress(1.0)
         box.update(label=f"{sport}: pulled {done} game{'s' if done != 1 else ''}"
                          + (f", {failed} failed" if failed else "") + " · injuries, lineups and matchups updated",

@@ -7,6 +7,7 @@ import time
 from datetime import date, datetime
 
 import requests
+import threading
 
 from . import nba, nfl_prep, nhl, splits
 from .common import norm, today_et
@@ -104,6 +105,7 @@ def _injuries(sport):
 
 
 _MEM = {}
+_MEM_LOCK = threading.Lock()
 
 
 def _safe(fn):
@@ -114,10 +116,22 @@ def _safe(fn):
 
 
 def load(sport, fresh=False):
-    """The simulator's data for a sport, rebuilt at most every 20 minutes (stats files cached 3 hours)."""
+    """The simulator's data for a sport, rebuilt at most every 20 minutes (stats files cached 3 hours).
+
+    Locked: slate pulls now run games concurrently, and an unlocked
+    first load had every worker download/build the same data at once
+    (racing the same disk-cache tmp files)."""
     hit = _MEM.get(sport)
     if hit and not fresh and time.time() - hit[0] < INJ_TTL:
         return hit[1]
+    with _MEM_LOCK:
+        hit = _MEM.get(sport)
+        if hit and not fresh and time.time() - hit[0] < INJ_TTL:
+            return hit[1]
+        return _load_impl(sport)
+
+
+def _load_impl(sport):
     nfl_season, end = seasons()
     if sport == "NFL":
         s = nfl_season
