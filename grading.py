@@ -32,7 +32,8 @@ def regulation_score(display, linescores):
             per = x.get("period")
             if isinstance(per, str) and per.strip().upper() in ("SO", "SHOOTOUT", "S/O"):
                 continue
-            if isinstance(per, (int, float)) and per >= 5:
+            per_n = _num(per)
+            if per_n is not None and per_n >= 5:
                 continue
             v = x.get("value", x.get("displayValue"))
         else:
@@ -58,8 +59,8 @@ def counting_score(display, linescores, sport, base_market):
 
 def player_played(athlete, stats):
     """False when the box score lists him but he did not play."""
-    athlete = athlete or {}
-    stats = stats or {}
+    athlete = athlete if isinstance(athlete, dict) else {}
+    stats = stats if isinstance(stats, dict) else {}
     if athlete.get("didNotPlay"):
         return False
     reason = str(athlete.get("reason") or "")
@@ -70,8 +71,16 @@ def player_played(athlete, stats):
         if raw is None:
             continue
         s = str(raw).strip().lower()
-        if s in ("", "dnp", "--", "0", "0:00", "00:00", "0.0", "nan", "none"):
+        if s in ("", "dnp", "--", "nan", "none"):
             return False
+        # Any all-zero clock spelling ("0:00.0", "00:00:00") is a DNP,
+        # not a played zero; a bare number is minutes played.
+        parts = s.replace(".", ":").split(":")
+        try:
+            if all(float(x) == 0 for x in parts):
+                return False
+        except ValueError:
+            pass
         return True
     # No minutes column: a did-not-play flag would already have returned. Treat a
     # row of all zeros with an explicit DNP stat as a scratch.

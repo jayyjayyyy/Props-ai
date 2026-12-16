@@ -72,7 +72,11 @@ def target_hit(entry, row):
     if target is None or price is None:
         return False
     if entry.get("target_type") == "cents":
-        return price <= target
+        # A corrupted target above 100c hits on every pull forever.
+        return 0 < target < 100 and 0 < price < 100 and price <= target
+    # American odds are never between -100 and +100 (or zero).
+    if -100 < target < 100:
+        return False
     return price >= target
 
 
@@ -104,7 +108,9 @@ def should_alert(entry, row, now=None, cooldown_hours=COOLDOWN_HOURS):
     last_at = _parse_ts(entry.get("last_alert_at"))
     if last_at is None:
         return True
-    if _improved(entry, current_price(entry, row)):
+    # A future stamp (clock skew / corrupted row) must not let the
+    # improvement bypass re-alert every pull.
+    if last_at <= now and _improved(entry, current_price(entry, row)):
         return True
     return now - last_at >= timedelta(hours=cooldown_hours)
 
@@ -112,13 +118,22 @@ def should_alert(entry, row, now=None, cooldown_hours=COOLDOWN_HOURS):
 def find_alerts(entries, rows, now=None):
     """[(entry, row)] pairs that should alert now, one per entry (best row)."""
     by_key = {}
-    for r in rows:
-        by_key.setdefault(row_key(r), []).append(r)
-    out = []
+    for r in rows or []:
+        if isinstance(r, dict):
+            by_key.setdefault(row_key(r), []).append(r)
+    out, seen = [], set()
     for e in entries or []:
-        for r in by_key.get(entry_key(e), []):
-            if should_alert(e, r, now=now):
+        if not isinstance(e, dict):
+            continue
+        # Duplicate rows for the same bet (add race / manual insert)
+        # alerted once per row: one push per bet, not per duplicate.
+        ident = entry_key(e)
+        if ident in seen:
+            continue
+        for r in by_key.get(ident, []):
+            if isinstance(r, dict) and should_alert(e, r, now=now):
                 out.append((e, r))
+                seen.add(ident)
                 break
     return out
 

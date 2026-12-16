@@ -34,7 +34,9 @@ _KEY_SETTING = "remember_secret"
 def _configured_hash():
     digest = (os.environ.get("APP_PIN_HASH") or core.secret("APP_PIN_HASH") or "").strip().lower()
     if digest:
-        return digest
+        # A corrupted hash must fail closed as "not configured", not
+        # silently compare against a digest that can never match.
+        return digest if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest) else ""
     pin = os.environ.get("APP_PIN") or core.secret("APP_PIN") or ""
     if not pin:
         return ""
@@ -66,7 +68,7 @@ def _wait(key):
 
 def pin_ok(code):
     digest = _configured_hash()
-    if not digest or not (code or "").strip():
+    if not digest or not isinstance(code, str) or not code.strip():
         return False
     got = hashlib.sha256(code.strip().lower().encode()).hexdigest()
     return hmac.compare_digest(got, digest)
@@ -105,10 +107,13 @@ def make_token(key, now=None):
 
 
 def token_ok(token, key, now=None):
-    if not key or not token or "." not in token:
+    if not key or not isinstance(token, str) or len(token) > 200 or "." not in token:
         return False
     exp, sig = token.split(".", 1)
-    if not exp.isdigit():
+    # Bound the digit count before int(): a huge cookie expiry raised
+    # ValueError (int-string limit) and crashed the lock screen, and a
+    # non-ASCII signature crashed compare_digest.
+    if not exp.isdigit() or len(exp) > 12 or len(sig) != 64 or not sig.isascii():
         return False
     now = now or time.time()
     if not (now < int(exp) <= now + REMEMBER_DAYS * 86400 + 60):
