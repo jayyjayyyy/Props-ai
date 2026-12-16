@@ -82,11 +82,14 @@ def ai_parse(text=None, image=None, mime="image/png"):
 
 def clean(data):
     legs = []
-    for x in (data or {}).get("legs", []):
+    raw = (data or {}).get("legs") if isinstance(data, dict) else None
+    for x in raw if isinstance(raw, list) else []:
+        if not isinstance(x, dict):
+            continue  # Gemini occasionally returns strings/nulls here
         mk = norm_market(x.get("market"))
         if not mk:
             continue
-        side = x.get("side") or ""
+        side = x.get("side") if isinstance(x.get("side"), str) else ""
         if side.lower() in ("over", "o"):
             side = "Over"
         elif side.lower() in ("under", "u"):

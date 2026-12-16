@@ -477,6 +477,26 @@ def clear_setting(name):
     _SETTINGS["t"] = 0.0
 
 
+def setting_fresh(name):
+    """setting() without the 60s cache: for read-merge-write saves that
+    must not merge over (and clobber) another session's newer value."""
+    _SETTINGS["t"] = 0.0
+    return setting(name)
+
+
+def save_setting_if_absent(name, value):
+    """Insert only if the key doesn't exist yet; returns the stored
+    value either way. Two devices racing to create the remember-me
+    secret used to overwrite each other, silently signing the first
+    device out; ignore-duplicates makes the first writer win and
+    both read back the same secret."""
+    sb("POST", "props_settings", params={"on_conflict": "key"},
+       prefer="resolution=ignore-duplicates,return=minimal",
+       json=[{"key": name, "value": value,
+              "updated_at": datetime.now(timezone.utc).isoformat()}])
+    return setting_fresh(name)
+
+
 def odds_key():
     """The Odds API key: the one saved in the app wins, otherwise the one in the server secrets."""
     return setting("odds_api_key") or ODDS_KEY

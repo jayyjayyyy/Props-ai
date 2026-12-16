@@ -48,6 +48,12 @@ def _client():
 
 def _wait(key):
     now = time.time()
+    # Prune stale clients too: _FAILS is process-global and only the
+    # accessed key was ever cleaned, so it grew one entry per client
+    # IP forever on a long-lived server.
+    for k in [k for k, v in _FAILS.items()
+              if k != key and (not v or now - v[-1] >= LOCK_SECS)]:
+        del _FAILS[k]
     xs = [t for t in _FAILS.get(key, []) if now - t < LOCK_SECS]
     _FAILS[key] = xs
     if len(xs) < LOCK_AFTER:
@@ -72,8 +78,11 @@ def _base_secret(create=True):
     try:
         base = core.setting(_KEY_SETTING) or ""
         if not base and create:
-            base = secrets.token_hex(32)
-            core.save_setting(_KEY_SETTING, base)
+            # Insert-if-absent + read back: two devices signing in at
+            # once must end up with the SAME secret, not overwrite
+            # each other and sign the first one out.
+            base = core.save_setting_if_absent(
+                _KEY_SETTING, secrets.token_hex(32)) or ""
         return base
     except Exception as exc:
         core.log_fail("remember", exc)

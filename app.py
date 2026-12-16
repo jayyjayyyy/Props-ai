@@ -46,7 +46,7 @@ for _mod in (core, model, share):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "quickadd"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "quickadd", "appearance"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, parlay_math, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -61,6 +61,7 @@ import validation  # noqa: E402
 import experience  # noqa: E402
 import ease  # noqa: E402
 import quickadd  # noqa: E402
+import appearance  # noqa: E402
 import demo_board  # noqa: E402
 for _mod in (ui_auth, ui_panels, demo_board):
     try:
@@ -891,6 +892,14 @@ st.markdown("<style>" + FONTS + """
   .tk.tc .tk-head {box-shadow: none !important;}
 </style>
 """, unsafe_allow_html=True)
+# Theme + text size (Settings -> Appearance), applied before the lock
+# screen too. Session copy wins; first load reads the saved prefs.
+_appr_prefs = st.session_state.get("ui_prefs")
+if not isinstance(_appr_prefs, dict):
+    _appr_prefs = core.setting("ui_prefs") if SB_ON else None
+_theme, _text_size = appearance.parse_appearance(_appr_prefs)
+st.markdown("<style>" + appearance.appearance_css(_theme, _text_size)
+            + "</style>", unsafe_allow_html=True)
 ui_auth.gate()
 
 if not DEMO and not core.odds_key() and not core.SB_ON:
@@ -903,6 +912,15 @@ if not DEMO and not core.odds_key() and not core.SB_ON:
 
 
 # ---------- display ----------
+def skeleton(label):
+    """Pulsing placeholder while a pull runs; call .empty() when done.
+    Shows progress shaped like the result instead of a blank gap
+    under a spinner on the phone."""
+    ph = st.empty()
+    ph.markdown(appearance.skeleton_html(label), unsafe_allow_html=True)
+    return ph
+
+
 def describe(c):
     bits = []
     if c.get("venue"):
@@ -2962,8 +2980,29 @@ def game_view(gv, min_prob):
 
 
 @st.cache_data(ttl=90, show_spinner=False)
+def _boards_fetch(sport):
+    # strict: a failed read raises instead of returning {}, so the
+    # wrapper below can tell "database unreachable" from "no boards
+    # pulled yet" (the old code showed the second for both).
+    return load_boards(sport, strict=True)
+
+
 def boards_cached(sport):
-    return load_boards(sport)
+    """Saved boards, with last-board resilience: if the database read
+    fails, serve the last boards this session loaded (Tonight labels
+    them) instead of an empty slate that reads as "not pulled yet"."""
+    fb = st.session_state.setdefault("board_fallback",
+                                     appearance.BoardFallback())
+    boards, _offline = fb.get(sport, lambda: _boards_fetch(sport))
+    return boards
+
+
+boards_cached.clear = _boards_fetch.clear
+
+
+def boards_offline(sport):
+    fb = st.session_state.get("board_fallback")
+    return bool(fb and fb.offline(sport))
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -3453,6 +3492,8 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         if refresh or not gv:
             if refresh:
                 core.get.clear()
+            _skel = skeleton("Pulling every book's odds, injuries, "
+                             "game logs and matchups…")
             with st.spinner("Pulling every book's odds, injuries, game logs and matchups, then "
                             "running the 5 gates…"):
                 try:
@@ -3460,8 +3501,10 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                     gv = fn(sport, sel, markets, sharp, exchanges, stale_min, min_prob, alts=alts,
                             team_props=st.session_state.get("team_props", True))
                 except requests.HTTPError as e:
+                    _skel.empty()
                     st.error(f"Odds API error: {e}. Check your key or remaining credits.")
                     return []
+            _skel.empty()
             boards_cached.clear()
             rf = gv.get("refresh")
             if rf and not rf["full"]:
@@ -3491,15 +3534,31 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             st.caption(f"API credits left: {gv['credits']}")
         return gv["rows"]
 
+    offline_note = ""
     try:
         day, games = tonight_games(list_events(sport))
-    except requests.HTTPError as e:
-        st.error(f"Odds API error: {e}. Check your key.")
-        return []
-    except requests.RequestException as e:  # timeout or no connection: say so instead of crashing the page
+    except Exception as e:
+        # Last-board resilience: the Odds API being unreachable must
+        # not blank a slate we already pulled. Fall back to the saved
+        # boards' games, clearly labeled; only error when there is
+        # genuinely nothing saved to show.
         core.log_fail("odds api", e)
-        st.error(f"Couldn't reach the Odds API just now ({type(e).__name__}). Try again in a minute.")
-        return []
+        saved = boards_cached(sport)
+        games = sorted((gv["game"] for gv in saved.values()
+                        if gv.get("game")),
+                       key=lambda g: g["commence_time"])
+        if not games:
+            if isinstance(e, requests.HTTPError):
+                st.error(f"Odds API error: {e}. Check your key.")
+            else:
+                st.error(f"Couldn't reach the Odds API just now "
+                         f"({type(e).__name__}), and no saved board to "
+                         "fall back on. Try again in a minute.")
+            return []
+        day = ts(games[0]["commence_time"]).astimezone(LOCAL_TZ).date()
+        offline_note = ("📴 Couldn't reach the Odds API — showing your "
+                        "last saved board. Prices may have moved; "
+                        "pulls resume when it's back.")
     if not games:
         st.markdown(ui_panels.empty_html(
             f"No {sport} games up",
@@ -3507,6 +3566,12 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             unsafe_allow_html=True)
         return []
     boards = boards_cached(sport)
+    if offline_note:
+        st.warning(offline_note)
+    elif boards_offline(sport):
+        st.warning("📴 Couldn't reach your saved boards — showing the "
+                   "last ones loaded this session. Prices may have "
+                   "moved since.")
     # Rejudge ONCE before digest/best/games so every count on screen
     # agrees (digest used to count raw stored PLAYs that freshness
     # rejudge then downgraded below it).
@@ -3632,12 +3697,16 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
     go = a_.button("🔍 Scan games", type="primary", width="stretch")
     force = b_.button("🔄 Re-pull all", width="stretch", help="Ignore saved pulls and spend credits on fresh odds")
     if go or force:
+        _skel = skeleton("Scanning games — loading saved pulls, "
+                         "pulling only what's missing…")
         with st.spinner("Loading saved pulls, pulling only what's missing…"):
             try:
                 res = scan(sport, max_games, sharp, exchanges, stale_min, min_prob, force=force)
             except requests.HTTPError as e:
+                _skel.empty()
                 st.error(f"Odds API error: {e}. Check your key or remaining credits.")
                 return []
+            _skel.empty()
             boards_cached.clear()
             st.toast(f"{res['reused']} game(s) from saved pulls, {res['fresh']} pulled with credits")
             v, l = filtered(res["rows"], min_ev, min_prob, hide_flagged)
@@ -3653,6 +3722,7 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
             except Exception:
                 pass
             st.session_state.res = res
+            st.session_state.res_at = datetime.now(timezone.utc)
             st.session_state.pop("ai", None)
 
     res = st.session_state.get("res")
@@ -3669,6 +3739,15 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
     if unchecked:
         apply_checks(unchecked, res["sport"], ctx, res["inj"], min_prob)
 
+    _res_at = st.session_state.get("res_at")
+    if _res_at:
+        _age_min = (datetime.now(timezone.utc) - _res_at).total_seconds() / 60
+        if _age_min > 120:
+            st.warning(f"⏳ This scan is from {_res_at.astimezone(LOCAL_TZ):%-I:%M %p} "
+                       f"({age_words(_age_min)} ago) — prices have moved. "
+                       "Tap 🔍 Scan games for a fresh one.")
+        elif _age_min > 20:
+            st.caption(f"Scanned {age_words(_age_min)} ago.")
     tiles = [("Games scanned", len(games), ""), ("Value bets", len(value), "#4ade80"),
              ("Best edge", f"+{value[0]['ev']}%" if value else "—", "#4ade80"),
              ("API credits left", res["credits"] or "—", "")]
@@ -3805,7 +3884,9 @@ def check_tab(sport):
         or markets[0]
     market_row = board_row_for(sport, prof["name"] or pick["name"], mk)
     vals = [v for g in games if (v := model.value(mk, g["stats"])) is not None][:10]
-    default_line = next(iter(market_row.values()))["point"] if market_row else \
+    _mr_point = next((r.get("point") for r in (market_row or {}).values()
+                      if r.get("point") is not None), None)
+    default_line = _mr_point if _mr_point is not None else \
         (round(sum(vals) / len(vals) * 2) / 2 - 0.5 if vals else 0.5)
     c1, c2, c3 = st.columns([1, 1, 1])
     line = c1.number_input("Line", value=float(max(default_line, 0.5)), step=0.5, min_value=0.0,
@@ -3861,6 +3942,9 @@ def check_tab(sport):
         st.warning("Not enough games with this stat to run the model.")
         return
     price = parse_odds(odds_txt)
+    if odds_txt.strip() and price is None:
+        st.caption("⚠️ Odds look off — use American odds like -110 or "
+                   "+150 to see the edge.")
     be = implied(price) * 100 if price else None
     edge = res["prob"] - be if be else None
     market_bit = ""
@@ -4071,16 +4155,33 @@ def analyze_tab(sport):
     text = st.text_area("Bet", placeholder="LeBron James over 25.5 points -110\nCeltics -3.5 -110\n"
                         "Jokic 10+ rebounds -150", height=110, label_visibility="collapsed", key="ab_text")
     up = st.file_uploader("…or a slip screenshot", type=["png", "jpg", "jpeg", "webp"], key="ab_img")
+    if up is not None and up.size > 12 * 1024 * 1024:
+        st.error("That screenshot is over 12 MB — too big to read. "
+                 "Crop it to the slip or take a smaller screenshot.")
+        up = None
     if st.button("Analyze", type="primary", width="stretch", disabled=not (text.strip() or up)):
+        _skel = skeleton("Reading the bet…")
         with st.spinner("Reading the bet…"):
             parsed, note = slip.parse(text.strip() or None, up.getvalue() if up else None,
                                       (up.type if up else "image/png"))
+        _skel.empty()
         st.session_state.ab = {"parsed": parsed, "note": note,
                                "img_hash": hashlib.sha256(up.getvalue()).hexdigest()[:32] if up else None,
                                "text_hash": hashlib.sha256(text.encode()).hexdigest()[:12]}
     ab = st.session_state.get("ab")
     if not ab:
         return
+    # Inputs edited since the analysis: the legs below no longer
+    # match what's in the box/photo. Label them and don't let the
+    # stale read save as a ticket.
+    _cur_text = hashlib.sha256(text.encode()).hexdigest()[:12]
+    _cur_img = (hashlib.sha256(up.getvalue()).hexdigest()[:32]
+                if up else None)
+    stale_inputs = (_cur_text != ab.get("text_hash")
+                    or _cur_img != ab.get("img_hash"))
+    if stale_inputs:
+        st.warning("✏️ You changed the bet above — the read below is "
+                   "for the old one. Tap Analyze to re-read it.")
     if ab["note"]:
         st.warning(ab["note"])
     legs = ab["parsed"]["legs"]
@@ -4134,7 +4235,8 @@ def analyze_tab(sport):
           <div class="tk-odds">EV <b style="color:{"#2BD47D" if evu > 0 else "#FF5A5F"}">{evu:+.2f} units</b> per 1 unit</div>
           <div class="pc-sub">Weakest leg: {min(rows, key=lambda r: r["conviction"])["player/team"]}</div></div></div></div>"""),
                     unsafe_allow_html=True)
-    save_ticket_ui(ab, rows, legs)
+    if not stale_inputs:
+        save_ticket_ui(ab, rows, legs)
     st.caption("Analysis for information only, not a guarantee. Bet responsibly.")
 
 
@@ -4311,6 +4413,24 @@ def _reset_key():
 
 
 def settings_tab():
+    st.subheader("🎨 Appearance")
+    st.caption("Look and text size for this app on your phone. Saved "
+               "with your other settings, so it follows you.")
+    _theme, _size = appearance.parse_appearance(ui_prefs())
+    _a, _b = st.columns(2)
+    _new_theme = _a.segmented_control(
+        "Theme", list(appearance.THEMES), default=_theme,
+        format_func=lambda k: appearance.THEMES[k], key="appr_theme")
+    _new_size = _b.segmented_control(
+        "Text size", list(appearance.TEXT_SIZES), default=_size,
+        format_func=lambda k: appearance.TEXT_SIZES[k],
+        key="appr_text_size")
+    if (_new_theme and _new_theme != _theme) or \
+            (_new_size and _new_size != _size):
+        save_ui_prefs(theme=_new_theme or _theme,
+                      text_size=_new_size or _size)
+        st.rerun()
+
     st.subheader("💰 Bankroll & exposure")
     st.caption("Kelly units become dollars here. Caps clip suggested stakes and warn when "
                "open tickets stack the same game or player. Saved in the app settings.")
@@ -4597,23 +4717,42 @@ def ui_prefs():
 
 
 def save_ui_prefs(**kw):
-    prefs = {**ui_prefs(), **kw}
-    if prefs == ui_prefs():
+    # Write only keys this session actually changed, merged over a
+    # fresh DB read: the main flow re-saves every pref on every tap,
+    # and the old whole-JSON write let one open session (phone)
+    # silently undo another's (desktop) changes to different keys.
+    session = ui_prefs()
+    if all(session.get(k) == v for k, v in kw.items()):
         return
-    st.session_state.ui_prefs = prefs
+    fresh = {}
     if SB_ON:
         try:
-            core.save_setting("ui_prefs", json.dumps(prefs))
+            raw = core.setting_fresh("ui_prefs")
+            fresh = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+        except Exception:
+            fresh = {}
+    merged, new_session, changed = appearance.merge_changed(
+        fresh if isinstance(fresh, dict) else {}, session, kw)
+    if not changed:
+        return
+    st.session_state.ui_prefs = new_session
+    if SB_ON:
+        try:
+            core.save_setting("ui_prefs", json.dumps(merged))
         except Exception:
             pass
 
 
 # ---------- 📌 favorites + 💾 saved views (props_settings JSON) ----------
 
-def favorites():
-    """Pinned players/teams, cached per session; saved to props_settings."""
-    if "favorites" not in st.session_state:
-        raw = core.setting(quickadd.FAVORITES_SETTING_KEY) if SB_ON else None
+def favorites(force=False):
+    """Pinned players/teams, cached per session; saved to props_settings.
+    force=True re-reads first, so a pin/unpin applies to the newest
+    saved list instead of resurrecting another session's unpin."""
+    if force or "favorites" not in st.session_state:
+        raw = (core.setting_fresh(quickadd.FAVORITES_SETTING_KEY)
+               if force else core.setting(quickadd.FAVORITES_SETTING_KEY)) \
+            if SB_ON else None
         st.session_state.favorites = quickadd.parse_favorites(raw)
     return st.session_state.favorites
 
@@ -4636,15 +4775,18 @@ def pin_target(r):
 
 
 def _toggle_pin(kind, name):
-    favs, pinned = quickadd.toggle_favorite(favorites(), kind, name)
+    favs, pinned = quickadd.toggle_favorite(favorites(force=True),
+                                            kind, name)
     _save_favorites(favs)
     st.toast(f"📌 Pinned {name} — it shows first now" if pinned
              else f"Unpinned {name}")
 
 
-def saved_views():
-    if "saved_views" not in st.session_state:
-        raw = core.setting(quickadd.VIEWS_SETTING_KEY) if SB_ON else None
+def saved_views(force=False):
+    if force or "saved_views" not in st.session_state:
+        raw = (core.setting_fresh(quickadd.VIEWS_SETTING_KEY)
+               if force else core.setting(quickadd.VIEWS_SETTING_KEY)) \
+            if SB_ON else None
         st.session_state.saved_views = quickadd.parse_views(raw)
     return st.session_state.saved_views
 
@@ -5629,7 +5771,7 @@ with st.sidebar:
             st.session_state.pending_view = _pick
             st.rerun()
         if _b.button("🗑️ Delete", width="stretch"):
-            if _save_views(quickadd.delete_view(_views, _pick)):
+            if _save_views(quickadd.delete_view(saved_views(force=True), _pick)):
                 st.toast(f"Deleted view “{_pick}”")
             st.rerun()
     else:
@@ -5648,7 +5790,7 @@ with st.sidebar:
             "density": density or "auto",
             "markets": {**(_prefs.get("markets") or {}),
                         f"{sport}:{profile_name}": markets}})
-        if _save_views(quickadd.upsert_view(_views, _vname, _settings)):
+        if _save_views(quickadd.upsert_view(saved_views(force=True), _vname, _settings)):
             st.toast(f"💾 Saved view “{_vname.strip()}”")
         st.rerun()
 
