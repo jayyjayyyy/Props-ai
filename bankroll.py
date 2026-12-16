@@ -117,11 +117,14 @@ def stake_for_units(units, cfg, open_exposure=0.0):
 
 
 def decimal_odds(price):
+    if isinstance(price, bool):
+        return None
     try:
         p = float(price)
     except (TypeError, ValueError):
         return None
-    if not math.isfinite(p) or p == 0:
+    # Real American prices only: -50/+50 glitches priced as 3.0/1.5.
+    if not math.isfinite(p) or abs(p) < 100 or abs(p - round(p)) > 1e-9:
         return None
     return 1 + (p / 100.0 if p > 0 else 100.0 / -p)
 
@@ -129,7 +132,7 @@ def decimal_odds(price):
 def profit_for(result, stake, price):
     """Graded profit in dollars. Push/void/open -> 0."""
     try:
-        stake = float(stake or 0)
+        stake = float(stake or 0) if not isinstance(stake, bool) else 0.0
     except (TypeError, ValueError):
         stake = 0.0
     if not math.isfinite(stake) or stake < 0:
@@ -174,7 +177,7 @@ def normalize(items, kind="ticket"):
 
 
 def _split(stake, keys):
-    keys = [k for k in dict.fromkeys(keys) if k]
+    keys = [str(k) for k in dict.fromkeys(str(k) for k in keys if k not in (None, ""))]
     if not keys:
         return {}
     share = stake / len(keys)
@@ -187,6 +190,7 @@ def exposure(items):
     total = 0.0
     items = [it for it in items or [] if isinstance(it, dict)
              and isinstance(it.get("stake"), (int, float))
+             and not isinstance(it.get("stake"), bool)
              and math.isfinite(it["stake"]) and it["stake"] > 0]
     for it in items:
         it = {**it, "legs": [l for l in it.get("legs") or []
@@ -240,9 +244,9 @@ def overlap_warnings(items, cfg):
     # same player/game appearing in several separate tickets/bets
     seen = defaultdict(int)
     for it in items:
-        for name in {l.get("selection") for l in it["legs"] if l.get("selection")}:
+        for name in {str(l.get("selection")) for l in it["legs"] if l.get("selection")}:
             seen[("player", name)] += 1
-        for name in {l.get("game") for l in it["legs"] if l.get("game")}:
+        for name in {str(l.get("game")) for l in it["legs"] if l.get("game")}:
             seen[("game", name)] += 1
     for (kind, name), n in sorted(seen.items(), key=lambda kv: -kv[1]):
         if n >= 3:
@@ -250,7 +254,7 @@ def overlap_warnings(items, cfg):
                          f"— one bad {kind} sinks them all.")
     # correlated legs inside a single ticket (same game, 2+ legs)
     for it in items:
-        games = [l.get("game") for l in it["legs"] if l.get("game")]
+        games = [str(l.get("game")) for l in it["legs"] if l.get("game")]
         dup = [g for g in set(games) if games.count(g) > 1]
         for g in dup:
             warns.append(f"⚠️ Correlated ticket: {games.count(g)} legs from {g} "
@@ -282,7 +286,19 @@ def candidate_warnings(items, legs, stake, cfg):
 
 
 def _when(item):
-    return str(item.get("graded_at") or item.get("created_at") or "")
+    return str(item.get("graded_at") or item.get("created_at") or "") if isinstance(item, dict) else ""
+
+
+def _when_key(item):
+    """Sort by instant, not spelling: 15:30-05:00 is after 20:00Z."""
+    s = _when(item)
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return float("-inf")
 
 
 def bankroll_curve(graded, cfg):
@@ -291,36 +307,57 @@ def bankroll_curve(graded, cfg):
     Returns points [(label, bankroll)], profit, roi, max drawdown $ and %.
     Bankroll setting is the starting point; curve = start + cumulative profit.
     """
+    cfg = parse_config(cfg)
     def _stake(g):
+        if isinstance(g.get("stake"), bool):
+            return 0.0
         try:
             v = float(g.get("stake") or 0)
         except (TypeError, ValueError):
             return 0.0
         return v if math.isfinite(v) else 0.0
-    rows = [g for g in graded or []
-            if g.get("result") in ("win", "loss", "push", "void") and _stake(g) > 0]
-    rows.sort(key=_when)
+    rows = []
+    for g in graded or []:
+        if not isinstance(g, dict) or g.get("result") not in ("win", "loss", "push", "void"):
+            continue
+        if _stake(g) <= 0:
+            continue
+        # A win with no valid price has unknown profit: counting its
+        # stake at $0 profit silently drags ROI toward zero.
+        if g["result"] == "win" and decimal_odds(g.get("price")) is None:
+            continue
+        rows.append(g)
+    rows.sort(key=_when_key)
     start = cfg["bankroll"]
-    bal, peak, max_dd, staked, profit = start, start, 0.0, 0.0, 0.0
+    bal, peak = start, start
+    max_dd, dd_peak, staked, refunded, profit = 0.0, start, 0.0, 0.0, 0.0
     points = [("start", _money(start))]
     for g in rows:
-        p = profit_for(g["result"], g["stake"], g.get("price"))
+        stake = _stake(g)
+        p = profit_for(g["result"], stake, g.get("price"))
         profit += p
-        staked += float(g["stake"])
+        if g["result"] in ("win", "loss"):
+            staked += stake
+        else:
+            refunded += stake  # push/void money comes back: not ROI stake
         bal += p
         peak = max(peak, bal)
-        max_dd = max(max_dd, peak - bal)
+        if peak - bal > max_dd:
+            max_dd, dd_peak = peak - bal, peak
         label = _when(g)[:10] or f"bet {len(points)}"
         points.append((label, _money(bal)))
     return {"points": points, "start": _money(start), "current": _money(bal),
             "profit": _money(profit), "staked": _money(staked),
+            "refunded_staked": _money(refunded),
             "roi": (profit / staked if staked else None),
             "max_drawdown": _money(max_dd),
-            "max_drawdown_pct": (100.0 * max_dd / peak if peak else 0.0),
+            # % of the peak the drawdown actually fell from, not a later peak.
+            "max_drawdown_pct": (100.0 * max_dd / dd_peak if dd_peak > 0 else 0.0),
             "n": len(rows)}
 
 
 def summary(cfg, open_items, graded):
+    cfg = parse_config(cfg)
     exp = exposure(open_items)
     curve = bankroll_curve(graded, cfg)
     return {"cfg": cfg, "exposure": exp, "curve": curve,

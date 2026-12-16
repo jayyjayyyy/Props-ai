@@ -14,6 +14,8 @@ from signals import effective_verdict
 
 
 def _num(x):
+    if isinstance(x, bool):
+        return None
     try:
         v = float(x)
     except (TypeError, ValueError):
@@ -357,15 +359,17 @@ def tendencies(bets, tickets=None, min_n=3):
     """Your placed-bet tendencies by sport and market: record, ROI on
     stakes where known, and a plain read. Small samples are labeled,
     never dressed up as a leak or a strength."""
+    min_n = _num(min_n)
+    min_n = max(1, int(min_n)) if min_n is not None else 3
     rows = []
     for b in bets or []:
-        if b.get("result") in ("win", "loss"):
+        if isinstance(b, dict) and b.get("result") in ("win", "loss"):
             rows.append(b)
     # Graded tickets count at their EXECUTION price/stake (market
     # "Parlay / ticket") so tendencies ROI is what Justin actually
     # got, not the seen leg prices.
     for t in tickets or []:
-        if t.get("result") in ("win", "loss"):
+        if isinstance(t, dict) and t.get("result") in ("win", "loss"):
             rows.append({"sport": t.get("sport"), "market": "Parlay / ticket",
                          "result": t["result"], "stake": t.get("stake"),
                          "price": t.get("price")})
@@ -374,20 +378,24 @@ def tendencies(bets, tickets=None, min_n=3):
     # one lost 3-leg parlay with 2 winning legs read "NBA 2-2, break-even".
     legs = []
     for t in tickets or []:
-        for leg in t.get("legs") or []:
-            if leg.get("result") in ("win", "loss") and leg.get("market"):
+        if not isinstance(t, dict):
+            continue
+        for leg in t.get("legs") if isinstance(t.get("legs"), list) else []:
+            if isinstance(leg, dict) and leg.get("result") in ("win", "loss") and leg.get("market"):
                 legs.append({**leg, "stake": None, "price": leg.get("price")})
     groups = {}
-    for key_fn, kind, sample in ((lambda b: b.get("sport") or "?", "sport", rows),
-                                 (lambda b: b.get("market") or "?", "market", rows + legs)):
-        agg = defaultdict(lambda: {"n": 0, "w": 0, "staked": 0.0, "profit": 0.0})
+    for key_fn, kind, sample in ((lambda b: str(b.get("sport") or "?"), "sport", rows),
+                                 (lambda b: str(b.get("market") or "?"), "market", rows + legs)):
+        agg = defaultdict(lambda: {"n": 0, "w": 0, "staked": 0.0, "profit": 0.0, "roi_n": 0})
         for b in sample:
             a = agg[key_fn(b)]
             a["n"] += 1
             a["w"] += b["result"] == "win"
-            stake, price = _num(b.get("stake")), _num(b.get("price"))
-            if stake and price:
-                dec = 1 + (price / 100 if price > 0 else 100 / abs(price))
+            stake, dec = _num(b.get("stake")), decimal(b.get("price"))
+            # Negative stakes / glitch prices once read as +200% ROI
+            # "strength" on a losing record.
+            if stake is not None and stake > 0 and dec is not None:
+                a["roi_n"] += 1
                 a["staked"] += stake
                 a["profit"] += stake * (dec - 1) if b["result"] == "win" else -stake
         out = []
@@ -395,15 +403,17 @@ def tendencies(bets, tickets=None, min_n=3):
             roi = a["profit"] / a["staked"] if a["staked"] else None
             if a["n"] < min_n or (a["n"] < 10 and (roi is None or abs(roi) >= 0.10)):
                 read = f"only {a['n']} graded — too few to judge"
-            elif roi is not None and roi <= -0.15 and a["n"] >= 10:
+            elif roi is not None and roi <= -0.15 and a["roi_n"] >= 10:
                 read = "bleeding — consider cutting this"
-            elif roi is not None and roi >= 0.10 and a["n"] >= 10:
+            elif roi is not None and roi >= 0.10 and a["roi_n"] >= 10:
                 read = "your strength — keep feeding it"
             elif a["w"] / a["n"] < 0.45 and a["n"] >= 10:
                 read = "hit rate is dragging"
+            elif roi is None and a["n"] >= 10:
+                read = "hit rate only — no valid stake/price for ROI"
             else:
                 read = "roughly break-even so far"
-            out.append({"name": name, "n": a["n"], "w": a["w"],
+            out.append({"name": name, "n": a["n"], "roi_n": a["roi_n"], "w": a["w"],
                         "hit": a["w"] / a["n"] if a["n"] else None,
                         "roi": roi, "profit": a["profit"] if a["staked"] else None,
                         "read": read})
@@ -575,19 +585,25 @@ def tier_record(rows):
         if not rs:
             continue
         w = sum(r["result"] == "win" for r in rs)
-        ps = [p for p in (_num(r.get("prob")) for r in rs) if p is not None and 0 < p < 1]
+        ps = [p for p in (_share(r.get("prob_db", r.get("prob"))) for r in rs)
+              if p is not None and 0 < p < 1]
         out[v] = {"w": w, "l": len(rs) - w, "n": len(rs), "hit": w / len(rs),
                   "said": sum(ps) / len(ps) if ps else None}
     return out
 
 
 def tier_line(rec, min_n=10):
+    min_n = _num(min_n)
+    min_n = max(1, int(min_n)) if min_n is not None else 10
+    rec = rec if isinstance(rec, dict) else {}
     """One plain line for the top of Highlighted bets, or '' with too few.
     'So far: ✅ PLAY 18-35 (34%, the app said 55%) · 🔥 HIGH 128-68 (65%, said 64%)'"""
     parts = []
     for v, icon in (("PLAY", "✅"), ("HIGH", "🔥")):
-        x = (rec or {}).get(v)
-        if not x or x["n"] < min_n:
+        x = rec.get(v)
+        if not isinstance(x, dict) or (_num(x.get("n")) or 0) < min_n:
+            continue
+        if _num(x.get("w")) is None or _num(x.get("l")) is None or _num(x.get("hit")) is None:
             continue
         said = f", the app said {x['said']:.0%}" if x.get("said") is not None else ""
         parts.append(f"{icon} {v} {x['w']}-{x['l']} ({x['hit']:.0%}{said})")
@@ -601,10 +617,11 @@ ACCURACY_CHANGES = (("2026-12-16", "market guard, pulled toward the books"),)
 
 def _share(v):
     """A chance as a 0-1 share, or None. Board rows may keep percents."""
-    if not isinstance(v, (int, float)) or v != v:
+    v = _num(v)
+    if v is None:
         return None
-    v = float(v)
-    return v / 100 if v > 1 else v
+    v = v / 100 if v > 1 else v
+    return v if 0 <= v <= 1 else None
 
 
 def nightly_accuracy(rows, tz=None, changes=ACCURACY_CHANGES, last=10):
@@ -618,8 +635,13 @@ def nightly_accuracy(rows, tz=None, changes=ACCURACY_CHANGES, last=10):
     exactly the same bets."""
     from zoneinfo import ZoneInfo
     tz = tz or ZoneInfo("America/New_York")
+    last = _num(last)
+    last = max(0, int(last)) if last is not None else 10
+    changes = [c for c in (changes or []) if isinstance(c, (tuple, list)) and c]
     by = defaultdict(lambda: {"n": 0, "app": 0.0, "books": 0.0, "games": set()})
     for r in rows or []:
+        if not isinstance(r, dict):
+            continue
         res = r.get("result")
         if res not in ("win", "loss", "hit"):
             continue
@@ -639,7 +661,7 @@ def nightly_accuracy(rows, tz=None, changes=ACCURACY_CHANGES, last=10):
         b["app"] += (p - y) ** 2
         b["books"] += (m - y) ** 2
         if r.get("event_id"):
-            b["games"].add(r["event_id"])
+            b["games"].add(str(r["event_id"]))
 
     def line(night, b):
         app, books = b["app"] / b["n"], b["books"] / b["n"]
@@ -649,7 +671,7 @@ def nightly_accuracy(rows, tz=None, changes=ACCURACY_CHANGES, last=10):
                 "app": round(app, 4), "books": round(books, 4), "winner": win}
 
     nights = [line(k, by[k]) for k in sorted(by, reverse=True)]
-    since = max((c[0] for c in changes), default=None)
+    since = max((str(c[0]) for c in changes), default=None)
 
     def pool(keys):
         keys = list(keys)

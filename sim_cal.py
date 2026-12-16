@@ -79,6 +79,8 @@ DEFAULT_CAL = {"pyds": [-0.073, 0.645, 0.323], "ryds": [-0.181, 0.468, 0.594],
 
 
 def _prob(v):
+    if isinstance(v, bool):
+        return None
     try:
         v = float(v)
     except (TypeError, ValueError):
@@ -89,8 +91,32 @@ def _prob(v):
     return v if 0 < v < 1 else None
 
 
+def _clean_xs(xs, width=3):
+    out = []
+    for x in xs or []:
+        if not isinstance(x, (tuple, list)) or len(x) < width:
+            continue
+        p, y, w = _prob(x[0]), learn_mod._outcome(x[1]), learn_mod._weight(x[2])
+        if None in (p, y, w):
+            continue
+        out.append((p, y, w, str(x[3])) if width > 3 and len(x) > 3 and x[3] not in (None, "")
+                   else (p, y, w, "") if width > 3 else (p, y, w))
+    return out
+
+
+def _clean_cal(cal):
+    if not isinstance(cal, (list, tuple)) or len(cal) != 3:
+        return None
+    vals = [learn_mod._finite(v) for v in cal]
+    if None in vals:
+        return None
+    return [max(-1.0, min(1.0, vals[0])),
+            max(0.2, min(1.6, vals[1])), max(0.2, min(1.6, vals[2]))]
+
+
 def _logit(p):
-    p = min(0.999, max(0.001, p))
+    p = _prob(p)
+    p = min(0.999, max(0.001, p if p is not None else 0.5))
     return math.log(p / (1 - p))
 
 
@@ -100,6 +126,8 @@ def _sigmoid(z):
 
 def bucket_of(row):
     """dfs CAL bucket for a graded row, or None if the sim doesn't price it."""
+    if not isinstance(row, dict):
+        return None
     bp = row.get("book_probs") if isinstance(row.get("book_probs"), dict) else {}
     b = bp.get("_meta_cal_bucket") or row.get("cal_bucket")
     # Require the saved bucket: inferring from market would let light-sim
@@ -111,7 +139,8 @@ def samples(rows):
     """[(bucket, sport, p_post_cal_side, y, commence_time, group_weight)]
     oldest first. Only rows whose board was pulled before tip (when the
     timestamp is saved) count -- post-tip rows would leak the result."""
-    rows = [r for r in rows or [] if r.get("result") in ("win", "loss", "hit")]
+    rows = [r for r in rows or [] if isinstance(r, dict)
+            and r.get("result") in ("win", "loss", "hit")]
     out = []
     for r, gw in zip(rows, learn_mod.group_weights(rows)):
         bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
@@ -126,7 +155,7 @@ def samples(rows):
         start = r.get("commence_time")
         if post_tip(r.get("board_pulled_at"), start):
             continue  # leakage guard
-        out.append((b, r.get("sport") or "", p,
+        out.append((b, str(r.get("sport") or ""), p,
                     1.0 if r["result"] in ("win", "hit") else 0.0,
                     str(start or ""), gw, str(r.get("event_id") or "")))
     out.sort(key=lambda s: time_key(s[4]))
@@ -139,7 +168,8 @@ def over_samples(rows):
     raw_over comes from _meta_sim_raw_over, or is reconstructed from the
     side raw (_meta_sim_raw_true) + side for rows saved between the two
     stamps. Same leakage guard as samples()."""
-    rows = [r for r in rows or [] if r.get("result") in ("win", "loss", "hit")]
+    rows = [r for r in rows or [] if isinstance(r, dict)
+            and r.get("result") in ("win", "loss", "hit")]
     out = []
     for r, gw in zip(rows, learn_mod.group_weights(rows)):
         bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
@@ -164,7 +194,7 @@ def over_samples(rows):
         if post_tip(r.get("board_pulled_at"), start):
             continue
         y_side = 1.0 if r["result"] in ("win", "hit") else 0.0
-        out.append((b, r.get("sport") or "", raw_over,
+        out.append((b, str(r.get("sport") or ""), raw_over,
                     y_side if over_side else 1.0 - y_side,
                     str(start or ""), gw, str(r.get("event_id") or "")))
     out.sort(key=lambda s: time_key(s[4]))
@@ -179,8 +209,11 @@ def fit_direct(xs, prior_cal, prior_strength=PRIOR_STRENGTH):
     """Weighted direct CAL fit. xs: [(raw_over, y_over, w)] (tails already
     excluded). Newton with a ridge prior toward prior_cal. Returns
     [a, b_over, b_under] clamped to the same ranges compose() uses."""
-    theta = [float(prior_cal[0]), float(prior_cal[1]), float(prior_cal[2])]
+    theta = _clean_cal(prior_cal) or [0.0, 1.0, 1.0]
     prior = list(theta)
+    prior_strength = learn_mod._finite(prior_strength)
+    prior_strength = max(0.0, prior_strength) if prior_strength is not None else PRIOR_STRENGTH
+    xs = _clean_xs(xs)
     x_max = _logit(1.0 - DIRECT_TAIL)
     feats = []
     for raw, y, w in xs:
@@ -223,8 +256,11 @@ def fit_direct(xs, prior_cal, prior_strength=PRIOR_STRENGTH):
 
 
 def _direct_logloss(xs, cal):
+    cal = _clean_cal(cal)
+    if cal is None:
+        return None
     err = den = 0.0
-    for raw, y, w in xs:
+    for raw, y, w in _clean_xs(xs):
         q = min(0.999, max(0.001, _sigmoid(_cal_z(cal, _logit(raw)))))
         err += w * (-(y * math.log(q) + (1 - y) * math.log(1 - q)))
         den += w
@@ -232,6 +268,9 @@ def _direct_logloss(xs, cal):
 
 
 def _row_logloss(q, y):
+    q, y = _prob(q), learn_mod._outcome(y)
+    if q is None or y is None:
+        return 0.0
     q = min(0.999, max(0.001, q))
     return -(y * math.log(q) + (1 - y) * math.log(1 - q))
 
@@ -245,6 +284,9 @@ def _adopt_margin(diffs):
     small and their SE is the right scale). Pairing per row removes the
     shared outcome noise; the SE uses the effective (group-weighted)
     holdout size. Persistence/ratchet behaviour is unchanged."""
+    diffs = [(learn_mod._finite(d), learn_mod._weight(w)) for d, w in (diffs or [])
+             if isinstance((d, w), tuple)]
+    diffs = [(d, w) for d, w in diffs if d is not None and w is not None]
     tot = sum(w for _d, w in diffs)
     if tot <= 0 or len(diffs) < 2:
         return ADOPT_MARGIN, 0.0
@@ -255,19 +297,19 @@ def _adopt_margin(diffs):
     return max(ADOPT_MARGIN, ADOPT_Z * se), se
 
 
+def _partition(xs):
+    """(train, holdout) event-blocked even when one event's rows are
+    interleaved with another's (same tip time): a contiguous cut leaked
+    the later rows of a train event into holdout."""
+    xs = _clean_xs(xs, width=4)
+    tr_i, ho_i = learn_mod.blocked_split([x[3] or None for x in xs])
+    return [xs[i] for i in tr_i], [xs[i] for i in ho_i]
+
+
 def _event_split(xs):
-    """Index where the newest ~30% starts, snapped so one event never
-    straddles train/holdout. xs items carry event id at index 3."""
-    split = int(len(xs) * 0.7)
-    if xs and len(xs[0]) > 3 and xs[0][3]:
-        seen, cut = set(), split
-        for i, x in enumerate(xs):
-            if i >= split and x[3] not in seen:
-                cut = i
-                break
-            seen.add(x[3])
-        split = cut
-    return split
+    """Legacy contiguous split index (kept for callers/tests)."""
+    train, _hold = _partition(xs)
+    return len(train)
 
 
 def _gate_direct(xs, current):
@@ -275,13 +317,19 @@ def _gate_direct(xs, current):
     Returns (cal_or_None, info). Adoption needs the same effective
     samples and holdout margin as the residual gate; the adopted curve
     is shrunk toward current by total effective sample."""
+    xs = _clean_xs(xs, width=4)
+    current = _clean_cal(current)
+    if current is None:
+        return None, {"n": len(xs), "n_used": 0, "tails_excluded": len(xs),
+                      "adopted": False, "ready": False,
+                      "reason": "current CAL corrupt; not adopted"}
     kept = [x for x in xs if DIRECT_TAIL <= x[0] <= 1.0 - DIRECT_TAIL]
     info = {"n": len(xs), "n_used": len(kept),
             "tails_excluded": len(xs) - len(kept), "adopted": False,
             "ready": False}
-    split = _event_split(kept)
-    train = [(x[0], x[1], x[2]) for x in kept[:split]]
-    hold = [(x[0], x[1], x[2]) for x in kept[split:]]
+    train4, hold4 = _partition(kept)
+    train = [(x[0], x[1], x[2]) for x in train4]
+    hold = [(x[0], x[1], x[2]) for x in hold4]
     n_tr = learn_mod.n_eff([x[2] for x in train])
     n_ho = learn_mod.n_eff([x[2] for x in hold])
     n_eff = learn_mod.n_eff([x[2] for x in kept])
@@ -323,6 +371,9 @@ def fit_residual(xs, prior_strength=PRIOR_STRENGTH):
     """Weighted logit fit alpha+beta*logit(p) with identity prior.
     xs: [(p, y, w)]. Returns (alpha, beta)."""
     a, b = 0.0, 1.0
+    prior_strength = learn_mod._finite(prior_strength)
+    prior_strength = max(0.0, prior_strength) if prior_strength is not None else PRIOR_STRENGTH
+    xs = _clean_xs(xs)
     for _ in range(60):
         ga = prior_strength * a
         gb = prior_strength * (b - 1.0)
@@ -350,8 +401,11 @@ def fit_residual(xs, prior_strength=PRIOR_STRENGTH):
 
 
 def _logloss(xs, alpha, beta):
+    alpha, beta = learn_mod._finite(alpha), learn_mod._finite(beta)
+    if alpha is None or beta is None:
+        return None
     err = den = 0.0
-    for p, y, w in xs:
+    for p, y, w in _clean_xs(xs):
         q = min(0.999, max(0.001, _sigmoid(alpha + beta * _logit(p))))
         err += w * (-(y * math.log(q) + (1 - y) * math.log(1 - q)))
         den += w
@@ -361,10 +415,11 @@ def _logloss(xs, alpha, beta):
 def _gate(xs):
     """Fit on oldest 70%, judge on newest 30%. Returns (alpha, beta, info)
     with alpha/beta None when the gate does not pass."""
+    xs = _clean_xs(xs, width=4)
     n_eff = learn_mod.n_eff([x[2] for x in xs])
-    split = _event_split(xs)
-    train = [(x[0], x[1], x[2]) for x in xs[:split]]
-    hold = [(x[0], x[1], x[2]) for x in xs[split:]]
+    train4, hold4 = _partition(xs)
+    train = [(x[0], x[1], x[2]) for x in train4]
+    hold = [(x[0], x[1], x[2]) for x in hold4]
     n_tr = learn_mod.n_eff([x[2] for x in train])
     n_ho = learn_mod.n_eff([x[2] for x in hold])
     info = {"n": len(xs), "n_eff": round(n_eff, 1), "train_eff": round(n_tr, 1),
@@ -396,6 +451,13 @@ def _gate(xs):
 def compose(current, alpha, beta, n_eff, shrink_k=SHRINK_K):
     """Residual correction composed into CAL coefficients, shrunk toward
     current by sample size and clamped to sane ranges."""
+    current = _clean_cal(current) or [0.0, 1.0, 1.0]
+    alpha = learn_mod._finite(alpha) or 0.0
+    beta = learn_mod._finite(beta)
+    beta = max(0.3, min(1.7, beta)) if beta is not None else 1.0
+    n_eff = max(0.0, learn_mod._finite(n_eff) or 0.0)
+    shrink_k = learn_mod._finite(shrink_k)
+    shrink_k = shrink_k if shrink_k is not None and shrink_k > 0 else SHRINK_K
     w = n_eff / (n_eff + shrink_k)
     a = current[0] + w * (alpha + (beta - 1.0) * current[0])
     b_over = current[1] * (1.0 + w * (beta - 1.0))
@@ -409,9 +471,12 @@ def refit(rows, current_cal=None):
     """Full refit over graded rows. Returns (adopted_cal, report) where
     adopted_cal maps bucket -> [a, b_over, b_under] for buckets whose
     correction passed its gate (own, sport, or global)."""
-    current = dict(DEFAULT_CAL)
-    if current_cal:
-        current.update({k: list(v) for k, v in current_cal.items()})
+    current = {k: list(v) for k, v in DEFAULT_CAL.items()}
+    if isinstance(current_cal, dict):
+        for k, v in current_cal.items():
+            clean = _clean_cal(v)
+            if clean is not None:
+                current[str(k)] = clean
     xs_all = samples(rows)
     raw_all = over_samples(rows)
     by_bucket, by_sport, raw_by_bucket = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -530,10 +595,11 @@ def refit_from_core(core):
             prev = None
         prev_cal = prev.get("cal") if isinstance(prev, dict) else None
         adopted, report = refit(rows, current_cal=prev_cal)
-        if adopted and prev_cal:
+        if adopted and isinstance(prev_cal, dict):
             # Merge per-bucket: buckets that merely fail today's margin
             # keep their previously adopted curve instead of reverting.
-            adopted = {**prev_cal, **adopted}
+            clean_prev = {str(k): _clean_cal(v) for k, v in prev_cal.items()}
+            adopted = {**{k: v for k, v in clean_prev.items() if v}, **adopted}
             report["adopted_buckets"] = sorted(adopted)
         if not adopted:
             # Never wipe a previously adopted CAL on a partial/truncated
@@ -568,19 +634,21 @@ def report_lines(report):
              f"adopted buckets: {', '.join(report.get('adopted_buckets') or []) or 'none'} "
              f"(holdout-gated, min {MIN_TRAIN_EFF:.0f} eff. train / "
              f"{MIN_HOLDOUT_EFF:.0f} holdout per bucket)."]
-    for b, info in sorted((report.get("buckets") or {}).items()):
+    buckets = report.get("buckets") if isinstance(report.get("buckets"), dict) else {}
+    for b, info in sorted(buckets.items(), key=lambda kv: str(kv[0])):
+        info = info if isinstance(info, dict) else {}
         # Readiness in plain terms: how many more effective rows until
         # the gate can even judge (train is the oldest 70%, holdout the
         # newest 30%, so total needed is roughly max(250/0.7, 100/0.3)).
-        tr = float(info.get("train_eff") or 0)
-        ho = float(info.get("holdout_eff") or 0)
+        tr = max(0.0, learn_mod._finite(info.get("train_eff")) or 0.0)
+        ho = max(0.0, learn_mod._finite(info.get("holdout_eff")) or 0.0)
         need = max(MIN_TRAIN_EFF / 0.7, MIN_HOLDOUT_EFF / 0.3)
         have = tr + ho
         ready_bit = ("gate can judge now" if tr >= MIN_TRAIN_EFF and ho >= MIN_HOLDOUT_EFF
                      else f"~{max(need - have, 0):.0f} more eff. rows to judge")
         lines.append(f"  {b}: n_eff {info.get('n_eff')} ({ready_bit}) — {info.get('reason') or ''}"
                      + (f" via {info['source']}" if info.get("source") else ""))
-        dinfo = info.get("direct") or {}
+        dinfo = info.get("direct") if isinstance(info.get("direct"), dict) else {}
         if dinfo and info.get("source") != "direct":
             lines.append(f"    direct: {dinfo.get('reason') or ''}")
     return lines
