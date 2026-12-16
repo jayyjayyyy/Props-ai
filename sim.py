@@ -37,6 +37,7 @@ decides how often they land together.
 """
 import hashlib
 import math
+import re
 
 import numpy as np
 
@@ -130,7 +131,7 @@ QUESTIONABLE_P, QUESTIONABLE_CUT = INJURY_MIX["questionable"]
 # mixture, a tagged player has a small chance of a zero night in that run
 # (early exit / late scratch after pricing) instead of only a constant
 # expected-value deduction, which understates tail risk. The non-zero
-# branch is scaled up by 1/(1-p) so the mean stays the model's; only
+# branch is renormalised on surviving runs so the mean stays the model's; only
 # the shape gains its atom at zero. Pregame sits void the prop -- this
 # prices the in-game/after-pricing tail the mixture cannot.
 INJURY_ZERO = {"probable": 0.005, "pending": 0.02, "questionable": 0.03,
@@ -152,24 +153,39 @@ BETA_EFF = {"3PM": (0.36, 250.0), "Goals": (0.10, 600.0),
 STATE_TEMPO = {"NBA": (15.0, 0.05, 0.02), "NCAAB": (17.0, 0.05, 0.02)}
 
 
-_STATUS_TAGS = ("doubtful", "questionable", "day-to-day", "game-time",
-                "gtd", "pending", "probable")
+_STATUS_TAGS = ("out", "inactive", "doubtful", "questionable", "day-to-day",
+                "game-time", "gtd", "pending", "probable")
+# Cross-check severity: an "out" read from either source must win and
+# flag the conflict, even though upstream gates normally void the leg
+# before it reaches the sim. Zero/mixture priors for out/inactive are
+# the doubtful values -- if such a leg is still priced, it gets at
+# least the doubtful tail, never a clean read.
+_STATUS_SEVERITY = {"out": 5, "inactive": 5, "doubtful": 4,
+                    "questionable": 3, "day-to-day": 3, "game-time": 3,
+                    "gtd": 3, "pending": 2, "probable": 1}
 
 
 def _status_tag(status):
     s = str(status or "").lower()
-    return next((t for t in _STATUS_TAGS if t in s), None)
+    # "out" needs word boundaries ("without", "workout" are not outs).
+    if re.search(r"\b(out|inactive|sidelined|will not play)\b", s):
+        return "out"
+    return next((t for t in _STATUS_TAGS[2:] if t in s), None)
 
 
 def injury_mixture(status):
     """(p, cut) short-night mixture for an injury status, or None."""
     tag = _status_tag(status)
+    if tag in ("out", "inactive"):
+        tag = "doubtful"
     return INJURY_MIX[tag] if tag else None
 
 
 def injury_zero_prob(status):
     """Discrete zero-night probability for an injury status (prior)."""
     tag = _status_tag(status)
+    if tag in ("out", "inactive"):
+        tag = "doubtful"
     return INJURY_ZERO[tag] if tag else 0.0
 
 
@@ -182,7 +198,7 @@ def crosscheck_status(*statuses):
     tags = [t for t in (_status_tag(s) for s in statuses) if t]
     if not tags:
         return next((s for s in statuses if s), None), False
-    worst = max(tags, key=lambda t: INJURY_ZERO[t])
+    worst = max(tags, key=lambda t: _STATUS_SEVERITY[t])
     return worst, len(set(tags)) > 1
 # NFL script shock: one draw per team, pass and rush load with opposite signs,
 # so a pass-heavy script is a run-light script in the same runs.
@@ -1142,7 +1158,13 @@ class Game:
         pz = injury_zero_prob(lp.get("status"))
         zero = puq < pz if pz > 0 else None
         if zero is not None and bool(np.any(zero)):
-            mult = np.where(zero, 0.0, mult / (1.0 - pz))
+            # Zero runs are nested inside the short-night mixture (same
+            # uniform), so they carry below-average mult: scaling the
+            # rest by 1/(1-pz) overshoots the mean (+0.3-1.2% measured
+            # across tags/markets). Renormalise on the surviving runs
+            # so the mean stays exactly the intentional mean.
+            kept = np.where(zero, 0.0, mult)
+            mult = kept * (intentional / max(float(np.mean(kept)), 1e-12))
         lam = lp["mu"] * mult
         rng = self._rng("resid", lp["player"], mk)
         if lp["dist"] == "poisson":
