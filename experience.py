@@ -575,3 +575,76 @@ def tier_line(rec, min_n=10):
         said = f", the app said {x['said']:.0%}" if x.get("said") is not None else ""
         parts.append(f"{icon} {v} {x['w']}-{x['l']} ({x['hit']:.0%}{said})")
     return ("So far: " + " · ".join(parts)) if parts else ""
+
+
+# ---------- accuracy check: the app against the books, night by night ----------
+# Changes to the numbers, by the first night (Eastern date) they priced.
+ACCURACY_CHANGES = (("2026-12-16", "market guard, pulled toward the books"),)
+
+
+def _share(v):
+    """A chance as a 0-1 share, or None. Board rows may keep percents."""
+    if not isinstance(v, (int, float)) or v != v:
+        return None
+    v = float(v)
+    return v / 100 if v > 1 else v
+
+
+def nightly_accuracy(rows, tz=None, changes=ACCURACY_CHANGES, last=10):
+    """Score the app's chance and the books' no-vig chance on the same graded
+    bets, one line per night (Eastern date of the game), newest first. Score
+    is the Brier score: the average squared miss, lower is better.
+
+    Returns {"nights": [...], "before": {...} | None, "after": {...} | None,
+    "since": date | None}; "after" covers nights from the newest change on.
+    Rows without the books' number are left out, so both sides are scored on
+    exactly the same bets."""
+    from zoneinfo import ZoneInfo
+    tz = tz or ZoneInfo("America/New_York")
+    by = defaultdict(lambda: {"n": 0, "app": 0.0, "books": 0.0, "games": set()})
+    for r in rows or []:
+        res = r.get("result")
+        if res not in ("win", "loss", "hit"):
+            continue
+        p = _share(r.get("prob_db", r.get("prob")))
+        m = _share(r.get("market_prob"))
+        if p is None or m is None:
+            continue
+        try:
+            t = r["commence_time"]
+            t = datetime.fromisoformat(str(t).replace("Z", "+00:00")) if not isinstance(t, datetime) else t
+            night = t.astimezone(tz).date().isoformat()
+        except Exception:
+            continue
+        y = 1.0 if res in ("win", "hit") else 0.0
+        b = by[night]
+        b["n"] += 1
+        b["app"] += (p - y) ** 2
+        b["books"] += (m - y) ** 2
+        if r.get("event_id"):
+            b["games"].add(r["event_id"])
+
+    def line(night, b):
+        app, books = b["app"] / b["n"], b["books"] / b["n"]
+        d = app - books
+        win = "tie" if abs(d) < 0.0005 else ("app" if d < 0 else "books")
+        return {"night": night, "bets": b["n"], "games": len(b["games"]),
+                "app": round(app, 4), "books": round(books, 4), "winner": win}
+
+    nights = [line(k, by[k]) for k in sorted(by, reverse=True)]
+    since = max((c[0] for c in changes), default=None)
+
+    def pool(keys):
+        keys = list(keys)
+        if not keys:
+            return None
+        tot = {"n": sum(by[k]["n"] for k in keys), "app": sum(by[k]["app"] for k in keys),
+               "books": sum(by[k]["books"] for k in keys),
+               "games": set().union(*(by[k]["games"] for k in keys))}
+        out = line("", tot)
+        out["nights"] = len(keys)
+        return out
+
+    before = pool(k for k in by if since is None or k < since)
+    after = pool(k for k in by if since is not None and k >= since)
+    return {"nights": nights[:last], "before": before, "after": after, "since": since}

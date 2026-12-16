@@ -204,6 +204,9 @@ st.markdown("<style>" + FONTS + """
   .tk-pick {font-family: var(--display); font-weight: 800; font-size: 1.65rem; line-height: 1;
       color: var(--chalk);}
   .tk-odds {margin-top: 6px; font-size: .88rem; color: var(--fog);}
+  .vb {margin-top: 4px; font-size: .8rem; color: var(--fog);}
+  .vb b {color: #f8fafc; font-weight: 700;}
+  .sd .bkp {font-size: .72rem; opacity: .75; margin-top: -2px;}
   .tk-odds b {font-family: var(--display); font-size: 1.25rem; color: var(--chalk); font-weight: 800;
       margin-right: 3px;}
   .pc-sub {font-size: .8rem; color: var(--fog); margin-top: 4px;}
@@ -1878,6 +1881,7 @@ def card(r, highlight, compact=False, score=None):
       <div>
         <div class="tk-who">{img(r.get('head'), 'hs') if player else ''}<div style="min-width:0">
           <div class="tk-name {fit(name, 16, 21)}">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
+        {ui_panels.vs_books_html(r)}
         <div class="tk-odds">{ui_panels.price_line(r)}</div>
         {ui_panels.kalshi_line(r)}
         {edge}
@@ -1895,6 +1899,7 @@ def card(r, highlight, compact=False, score=None):
       <div>
         <div class="tk-who">{img(r.get('head'), 'hs') if player else ''}<div style="min-width:0">
           <div class="tk-name {fit(name, 16, 21)}">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
+        {ui_panels.vs_books_html(r)}
         <div class="tk-odds">{ui_panels.price_line(r)}</div>
         {ui_panels.kalshi_line(r)}
         {edge}
@@ -3027,6 +3032,7 @@ def track_record():
                     st.caption(f"❌ **{it['label']}** — {it['cause']}: {it['why']}")
         except Exception:
             pass
+        accuracy_check_panel()
         st.subheader("Calibration")
         st.caption("If the probabilities are accurate, each bar pair should be about equal.")
         done["bucket"] = pd.cut(done["prob"], [0, .4, .5, .55, .6, .65, .7, .75, .8, 1.0])
@@ -3223,6 +3229,35 @@ def model_table(m, who=None):
             f'{rows}{f"<ul class=mn>{notes}</ul>" if notes else ""}</details>')
 
 
+def accuracy_check_panel(rows=None):
+    """App vs books on every graded bet, night by night: did the newest
+    change to the numbers help?"""
+    try:
+        acc = experience.nightly_accuracy(core.accuracy_rows() if rows is None else rows)
+    except Exception:
+        return
+    if not acc["nights"]:
+        return
+    st.subheader("📏 App vs books, night by night")
+    st.caption("Both chances scored on the same graded bets (Brier score: lower is better). "
+               "Beating the books' own number is the real test of the app.")
+    aft, bef = acc.get("after"), acc.get("before")
+    if aft and acc.get("since"):
+        word = {"app": "ahead of", "books": "behind", "tie": "even with"}[aft["winner"]]
+        st.markdown(f"Since **{acc['since']}** ({aft['nights']} night{'s' if aft['nights'] != 1 else ''}, "
+                    f"{aft['bets']:,} bets): the app is "
+                    f"**{word}** the books, {aft['app']:.4f} vs {aft['books']:.4f}."
+                    + (f" Before that it scored {bef['app']:.4f} vs {bef['books']:.4f}." if bef else ""))
+    elif acc.get("since"):
+        st.caption(f"No graded nights since the {acc['since']} change yet. They show here after "
+                   "the morning grading run.")
+    mark = {"app": "✅ App", "books": "📚 Books", "tie": "➖ Tie"}
+    st.dataframe(pd.DataFrame([{
+        "Night": n["night"], "Bets": n["bets"], "Games": n["games"],
+        "App": f"{n['app']:.4f}", "Books": f"{n['books']:.4f}", "Closer": mark[n["winner"]]}
+        for n in acc["nights"]]), width="stretch", hide_index=True)
+
+
 def side_cell(r):
     if not r:
         return '<div class="sd"><div class="od">—</div></div>'
@@ -3230,7 +3265,9 @@ def side_cell(r):
     lab, col = VERDICT[r.get("verdict", "NO")]
     tag = f'<div class="tg" style="color:{col}">{lab if r.get("verdict") != "NO" else ""}</div>'
     icons = "".join(GATE_ICON[r["gates"][g][0]] for g in GATES) if r.get("gates") else ""
-    return H(f"""<div class="sd{cls}"><div class="pc" style="color:{level_color(r['prob'])}">{r['prob']:.0f}%</div>
+    b = ui_panels.books_pct(r)
+    bks = f'<div class="od bkp">books {b:.0f}%</div>' if b is not None else ""
+    return H(f"""<div class="sd{cls}"><div class="pc" style="color:{level_color(r['prob'])}">{r['prob']:.0f}%</div>{bks}
     <div class="od">{side_label(r)} · <b>{ui_panels.price_vs(r)}</b></div><div class="od">{'Kalshi' if ui_panels.kalshi_quote(r) else r['book']}</div>
     <div class="od">{dots_html(r.get('l10_marks'))}</div>{model_tag(r)}<div class="od gi">{icons}</div>{tag}</div>""")
 
@@ -3242,7 +3279,7 @@ def side_detail(r):
     extra = f" · season {f['season'][1]}/{f['season'][2]}" if f.get("season") and f["season"][2] else ""
     xl = "".join(f'<div class="xl">{x}</div>' for x in extra_lines(r))
     return H(f"""<div class="gw" style="margin-top:6px"><b>{r['pick']} —
-    {r['prob']:.0f}% fair · {r['ev']:+.1f}% EV at {ui_panels.price_vs(r)}</b>{extra}</div>{xl}{gates_html(r)}{model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))}""")
+    app {r['prob']:.0f}%{f" · books {ui_panels.books_pct(r):.0f}%" if ui_panels.books_pct(r) is not None else ""} · {r['ev']:+.1f}% EV at {ui_panels.price_vs(r)}</b>{extra}</div>{xl}{gates_html(r)}{model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))}""")
 
 
 def market_rows(rows):
@@ -3369,6 +3406,9 @@ def game_view(gv, min_prob):
     st.markdown(H('<div class="tiles">' + "".join(
         f'<div class="tile"><div class="tl">{a}</div><div class="tv" style="color:{col or "#f8fafc"}">{b}</div></div>'
         for a, b, col in tiles) + "</div>"), unsafe_allow_html=True)
+    if gv.get("sport") in ("NCAAB", "NCAAF") and not any(r.get("model") for r in rows):
+        st.caption("🎓 College games have no stats model yet, so these chances match the books. "
+                   "The schedule pulls a college game only when it's on your watchlist.")
     if not rows:
         st.markdown(ui_panels.empty_html(
             "No prices yet",
@@ -3415,7 +3455,8 @@ def game_view(gv, min_prob):
         st.markdown(GATE_LEGEND + LEGEND)
 
     st.subheader("Every player")
-    st.caption("% = the market's fair chance. Dots = last 10 games (green = would have hit). "
+    st.caption("Big % = the app's chance to hit; books % = the books' own no-vig chance. "
+               "Dots = last 10 games (green = would have hit). "
                "Icons = the 5 gates. Tap a player, then a line, for the reasons.")
     players = defaultdict(list)
     for r in rows:

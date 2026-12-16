@@ -18,7 +18,8 @@ Each run, for every sport in PULL_SPORTS:
 Settings (GitHub repo -> Settings -> Secrets and variables -> Actions):
   secrets:   ODDS_API_KEY, SUPABASE_URL, SUPABASE_KEY, NTFY_TOPIC (optional)
   variables: PULL_SPORTS, PROPS_EVERY_MIN, PREGAME_MIN, MIN_CREDITS, MIN_PROB, ALERT_HIGH,
-             PULL_SHARP, PULL_EXCHANGES, PULL_ALTS
+             PULL_SHARP, PULL_EXCHANGES, PULL_ALTS,
+             PULL_WATCH_ONLY (default NCAAB,NCAAF: only watchlisted games; "none" = all)
 """
 import os
 import sys
@@ -31,6 +32,14 @@ import watchlist  # noqa: E402
 
 env = lambda k, d: os.environ.get(k) or d
 SPORTS = [s.strip() for s in env("PULL_SPORTS", "NBA,NHL,NFL,NCAAB,NCAAF").split(",") if s.strip()]
+# Sports the schedule pulls only for games on the watchlist or with a saved
+# bet. College games have no stats model yet (their chances copy the books),
+# and on Dec 16 2026 36 college basketball boards used most of a run's
+# credits and gave no picks, on course to hit the credit floor within days
+# and stop the NBA/NHL closing lines too. Set
+# PULL_WATCH_ONLY to "none" to pull every college game again.
+WATCH_ONLY = {s.strip() for s in env("PULL_WATCH_ONLY", "NCAAB,NCAAF").split(",")
+              if s.strip() and s.strip().lower() != "none"}
 def _env_int(k, d):
     try:
         return int(env(k, str(d)))
@@ -225,6 +234,16 @@ def _heartbeat_gap():
     except (TypeError, ValueError):
         return None
 
+def only_tracked(sport, events, tracked, watch_only=None):
+    """(events to pull, how many were skipped). A watch-only sport keeps only
+    games on the watchlist or with a saved bet; other sports keep them all."""
+    watch_only = WATCH_ONLY if watch_only is None else watch_only
+    if sport not in watch_only:
+        return list(events), 0
+    keep = [e for e in events if e.get("id") in tracked]
+    return keep, len(events) - len(keep)
+
+
 CLOSING_MIN = 90  # boards inside this window are the closing capture: pull first
 
 
@@ -381,8 +400,11 @@ def main():
             failures.append(f"{sport} events: {e}")
             continue
         soon = [e for e in events if now < core.ts(e["commence_time"]) < now + timedelta(hours=14)]
+        soon, skipped_untracked = only_tracked(sport, soon, tracked)
+        if skipped_untracked:
+            print(sport, skipped_untracked, "games skipped: not on the watchlist (watch-only sport)")
         if not soon:
-            print(sport, "no games in the next 14h")
+            print(sport, "no games in the next 14h" + (" on the watchlist" if sport in WATCH_ONLY else ""))
             continue
 
         # 1. Boards first: which games are due decides whether the

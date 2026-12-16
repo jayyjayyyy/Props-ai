@@ -67,6 +67,31 @@ def kalshi_quote(r):
     return k
 
 
+def books_pct(r):
+    """The books' no-vig chance for this side, 0-100, or None. Board rows keep
+    it as prob_market (older rows: market_prob); either may be a 0-1 share."""
+    for k in ("prob_market", "market_prob"):
+        v = r.get(k)
+        if isinstance(v, (int, float)) and v == v:
+            return float(v) * 100 if 0 < v <= 1 else float(v)
+    return None
+
+
+def vs_books_html(r):
+    """One line naming the books' chance beside the app's, so the gap the
+    pick rests on is always in view. Empty when the books' number is missing."""
+    b = books_pct(r)
+    if b is None:
+        return ""
+    p = r.get("prob")
+    gap = ""
+    if isinstance(p, (int, float)):
+        d = p - b
+        gap = (" · same as the app" if abs(d) < 0.5
+               else f' · app <b style="color:{"#2BD47D" if d > 0 else "#FF5A5F"}">{d:+.0f} pts</b>')
+    return f'<div class="vb">Books say <b>{b:.0f}%</b>{gap}</div>'
+
+
 def price_line(r):
     """Headline price for a sportsbook. Kalshi returns "" — the .kx box
     right below already shows the ask big, so repeating the implied %
