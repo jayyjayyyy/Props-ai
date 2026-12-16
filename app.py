@@ -2105,6 +2105,17 @@ def _session_memo(key, ttl, fetch):
             return hit[1]
     value = fetch()
     memo[key] = (now, value)
+    # Memory cap (Streamlit Cloud OOM, Dec 16): boards are the biggest
+    # objects in the session. Keep the two most recent sports' boards
+    # and only the latest CLV/ticket fingerprint; expired entries for
+    # the big keys go now instead of lingering until revisited.
+    for kind, keep in (("boards", 2), ("cached_clv", 1),
+                       ("ticket_leg_results", 1)):
+        keys = [k for k in memo if isinstance(k, tuple) and k and k[0] == kind]
+        keys.sort(key=lambda k: ui_guard.finite(
+            memo[k][0] if isinstance(memo.get(k), (list, tuple)) else None, 0) or 0)
+        for k in keys[:-keep] if len(keys) > keep else []:
+            memo.pop(k, None)
     return value
 
 
@@ -2118,7 +2129,7 @@ def _memo_clear(*keys):
             memo.pop(k, None)
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False, max_entries=2)
 def odds_key_status(key):
     return core.check_odds_key(key)
 
@@ -2134,7 +2145,6 @@ RECORD_PICK_COLS = ("id,pick_key,sport,event_id,game,home_team,away_team,team,"
                     "board_pulled_at,graded_at,created_at")
 
 
-@st.cache_data(ttl=120, show_spinner=False)
 def _record_picks_fetch():
     # Paged: Supabase returns at most 1000 rows a request, so one big read would count only the newest 1000.
     try:
@@ -2151,17 +2161,14 @@ def _record_picks_fetch():
                            cap=50000, strict=True)
 
 
-@st.cache_data(ttl=120, show_spinner=False)
 def _bets_fetch():
     return my_bets()
 
 
-@st.cache_data(ttl=120, show_spinner=False)
 def _tickets_fetch():
     return core.my_tickets()
 
 
-@st.cache_data(ttl=60, show_spinner=False)
 def _watchlist_fetch():
     return watchlist.list_entries(core.sb)
 
@@ -2182,14 +2189,15 @@ def cached_watchlist():
     return _session_memo("cached_watchlist", 60, _watchlist_fetch)
 
 
-record_picks.clear = lambda: (_memo_clear("record_picks"),
-                              _record_picks_fetch.clear())
-cached_bets.clear = lambda: (_memo_clear("cached_bets"), _bets_fetch.clear())
-cached_tickets.clear = lambda: (_memo_clear("cached_tickets",
-                                            "ticket_leg_results"),
-                               _tickets_fetch.clear())
-cached_watchlist.clear = lambda: (_memo_clear("cached_watchlist"),
-                                  _watchlist_fetch.clear())
+# No st.cache_data layer under these: the session memo already holds
+# the one copy, and cache_data kept a second pickled copy of every
+# board/record row resident (half the OOM). A fresh session re-reads
+# the DB once, exactly as it did on a cache miss before.
+record_picks.clear = lambda: _memo_clear("record_picks")
+cached_bets.clear = lambda: _memo_clear("cached_bets")
+cached_tickets.clear = lambda: _memo_clear("cached_tickets",
+                                           "ticket_leg_results")
+cached_watchlist.clear = lambda: _memo_clear("cached_watchlist")
 
 
 def plain_db_error(e, what=None):
@@ -2276,7 +2284,7 @@ if _memo_pending_clear:   # a background grade landed since this session last lo
     refresh_record()
 
 
-@st.cache_data(ttl=900, show_spinner=False, max_entries=200)
+@st.cache_data(ttl=900, show_spinner=False, max_entries=20)
 def share_png(payload):
     return share.card_png(**dict(payload))
 
@@ -2928,7 +2936,7 @@ def learned_card_html(lines):
 
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=1)
 def _cached_validation():
     try: rows = core.validation_rows()
     except Exception: rows = []
@@ -2940,7 +2948,7 @@ def _cached_validation():
     return rows, validation.walk_forward(rows), _bt.run(rows, base_weights=_m.BASE_W, gate_ev=2.5)
 
 # ---- Recap: end-of-night scores for every game, every league ----
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False, max_entries=3)
 def _recap_fetch(day_iso):
     """Merged stored finals + live ESPN games for one ET sports night.
     ESPN is free (no odds credits); stored props_game_results covers
@@ -3805,7 +3813,6 @@ def game_view(gv, min_prob):
                          hide_index=True, width="stretch")
 
 
-@st.cache_data(ttl=90, show_spinner=False)
 def _boards_fetch(sport):
     # strict: a failed read raises instead of returning {}, so the
     # wrapper below can tell "database unreachable" from "no boards
@@ -3831,7 +3838,10 @@ def boards_cached(sport):
 
 def _boards_clear():
     _memo_clear("boards")
-    _boards_fetch.clear()
+    # Board rows are the biggest objects in the process; collect the
+    # dropped copies now instead of letting arenas sit at the peak.
+    import gc as _gc
+    _gc.collect()
 
 
 boards_cached.clear = _boards_clear
@@ -3842,7 +3852,7 @@ def boards_offline(sport):
     return bool(fb and hasattr(fb, "offline") and fb.offline(sport))
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False, max_entries=4)
 def team_look(sport, games):
     """{team key: (logo, record, abbreviation)} from ESPN's scoreboard for these games' dates."""
     espn = SPORTS[sport][1]
@@ -4175,7 +4185,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
     return rows
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=1)
 def record_strip():
     """How the app's own highlights have done over the last 30 days."""
     if not SB_ON:
@@ -6692,17 +6702,17 @@ NFL_COLS = [("pyds", "Pass yds"), ("cmp", "Cmp"), ("ryds", "Rush yds"), ("rec", 
 SIM_COLS = {"NBA": NBA_COLS, "NHL": NHL_COLS, "NFL": NFL_COLS}
 
 
-@st.cache_resource(ttl=1200, show_spinner=False)
+@st.cache_resource(ttl=1200, show_spinner=False, max_entries=1)
 def sim_data(sport):
     return bsim.data.load(sport)
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=2)
 def ud_lines(sport):
     return bsim.flex.pull_underdog(sport)
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=2)
 def kalshi_props(sport):
     return bsim.flex.pull_kalshi(sport)
 
@@ -7642,7 +7652,7 @@ SPORT_LABEL = {"NBA": "🏀 NBA", "NHL": "🏒 NHL", "NFL": "🏈 NFL", "NCAAB":
                "MLB": "⚾ MLB"}
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False, max_entries=6)
 def games_tonight(sp):
     """How many games this sport has today (or on its next game day). Free call."""
     try:
@@ -7963,6 +7973,11 @@ pools = st.session_state.get("parlay_pools")
 if not isinstance(pools, dict):
     pools = st.session_state["parlay_pools"] = {}
 for _pool_key in list(pools):
+    # 1,000 rows x every sport/section ever opened stayed in session
+    # state forever; only the current sport's pools are ever read.
+    if not (isinstance(_pool_key, tuple) and _pool_key[:1] == (sport,)):
+        pools.pop(_pool_key, None)
+        continue
     pools[_pool_key] = ui_guard.render_rows(pools.get(_pool_key))[:1000]
 if section == SECTIONS[0]:
     pools[(sport, "tonight")] = ui_guard.render_rows(

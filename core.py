@@ -51,33 +51,51 @@ def secret(name, default=""):
         return default
 
 
-def cache(ttl):
-    """Thread-safe time-limited cache that works with or without Streamlit. Returns copies,
+def cache(ttl, max_entries=128):
+    """Thread-safe TTL cache, LRU-capped per function.
+
+    Streamlit Cloud killed the app for memory (Dec 16): the old cap was
+    4,000 entries PER cached function and expired entries were never
+    evicted, so per-player logs, odds payloads and box scores from every
+    slate since boot stayed resident. Now expired entries purge on every
+    insert and the store is LRU-trimmed to max_entries. Returns copies,
     so callers can't change what's cached."""
+    from collections import OrderedDict
+
     def deco(fn):
-        store, lock = {}, threading.Lock()
+        store, lock = OrderedDict(), threading.Lock()
 
         def wrapper(*args, **kw):
             key = (args, tuple(sorted(kw.items())))
             now = time.time()
             with lock:
                 hit = store.get(key)
-            if hit and now - hit[0] < ttl:
-                return copy.deepcopy(hit[1])
+                if hit and now - hit[0] < ttl:
+                    store.move_to_end(key)
+                    return copy.deepcopy(hit[1])
+                if hit:
+                    store.pop(key, None)
             val = fn(*args, **kw)
             with lock:
+                for k in [k for k, v in store.items() if now - v[0] >= ttl]:
+                    store.pop(k, None)
                 store[key] = (now, val)
-                if len(store) > 4000:
-                    for k in sorted(store, key=lambda k: store[k][0])[:1000]:
-                        store.pop(k, None)
+                store.move_to_end(key)
+                while len(store) > max(1, int(max_entries)):
+                    store.popitem(last=False)
             return copy.deepcopy(val)
 
         def clear_matching(pred):
             with lock:
                 for k in [k for k in store if pred(k)]:
                     store.pop(k, None)
-        wrapper.clear = store.clear
+
+        def clear():
+            with lock:
+                store.clear()
+        wrapper.clear = clear
         wrapper.clear_matching = clear_matching
+        wrapper._store = store  # tests / memory audits
         wrapper.__wrapped__ = fn
         return wrapper
     return deco
@@ -538,7 +556,7 @@ def _safe_request_error(exc):
     return type(exc)(redact(exc), response=getattr(exc, "response", None))
 
 
-@cache(300)
+@cache(300, max_entries=192)
 def get(url, **params):
     """Cached for 5 minutes so re-runs don't burn API credits."""
     try:
@@ -672,7 +690,8 @@ def save_setting(name, value):
         _SETTINGS["v"][name] = value
         _SETTINGS["local"][name] = value
         _SETTINGS["gen"] += 1
-    _BIG_SETTINGS[name] = (time.time(), value)
+    if name in BIG_SETTING_KEYS:
+        _BIG_SETTINGS[name] = (time.time(), value)
 
 
 def clear_setting(name):
@@ -992,7 +1011,7 @@ def analyze(event, sport, stale_min):
 
 
 # ---------- everything else that moves a bet ----------
-@cache(900)
+@cache(900, max_entries=8)
 def _injuries_raw(espn_path):
     """The league injury payload, fetched once per league per 15 min.
     injuries() used to cache per team-pair, so every game on the slate
@@ -1069,6 +1088,8 @@ def espn_day(espn_path, day):
     key = (espn_path, day)
     hit = _ESPN_DAY_MEMO.get(key)
     if hit and time.time() - hit[0] <= _espn_day_ttl(day):
+        with _ESPN_DAY_LOCK:
+            _ESPN_DAY_MEMO[key] = _ESPN_DAY_MEMO.pop(key)  # LRU touch
         return hit[1]
     try:
         data, _ = get(f"{ESPN}/{espn_path}/scoreboard", dates=day, **ESPN_DAY_EXTRA.get(espn_path, {}))
@@ -1078,9 +1099,12 @@ def espn_day(espn_path, day):
         log_fail("core", _exc)
         return []
     with _ESPN_DAY_LOCK:
-        if len(_ESPN_DAY_MEMO) > 400:
-            _ESPN_DAY_MEMO.clear()
+        _ESPN_DAY_MEMO.pop(key, None)
         _ESPN_DAY_MEMO[key] = (time.time(), events)
+        # College scoreboards are multi-MB; 400 retained days OOM'd the
+        # app. 24 league-days covers grading's +/-1 day for every league.
+        while len(_ESPN_DAY_MEMO) > 24:
+            _ESPN_DAY_MEMO.pop(next(iter(_ESPN_DAY_MEMO)))
     return events
 
 
@@ -1133,7 +1157,7 @@ def espn_match(espn_path, start, home, away):
     return (e, comp) if _gap((e, comp, _)) <= 6 * 3600 else (None, None)
 
 
-@cache(45)
+@cache(45, max_entries=24)
 def _espn_scoreboard(espn_path, day, extra=()):
     """Raw ESPN scoreboard events for one sports day. Display-only and
     fail-soft: short timeout, failures cached briefly and logged at debug
@@ -1207,7 +1231,7 @@ def live_scores(sport, games, now=None):
     return out
 
 
-@cache(1800)
+@cache(1800, max_entries=96)
 def weather(city, start_iso):
     """Kickoff-hour forecast from Open-Meteo (free, no key)."""
     try:
@@ -1230,7 +1254,7 @@ def weather(city, start_iso):
         log_fail("core", _exc)
         return None
 
-@cache(1800)
+@cache(1800, max_entries=96)
 def weather_at(lat, lon, start_iso):
     """Kickoff-hour Open-Meteo forecast at exact stadium coords (free, no key)."""
     try:
@@ -1243,7 +1267,7 @@ def weather_at(lat, lon, start_iso):
         log_fail("core", _exc); return None
 
 
-@cache(600)
+@cache(600, max_entries=96)
 def summary_context(espn_path, espn_id):
     """Lineup + officials crew from ONE ESPN summary fetch (gameInfo carries
     the crew; it was previously fetched and thrown away)."""
@@ -1329,7 +1353,7 @@ def game_context(sport, espn_path, games):
     return ctx
 
 
-@cache(900)
+@cache(900, max_entries=48)
 def news(espn_path, words):
     """Latest ESPN headlines that mention a team or player we're betting on."""
     try:
@@ -1370,7 +1394,7 @@ def stat_value(d, market):
     return None
 
 
-@cache(21600)
+@cache(21600, max_entries=48)
 def roster_info(espn_path, team_id):
     """{player key: {id, pos, head}} for a team (head = ESPN headshot URL)."""
     try:
@@ -1390,7 +1414,7 @@ def roster(espn_path, team_id):
     return {k: v["id"] for k, v in roster_info(espn_path, team_id).items()}
 
 
-@cache(10800)
+@cache(10800, max_entries=320)
 def gamelog(espn_path, athlete_id):
     """Most recent regular-season games, newest first, as {statName: value} dicts."""
     try:
@@ -1421,7 +1445,7 @@ def gamelog(espn_path, athlete_id):
     return games  # the whole season, newest first (for home/away and head-to-head splits)
 
 
-@cache(10800)
+@cache(10800, max_entries=96)
 def team_games(espn_path, team_id):
     """A team's last 10 finished games, newest first: date, opponent, points for/against."""
     try:
@@ -4004,7 +4028,7 @@ def graded_rows(select, extra=None, optional=()):
     return rows
 
 
-@cache(3600)
+@cache(3600, max_entries=2)
 def tier_picks():
     """Graded PLAY and HIGH picks (verdict, result, prob only) for the
     record line above Highlighted bets. A few hundred small rows."""
@@ -4019,14 +4043,14 @@ def tier_picks():
         return []
 
 
-@cache(21600)
+@cache(21600, max_entries=2)
 def _graded_picks():
     return graded_rows("sport,prob,result,book_probs,model_prob,model_checks,"
                        "event_id,commence_time,market,selection,side,point,price,verdict",
                        optional=("market_prob", "board_pulled_at", "sim_prob"))
 
 
-@cache(3600)
+@cache(3600, max_entries=2)
 def accuracy_rows():
     """Graded bets with the app's and the books' chances, for the nightly
     accuracy check. Never raises: the check is a view, not a gate."""
@@ -4059,7 +4083,7 @@ def validation_rows():
 LINE_HIST_EVENTS = 400  # most recent graded games whose line history learning reads
 
 
-@cache(21600)
+@cache(21600, max_entries=4)
 def _line_history(events):
     """{(event_id, market, selection, side, point): [(taken_at, fair chance), ...]}
     from snapshots before each game, oldest first. Timed tuples let closing
@@ -4598,7 +4622,7 @@ def load_user_weights():
                 USER_W[k] = min(3.0, max(0.0, w))
 
 
-@cache(600)
+@cache(600, max_entries=2)
 def backtest_picks():
     """Graded picks that have the stats model's check-by-check numbers saved."""
     return graded_rows("sport,market,price,prob,model_prob,model_checks,result",
@@ -4665,7 +4689,7 @@ def backtest(weights, edge=0.02):
 
 
 # ---------- tonight: game list → one game ----------
-@cache(300)
+@cache(300, max_entries=8)
 def list_events(sport):
     """Upcoming games. The Odds API's events list is free (0 credits)."""
     data, _ = get(f"{BASE}/{SPORTS[sport][0]}/events", apiKey=odds_key())
@@ -5029,7 +5053,7 @@ def rejudge(gv, min_prob):
     return gv
 
 
-@cache(120)
+@cache(120, max_entries=8)
 def kalshi_board(sport):
     """Open Kalshi markets for this sport. Warnings are kept for the stale-data badge."""
     global KALSHI_WARNINGS
@@ -5945,9 +5969,14 @@ def _clv_snapshots(ids, kind):
             {**params0, "event_id": f"in.({','.join(ids[i:i + 40])})"},
             cap=50000, strict=True)
     with _SNAP_MEMO_LOCK:
-        if len(_SNAP_MEMO) > 8:
-            _SNAP_MEMO.clear()
+        # Each set can hold tens of thousands of snapshot rows; keep only
+        # the fair + Kalshi sets for the current event list.
+        for k in [k for k, v in _SNAP_MEMO.items() if time.time() - v[0] > 600]:
+            _SNAP_MEMO.pop(k, None)
+        _SNAP_MEMO.pop(key, None)
         _SNAP_MEMO[key] = (time.time(), snaps)
+        while len(_SNAP_MEMO) > 2:
+            _SNAP_MEMO.pop(next(iter(_SNAP_MEMO)))
     return snaps
 
 
@@ -6115,7 +6144,7 @@ def iso(dt):
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-@cache(86400)
+@cache(86400, max_entries=32)
 def hist_get(path, **params):
     try:
         r = requests.get(f"{HIST}/{path}", params={"apiKey": odds_key(), **params}, timeout=40)

@@ -133,8 +133,13 @@ class BoardFallback:
         except Exception:
             self._offline[sport] = True
             return self._good.get(sport, {}), True
+        self._good.pop(sport, None)
         self._good[sport] = boards
         self._offline[sport] = False
+        # Fallback boards duplicate the session memo's boards; keep the
+        # two most recent sports only (memory cap, Dec 16 OOM).
+        while len(self._good) > 2:
+            self._good.pop(next(iter(self._good)))
         return boards, False
 
     def offline(self, sport):
