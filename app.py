@@ -53,6 +53,7 @@ from core import (pk, conflict, parlay_math, american, list_events, tonight_game
                   grade_bets, closing_line_value)
 
 import bankroll  # noqa: E402
+import feeds  # noqa: E402
 import signals  # noqa: E402
 import watchlist  # noqa: E402
 import ui_auth  # noqa: E402
@@ -261,6 +262,30 @@ st.markdown("<style>" + FONTS + """
   .hs {width: 48px; height: 48px; border-radius: 50%; flex: 0 0 auto; background-color: var(--rink2);
       border: 2px solid var(--line);}
   .hs.sm {width: 26px; height: 26px; vertical-align: -8px; margin-right: 6px; border-width: 1px;}
+
+
+  /* recap cards: even outline on all sides */
+  .rcap {background: linear-gradient(145deg, rgba(31,52,79,.72), rgba(16,30,48,.62));
+      border: 1px solid rgba(160,195,240,.35); border-radius: 14px;
+      padding: 10px 14px 12px; margin: 0 0 10px; box-sizing: border-box;}
+  .rcap-head {display: flex; justify-content: flex-end; margin-bottom: 4px;}
+  .rcap-pill {font-family: var(--display); font-weight: 800; font-size: .85rem;
+      padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line);
+      color: var(--chalk); white-space: nowrap;}
+  .rcap-live {background: rgba(255,92,108,.16); color: #FFB3BA; border-color: rgba(255,92,108,.45);}
+  .rcap-final {background: rgba(61,220,151,.14); color: var(--hit); border-color: rgba(61,220,151,.4);}
+  .rcap-off {background: rgba(245,193,74,.14); color: var(--heat); border-color: rgba(245,193,74,.4);}
+  .rcap-row {display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+      padding: 3px 0; color: var(--fog);}
+  .rcap-row .rcap-team {font-family: var(--display); font-weight: 700; font-size: 1.15rem;
+      min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+  .rcap-row .rcap-team small {font-family: var(--body); font-size: .72rem; font-weight: 600;}
+  .rcap-row .rcap-score {font-family: var(--display); font-weight: 900; font-size: 1.5rem;
+      font-variant-numeric: tabular-nums;}
+  .rcap-won {color: var(--chalk);}
+  .rcap-won .rcap-score {color: var(--hit);}
+  .rcap-venue {font-size: .72rem; color: var(--fog); margin-top: 2px;}
+  .rcap-mark {font-size: .8rem; color: var(--heat); margin-top: 4px;}
 
   /* matchup rows (game list) */
   .mu {display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px;
@@ -2663,6 +2688,147 @@ def _cached_validation():
     except Exception: pass
     import backtest as _bt, model as _m
     return rows, validation.walk_forward(rows), _bt.run(rows, base_weights=_m.BASE_W, gate_ev=2.5)
+
+# ---- Recap: end-of-night scores for every game, every league ----
+@st.cache_data(ttl=60, show_spinner=False)
+def _recap_fetch(day_iso):
+    """Merged stored finals + live ESPN games for one ET sports night.
+    ESPN is free (no odds credits); stored props_game_results covers
+    ESPN outages and older nights. Either source failing degrades to
+    the other, never an error page."""
+    from datetime import date as _date
+    day = _date.fromisoformat(day_iso)
+    stored = []
+    if SB_ON:
+        start = datetime(day.year, day.month, day.day, 6, tzinfo=core.LOCAL_TZ)
+        end = start + timedelta(days=1)
+        try:
+            # One night across all leagues is well under Supabase's
+            # 1000-row page; list params carry both date bounds.
+            rows = core.sb("GET", "props_game_results", params=[
+                ("select", "league,espn_event_id,game_date,status,completed,"
+                           "home_team,home_abbr,home_score,home_record,"
+                           "away_team,away_abbr,away_score,away_record,venue"),
+                ("game_date", f"gte.{start.astimezone(timezone.utc).isoformat()}"),
+                ("game_date", f"lt.{end.astimezone(timezone.utc).isoformat()}"),
+                ("order", "game_date.asc"), ("limit", "1000")])
+            stored = [g for g in (feeds.recap_from_stored(r) for r in rows or [])
+                      if g and feeds.recap_sports_date(g["start"]) == day]
+        except Exception:
+            stored = []
+    espn_games = []
+    for league in feeds.RECAP_LEAGUES:
+        path = SPORTS[league][1]
+        extra = feeds.RECAP_ESPN_EXTRA.get(league, ())
+        for delta in (0, 1):  # after-midnight starts sit on the next board
+            board_day = (day + timedelta(days=delta)).strftime("%Y%m%d")
+            for event in core._espn_scoreboard(path, board_day, extra):
+                game = feeds.recap_from_espn(league, event)
+                if game and feeds.recap_sports_date(game["start"]) == day:
+                    espn_games.append(game)
+    return feeds.merge_recap(stored, espn_games)
+
+
+def _recap_card(game, markers):
+    import html as _html
+    esc = lambda v: _html.escape(str(v or ""))
+    state = game["state"]
+    if state == "scheduled":
+        start = game.get("start")
+        when = (start.astimezone(core.LOCAL_TZ).strftime("%-I:%M %p ET")
+                if start else "Time TBD")
+        pill, pill_cls = f"🕐 {when}", "rcap-pre"
+    elif state in ("live", "delayed"):
+        pill, pill_cls = f"🔴 {game.get('label') or 'Live'}", "rcap-live"
+    elif state == "final":
+        pill, pill_cls = f"🏁 {game.get('label') or 'Final'}", "rcap-final"
+    else:
+        pill, pill_cls = f"⏸ {game.get('label') or state.title()}", "rcap-off"
+    rows = ""
+    for side in ("away", "home"):
+        won = game.get("winner") == side
+        score = game.get(f"{side}_score")
+        score_txt = "—" if score is None or state == "scheduled" else str(score)
+        record = game.get(f"{side}_record")
+        rows += (f'<div class="rcap-row{" rcap-won" if won else ""}">'
+                 f'<span class="rcap-team">{"🏆 " if won else ""}{esc(game[side])}'
+                 f'{" <small>(" + esc(record) + ")</small>" if record else ""}</span>'
+                 f'<span class="rcap-score">{score_txt}</span></div>')
+    marks = "".join(f'<div class="rcap-mark">{esc(m)}</div>' for m in markers or [])
+    venue = (f'<div class="rcap-venue">{esc(game["venue"])}</div>'
+             if game.get("venue") else "")
+    st.markdown(H(f'<div class="rcap"><div class="rcap-head">'
+                  f'<span class="rcap-pill {pill_cls}">{esc(pill)}</span></div>'
+                  f'{rows}{venue}{marks}</div>'), unsafe_allow_html=True)
+
+
+def recap_tab():
+    st.subheader("🏁 Game recap")
+    st.caption("Every game, every league — who won and the score. "
+               "Live scores come from ESPN (free, no odds credits); "
+               "finished games also read from your stored game memory.")
+    today = feeds.recap_sports_date(datetime.now(timezone.utc))
+    day = st.session_state.get("recap_day") or today
+    c1, c2, c3, c4 = st.columns([1, 1.4, 1, 1])
+    if c1.button("← Prev night", width="stretch"):
+        day = day - timedelta(days=1)
+    if c3.button("Next night →", width="stretch", disabled=day >= today):
+        day = day + timedelta(days=1)
+    picked = c2.date_input("Night", value=day, max_value=today,
+                           label_visibility="collapsed")
+    if picked != day:
+        day = picked
+    if c4.button("🔄 Refresh", width="stretch"):
+        _recap_fetch.clear()
+    st.session_state.recap_day = day
+    st.markdown(f"**{day:%A, %B %-d}**" + (" — tonight" if day == today else ""))
+    with st.spinner("Loading scores…"):
+        games = _recap_fetch(day.isoformat())
+    if not games:
+        st.info("No games found for this night yet. Scores appear here as "
+                "games are scheduled, live, and final.")
+        return
+    counts = feeds.recap_summary(games)
+    bits = [f"{counts['final']} final"]
+    if counts["live"]:
+        bits.append(f"{counts['live']} live")
+    if counts["scheduled"]:
+        bits.append(f"{counts['scheduled']} still to come")
+    if counts["postponed"] or counts["canceled"]:
+        bits.append(f"{counts['postponed'] + counts['canceled']} postponed/canceled")
+    st.caption(" · ".join(bits) + f" · {len(games)} games total")
+    leagues = [lg for lg in feeds.RECAP_LEAGUES
+               if any(g["league"] == lg for g in games)]
+    choice = st.segmented_control("League", ["All leagues"] + leagues,
+                                  default="All leagues", key="recap_league",
+                                  label_visibility="collapsed")
+    # Your PLAY/HIGH picks + placed bets on these games, won/lost when graded.
+    markers = {}
+    if SB_ON:
+        try:
+            near = {(day + timedelta(days=d)).isoformat() for d in (-1, 0, 1)}
+            picks = [p for p in record_picks()
+                     if str(p.get("commence_time") or "")[:10] in near]
+            bets = [b for b in cached_bets()
+                    if str(b.get("commence_time") or "")[:10] in near]
+            markers = feeds.recap_markers(games, picks, bets)
+        except Exception:
+            markers = {}
+    for league in leagues:
+        if choice not in (None, "All leagues", league):
+            continue
+        league_games = [g for g in games if g["league"] == league]
+        name = feeds.RECAP_LEAGUE_NAMES.get(league, league)
+        if len(league_games) > 25 and choice in (None, "All leagues"):
+            # College slates run 100+ games; keep the phone scroll sane.
+            with st.expander(f"{name} — {len(league_games)} games", expanded=False):
+                for game in league_games:
+                    _recap_card(game, markers.get(id(game)))
+        else:
+            st.markdown(f"### {name}")
+            for game in league_games:
+                _recap_card(game, markers.get(id(game)))
+
 
 def track_record():
     ui_panels.import_picks(core.save_imported_picks if core.SB_ON else None)
@@ -6121,10 +6287,10 @@ save_ui_prefs(sport=sport, profile=profile_name, min_prob=min_prob,
               h2h_min=core.H2H_MIN, alts=alts, sharp=sharp, exchanges=exchanges,
               stale_min=stale_min,
               markets={**(_prefs.get("markets") or {}), f"{sport}:{profile_name}": markets})
-# One section at a time. st.tabs runs the code of all 8 tabs on every tap, even the hidden ones,
+# One section at a time. st.tabs runs the code of all 9 tabs on every tap, even the hidden ones,
 # so each tap re-drew the whole app; a picker runs only the section that's open.
 SECTIONS = ["🏟️ Tonight", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
-            "🔍 Scan", "🎰 Parlay", "📈 Record", "⚙️ Settings"]
+            "🔍 Scan", "🎰 Parlay", "🏁 Recap", "📈 Record", "⚙️ Settings"]
 # Apply a queued section jump (e.g. Tonight's Best 4 PLAYs -> parlay)
 # BEFORE the nav widget exists; assigning its key afterwards crashes.
 _pending_section = st.session_state.pop("pending_section", None)
@@ -6163,6 +6329,8 @@ elif section == SECTIONS[5]:
     n_games = len({r["event_id"] for r in pool.values()}) or 1
     parlay_tab(list(pool.values()), n_games)
 elif section == SECTIONS[6]:
+    recap_tab()
+elif section == SECTIONS[7]:
     track_record()
 else:
     settings_tab()
