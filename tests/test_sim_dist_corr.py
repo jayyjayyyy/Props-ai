@@ -240,7 +240,7 @@ def test_leg_params_carries_minutes_and_status():
                      "starter": True, "checks": [], "minutes_cv": 0.22,
                      "status": "Questionable", "phi_source": "player+prior", "phi_n": 18}}
     lp = sim.leg_params(row, {"sport": "NBA"}, team_key=sim.tkey("Boston Celtics"))
-    assert lp["minutes_cv"] == 0.22 and lp["status"] == "Questionable"
+    assert lp["minutes_cv"] == 0.22 and lp["status"] == "questionable"  # cross-check normalises case
     assert lp["phi_source"] == "player+prior" and lp["phi_n"] == 18
 
 
