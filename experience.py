@@ -86,9 +86,10 @@ def tonight_snapshot(rows, games=None, exposure_total=0.0, bankroll=0.0, now=Non
     }
 
 
-def why_pick(r):
+def why_pick(r, limit=3):
     """3 plain-English reasons + 1 risk, from checks/gates/signals the
-    row already carries. Never invents a reason the data doesn't show."""
+    row already carries. Never invents a reason the data doesn't show.
+    limit: how many reasons to keep (the card's one-liner scans them all)."""
     r = r or {}
     reasons, risks = [], []
     p, e = _prob_pct(r), _edge(r)
@@ -146,7 +147,7 @@ def why_pick(r):
         uniq.append("It cleared the app's checks for tonight." if len(uniq) == 0
                     else "Recent form and matchup both back it." if len(uniq) == 1
                     else "The price hasn't run away from the fair number.")
-    return {"reasons": uniq[:3], "risk": risk}
+    return {"reasons": uniq[:limit], "risk": risk}
 
 
 def _fmt_odds(price):

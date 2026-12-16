@@ -248,6 +248,21 @@ st.markdown("<style>" + FONTS + """
   .hist-n {font-size: .68rem; color: var(--fog); margin-top: 2px;}
   .bks {margin-top: 8px; font-size: .82rem;}
   .bks summary {cursor: pointer; color: var(--heat); font-size: .8rem; font-weight: 600;}
+  /* Full card: the deep detail waits behind one tap so a card reads at a glance on a phone. */
+  .tk-more {margin-top: 10px; border-top: 1px solid var(--line); padding-top: 4px;}
+  .tk-more > summary {list-style: none; justify-content: center; gap: 6px; border: 1px solid var(--line);
+    border-radius: 999px; padding: 6px 14px; margin: 6px auto 0; width: fit-content;
+    background: rgba(245,193,74,.06); letter-spacing: .02em;}
+  .tk-more > summary::-webkit-details-marker {display: none;}
+  .tk-more > summary::after {content: "▾"; transition: transform .2s ease;}
+  .tk-more[open] > summary::after {transform: rotate(180deg);}
+  .tk-more[open] > summary {margin-bottom: 8px;}
+  .more-sec {margin-top: 8px;}
+  .tk-why {font-size: .84rem; color: var(--chalk); margin: 2px 0 6px; line-height: 1.35;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;}
+  .tk-why-no {color: var(--fog);}
+  .more-h {font-family: var(--display); font-weight: 800; letter-spacing: .06em; text-transform: uppercase;
+    font-size: .78rem; color: var(--fog); margin-bottom: 4px;}
   .bk {display: grid; grid-template-columns: 1.3fr 1.3fr .8fr .8fr; gap: 6px; padding: 4px 0;
       border-bottom: 1px solid var(--line); color: var(--chalk);}
 
@@ -1361,15 +1376,38 @@ def books_html(r):
 
 
 
-def why_html(r):
-    """Why this pick: 3 plain reasons + 1 risk (experience.why_pick)."""
+def why_html(r, nested=True):
+    """Why this pick: 3 plain reasons + 1 risk (experience.why_pick).
+    nested=False drops its own fold, for a section that is already behind a tap."""
     try:
         w = experience.why_pick(r)
     except Exception:
         return ""
     items = "".join(f"<li>{_esc(x)}</li>" for x in w["reasons"])
-    return (f'<details class="bks why"><summary>Why this pick</summary>'
-            f'<ul>{items}</ul><div class="gw"><b>⚠️ Risk:</b> {_esc(w["risk"])}</div></details>')
+    body = f'<ul>{items}</ul><div class="gw"><b>⚠️ Risk:</b> {_esc(w["risk"])}</div>'
+    if not nested:
+        return f'<div class="more-sec"><div class="more-h">Why this pick</div>{body}</div>'
+    return f'<details class="bks why"><summary>Why this pick</summary>{body}</details>'
+
+
+_SKIP_REASON = ("model gives", "model:", "price is", "price:", "kalshi ask", "model floor", "risk:",
+                "lineup:", "data freshness", "it cleared", "recent form and", "the price hasn't")
+
+
+def top_reason(r):
+    """The one line that stays on a card. A play or high-% bet gets the first
+    reason the ring, odds and edge line don't already say (form, matchup, line
+    move); anything else gets the main thing holding it back."""
+    try:
+        w = experience.why_pick(r, limit=50)
+    except Exception:
+        return ""
+    if ui_panels.effective_verdict(r) not in ("PLAY", "HIGH"):
+        risk = w.get("risk")
+        return f'<div class="tk-why tk-why-no">⚠️ {_esc(risk)}</div>' if risk else ""
+    pick = next((x for x in w.get("reasons") or []
+                 if not str(x).lower().startswith(_SKIP_REASON)), None)
+    return f'<div class="tk-why">💡 {_esc(pick)}</div>' if pick else ""
 
 
 def line_shop_html(r):
@@ -1517,6 +1555,18 @@ def gates_html(r, detail=True):
     risks = f'<div class="gw"><b>😈 Devil\'s advocate</b><ul>{risks}</ul></div>' if risks else ""
     return (f'<div class="gates">{chips}</div><details class="bks"><summary>Why — every check</summary>'
             f'{why}{risks}</details>' + ui_panels.checks_html(r))
+
+
+def gates_why_html(r):
+    """Every check's reason and the devil's-advocate list, without the chips
+    (the card already shows them): the full card's More section."""
+    if "gates" not in r:
+        return ui_panels.checks_html(r)
+    why = "".join(f'<div class="gw"><b>{GATE_ICON[r["gates"][g][0]]} {g}</b> {r["gates"][g][1]}</div>'
+                  for g in GATES)
+    risks = "".join(f"<li>{x}</li>" for x in r.get("risks", []))
+    risks = f'<div class="gw"><b>😈 Devil\'s advocate</b><ul>{risks}</ul></div>' if risks else ""
+    return f'<div class="more-sec"><div class="more-h">Every check</div>{why}{risks}</div>' + ui_panels.checks_html(r)
 
 
 def dots_html(marks):
@@ -1816,7 +1866,10 @@ def card(r, highlight, compact=False, score=None):
     if compact:
         # Truly compact: smaller ring, gate chips only (failed checks and
         # alerts stay visible), why/stat/extra folded into one details.
-        detail_bits = stat_strip(r) + extra + why_html(r) + line_shop_html(r)
+        detail_bits = (stat_strip(r) + extra + why_html(r, nested=False) + line_shop_html(r)
+                       + gates_why_html(r) + history_chart(r)
+                       + model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))
+                       + books_html(r))
         return H(f"""<div class="tk tk-compact v-{vcls}{' tc' if tv else ''}" style="{tv}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
     {score_strip_html(score)}
@@ -1832,8 +1885,8 @@ def card(r, highlight, compact=False, score=None):
         {f'<div class="pc-sub">{ui_panels.spark_html(r.get("l10_marks"))}{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
       </div>
     </div>
-    <div class="tk-foot">{alt}{good}{warns}{flag_html}{gates_html(r, detail=False)}
-    <details class="bks"><summary>Why + stats</summary>{read_strip(r)}{detail_bits}</details></div></div>""")
+    <div class="tk-foot">{top_reason(r)}{alt}{good}{warns}{flag_html}{gates_html(r, detail=False)}
+    <details class="bks tk-more"><summary>More: why, stats, charts and books</summary>{read_strip(r)}{detail_bits}</details></div></div>""")
     return H(f"""<div class="tk v-{vcls}{' tc' if tv else ''}" style="{tv}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
     {score_strip_html(score)}
@@ -1850,11 +1903,13 @@ def card(r, highlight, compact=False, score=None):
       </div>
     </div>
     {stat_strip(r)}
-    <div class="tk-foot">{read_strip(r)}{alt}{good}{warns}{flag_html}{extra}{why_html(r)}{line_shop_html(r)}{gates_html(r)}</div>""" + ("" if compact else f"""
+    <div class="tk-foot">{read_strip(r)}{top_reason(r)}{alt}{good}{warns}{flag_html}{gates_html(r, detail=False)}
+    <details class="bks tk-more"><summary>More: why, every check, charts and books</summary>
+    {extra}{why_html(r, nested=False)}{line_shop_html(r)}{gates_why_html(r)}
     {bars_html(r)}
     {history_chart(r)}
     {model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))}
-    {books_html(r)}""") + "</div>")
+    {books_html(r)}</details></div></div>""")
 
 
 SHOW_COLS = ["game", "time", "market", "player/team", "pick", "lean", "conviction", "prob", "best odds", "book",
