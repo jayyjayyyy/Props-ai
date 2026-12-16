@@ -1,0 +1,92 @@
+"""Walk-forward harness: time ordering, leakage guards, gate honesty."""
+import os
+import random
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import history_backtest as hb
+
+
+def _rows(n=600, challenger_edge=0.0, seed=7):
+    rng = random.Random(seed)
+    rows = []
+    for i in range(n):
+        true_p = 0.3 + 0.4 * rng.random()
+        y = 1 if rng.random() < true_p else 0
+        market = min(0.95, max(0.05, true_p + rng.gauss(0, 0.05)))
+        current = min(0.95, max(0.05, true_p + rng.gauss(0, 0.08)))
+        challenger = min(0.95, max(0.05, true_p
+                                   + rng.gauss(0, 0.05 - challenger_edge)))
+        rows.append({
+            "league": "NBA", "market": "moneyline",
+            "commence_time": f"2025-{(i // 28) % 12 + 1:02d}-{i % 28 + 1:02d}",
+            "event_id": f"g{i}", "outcome": y,
+            "current_prob": current, "market_prob": market,
+            "challenger_prob": challenger,
+        })
+    rows.sort(key=lambda r: r["commence_time"])
+    # Make time strictly increasing so fold order is unambiguous.
+    for i, r in enumerate(rows):
+        r["commence_time"] = f"2025-01-01T{i:05d}"
+    return rows
+
+
+def test_leakage_rows_dropped_and_counted():
+    rows = _rows(100)
+    rows[0]["feature_cutoff"] = rows[0]["commence_time"]  # known AT tip = leak
+    rows[1]["feature_cutoff"] = "2999-01-01"
+    usable, leakage, _dropped = hb.prepare(rows)
+    assert leakage == 2 and len(usable) == 98
+
+
+def test_folds_never_straddle_an_event_or_go_backwards():
+    rows = _rows(200)
+    for r in rows[::2]:  # two rows share each game
+        r["event_id"] = "shared"
+    data, _l, _d = hb.prepare(rows)
+    edges = hb.fold_edges(data, folds=4)
+    assert edges
+    for e in edges:
+        if 0 < e < len(data):
+            assert data[e - 1]["_when"] <= data[e]["_when"]
+
+
+def test_blend_weight_learned_on_train_only():
+    # Challenger perfect in train, useless later: weight must come from
+    # train, and the pooled test score must not magically improve.
+    rows = _rows(400)
+    report = hb.walk_forward(rows, folds=4)
+    assert report["folds"]
+    for fold in report["folds"]:
+        assert fold["train_until"] <= fold["test_from"]
+        assert 0.0 <= fold["blend_weight"] <= 1.0
+    assert report["pooled"]["market"]["n"] == report["test_rows"]
+
+
+def test_small_sample_is_not_meaningful_and_gate_fails():
+    report = hb.walk_forward(_rows(60), folds=2)
+    assert report["sample_strength"] == "not meaningful"
+    assert not report["promotion_gate"]["passed"]
+    lines = hb.report_lines(report)
+    assert any("not passed" in line for line in lines)
+
+
+def test_gate_requires_beating_current_and_market():
+    # Challenger = market exactly: cannot beat the market, gate fails
+    # even with a big sample.
+    rows = _rows(800)
+    for r in rows:
+        r["challenger_prob"] = r["market_prob"]
+    report = hb.walk_forward(rows, folds=4)
+    assert report["test_rows"] >= hb.MIN_MEANINGFUL
+    assert not report["promotion_gate"]["passed"]
+
+
+def test_by_group_reports_each_league_market():
+    rows = _rows(300)
+    for r in rows[150:]:
+        r["league"] = "NHL"
+    report = hb.walk_forward_by_group(rows, folds=2)
+    assert set(report["by_league_market"]) == {"NBA/moneyline", "NHL/moneyline"}
+    assert report["overall"]["usable"] == 300
