@@ -99,7 +99,9 @@ def devig(prices):
     usable-looking number.
     """
     raw = [implied(x) for x in prices]
-    if not raw or any(not math.isfinite(p) or p <= 0 for p in raw):
+    # One price cannot be de-vigged: proportional normalization would call
+    # a lone -110 a 100% fair chance. Fail closed with NaN instead.
+    if len(raw) < 2 or any(not math.isfinite(p) or p <= 0 for p in raw):
         return [float("nan")] * len(raw)
     total = sum(raw)
     if total <= 1.0:
@@ -208,8 +210,14 @@ def kalshi_fee(price, contracts=1.0, rate=FEE_RATE):
     """
     price = _finite(price)
     contracts = _finite(contracts)
+    rate = _finite(rate)
     if price is None or contracts is None or price <= 0 or price >= 1 or contracts <= 0:
         return 0.0
+    if rate is None or rate < 0 or rate > 1:
+        # A corrupted fee rate (NaN crashed ceil; negative paid the buyer;
+        # 7 instead of 0.07 inflated the fee 100x) must fail closed, not
+        # silently price as a zero fee.
+        return float("nan")
     raw = rate * contracts * price * (1.0 - price)
     cents = math.ceil(raw * 100 - 1e-9)
     return cents / 100.0
@@ -219,10 +227,10 @@ def cost_per_contract(ask, contracts=1.0, rate=FEE_RATE):
     """Dollars paid per $1 of payout: the ask plus the fee. Also the break-even probability.
     A non-finite ask costs NaN, so every comparison against it fails closed."""
     ask = _finite(ask)
-    if ask is None:
+    contracts = _finite(contracts)
+    if ask is None or ask <= 0 or ask >= 1 or contracts is None or contracts <= 0:
         return float("nan")
-    contracts = _finite(contracts) or 1.0
-    return ask + kalshi_fee(ask, contracts, rate) / max(contracts, 1e-9)
+    return ask + kalshi_fee(ask, contracts, rate) / contracts
 
 
 def beats_ask(model_p, ask, rate=FEE_RATE, contracts=1.0, margin=0.0):
@@ -232,15 +240,17 @@ def beats_ask(model_p, ask, rate=FEE_RATE, contracts=1.0, margin=0.0):
     one-contract default preserves the historical conservative check.
     """
     model_p, ask = _finite(model_p), _finite(ask)
-    if model_p is None or ask is None or ask <= 0 or ask >= 1:
+    margin = _finite(margin)
+    if (model_p is None or not 0 < model_p < 1 or ask is None
+            or ask <= 0 or ask >= 1 or margin is None or margin < 0):
         return False
-    return model_p > cost_per_contract(ask, contracts, rate) + (_finite(margin) or 0.0)
+    return model_p > cost_per_contract(ask, contracts, rate) + margin
 
 
 def ev_pct(model_p, ask, rate=FEE_RATE, contracts=1.0):
     """Expected value in percent of cost, with fee rounding at `contracts`."""
     model_p, ask = _finite(model_p), _finite(ask)
-    if model_p is None or ask is None or ask <= 0 or ask >= 1:
+    if model_p is None or not 0 < model_p < 1 or ask is None or ask <= 0 or ask >= 1:
         return None
     cost = cost_per_contract(ask, contracts, rate)
     if not math.isfinite(cost) or cost <= 0:
@@ -251,9 +261,9 @@ def ev_pct(model_p, ask, rate=FEE_RATE, contracts=1.0):
 def contracts_for_stake(stake_dollars, ask):
     """Approximate contracts bought by a dollar stake (at least one)."""
     ask, stake = _finite(ask), _finite(stake_dollars)
-    if ask is None or stake is None:
+    if ask is None or stake is None or not 0 < ask < 1 or stake <= 0:
         return 1.0
-    return max(1.0, stake / ask) if ask > 0 and stake > 0 else 1.0
+    return max(1.0, stake / ask)
 
 
 def american_from_prob(p):

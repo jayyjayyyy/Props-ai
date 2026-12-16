@@ -19,7 +19,7 @@ price pattern deserves a second look before betting:
 """
 from datetime import datetime
 
-from pricing import canonical_prob, post_tip, time_key
+from pricing import canonical_prob, instant, post_tip, time_key, valid_american
 
 
 def _num(x):
@@ -38,20 +38,30 @@ def _when(x):
 
 
 def quote_lag_min(row):
-    """Minutes the best book's quote lags the freshest quote, or None."""
-    best = _when(row.get("best_quote_at"))
-    fresh = _when(row.get("_quote_at") or row.get("quote_at"))
+    """Minutes the best book's quote lags the freshest quote, or None.
+    Naive stamps read as UTC (pricing.instant), so a naive/aware pair
+    still measures a lag instead of silently reporting none."""
+    if not isinstance(row, dict):
+        return None
+    best = instant(row.get("best_quote_at"))
+    fresh = instant(row.get("_quote_at")
+                    if row.get("_quote_at") is not None
+                    else row.get("quote_at"))
     if best is None or fresh is None:
         return None
-    try:
-        return max(0.0, (fresh - best).total_seconds() / 60.0)
-    except TypeError:
-        return None
+    return max(0.0, (fresh - best).total_seconds() / 60.0)
+
+
+def _agreement(row):
+    v = row.get("agreement") if isinstance(row, dict) else None
+    return v.strip().title() if isinstance(v, str) else ""
 
 
 def steam_flag(row):
+    if not isinstance(row, dict):
+        return False
     move = _num(row.get("move_pp")) or 0
-    if move < 3 or row.get("agreement") not in ("High", "Medium"):
+    if move < 3 or _agreement(row) not in ("High", "Medium"):
         return False
     vel = _num(row.get("move_velocity_pp_hr"))
     recent = _num(row.get("recent_move_pp"))
@@ -61,10 +71,12 @@ def steam_flag(row):
 
 
 def stale_flag(row):
+    if not isinstance(row, dict):
+        return False
     ev = _num(row.get("ev")) or 0
     if ev < 8:
         return False
-    if row.get("agreement") == "Low" or (_num(row.get("spread_pp")) or 0) >= 8:
+    if _agreement(row) == "Low" or (_num(row.get("spread_pp")) or 0) >= 8:
         return True
     lag = quote_lag_min(row)
     if lag is not None and lag >= 30:
@@ -74,6 +86,8 @@ def stale_flag(row):
 
 
 def flag_label(row):
+    if not isinstance(row, dict):
+        return ""
     if stale_flag(row):
         lag = quote_lag_min(row)
         extra = f" (best quote {lag:.0f}m behind)" if lag is not None and lag >= 30 else ""
@@ -88,17 +102,23 @@ def flag_label(row):
 def effective_verdict(r):
     """A failed/pending blocking check overrides a PLAY stamp. Leaf-module
     home so digest, rank_best, auto_parlay and cards all agree."""
-    v = r.get("verdict") or "NO"
+    if not isinstance(r, dict):
+        return "NO"
+    v = r.get("verdict")
+    v = v.strip().upper() if isinstance(v, str) and v.strip() else "NO"
     if v == "OUT":
         return "OUT"
-    checks = r.get("profile_checks") or []
+    checks = [c for c in (r.get("profile_checks") or [])
+              if isinstance(c, dict)] \
+        if isinstance(r.get("profile_checks"), (list, tuple)) else []
     if checks:
         if any(c.get("status") == "fail" and c.get("blocks", True) for c in checks):
             return "NO"
         if any(c.get("status") == "pending" and c.get("blocks", True) for c in checks):
             return "PENDING"
         return v
-    for pair in (r.get("gates") or {}).values():
+    gates = r.get("gates") if isinstance(r.get("gates"), dict) else {}
+    for pair in gates.values():
         status = pair[0] if isinstance(pair, (list, tuple)) and pair else None
         if status == "fail" and v == "PLAY":
             return "NO"
@@ -109,7 +129,7 @@ def effective_verdict(r):
 
 def digest_counts(rows):
     """Tonight digest numbers from board rows (pure, testable)."""
-    rows = list(rows or [])
+    rows = [r for r in (rows or []) if isinstance(r, dict)]
     return {
         "priced": len(rows),
         "play": sum(effective_verdict(r) == "PLAY" for r in rows),
@@ -143,9 +163,11 @@ def _canon_p(row):
 
 
 def _implied(price):
-    price = _num(price)
-    if price is None or price == 0:
+    # Only a real American price: a glitch -50 used to imply 33% and
+    # book a fake +200% ROI into the steam/stale validation slices.
+    if not valid_american(price):
         return None
+    price = float(price)
     return (-price / (-price + 100)) if price < 0 else (100 / (price + 100))
 
 
@@ -208,6 +230,8 @@ def _signal_items(rows):
     commence)] oldest first, group-weighted by event, leakage excluded."""
     usable = []
     for r in rows or []:
+        if not isinstance(r, dict):
+            continue
         if r.get("result") not in ("win", "loss", "hit"):
             continue
         if post_tip(r.get("board_pulled_at"), r.get("commence_time")):
@@ -231,8 +255,10 @@ def _signal_items(rows):
         if imp is not None and 0 < imp < 1:
             roi = (1.0 / imp - 1.0) if y else -1.0
         close = _num(r.get("close_prob"))
-        if close is not None and close > 1:
+        if close is not None and 1 < close <= 100:
             close = close / 100.0
+        elif close is not None and close > 100:
+            close = None  # corrupt percent, not a closing chance
         clv = (close - imp) if (close is not None and imp is not None
                                 and 0 < close < 1) else None
         items.append((signal_group(r), _num(_meta(r).get("_meta_move_pp")),

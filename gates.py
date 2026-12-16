@@ -4,26 +4,61 @@ The standard profile still uses the five gates in core.py. Justin's profile
 adds these and a pick is a PLAY only when every blocking check passes. The
 same calibrated probability feeds the price check and the stake.
 """
-from datetime import datetime, timezone
+import math
+from datetime import datetime, timedelta, timezone
 
 from pricing import (beats_ask, canonical_prob, contracts_for_stake,
-                     cost_per_contract, ev_pct, implied)
+                     cost_per_contract, ev_pct, implied, instant)
+
+
+def _f(v):
+    """Finite float or None. Booleans are not numbers here."""
+    if isinstance(v, bool):
+        return None
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _prob(v):
+    v = _f(v)
+    return v if v is not None and 0 < v < 1 else None
+
+
+def _threshold(v, default):
+    """A profile threshold in [0, 1], else None (corrupted profile).
+
+    A NaN floor used to compare False everywhere and silently drop the
+    check, so a corrupted profile could PLAY a 51% player prop. Callers
+    fail the check closed when this returns None."""
+    if v is None:
+        return default
+    v = _f(v)
+    return v if v is not None and 0 <= v <= 1 else None
 
 
 
 
 def _age_min(value, now=None):
+    """Age in minutes, or None when unknown/unreadable.
+
+    A bare number is already an age in minutes and must be finite and
+    non-negative (NaN/negative used to read as fresh). A timestamp far
+    in the future is a broken clock/feed, not a fresh quote: small
+    clock skew is clamped to 0, anything beyond 5 minutes is unknown."""
     if value is None:
         return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    try:
-        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        v = _f(value)
+        return v if v is not None and v >= 0 else None
+    dt = instant(value)
+    if dt is None:
         return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
     now = now or datetime.now(timezone.utc)
+    if dt > now + timedelta(minutes=5):
+        return None
     return max(0.0, (now - dt).total_seconds() / 60.0)
 
 
@@ -31,11 +66,8 @@ SPLIT_PP = 2.0  # both reads must sit at least this far from the market, on oppo
 
 
 def _pct(v):
-    try:
-        v = float(v)
-    except (TypeError, ValueError):
-        return None
-    if v != v or v in (float("inf"), float("-inf")):
+    v = _f(v)
+    if v is None or v < 0 or v > 100:
         return None
     return v * 100 if v <= 1 else v
 
@@ -45,8 +77,10 @@ def model_sim_split(r):
     sim point opposite ways from the books by SPLIT_PP or more each, else None.
     On graded boards, the app's number lost most when one of the two strayed
     far from the market while the other did not, so a split read is no PLAY."""
-    m = r.get("model") or {}
-    sm = r.get("sim") or {}
+    if not isinstance(r, dict):
+        return None
+    m = r.get("model") if isinstance(r.get("model"), dict) else {}
+    sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
     mkt = _pct(r.get("prob_market", r.get("market_prob")))
     pre = _pct(m.get("prob_pre_sim"))
     sim = _pct(sm.get("prob_adj", sm.get("prob")))
@@ -63,10 +97,28 @@ def _add(out, key, label, status, detail, blocks=True):
     out.append({"key": key, "label": label, "status": status, "detail": detail, "blocks": blocks})
 
 
+def _clean_triple(triple):
+    """(rate, hits, n) with sane values, or None. A corrupt triple (string
+    rate, hits > n, rate outside 0-1) is no evidence, never a crash and
+    never a pass."""
+    if not isinstance(triple, (list, tuple)) or len(triple) < 3:
+        return None
+    rate, hits, n = _f(triple[0]), _f(triple[1]), _f(triple[2])
+    if rate is None or hits is None or n is None:
+        return None
+    if not 0 <= rate <= 1 or n <= 0 or hits < 0 or hits > n:
+        return None
+    return rate, int(hits), int(n)
+
+
 def _rate_check(out, key, label, triple, floor, breakeven, min_n, blocks=True):
     """Hit rate versus the live price. `triple` is (rate, hits, n) or None."""
+    if floor is None:
+        _add(out, key, label, "fail", "Profile threshold is unreadable", blocks)
+        return
     need = max(floor, breakeven) if breakeven is not None else floor
-    if not triple or not triple[2]:
+    triple = _clean_triple(triple)
+    if not triple:
         _add(out, key, label, "fail", "No games to check against the live line", blocks)
         return
     rate, hits, n = triple
@@ -80,56 +132,72 @@ def _rate_check(out, key, label, triple, floor, breakeven, min_n, blocks=True):
 
 def evaluate(r, profile):
     """Fill r['profile_checks']. Does not change the verdict; the caller does that for Justin."""
-    p = profile or {}
+    if not isinstance(r, dict):
+        r = {}
+    p = profile if isinstance(profile, dict) else {}
     justin = p.get("id") == "justin"
     checks = []
-    sport = r.get("sport") or ""
-    market = r.get("market") or ""
-    side = r.get("side") or ""
-    point = r.get("point")
+    sport = r.get("sport") if isinstance(r.get("sport"), str) else ""
+    market = r.get("market") if isinstance(r.get("market"), str) else ""
+    side = r.get("side") if isinstance(r.get("side"), str) else ""
+    point = _f(r.get("point"))
     team = market in ("Moneyline", "Spread", "Game Total", "Team Total") or market[:2] in ("1H", "1Q", "1P")
     # A period prefix still counts as a team market for the player-only rules.
     head = market.split(" ", 1)[0] if market else ""
     if head in ("1H", "1Q", "1P"):
         team = True
-    over = side in ("Over", "Yes")
+    over = side.strip().lower() in ("over", "yes")
     model_p = canonical_prob(r)
-    kq = r.get("kalshi") or None
-    book_be = None
-    if r.get("price") is not None:
-        try:
-            book_be = implied(r["price"])
-        except (TypeError, ValueError):
-            book_be = None
-    breakeven = (kq or {}).get("implied") if kq else book_be
+    kq = r.get("kalshi") if isinstance(r.get("kalshi"), dict) else None
+    book_be = _prob(implied(r["price"])) if r.get("price") is not None else None
+    # A corrupted Kalshi implied (NaN, or 55 meaning percent) must not set
+    # the hit-rate bar; fall back to the book break-even.
+    breakeven = _prob((kq or {}).get("implied")) if kq else None
+    if breakeven is None:
+        breakeven = book_be
 
     # --- rules that remove a market entirely ---
     if p.get("no_nba_threes") and sport == "NBA" and market == "3PM":
         _add(checks, "no_threes", "No made threes", "fail", "NBA made-threes are off in this profile")
-    if p.get("no_baby_lines") and not team and point is not None and abs(float(point) - float(p.get("baby_line", 0.5))) < 0.011:
+    baby = _f(p.get("baby_line", 0.5))
+    if p.get("no_baby_lines") and not team and point is not None and baby is not None \
+            and abs(point - baby) < 0.011:
         _add(checks, "baby", "No 0.5 lines", "fail", f"{point:g} is a 0.5 line")
     if not p.get("nhl_player_props", True) and sport == "NHL" and not team:
         _add(checks, "nhl_props", "NHL player props", "fail", "NHL player props are off (historically a losing category)")
 
     # --- price: model must clear the Kalshi ask after fees ---
-    if kq and kq.get("ask") is not None:
+    ask = _prob((kq or {}).get("ask")) if kq else None
+    if kq and kq.get("ask") is not None and ask is None:
+        _add(checks, "kalshi", "Kalshi ask", "fail", "Kalshi ask is unreadable")
+    elif kq and ask is not None:
+        cents = _f(kq.get("ask_cents"))
+        cents = int(round(cents)) if cents is not None and 1 <= cents <= 99 \
+            else int(round(ask * 100))
+        action = kq.get("action") if kq.get("action") in ("YES", "NO") else "YES"
         if model_p is None:
             _add(checks, "kalshi", "Kalshi ask", "fail",
-                 f"Kalshi buy {kq['action']} at {kq['ask_cents']}¢ — no model probability")
+                 f"Kalshi buy {action} at {cents}¢ — no model probability")
         else:
-            stake = float(p.get("unit_dollars") or 10.0) * float(p.get("max_units") or 2.0)
-            contracts = contracts_for_stake(stake, kq["ask"])
-            margin = float(p.get("ev_margin") or 0.0) if justin else 0.0
-            cost = cost_per_contract(kq["ask"], contracts)
-            ev = ev_pct(model_p, kq["ask"], contracts=contracts)
-            ok = beats_ask(model_p, kq["ask"], contracts=contracts, margin=margin)
+            unit, max_units = _f(p.get("unit_dollars")), _f(p.get("max_units"))
+            stake = (unit if unit and unit > 0 else 10.0) * \
+                (max_units if max_units and max_units > 0 else 2.0)
+            contracts = contracts_for_stake(stake, ask)
+            margin = _threshold(p.get("ev_margin"), 0.0) if justin else 0.0
+            cost = cost_per_contract(ask, contracts)
+            ev = ev_pct(model_p, ask, contracts=contracts)
+            # A corrupted margin fails closed instead of dropping to zero.
+            ok = margin is not None and beats_ask(
+                model_p, ask, contracts=contracts, margin=margin)
             thin = " · thin book" if kq.get("thin") else ""
-            depth = ("contracts available unknown" if kq.get("depth") is None
-                     else f"{int(kq['depth']):,} contracts available")
+            depth_n = _f(kq.get("depth"))
+            depth = ("contracts available unknown" if depth_n is None or depth_n < 0
+                     else f"{int(depth_n):,} contracts available")
             margin_bit = f" · needs +{margin:.0%} margin" if margin else ""
+            cost_bit = f"{cost:.0%}" if _f(cost) is not None else "an unreadable cost"
             _add(checks, "kalshi", "Kalshi ask", "pass" if ok else "fail",
-                 f"Buy {kq['action']} at {kq['ask_cents']}¢ per contract · {depth}{thin} · "
-                 f"costs {cost:.0%} after fees at stake · model {model_p:.0%}{margin_bit}"
+                 f"Buy {action} at {cents}¢ per contract · {depth}{thin} · "
+                 f"costs {cost_bit} after fees at stake · model {model_p:.0%}{margin_bit}"
                  + (f" · {ev:+.1f}% EV" if ev is not None else ""))
     elif justin:
         _add(checks, "kalshi", "Kalshi ask", "fail", "No Kalshi ask at this line")
@@ -142,23 +210,38 @@ def evaluate(r, profile):
         ages = []
         stale_bits = []
         for label, value, cap_key in (
-                ("Kalshi ask", (kq or {}).get("fetched_at") or r.get("_kalshi_fetched_at"), "max_ask_age_min"),
-                ("board", r.get("_board_pulled_at") or r.get("board_pulled_at"), "max_board_age_min"),
-                ("odds quote", r.get("_quote_at") or r.get("quote_at"), "max_quote_age_min"),
-                ("injury report", r.get("_injury_at") or r.get("injury_at"), "max_injury_age_min")):
+                ("Kalshi ask", (kq or {}).get("fetched_at")
+                 if (kq or {}).get("fetched_at") is not None
+                 else r.get("_kalshi_fetched_at"), "max_ask_age_min"),
+                ("board", r.get("_board_pulled_at")
+                 if r.get("_board_pulled_at") is not None
+                 else r.get("board_pulled_at"), "max_board_age_min"),
+                ("odds quote", r.get("_quote_at")
+                 if r.get("_quote_at") is not None else r.get("quote_at"),
+                 "max_quote_age_min"),
+                ("injury report", r.get("_injury_at")
+                 if r.get("_injury_at") is not None else r.get("injury_at"),
+                 "max_injury_age_min")):
             cap = p.get(cap_key)
-            age = _age_min(value)
             if cap is None:
                 continue
+            cap = _f(cap)
+            if cap is None or cap < 0:
+                # A NaN cap compared False against every age and passed
+                # a 99999-minute-old board as fresh.
+                stale_bits.append(f"{label} freshness cap is unreadable")
+                continue
+            age = _age_min(value)
             if age is None:
-                # Only the ask is knowable on every Justin row; missing board
-                # stamps on legacy saved rows are labelled, not silently fresh.
-                if label == "Kalshi ask" and kq:
+                # Missing stamps on legacy saved rows are labelled, not
+                # silently fresh; a present-but-unreadable stamp (NaN,
+                # negative, far-future) fails for every input.
+                if value is not None or (label == "Kalshi ask" and kq):
                     stale_bits.append(f"{label} age unknown")
                 continue
             ages.append(age)
-            if age > float(cap):
-                stale_bits.append(f"{label} {age:.0f}m old (cap {float(cap):.0f}m)")
+            if age > cap:
+                stale_bits.append(f"{label} {age:.0f}m old (cap {cap:.0f}m)")
         if stale_bits:
             _add(checks, "staleness", "Data freshness", "fail", "; ".join(stale_bits))
         elif ages:
@@ -168,8 +251,11 @@ def evaluate(r, profile):
 
     # 70% is a player-prop floor. Team sides, totals, and moneylines are not held to it.
     if not team:
-        floor = float(p.get("player_min_prob") or 0)
-        if floor > 0:
+        floor = _threshold(p.get("player_min_prob"), 0.0)
+        if floor is None:
+            _add(checks, "floor", "Model floor", "fail",
+                 "Profile model floor is unreadable")
+        elif floor > 0:
             if model_p is None:
                 _add(checks, "floor", "Model floor", "fail", f"No model probability (needs {floor:.0%})")
             else:
@@ -182,21 +268,32 @@ def evaluate(r, profile):
     # --- hit rates versus the live line ---
     # Team markets only have a recent window. A missing window is shown and does not block;
     # a player prop with no log does block, because there is nothing to be confident about.
+    def _min_n(v, default):
+        v = _f(v)
+        return int(v) if v is not None and v >= 1 else default
+
     for key, label, triple, floor, min_n in (
-            ("l5", "Last 5", r.get("_l5"), float(p.get("l5_min") or 0), int(p.get("l5_min_n") or 4)),
-            ("l10", "Last 10", r.get("_l10"), float(p.get("l10_min") or 0), int(p.get("l10_min_n") or 8)),
-            ("season", "Season", r.get("_season"), float(p.get("season_min") or 0), int(p.get("season_min_n") or 10))):
+            ("l5", "Last 5", r.get("_l5"), _threshold(p.get("l5_min"), 0.0),
+             _min_n(p.get("l5_min_n"), 4)),
+            ("l10", "Last 10", r.get("_l10"), _threshold(p.get("l10_min"), 0.0),
+             _min_n(p.get("l10_min_n"), 8)),
+            ("season", "Season", r.get("_season"),
+             _threshold(p.get("season_min"), 0.0),
+             _min_n(p.get("season_min_n"), 10))):
         if team and not triple:
             _add(checks, key, label, "na", "No team log for this window", blocks=False)
         else:
             _rate_check(checks, key, label, triple, floor, breakeven, min_n,
-                        blocks=justin or bool(floor))
+                        blocks=justin or floor is None or bool(floor))
 
-    h2h = r.get("_h2h")
-    h_min = float(p.get("h2h_min") if p.get("h2h_min") is not None else 0.55)
-    h_n = int(p.get("h2h_min_n") or 2)
+    h2h = _clean_triple(r.get("_h2h"))
+    h_min = _threshold(p.get("h2h_min"), 0.55)
+    h_n = _min_n(p.get("h2h_min_n"), 2)
     if team and not h2h:
         _add(checks, "h2h", "Head to head", "na", "No head-to-head log", blocks=False)
+    elif h_min is None:
+        _add(checks, "h2h", "Head to head", "fail",
+             "Profile head-to-head bar is unreadable")
     elif not h2h or h2h[2] < h_n:
         n = 0 if not h2h else h2h[2]
         _add(checks, "h2h", "Head to head", "na",
@@ -210,28 +307,36 @@ def evaluate(r, profile):
     # Opponent defense, symmetrically: Overs die against stingy defenses and
     # Unders/No die against leaky ones. Rank is judged by percentile when the
     # denominator is known, so 10th of 12 is not treated like 10th of 30.
-    rank = r.get("_def_rank")
-    rank_of = r.get("_def_rank_of")
+    rank, rank_of = _f(r.get("_def_rank")), _f(r.get("_def_rank_of"))
     if team:
         _add(checks, "defense", "Opponent defense", "na", "Not a player prop", blocks=False)
     elif rank is None:
         _add(checks, "defense", "Opponent defense", "na", "No defensive rank yet", blocks=False)
     else:
-        fail_n = int(p.get("def_rank_fail") or 10)
-        denom = int(rank_of) if rank_of else 30
-        pct = float(rank) / max(denom, 1)  # 0 = stingiest, 1 = leakiest
-        tough = pct <= fail_n / 30.0
-        leaky = pct >= 1.0 - fail_n / 30.0
-        where = f"{rank} of {denom}" if rank_of else str(rank)
-        if over and tough:
-            _add(checks, "defense", "Opponent defense", "fail",
-                 f"Opponent ranks {where} at defending this stat (stingiest third fails an over)")
-        elif not over and leaky:
-            _add(checks, "defense", "Opponent defense", "fail",
-                 f"Opponent ranks {where} at defending this stat (leakiest third fails an under/no)")
+        fail_n = _f(p.get("def_rank_fail"))
+        fail_n = fail_n if fail_n is not None and 0 < fail_n <= 30 else 10
+        denom = int(rank_of) if rank_of is not None and rank_of >= 1 else 30
+        if rank < 1 or rank > denom:
+            # NaN/negative/out-of-range rank used to fall through both
+            # thirds and pass the defense check.
+            _add(checks, "defense", "Opponent defense", "na",
+                 "Defensive rank is unreadable", blocks=False)
         else:
-            _add(checks, "defense", "Opponent defense", "pass",
-                 f"Opponent ranks {where} defending this stat")
+            pct = rank / denom  # 0 = stingiest, 1 = leakiest
+            # Epsilon: 20/30 is 0.666...6 while 1-10/30 is 0.666...7,
+            # so the leakiest-third boundary missed by one float ulp.
+            tough = pct <= fail_n / 30.0 + 1e-9
+            leaky = pct >= 1.0 - fail_n / 30.0 - 1e-9
+            where = f"{rank:g} of {denom}" if rank_of is not None else f"{rank:g}"
+            if over and tough:
+                _add(checks, "defense", "Opponent defense", "fail",
+                     f"Opponent ranks {where} at defending this stat (stingiest third fails an over)")
+            elif not over and leaky:
+                _add(checks, "defense", "Opponent defense", "fail",
+                     f"Opponent ranks {where} at defending this stat (leakiest third fails an under/no)")
+            else:
+                _add(checks, "defense", "Opponent defense", "pass",
+                     f"Opponent ranks {where} defending this stat")
 
     # Just back from an injury, and teammates who are out.
     if r.get("_just_back"):
@@ -241,16 +346,25 @@ def evaluate(r, profile):
     else:
         _add(checks, "return", "Back from injury", "na", "Team market", blocks=False)
 
-    mates = r.get("_mates") or []
+    mates = [m for m in (r.get("_mates") or []) if isinstance(m, dict)] \
+        if isinstance(r.get("_mates"), (list, tuple)) else []
+    def _mate_rate(m):
+        v = _f(m.get("rate"))
+        return v if v is not None and 0 <= v <= 1 else None
     stars = [m for m in mates if m.get("star")]
-    bad = [m for m in mates if m.get("rate") is not None and breakeven is not None and m["rate"] < breakeven]
-    if not team and stars and any(m.get("rate") is None for m in stars):
-        names = ", ".join(m["name"] for m in stars if m.get("rate") is None)
+    bad = [m for m in mates if _mate_rate(m) is not None
+           and breakeven is not None and _mate_rate(m) < breakeven]
+    if not team and stars and any(_mate_rate(m) is None for m in stars):
+        # A NaN split rate is no split: it used to compare False against
+        # the break-even and pass as if the split cleared the line.
+        names = ", ".join(str(m.get("name") or "a star teammate")
+                          for m in stars if _mate_rate(m) is None)
         _add(checks, "mates", "Teammates out", "fail", f"Star teammate out with no split: {names}")
     elif not team and bad:
         m = bad[0]
         _add(checks, "mates", "Teammates out", "fail",
-             f"Without {m['name']}: {m.get('hits', '?')}/{m.get('n', '?')} ({m['rate']:.0%}), under the live line")
+             f"Without {m.get('name') or 'him'}: {m.get('hits', '?')}/{m.get('n', '?')} "
+             f"({_mate_rate(m):.0%}), under the live line")
     elif not team and mates:
         _add(checks, "mates", "Teammates out", "pass",
              "Teammates out, and the without-them split still clears the live line")
@@ -270,7 +384,8 @@ def evaluate(r, profile):
     split = model_sim_split(r)
     if split:
         _add(checks, "agree", "Model and sim agree", "fail", split)
-    elif (r.get("model") or {}).get("prob_pre_sim") is not None:
+    elif isinstance(r.get("model"), dict) \
+            and r["model"].get("prob_pre_sim") is not None:
         _add(checks, "agree", "Model and sim agree", "pass", "The stats model and the sim lean the same way")
     else:
         _add(checks, "agree", "Model and sim agree", "na", "No sim on this bet", blocks=False)
@@ -280,29 +395,44 @@ def evaluate(r, profile):
 
 
 def justin_verdict(r):
-    """PLAY only when every blocking check passes. Pending goalies stay pending. Out stays out."""
-    gates = r.get("gates") or {}
-    lineup = (gates.get("Lineup") or ("na",))[0]
-    checks = r.get("profile_checks") or []
+    """PLAY only when every blocking check passes. Pending goalies stay
+    pending. Out stays out. A blocking fail outranks pending (matching
+    signals.effective_verdict): a pick that already failed a check is NO,
+    not "wait for news" that cannot revive it. No checks at all is NO,
+    never a default PLAY."""
+    if not isinstance(r, dict):
+        return
+    gates = r.get("gates") if isinstance(r.get("gates"), dict) else {}
+    lineup_pair = gates.get("Lineup")
+    lineup = lineup_pair[0] if isinstance(lineup_pair, (list, tuple)) \
+        and lineup_pair else "na"
+    checks = [c for c in (r.get("profile_checks") or [])
+              if isinstance(c, dict)] \
+        if isinstance(r.get("profile_checks"), (list, tuple)) else []
+    blocking = [c for c in checks if c.get("blocks")]
     if lineup == "fail":
         r["verdict"] = "OUT"
-        return
-    if lineup == "pending" or any(c["status"] == "pending" and c["blocks"] for c in checks):
-        r["verdict"] = "PENDING"
-        return
-    if any(c["status"] == "fail" and c["blocks"] for c in checks):
+    elif any(c.get("status") == "fail" for c in blocking):
         r["verdict"] = "NO"
-        return
-    r["verdict"] = "PLAY"
+    elif lineup == "pending" or any(c.get("status") == "pending"
+                                    for c in blocking):
+        r["verdict"] = "PENDING"
+    elif blocking and all(c.get("status") == "pass" for c in blocking):
+        r["verdict"] = "PLAY"
+    else:
+        r["verdict"] = "NO"
 
 
 def slip_flags(legs):
     """Same player, same game, and NHL team totals inside a combo. Shown on the slip."""
     flags = []
     by_player, by_game = {}, {}
+    legs = [leg for leg in (legs or []) if isinstance(leg, dict)]
     for leg in legs:
         if leg.get("market") not in ("Moneyline", "Spread", "Game Total", "Team Total"):
-            key = (leg.get("event_id"), (leg.get("selection") or "").lower())
+            sel = leg.get("selection")
+            key = (leg.get("event_id"),
+                   sel.lower() if isinstance(sel, str) else "")
             by_player.setdefault(key, []).append(leg)
         by_game.setdefault(leg.get("event_id"), []).append(leg)
     for xs in by_player.values():
@@ -325,4 +455,5 @@ def _combo_ok(legs):
 
 
 def blocks_fail(checks):
-    return [c for c in checks or [] if c.get("blocks") and c.get("status") == "fail"]
+    return [c for c in (checks or []) if isinstance(c, dict)
+            and c.get("blocks") and c.get("status") == "fail"]
