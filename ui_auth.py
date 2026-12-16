@@ -10,7 +10,8 @@ signature, never the passcode. It's signed with a random key kept in the props_s
 (or APP_SESSION_SECRET, if set) mixed with the passcode, so changing the passcode, or Sign out on all
 devices in Settings, ends every remembered sign-in.
 
-Storage goes through remember_component/, a real bidirectional Streamlit component. The old
+Storage goes through a bidirectional Streamlit v2 component (inline JS in
+ui_auth.py; remember_component/ is the legacy v1 fallback). The old
 approach set document.cookie from components.html, whose sandboxed srcdoc iframe has an opaque
 origin: the cookie never landed on the app's origin, so st.context.cookies never saw it and the
 passcode was asked every visit. The component iframe is same-origin, so it can persist the token
@@ -20,6 +21,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import sys
 import time
 
 try:
@@ -96,7 +98,7 @@ def _base_secret(create=True):
                 _KEY_SETTING, secrets.token_hex(32)) or ""
         return base
     except Exception as exc:
-        core.log_fail("remember", exc)
+        core.log_fail("remember", exc, optional=True)
         return ""
 
 
@@ -137,8 +139,66 @@ def _cookie():
 
 _component = None
 
+# Inline JS for the v2 component: runs in the app page itself (no iframe,
+# no separate frontend files for Streamlit Cloud to serve), so
+# localStorage/cookies here are the app origin's and survive visits.
+_REMEMBER_JS = """
+export default function(component) {
+  const { data, setStateValue } = component;
+  const args = data || {};
+  const name = args.cookie || "bba_remember";
+  let stored = "";
+  try { stored = window.localStorage.getItem(name) || ""; } catch (e) {}
+  if (!stored) {
+    const parts = document.cookie ? document.cookie.split(";") : [];
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i].trim();
+      if (part.indexOf(name + "=") === 0) stored = part.slice(name.length + 1);
+    }
+  }
+  if (args.op === "set" && args.token) {
+    stored = args.token;
+    try { window.localStorage.setItem(name, stored); } catch (e) {}
+    try {
+      document.cookie = name + "=" + stored + "; max-age=" +
+        (args.max_age || 7776000) + "; path=/; secure; samesite=lax";
+    } catch (e) {}
+  } else if (args.op === "clear") {
+    stored = "";
+    try { window.localStorage.removeItem(name); } catch (e) {}
+    try {
+      document.cookie = name + "=; max-age=0; path=/; secure; samesite=lax";
+    } catch (e) {}
+  }
+  const value = { token: stored, op_done: args.op_id || 0 };
+  const fingerprint = JSON.stringify(value);
+  if (window.__bbaRememberLast !== fingerprint) {
+    window.__bbaRememberLast = fingerprint;
+    setStateValue("state", value);
+  }
+}
+"""
+
+
+def _remember_mount():
+    """The v2 mount callable, registered once per process.
+
+    Cached outside this module (sys.modules) because app.py reloads
+    ui_auth after deploys -- and, via the freshen/LOADED_AT interplay,
+    effectively every rerun. Re-registering a component each rerun is
+    exactly what the v2 docs warn against, and the old v1
+    declare_component path raised on Streamlit Cloud (the
+    "remember component" banner), so the token never stored.
+    """
+    cache = sys.modules.setdefault("_bba_remember_mount", {})
+    if "mount" not in cache:
+        cache["mount"] = st.components.v2.component(
+            "bba_remember_v3", js=_REMEMBER_JS)
+    return cache["mount"]
+
 
 def _remember_component():
+    """Legacy v1 fallback for Streamlit without components.v2."""
     global _component
     if _component is None:
         import streamlit.components.v1 as components
@@ -146,6 +206,17 @@ def _remember_component():
                             "remember_component")
         _component = components.declare_component("bba_remember_v2", path=path)
     return _component
+
+
+def _render_remember(args):
+    """Mount the storage component; return its {token, op_done} dict
+    or None while it has not answered yet this session."""
+    if getattr(getattr(st, "components", None), "v2", None) is not None:
+        result = _remember_mount()(
+            data=args, key="bba_remember_device",
+            default={"state": None}, on_state_change=lambda: None)
+        return getattr(result, "state", None)
+    return _remember_component()(key="bba_remember_device", default=None, **args)
 
 
 def _queue_op(op, token=""):
@@ -162,23 +233,29 @@ def _device_token():
     token is None while the component has not answered yet this session,
     else the stored token ("" when the device holds none). A queued op is
     sent with the render and dropped once the component acks its id.
+    Component trouble is NOT a data failure: it must never trip the
+    "Data stale or failed" banner (optional=True keeps it out), and a
+    later answer clears any entry an older build left there.
     """
     pending = st.session_state.get("_remember_op") or {}
     try:
-        value = _remember_component()(
-            op=pending.get("op") or "read",
-            token=pending.get("token") or "",
-            op_id=pending.get("id") or 0,
-            cookie=COOKIE,
-            max_age=REMEMBER_DAYS * 86400,
-            key="bba_remember_device",
-            default=None,
-        )
+        value = _render_remember({
+            "op": pending.get("op") or "read",
+            "token": pending.get("token") or "",
+            "op_id": pending.get("id") or 0,
+            "cookie": COOKIE,
+            "max_age": REMEMBER_DAYS * 86400,
+        })
     except Exception as exc:  # component unavailable: fall back to passcode
-        core.log_fail("remember_component", exc)
+        core.log_fail("remember_component", exc, optional=True)
+        if pending:
+            st.session_state["_remember_failed"] = True
         return "", True
     if not isinstance(value, dict):
         return None, False
+    clear = getattr(core, "clear_where", None)
+    if clear:
+        clear("remember_component", "remember")
     if pending and value.get("op_done") == pending.get("id"):
         st.session_state.pop("_remember_op", None)
     tok = value.get("token")
