@@ -172,6 +172,18 @@ st.markdown("<style>" + FONTS + """
   .tk-head {display: flex; justify-content: space-between; align-items: center; gap: 8px;
       height: 32px; font-size: .78rem; color: var(--fog);}
   .tk-head .gm {white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;}
+  /* live score strip on cards / game header (display only) */
+  .lv {display: inline-block; margin: 2px 0 8px; padding: 3px 10px; border-radius: 999px;
+      font-family: var(--display); font-weight: 800; font-size: .92rem; letter-spacing: .02em;
+      font-variant-numeric: tabular-nums; white-space: nowrap; max-width: 100%;
+      overflow: hidden; text-overflow: ellipsis;}
+  .lv-live {background: rgba(255,92,108,.16); color: #FFB3BA; border: 1px solid rgba(255,92,108,.45);}
+  .lv-final {background: rgba(154,171,188,.14); color: var(--chalk); border: 1px solid var(--line);}
+  .lv-postponed {background: rgba(245,193,74,.14); color: var(--heat); border: 1px solid rgba(245,193,74,.4);}
+  .mu .mid .sc {font-family: var(--display); font-weight: 900; font-size: 1.45rem; color: var(--chalk);
+      font-variant-numeric: tabular-nums; line-height: 1.05;}
+  .mu .mid .lvp {font-size: .72rem; font-weight: 700; color: #FFB3BA; white-space: nowrap;}
+  .mu .mid .lvp.fin {color: var(--fog);}
   .tk-body {display: grid; grid-template-columns: 104px 1fr; gap: 14px; align-items: center;}
   .sb {text-align: center; padding: 6px 4px 8px; border-radius: 10px; background: #0A1522;
       border: 1px solid var(--line);}
@@ -1590,7 +1602,42 @@ def win_burst(tix):
         core.log_fail("win burst", _exc)
 
 
-def card(r, highlight, compact=False):
+def score_strip_html(info):
+    """Compact live/final score pill for a card; '' pregame or unmatched,
+    so the card renders exactly as it did without scores."""
+    if not info:
+        return ""
+    return f'<div><span class="lv lv-{info["state"]}">{_esc(info["text"])}</span></div>'
+
+
+def scores_for_rows(rows):
+    """{(sport, event_id): score info} for a slate of bet rows — one ESPN
+    fetch per league (45s cache in core), never per card. Fail-soft."""
+    by_sport = {}
+    for r in rows or []:
+        if r.get("sport") and r.get("event_id") and r.get("home") and r.get("away"):
+            by_sport.setdefault(r["sport"], {})[r["event_id"]] = (
+                r["event_id"], r["home"], r["away"], r.get("commence"))
+    out = {}
+    for sport, games in by_sport.items():
+        try:
+            for gid, info in core.live_scores(sport, list(games.values())).items():
+                out[(sport, gid)] = info
+        except Exception:
+            pass  # scores are decoration; never break the cards
+    return out
+
+
+def scores_for_games(sport, games):
+    """{game id: score info} for tonight's game list. Fail-soft."""
+    try:
+        return core.live_scores(sport, [(g["id"], g["home_team"], g["away_team"],
+                                         g["commence_time"]) for g in games or []])
+    except Exception:
+        return {}
+
+
+def card(r, highlight, compact=False, score=None):
     pill = (verdict_pill(r) if highlight == "gate"
             else f'<span class="vd" style="background:#2BD47D">+{r["ev"]}% EV</span>' if highlight == "ev"
             else f'<span class="vd" style="background:#F2EFE6">{r["agreement"]} agreement</span>')
@@ -1616,6 +1663,7 @@ def card(r, highlight, compact=False):
         detail_bits = stat_strip(r) + extra + why_html(r) + line_shop_html(r)
         return H(f"""<div class="tk tk-compact v-{(r.get('verdict') or 'no').lower()}{' tc' if tv else ''}" style="{tv}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
+    {score_strip_html(score)}
     <div class="tk-body">
       <div class="sb rg">{ring(r['prob'], sub="to hit", size=72, big=True)}</div>
       <div>
@@ -1632,6 +1680,7 @@ def card(r, highlight, compact=False):
     <details class="bks"><summary>Why + stats</summary>{read_strip(r)}{detail_bits}</details></div></div>""")
     return H(f"""<div class="tk v-{(r.get('verdict') or 'no').lower()}{' tc' if tv else ''}" style="{tv}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
+    {score_strip_html(score)}
     <div class="tk-body">
       <div class="sb rg">{ring(r['prob'], sub="to hit", size=112, big=True)}</div>
       <div>
@@ -1854,10 +1903,13 @@ def show(picks, highlight, tab, limit=8, compact=False):
     legs = st.session_state.setdefault("parlay", {})
     seen = set()
     picks = [r for r in picks if not (pk(r) in seen or seen.add(pk(r)))]
+    scores = scores_for_rows(picks[:limit])
     for r in picks[:limit]:
         k = pk(r)
         with st.container(border=True):
-            st.markdown(card(r, highlight, compact), unsafe_allow_html=True)
+            st.markdown(card(r, highlight, compact,
+                             score=scores.get((r.get("sport"), r.get("event_id")))),
+                        unsafe_allow_html=True)
             # Two primary actions on the card; Watch / Share / copy fold
             # into More so each card is one row shorter on a phone.
             a, b, c = st.columns(3)
@@ -2663,7 +2715,7 @@ def player_html(name, rs, open_):
       <div class="chs">{chips}</div></summary><div class="plb">{body}</div></details>""")
 
 
-def game_header(gv):
+def game_header(gv, score=None):
     g, c = gv["game"], gv["ctx"].get(gv["id"], {})
     when = local_time(g["commence_time"])
     logo = lambda t: img((c.get("logo") or {}).get(tkey(t), ""), "tlogo")
@@ -2672,6 +2724,7 @@ def game_header(gv):
     return H(f"""<div class="gh" style="background:linear-gradient(110deg, #{col(g['away_team'])}55, #131a26 45%, #131a26 55%, #{col(g['home_team'])}55)">
       <div class="ghm"><div class="tm">{logo(g['away_team'])}<span class="{fit(g['away_team'], 16, 21)}">{g['away_team']}</span></div><div class="at">@</div>
       <div class="tm">{logo(g['home_team'])}<span class="{fit(g['home_team'], 16, 21)}">{g['home_team']}</span></div></div>
+      {score_strip_html(score)}
       <div>{c.get('listed') or when} · odds from {local_time(gv['pulled'])} ({src})</div>
       <div>{" · ".join(describe(c))}</div></div>""")
 
@@ -2714,7 +2767,9 @@ def game_view(gv, min_prob):
     st.markdown(ui_panels.hero_html(rows, gv.get("game", {}).get("home_team") and
                                  f"{gv['game'].get('away_team', '')} @ {gv['game'].get('home_team', '')}"
                                  or "Tonight's plays"), unsafe_allow_html=True)
-    st.markdown(game_header(gv), unsafe_allow_html=True)
+    st.markdown(game_header(gv, score=scores_for_games(
+        gv.get("sport"), [{**gv["game"], "id": gv["id"]}]).get(gv["id"])),
+        unsafe_allow_html=True)
     openers_button(gv, min_prob)
     count = lambda v: sum(r.get("verdict") == v for r in rows)
     tiles = [("Bets priced", len(rows), ""), ("✅ Pass every check", count("PLAY"), "#4ade80"),
@@ -2811,7 +2866,7 @@ def team_look(sport, games):
     return out
 
 
-def matchup_html(g, look, status):
+def matchup_html(g, look, status, score=None):
     def side(name, right=False):
         logo, rec, ab = look.get(tkey(name), ("", "", "", ""))[:3]
         nick = name.split()[-1] if not name.endswith("Sox") else " ".join(name.split()[-2:])
@@ -2825,8 +2880,21 @@ def matchup_html(g, look, status):
         r_, g_, b_ = (int(c[i:i + 2], 16) for i in (0, 2, 4)) if len(c) == 6 else (51, 65, 85)
         return f"rgba({r_},{g_},{b_},.42)", f"rgb({r_},{g_},{b_})"
     (ga, ca), (gb, cb) = glow(g["away_team"]), glow(g["home_team"])
-    return H(f"""<div class="mu" style="--ga:{ga};--gb:{gb};--ca:{ca};--cb:{cb}">{side(g['away_team'])}<div class="mid">{soon}<div class="t">{local_time(g['commence_time'])}</div>
-    <div class="s">{status}</div></div>{side(g['home_team'], True)}</div>""")
+    if score and score["state"] in ("live", "final"):
+        # Live/final: the score takes the tip-time slot (away–home, same
+        # orientation as the team columns either side of it).
+        dot = "🔴 " if score["state"] == "live" else ""
+        mid = (f'<div class="sc">{score["away_score"]}–{score["home_score"]}</div>'
+               f'<div class="lvp{" fin" if score["state"] == "final" else ""}">'
+               f'{dot}{_esc(score["period"])}</div>'
+               f'<div class="s">{status}</div>')
+    elif score and score["state"] == "postponed":
+        mid = (f'{soon}<div class="t">{local_time(g["commence_time"])}</div>'
+               f'<div class="lvp fin">⏸ Postponed</div><div class="s">{status}</div>')
+    else:
+        mid = (f'{soon}<div class="t">{local_time(g["commence_time"])}</div>'
+               f'<div class="s">{status}</div>')
+    return H(f"""<div class="mu" style="--ga:{ga};--gb:{gb};--ca:{ca};--cb:{cb}">{side(g['away_team'])}<div class="mid">{mid}</div>{side(g['home_team'], True)}</div>""")
 
 
 def open_game(g, sport):
@@ -3339,6 +3407,7 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     if am and am[0] == sport:
         st.caption("⚡ " + am[1])
     look = team_look(sport, [{"commence_time": g["commence_time"]} for g in games])
+    scores = scores_for_games(sport, games)
     for g in games:
         b = boards.get(g["id"])
         if b:
@@ -3350,7 +3419,8 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                 or "no plays yet"
         else:
             status = "not pulled yet"
-        st.markdown(matchup_html(g, look, status), unsafe_allow_html=True)
+        st.markdown(matchup_html(g, look, status, score=scores.get(g["id"])),
+                    unsafe_allow_html=True)
         st.button("Open game", key=f"g_{g['id']}", on_click=open_game, args=(g, sport), width="stretch")
     bankroll_panel(compact=True)
     watchlist_panel()

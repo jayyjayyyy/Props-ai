@@ -113,3 +113,193 @@ def weather_pick(hourly,target):
             "rain_pct":v("precipitation_probability"),
             "wind_mph":round(v("wind_speed_10m")),"gust_mph":round(v("wind_gusts_10m") or 0),
             "precip_in":v("precipitation")}
+
+# ---------- live scores (display only; never feeds pricing) ----------
+# Pure parse/match/format for ESPN scoreboard events. core.py fetches with a
+# short timeout and a ~45s cache; anything unmatched or malformed returns
+# None/"" here so cards render exactly as they did without a score.
+
+import re as _re
+
+def _team_key(name):
+    """Nickname key, mirroring core.tkey ('LA Clippers' == 'Los Angeles Clippers')."""
+    w = str(name or "").lower().replace(".", "").split()
+    if not w:
+        return ""
+    return " ".join(w[-2:]) if w[-1] == "sox" else w[-1]
+
+def _team_full(name):
+    """Full-name key, mirroring core.team_full (keeps same-nickname schools apart)."""
+    n = " ".join(str(name or "").lower().replace(".", "").replace("&", "and")
+                 .replace("'", "").split())
+    return ("la " + n[12:]) if n.startswith("los angeles ") else n
+
+def _score_int(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return int(f) if math.isfinite(f) and f >= 0 else None
+
+def parse_score_event(event):
+    """One ESPN scoreboard event -> flat score dict, or None if unusable.
+    Orientation comes from ESPN's homeAway, never competitor order."""
+    try:
+        comp = (event.get("competitions") or [{}])[0]
+        status = comp.get("status") or event.get("status") or {}
+        stype = status.get("type") or {}
+        sides = {}
+        for c in comp.get("competitors", []) or []:
+            team = c.get("team") or {}
+            side = c.get("homeAway")
+            if side not in ("home", "away") or not team.get("displayName"):
+                continue
+            sides[side] = {"name": team["displayName"],
+                           "abbr": (team.get("abbreviation") or "").strip(),
+                           "score": _score_int(c.get("score"))}
+        if set(sides) != {"home", "away"}:
+            return None
+        start = None
+        try:
+            start = datetime.fromisoformat(str(event.get("date")).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            pass
+        return {"id": str(event.get("id") or ""), "start": start,
+                "state": (stype.get("state") or "").lower(),
+                "type": (stype.get("name") or "").upper(),
+                "completed": bool(stype.get("completed")),
+                "period": status.get("period"),
+                "clock": (status.get("displayClock") or "").strip(),
+                "short": (stype.get("shortDetail") or "").strip(),
+                "detail": (stype.get("detail") or "").strip(),
+                "home": sides["home"], "away": sides["away"]}
+    except Exception:
+        return None
+
+def match_score_event(entries, home, away, start):
+    """The parsed ESPN entry for an odds-feed game: nickname match, full-name
+    ties settled first, doubleheaders by nearest start (mirrors
+    core.espn_match). A 'match' >6h from the listed start is a different
+    game (postponed/rescheduled), not this one."""
+    keys = {_team_key(home), _team_key(away)}
+    want = {_team_full(home), _team_full(away)}
+    hits = []
+    for e in entries or []:
+        if not e:
+            continue
+        names = [e["home"]["name"], e["away"]["name"]]
+        if {_team_key(n) for n in names} == keys and len(keys) == 2:
+            hits.append((e, {_team_full(n) for n in names} == want))
+    if not hits:
+        return None
+    full = [h for h in hits if h[1]]
+    pool = full or hits
+    def gap(h):
+        s = h[0].get("start")
+        if not s or not start:
+            return float("inf")
+        try:
+            return abs((s - start).total_seconds())
+        except Exception:
+            return float("inf")
+    best = min(pool, key=gap)
+    # Unlike grading, a score must be THIS game: yesterday's final between
+    # the same teams must never attach to tonight's card, so start-time
+    # proximity is required whenever ESPN gave us a start to compare.
+    if gap(best) <= 6 * 3600:
+        return best[0]
+    return best[0] if len(pool) == 1 and best[1] and gap(best) == float("inf") else None
+
+_ORD = {"1st": 1, "2nd": 2, "3rd": 3, "4th": 4, "5th": 5, "6th": 6, "7th": 7}
+
+def _period_label(entry, sport):
+    """'Q3 · 4:12' / 'P2 · 12:34' / '2nd Half · 4:12' / 'Top 5th' /
+    'Halftime' / 'OT · 1:02' from ESPN's own status fields."""
+    short = entry.get("short") or ""
+    typ = entry.get("type") or ""
+    low = short.lower()
+    if "halftime" in low or typ == "STATUS_HALFTIME":
+        return "Halftime"
+    if "intermission" in low or low.startswith("end of"):
+        # 'End of 1st Period' / '1st Intermission' -> 'End of P1'
+        m = _re.search(r"(1st|2nd|3rd)", low)
+        return f"End of P{_ORD[m.group(1)]}" if m and sport == "NHL" else (short or "Intermission")
+    if sport == "MLB":
+        m = _re.match(r"(top|bot|bottom|mid|end)\s+(?:of\s+)?(\d+(?:st|nd|rd|th))", low)
+        if m:
+            half = {"top": "Top", "bot": "Bottom", "bottom": "Bottom",
+                    "mid": "Mid", "end": "End"}[m.group(1)]
+            return f"{half} {m.group(2)}"
+        if entry.get("period"):
+            return f"Inning {entry['period']}"
+        return short
+    # '4:12 - 3rd Quarter' / '12:34 - 2nd Period' / '4:12 - 2nd Half' / '1:02 - OT'
+    m = _re.match(r"([\d:.]+)\s*-\s*(.+)$", short)
+    clock, what = (m.group(1), m.group(2).strip()) if m else (entry.get("clock") or "", short)
+    wl = what.lower()
+    q = _re.match(r"(1st|2nd|3rd|4th)\s+quarter", wl)
+    p = _re.match(r"(1st|2nd|3rd)\s+period", wl)
+    h = _re.match(r"(1st|2nd)\s+half", wl)
+    if q:
+        label = f"Q{_ORD[q.group(1)]}"
+    elif p:
+        label = f"P{_ORD[p.group(1)]}"
+    elif h:
+        label = f"{h.group(1)} Half"
+    elif wl in ("ot", "overtime") or wl.startswith("ot ") or "overtime" in wl:
+        label = "OT"
+    elif wl in ("so", "shootout") or "shootout" in wl:
+        label = "SO"
+    elif what and not _re.match(r"[\d:.]+$", what):
+        label = what
+    else:
+        # Fall back to period + clock, mapped per sport.
+        per = entry.get("period")
+        if not per:
+            return clock
+        if sport == "NHL":
+            label = f"P{per}" if per <= 3 else ("OT" if per == 4 else "SO")
+        elif sport == "NCAAB":
+            label = f"{'1st' if per == 1 else '2nd'} Half" if per <= 2 else "OT"
+        else:
+            label = f"Q{per}" if per <= 4 else "OT"
+    return f"{label} · {clock}" if clock and clock not in ("0:00", "0.0") else label
+
+def score_info(entry, sport):
+    """Display dict for a matched entry, or None when there's nothing to
+    show (pregame, or a live/final game whose scores didn't parse).
+    Pregame keeps the existing tip-time display — no clutter."""
+    if not entry:
+        return None
+    typ = entry.get("type") or ""
+    state = entry.get("state") or ""
+    a, h = entry["away"], entry["home"]
+    abbr = lambda s: s["abbr"] or _team_key(s["name"]).upper()[:4]
+    if "POSTPONED" in typ or "CANCELED" in typ or "CANCELLED" in typ:
+        word = "Postponed" if "POSTPONED" in typ else "Canceled"
+        return {"state": "postponed", "period": word, "text": f"⏸ {word}",
+                "away_abbr": abbr(a), "home_abbr": abbr(h),
+                "away_score": None, "home_score": None}
+    if state == "pre":
+        return None
+    if a["score"] is None or h["score"] is None:
+        return None
+    line = f"{abbr(a)} {a['score']} @ {abbr(h)} {h['score']}"
+    if state == "post" or entry.get("completed"):
+        extra = ""
+        m = _re.search(r"final\s*/\s*(ot|so|\d+ot)", (entry.get("short") or "").lower())
+        if m:
+            extra = "/" + m.group(1).upper()
+        return {"state": "final", "period": f"Final{extra}",
+                "text": f"FINAL{extra} — {line}",
+                "away_abbr": abbr(a), "home_abbr": abbr(h),
+                "away_score": a["score"], "home_score": h["score"]}
+    if state != "in":
+        return None
+    period = _period_label(entry, sport)
+    delayed = "DELAY" in typ
+    head = "⏸ Delayed" if delayed else "🔴 LIVE"
+    text = f"{head} {period} — {line}" if period else f"{head} — {line}"
+    return {"state": "live", "period": period, "text": text,
+            "away_abbr": abbr(a), "home_abbr": abbr(h),
+            "away_score": a["score"], "home_score": h["score"]}
