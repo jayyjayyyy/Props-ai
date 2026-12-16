@@ -2184,13 +2184,50 @@ def player_index(espn, c):
     return out
 
 
+def efficiency_expected_total(team_game_lists):
+    """Expected game total from opponent-adjusted efficiency alone.
+
+    Each team's offence and defence are rated against the sample league
+    mean (shrunk toward it), then crossed: expected score = offence x
+    opponent defence / league. Raw recent totals confound pace with
+    efficiency and schedule strength -- a high total can mean fast
+    teams, efficient ones, or weak past opponents. Crossing offence
+    with tonight's defence removes the schedule part; without
+    possession data the teams' own pace still sits inside their
+    ratings, so pace_ratio is a residual, not a pure tempo read.
+    None when either side is too thin."""
+    lists = [g for g in team_game_lists if g and len(g) >= 3]
+    if len(lists) < 2:
+        return None
+    league = sum(g["for"] for lst in lists for g in lst) / \
+        max(sum(len(lst) for lst in lists), 1)
+    if league <= 0:
+        return None
+    ratings = []
+    for lst in lists[:2]:
+        n = len(lst)
+        off = (sum(g["for"] for g in lst) + 5 * league) / (n + 5)
+        dfn = (sum(g["against"] for g in lst) + 5 * league) / (n + 5)
+        ratings.append((off, dfn))
+    (off_a, def_a), (off_b, def_b) = ratings
+    return off_a * def_b / league + off_b * def_a / league
+
+
 def pace_ratio(espn, c, total_line):
-    """Tonight's market total vs both teams' recent average game total (>1 = faster/higher)."""
-    tots = []
-    for tid in (c.get("team_map") or {}).values():
-        if tid:
-            tots += [g["for"] + g["against"] for g in team_games(espn, tid)]
-    if not tots or not total_line:
+    """Pace residual: market total vs the efficiency-expected total.
+
+    >1 = the market expects more scoring than both teams' opponent-
+    adjusted efficiency explains, i.e. a faster game. Falls back to
+    the raw recent-total comparison when efficiency ratings are thin."""
+    lists = [team_games(espn, tid)
+             for tid in (c.get("team_map") or {}).values() if tid]
+    if not total_line:
+        return None
+    expected = efficiency_expected_total(lists)
+    if expected:
+        return total_line / expected
+    tots = [g["for"] + g["against"] for lst in lists for g in lst]
+    if not tots:
         return None
     return total_line / (sum(tots) / len(tots))
 
