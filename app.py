@@ -33,6 +33,7 @@ for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs,
     except Exception:
         pass
 import freshen  # noqa: E402
+from logutil import redact  # noqa: E402
 # The engine's own helpers come first; if any of them changed, reload the engine too, since
 # it copies names out of them (log_fail, devig, ...).
 if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "names")):
@@ -3184,7 +3185,7 @@ def track_record():
     try:
         data = ui_guard.dict_rows(record_picks())
     except Exception as e:
-        st.error(f"Couldn't load picks: {e}")
+        st.error(f"Couldn't load picks: {redact(e)}")
         return
     st.subheader("🤖 The app's picks")
     if not data:
@@ -3315,7 +3316,7 @@ def track_record():
                      for k, v in vrep["by_price_bucket"].items()]),
                     hide_index=True, width="stretch")
         except Exception as e:
-            st.caption(f"Validation unavailable: {e}")
+            st.caption(f"Validation unavailable: {redact(e)}")
         try:
             import backtest as backtest_mod
             import model as model_mod
@@ -3328,7 +3329,7 @@ def track_record():
             for line in backtest_mod.report_lines(bt):
                 st.caption(line)
         except Exception as e:
-            st.caption(f"Backtest unavailable: {e}")
+            st.caption(f"Backtest unavailable: {redact(e)}")
 
         st.subheader("🧠 What the app has learned")
         import time as _t
@@ -3645,7 +3646,7 @@ def openers_button(gv, min_prob):
             try:
                 res = core.opening_lines(gv["sport"], gv["game"], markets, sharp, exchanges)
             except requests.HTTPError as e:
-                st.error(f"Historical odds error: {e}. Your plan may not include historical data.")
+                st.error(f"Historical odds error: {redact(e)}. Your plan may not include historical data.")
                 return
             if not res["rows"]:
                 st.warning("No early odds found for this game.")
@@ -4112,7 +4113,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                     load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=alts,
                               team_props=st.session_state.get("team_props", True))
                 except requests.HTTPError as e:
-                    st.error(f"Odds API error: {e}")
+                    st.error(f"Odds API error: {redact(e)}")
                     break
             boards_cached.clear()
             st.rerun()
@@ -4394,7 +4395,7 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                             team_props=st.session_state.get("team_props", True))
                 except requests.HTTPError as e:
                     _skel.empty()
-                    st.error(f"Odds API error: {e}. Check your key or remaining credits.")
+                    st.error(f"Odds API error: {redact(e)}. Check your key or remaining credits.")
                     return []
             _skel.empty()
             boards_cached.clear()
@@ -4448,7 +4449,7 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             key=lambda g: str(g["commence_time"]))
         if not games:
             if isinstance(e, requests.HTTPError):
-                st.error(f"Odds API error: {e}. Check your key.")
+                st.error(f"Odds API error: {redact(e)}. Check your key.")
             else:
                 st.error(f"Couldn't reach the Odds API just now "
                          f"({type(e).__name__}), and no saved board to "
@@ -4659,7 +4660,7 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
                 res = scan(sport, max_games, sharp, exchanges, stale_min, min_prob, force=force)
             except requests.HTTPError as e:
                 _skel.empty()
-                st.error(f"Odds API error: {e}. Check your key or remaining credits.")
+                st.error(f"Odds API error: {redact(e)}. Check your key or remaining credits.")
                 return []
             _skel.empty()
             boards_cached.clear()
@@ -4744,7 +4745,7 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
                         ui_guard.dict_rows(res.get("inj")), ctx_text,
                         res.get("news") or [])
                 except Exception as e:
-                    st.error(f"Gemini error: {e}")
+                    st.error(f"Gemini error: {redact(e)}")
         if isinstance(st.session_state.get("ai"), str):
             st.markdown(st.session_state.ai)
     with t4:
@@ -5683,7 +5684,7 @@ def line_history_block(sport, prof, pick, mk, games, line, side):
                         ui_guard.text(prof.get("team_name") or pick.get("team_name", "")),
                         mk, ui_guard.dict_rows(games), n=n)
                 except requests.HTTPError as e:
-                    st.error(f"Historical odds error: {e}. Your plan may not include historical data.")
+                    st.error(f"Historical odds error: {redact(e)}. Your plan may not include historical data.")
                     return
             st.session_state[key] = ui_guard.dict_rows(hist)[:30]
             used_n = int(ui_guard.clamp(used, 0, 100000, 0))
@@ -5940,7 +5941,7 @@ def settings_tab():
             core.save_setting("auto_pull", "1" if on else "0")
             st.toast("Saved")
         except Exception as e:
-            st.error(f"Couldn't save: {e}")
+            st.error(f"Couldn't save: {redact(e)}")
 
     st.subheader("💾 Saved pulls")
     st.caption("Every pull is saved. Until it's older than this, opening the game or scanning reuses it "
@@ -5964,7 +5965,7 @@ def settings_tab():
             core.save_setting("reuse_min", str(reuse[pick_]))
             st.toast("Saved")
         except Exception as e:
-            st.error(f"Couldn't save: {e}")
+            st.error(f"Couldn't save: {redact(e)}")
     ui_auth.account_section()
 
 def weights_section():
@@ -6007,7 +6008,7 @@ def weights_section():
             core.load_user_weights()
             st.success("Saved. New pulls use these weights.")
         except Exception as e:
-            st.error(f"Couldn't save: {e}")
+            st.error(f"Couldn't save: {redact(e)}")
     if b.button("Reset to default", width="stretch"):
         st.session_state["w_reset"] = True
         if core.SB_ON:
@@ -6122,7 +6123,7 @@ def train_section(sport):
                     and ui_guard.text(e.get("away_team"))
                     and ui_guard.text(e.get("home_team"))][:per_day]
             except requests.HTTPError as e:
-                st.error(f"Historical odds error: {e}. Your plan may not include historical data.")
+                st.error(f"Historical odds error: {redact(e)}. Your plan may not include historical data.")
                 return
             for i, ev in enumerate(evs):
                 bar.progress(min(1.0, (d - 1 + (i + 1) / max(len(evs), 1)) / days),
@@ -6130,7 +6131,7 @@ def train_section(sport):
                 try:
                     result = core.backfill_game(sport, ev, tmk, sharp, False)
                 except requests.HTTPError as e:
-                    st.warning(f"Skipped a game: {e}")
+                    st.warning(f"Skipped a game: {redact(e)}")
                     continue
                 if isinstance(result, (list, tuple)) and len(result) >= 2:
                     saved += int(ui_guard.clamp(result[0], 0, 1000000, 0))
@@ -7177,7 +7178,7 @@ def sim_totals(sport, D):
             k = pull_live_lines(sport, D)
             st.toast(f"Lines for {k} games")
         except Exception as e:
-            st.error(f"Couldn't pull lines: {e}")
+            st.error(f"Couldn't pull lines: {redact(e)}")
     if b.button("🔄 Re-run every game", width="stretch", key=f"tl_run_{sport}"):
         st.session_state.pop(f"memo_tl_{sport}", None)
     if live:
@@ -7543,7 +7544,7 @@ def sim_tab(sport):
         with st.spinner(f"Loading {sport} box scores and injuries…"):
             D = sim_data(sport)
     except Exception as e:
-        st.error(f"Couldn't load the {sport} stats: {e}")
+        st.error(f"Couldn't load the {sport} stats: {redact(e)}")
         return
     D = D if isinstance(D, dict) else {}
     if sport == "NFL":

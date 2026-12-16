@@ -29,7 +29,7 @@ import pricing
 import profiles
 import signals as signals_mod
 import usage_feeds
-from logutil import log_fail, db_error_info, classify_db_error, note_success
+from logutil import log_fail, db_error_info, classify_db_error, note_success, redact
 from pricing import canonical_prob, decimal, devig, fmt_odds, implied
 from names import player_key as _player_key
 
@@ -525,10 +525,22 @@ def sigma_for(mk, sport, line):
 
 
 @cache(300)
+def _safe_request_error(exc):
+    """Same requests exception type/status, but with the credential
+    scrubbed from its message: requests embeds the full URL (apiKey
+    included) in HTTPError/ConnectionError strings, and callers show
+    str(e) in the app, logs, and failure pushes. response is kept so
+    status checks (e.response.status_code) keep working."""
+    return type(exc)(redact(exc), response=getattr(exc, "response", None))
+
+
 def get(url, **params):
     """Cached for 5 minutes so re-runs don't burn API credits."""
-    r = requests.get(url, params=params, timeout=30)
-    r.raise_for_status()
+    try:
+        r = requests.get(url, params=params, timeout=30)
+        r.raise_for_status()
+    except requests.RequestException as e:
+        raise _safe_request_error(e) from None
     return r.json(), r.headers.get("x-requests-remaining")
 
 
@@ -679,7 +691,7 @@ def check_odds_key(key):
     try:
         r = requests.get(BASE, params={"apiKey": key}, timeout=15)
     except Exception as e:
-        return False, None, None, f"Couldn't reach The Odds API: {e}"
+        return False, None, None, f"Couldn't reach The Odds API: {redact(e)}"
     left, used = r.headers.get("x-requests-remaining"), r.headers.get("x-requests-used")
     if r.status_code == 200:
         return True, left, used, "Key works"
@@ -687,7 +699,7 @@ def check_odds_key(key):
         msg = r.json().get("message", r.text[:120])
     except ValueError:
         msg = r.text[:120]
-    return False, left, used, msg or f"HTTP {r.status_code}"
+    return False, left, used, redact(msg) or f"HTTP {r.status_code}"
 
 
 # ---------- odds ----------
@@ -1679,7 +1691,7 @@ def line_moves(rows):
             _saved = len(snap)
     except Exception as _exc:
         log_fail("core", _exc)
-        _save_error = str(_exc)
+        _save_error = redact(_exc)
     apply_momentum(rows)
     return {"saved": _saved, "error": _save_error}
 
@@ -1769,7 +1781,7 @@ def log_picks(picks, refresh=()):
     try:
         _save_picks(payload, refresh_keys)
     except Exception as e:
-        return f"Couldn't save picks: {e}"
+        return f"Couldn't save picks: {redact(e)}"
 
 
 PICK_SIM_COLS = ("market_prob", "sim_prob", "sim_runs",
@@ -5516,7 +5528,7 @@ def place_bet(r, stake, price, book, seen_price=None, seen_book=None):
                json=[{k: v for k, v in row.items()
                       if k not in ("seen_price", "seen_book", "executed_at")}])
     except Exception as e:
-        return f"Couldn't save the bet: {e}"
+        return f"Couldn't save the bet: {redact(e)}"
     return None
 
 
@@ -5674,7 +5686,7 @@ def save_ticket(rows, sport=None, price=None, stake=None, book=None, source="pho
     except Exception as e:
         if "duplicate" in str(e).lower() or "409" in str(e):
             return "This slip was already saved."
-        return f"Couldn't save the ticket: {e}"
+        return f"Couldn't save the ticket: {redact(e)}"
     ungraded = sum(1 for l_ in legs if not l_["pick_key"])
     return f"{ungraded} leg(s) couldn't be matched to a game, so they won't be graded." if ungraded else None
 
@@ -6016,7 +6028,8 @@ def notify(title, body, tags="dart", click=""):
         return False
     try:
         resp = requests.post("https://ntfy.sh/", timeout=15, json={
-            "topic": NTFY_TOPIC, "title": title, "message": body, "tags": tags.split(","),
+            "topic": NTFY_TOPIC, "title": redact(title), "message": redact(body),
+            "tags": tags.split(","),
             "priority": 4, **({"click": click} if click else {})})
         resp.raise_for_status()  # a failed push must not stamp last_alert_at
         return True
@@ -6038,8 +6051,11 @@ def iso(dt):
 
 @cache(86400)
 def hist_get(path, **params):
-    r = requests.get(f"{HIST}/{path}", params={"apiKey": odds_key(), **params}, timeout=40)
-    r.raise_for_status()
+    try:
+        r = requests.get(f"{HIST}/{path}", params={"apiKey": odds_key(), **params}, timeout=40)
+        r.raise_for_status()
+    except requests.RequestException as e:
+        raise _safe_request_error(e) from None
     return r.json(), r.headers.get("x-requests-remaining"), r.headers.get("x-requests-last")
 
 
