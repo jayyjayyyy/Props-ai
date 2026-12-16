@@ -44,10 +44,45 @@ def test_component_files_and_protocol():
                    "op_done"):
         assert needle in html, needle
     src = open(os.path.join(ROOT, "ui_auth.py")).read()
+    # v2 inline component is the live path (the v1 declare_component
+    # path raised on Streamlit Cloud and bannered "remember
+    # component"); v1 stays only as a fallback for old Streamlit.
+    assert "components.v2.component" in src
+    assert "setStateValue" in src
     assert "declare_component" in src
+    # Component trouble is not a data failure: it must not trip the
+    # "Data stale or failed" banner, and success clears old entries.
+    assert 'log_fail("remember_component", exc, optional=True)' in src
+    assert 'clear("remember_component", "remember")' in src
     # The broken path must not come back.
     assert "components.html(" not in src
     assert "_write_cookie" not in src
+
+
+def test_component_failure_never_banners_and_success_clears():
+    calls = []
+    ui_auth.core = types.SimpleNamespace(
+        log_fail=lambda where, exc, **k: calls.append(("fail", where, k)),
+        clear_where=lambda *labels: calls.append(("clear", labels)))
+    state = {"_remember_op": {"id": 3, "op": "set", "token": "tok"}}
+    ui_auth.st = types.SimpleNamespace(session_state=state)
+    orig = ui_auth._render_remember
+    try:
+        def boom(args):
+            raise RuntimeError("component unavailable")
+        ui_auth._render_remember = boom
+        assert ui_auth._device_token() == ("", True)
+        # Logged optional (excluded from the data banner), op kept for
+        # retry, and the user gets the could-not-save warning.
+        assert calls == [("fail", "remember_component", {"optional": True})]
+        assert state["_remember_op"]["id"] == 3
+        assert state["_remember_failed"] is True
+        ui_auth._render_remember = lambda args: {"token": "tok", "op_done": 3}
+        assert ui_auth._device_token() == ("tok", True)
+        assert ("clear", ("remember_component", "remember")) in calls
+        assert "_remember_op" not in state  # acked store dropped
+    finally:
+        ui_auth._render_remember = orig
 
 
 def test_queue_op_acks_and_resends_until_acked():
@@ -65,4 +100,5 @@ if __name__ == "__main__":
     test_token_decision_unlock_clear_keep()
     test_component_files_and_protocol()
     test_queue_op_acks_and_resends_until_acked()
+    test_component_failure_never_banners_and_success_clears()
     print("remember login ok")
