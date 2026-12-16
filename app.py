@@ -46,7 +46,7 @@ for _mod in (core, model, share):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "slip", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, parlay_math, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -59,6 +59,7 @@ import ui_auth  # noqa: E402
 import ui_panels  # noqa: E402
 import validation  # noqa: E402
 import experience  # noqa: E402
+import ease  # noqa: E402
 import demo_board  # noqa: E402
 for _mod in (ui_auth, ui_panels, demo_board):
     try:
@@ -2058,6 +2059,7 @@ def parlay_tab(rows, n_games):
         st.code(experience.slip_text(legs, dec=dec, book=book, prob=prob, indep=indep),
                 language=None)
     place_bet_ui(legs, dec, book)
+    hedge_ui(dec)
     price = f"{american(dec)} at {book}" if book else "no single book offers every leg"
     summary = (f"{len(legs)} legs; app's chance all hit {prob:.1%} ({indep:.1%} if unrelated); fair odds "
                f"{american(1 / prob) if prob > 0 else 'n/a'}; best price {price}"
@@ -2069,6 +2071,50 @@ def parlay_tab(rows, n_games):
 def _american_int(dec):
     """Decimal odds -> American odds as a whole number (+250, -130)."""
     return int(round((dec - 1) * 100)) if dec >= 2 else int(round(-100 / (dec - 1)))
+
+
+
+def hedge_ui(dec):
+    """Hedge / cash-out calculator for a bet already placed (Parlay tab)."""
+    with st.expander("🛡️ Hedge or cash out? — lock in a profit either way"):
+        st.caption("Already placed a bet and the other side is priced now? "
+                   "This works out the hedge stake that pays the same profit "
+                   "whichever way it lands, and whether the book's cash-out "
+                   "offer beats it.")
+        a, b = st.columns(2)
+        stake = a.number_input("Stake you already bet $", min_value=0.0,
+                               value=float(bankroll_cfg()["unit_dollars"]),
+                               step=5.0, key="hedge_stake")
+        orig = b.text_input("Odds you got", key="hedge_orig",
+                            value=american(dec) if dec and dec > 1 else "",
+                            placeholder="+250")
+        c, d = st.columns(2)
+        hedge_odds = c.text_input("Hedge odds (other side now)", key="hedge_odds",
+                                  placeholder="-110")
+        cashout = d.number_input("Cash-out offer $ (optional)", min_value=0.0,
+                                 value=0.0, step=5.0, key="hedge_cashout",
+                                 help="The total the book would pay you to settle now.")
+        if not (stake > 0 and orig.strip() and hedge_odds.strip()):
+            st.caption("Fill in your stake, the odds you got, and the hedge odds.")
+            return
+        m = ease.hedge_math(stake, parse_odds(orig), parse_odds(hedge_odds),
+                            cashout=cashout or None)
+        if not m:
+            st.error("Odds look off. Use American odds like +250 or -130.")
+            return
+        x, y = st.columns(2)
+        x.metric("Bet this on the other side", f"${m['hedge_stake']:,.2f}")
+        y.metric("Profit locked in either way", f"${m['locked_profit']:+,.2f}")
+        st.caption(f"Without hedging: {m['if_orig_wins_no_hedge']:+,.2f} if your bet "
+                   f"wins, {m['if_orig_loses_no_hedge']:+,.2f} if it loses. "
+                   "Hedging trades the big win for certainty — it's only worth "
+                   "it if the locked number beats what you'd accept.")
+        if m["cashout_verdict"]:
+            st.success(m["cashout_verdict"])
+
+
+def _set_stake(key, dollars):
+    st.session_state[key] = float(dollars)
 
 
 def place_bet_ui(legs, dec, book):
@@ -2086,11 +2132,33 @@ def place_bet_ui(legs, dec, book):
     st.markdown("**📝 Place bet**: save these legs as a bet you're placing. They're checked against the "
                 "box scores after the games (by the next morning), the result shows in 📈 Record, and "
                 "every leg feeds the learning. This only records it here; place the bet at your book.")
+    stake_key = f"pb_stake_{zlib.crc32(sig.encode())}"
+    cfg = bankroll_cfg()
+    ladder = ease.stake_ladder(
+        cfg, dec=dec if book else None,
+        open_exposure=bankroll.exposure(open_exposure_items())["total"])
+    if ladder:
+        st.caption(f"💵 Stake ladder — tap to fill the stake "
+                   f"(1u = ${cfg['unit_dollars']:g}"
+                   + ("" if bankroll_saved() else ", default — set yours in ⚙️ Settings")
+                   + "):")
+        cols = st.columns(len(ladder))
+        for col, rung in zip(cols, ladder):
+            label = f"${rung['dollars']:,.0f}\n{rung['units']:g}u"
+            if rung["profit"] is not None:
+                label += f"\n+${rung['profit']:,.0f}"
+            col.button(label, key=f"pb_ladder_{zlib.crc32(sig.encode())}_{rung['units']}",
+                       width="stretch", on_click=_set_stake,
+                       args=(stake_key, rung["dollars"]),
+                       help=(f"{rung['pct']:.1f}% of bankroll"
+                             + (f" — clipped by your {rung['capped']} cap"
+                                if rung["capped"] else "")
+                             + (f" · pays ${rung['payout']:,.2f}" if rung["payout"] else "")))
     a, b, c = st.columns(3)
     odds = a.text_input("Odds you got", value=american(dec) if book and dec and dec > 1 else "",
                         placeholder="+250", key=f"pb_odds_{zlib.crc32(sig.encode())}")
     stake = b.number_input("Stake $ (optional)", min_value=0.0, value=0.0, step=5.0,
-                           key=f"pb_stake_{zlib.crc32(sig.encode())}")
+                           key=stake_key)
     where = c.text_input("Book (optional)", value=book or "", placeholder="FanDuel, Underdog…",
                          key=f"pb_book_{zlib.crc32(sig.encode())}")
     exposure_candidate_warnings(legs, stake)
@@ -4252,6 +4320,34 @@ def settings_tab():
             except Exception as exc:
                 st.error(plain_db_error(exc, "bankroll settings"))
     bankroll_panel()
+
+    st.subheader("🔔 Phone alerts")
+    st.caption("Pushes from the scheduled pulls when a bet newly becomes PLAY or "
+               "HIGH %, plus your ⭐ watchlist price hits. One summary per pull "
+               "instead of a buzz for every bet.")
+    prefs = ease.parse_alert_prefs(core.setting(ease.ALERT_SETTING_KEY) if SB_ON else None)
+    modes = {"digest": "One summary per pull (recommended)",
+             "each": "Separate push for each bet",
+             "off": "Off — no bet alerts"}
+    mode = st.radio("How alerts arrive", list(modes), index=list(modes).index(prefs["mode"]),
+                    format_func=lambda m: modes[m], key="alert_mode")
+    levels = {"high": "PLAY and HIGH % bets", "play": "PLAY bets only"}
+    level = st.radio("Alert me about", list(levels),
+                     index=list(levels).index(prefs["level"]),
+                     format_func=lambda m: levels[m], key="alert_level")
+    min_prob = st.slider("Only if the chance to hit is at least", 0, 90,
+                         int(prefs["min_prob"]), step=5, format="%d%%",
+                         key="alert_min_prob",
+                         help="0% means every PLAY/HIGH bet alerts. Raise it if "
+                              "you only want the surest ones. Watchlist hits "
+                              "always alert — you picked those prices.")
+    if st.button("Save alert settings", type="primary", disabled=not core.SB_ON):
+        try:
+            core.save_setting(ease.ALERT_SETTING_KEY, ease.alert_prefs_json(
+                {"mode": mode, "level": level, "min_prob": min_prob}))
+            st.success("Saved. Takes effect on the next scheduled pull.")
+        except Exception as exc:
+            st.error(plain_db_error(exc, "alert settings"))
 
     st.subheader("Odds API key")
     st.caption("The key from the-odds-api.com that pulls every sportsbook's prices. A key saved here "

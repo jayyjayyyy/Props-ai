@@ -7,7 +7,10 @@ Each run, for every sport in PULL_SPORTS:
        - again inside the last PREGAME_MIN minutes before start ("closing" + lineup news),
        - otherwise every PROPS_EVERY_MIN minutes.
      Boards are saved to Supabase, so the app's home screen costs no credits.
-  3. Push alert (ntfy) for every bet that newly becomes PLAY or HIGH %.
+  3. Push alerts (ntfy) for bets that newly become PLAY or HIGH %:
+     one digest summary per run by default (Settings -> Phone alerts
+     can switch to a push per bet, PLAY-only, a minimum hit chance,
+     or off). Watchlist price-target hits fold into the same digest.
   4. Grades finished picks and your placed bets.
   5. Grades every bet on each finished game's last pre-game board (props_outcomes) so learn() trains on
      the whole board, not just the picks.
@@ -23,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import core  # noqa: E402
+import ease  # noqa: E402
 import watchlist  # noqa: E402
 
 env = lambda k, d: os.environ.get(k) or d
@@ -78,6 +82,47 @@ def new_alerts(rows, before, alert_high=True):
         elif v == "HIGH" and alert_high and core.pk(r) not in before:
             out.append(r)
     return out
+
+
+def send_alerts(rows, watch_hits, prefs, notify, app_url=""):
+    """Send this run's alerts per Justin's Settings -> Phone alerts.
+
+    rows: new PLAY/HIGH rows across every sport pulled this run.
+    watch_hits: [(entry, row)] from watchlist.pending_hits.
+    Returns (sent_count, watch_hits_to_mark). Watchlist hits are only
+    marked once their push actually went out, so a failed/off push
+    re-alerts next run instead of silently swallowing the hit.
+    """
+    if prefs.get("mode") == "off":
+        return 0, []
+    worthy = [r for r in rows or [] if ease.alert_worthy(r, prefs)]
+    if prefs.get("mode") == "each":
+        sent = 0
+        for r in sorted(worthy, key=lambda r: (r["verdict"] != "PLAY",
+                                               -float(r.get("prob") or 0)))[:12]:
+            lab = "✅ PLAY" if r["verdict"] == "PLAY" else "🔥 HIGH %"
+            who = "" if r["pick"].startswith(r["player/team"]) else f"{r['player/team']} "
+            if notify(f"{lab}: {who}{r['pick']} {r['market']}",
+                      ease.alert_line(r).split(" — ", 1)[-1],
+                      tags="white_check_mark" if r["verdict"] == "PLAY" else "fire",
+                      click=app_url):
+                sent += 1
+        marked = []
+        for entry, row in watch_hits or []:
+            if notify(f"⭐ Watchlist hit: {watchlist.label(entry)}",
+                      watchlist.hit_line(entry, row).split(" — ", 1)[-1],
+                      tags="star", click=app_url):
+                sent += 1
+                marked.append((entry, row))
+        return sent, marked
+    push = ease.digest_push(
+        worthy, [watchlist.hit_line(e, r) for e, r in watch_hits or []])
+    if not push:
+        return 0, []
+    title, body = push
+    if notify(title, body, tags="bell", click=app_url):
+        return 1, list(watch_hits or [])
+    return 0, []
 
 
 def _heartbeat_gap():
@@ -211,7 +256,7 @@ def main():
         print("tracked games lookup failed:", e)
         clicked, watched = set(), set()
     tracked = clicked | watched  # closing capture; cadence differs below
-    _watch_rows, _closing_ids = [], set()
+    _watch_rows, _closing_ids, _alert_rows = [], set(), []
     failures = []
     # Seed balance with the FREE key check before any spend; unknown
     # balance skips odds work but grading/backfill still run below.
@@ -338,18 +383,15 @@ def main():
         _watch_rows.extend(gv.get("rows", []))
         if g["id"] in tracked and mins_to_start <= PREGAME_MIN:
             _closing_ids.add(g["id"])
-        new = new_alerts(gv["rows"], before, ALERT_HIGH)
+        # Collect, don't push yet: one digest for the whole run (all
+        # sports + watchlist hits) instead of up to 6 pushes per game.
+        # ALERT_HIGH env is only the pre-Settings default level now;
+        # sensitivity filtering happens in send_alerts.
+        new = new_alerts(gv["rows"], before, alert_high=True)
+        _alert_rows.extend(new)
         print(sport, gv["game"]["away_team"], "@", gv["game"]["home_team"], "rows:", len(gv["rows"]),
               "new alerts:", len(new), "credits left:", left,
               f"({mins_to_start:.0f}m to start)")
-        for r in sorted(new, key=lambda r: (r["verdict"] != "PLAY", -r["prob"]))[:6]:
-            who = "" if r["pick"].startswith(r["player/team"]) else f"{r['player/team']} "
-            lab = "✅ PLAY" if r["verdict"] == "PLAY" else "🔥 HIGH %"
-            units = f" · {r['units']:g}u" if r["verdict"] == "PLAY" and r.get("units") else ""
-            core.notify(f"{lab}: {who}{r['pick']} {r['market']}",
-                        f"{r['prob']:.0f}% to hit · {r['best odds']} at {r['book']} · "
-                        f"{r['ev']:+.1f}% EV{units}\n{r['game']} · {r['time']}",
-                        tags="white_check_mark" if r["verdict"] == "PLAY" else "fire", click=APP_URL)
         return "pulled"
 
     coverage = run_due(due_jobs, pull_one)
@@ -366,17 +408,25 @@ def main():
     except Exception as e:
         print("pull coverage save failed (non-fatal):", e)
 
-    # 3b. Watchlist price-target alerts against every board we hold, and stamp
-    # closing capture for tracked games inside the pre-game window.
+    # 3b. One alert push for the whole run: new PLAY/HIGH rows from every
+    # sport plus watchlist price-target hits, filtered by Settings ->
+    # Phone alerts (digest / each / off, PLAY-only, minimum chance).
+    # Closing capture stamps for tracked games ride along here.
     try:
-        sent = watchlist.check_and_alert(core.sb, _watch_rows, core.notify,
-                                         app_url=APP_URL, now=now)
+        prefs = ease.parse_alert_prefs(
+            core.setting(ease.ALERT_SETTING_KEY),
+            default_level="high" if ALERT_HIGH else "play")
+        hits = watchlist.pending_hits(core.sb, _watch_rows, now=now)
+        sent, marked = send_alerts(_alert_rows, hits, prefs, core.notify,
+                                   app_url=APP_URL)
         if sent:
-            print("watchlist alerts:", sent)
+            print("alert pushes sent:", sent, f"({prefs['mode']})",
+                  "watchlist hits:", len(hits))
+        watchlist.mark_hits(core.sb, marked, now=now)
         for eid in _closing_ids:
             watchlist.mark_closing(core.sb, eid, when=now)
     except Exception as e:
-        print("watchlist check failed:", e)
+        print("alert/watchlist check failed:", e)
 
     # 4. Grading.
     try:

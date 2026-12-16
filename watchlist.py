@@ -268,28 +268,48 @@ def _canon_pct(row):
     return "?" if p is None else f"{p * 100:.0f}"
 
 
+def hit_line(entry, row):
+    """One plain-English line for a watchlist hit (digest or single push)."""
+    price = current_price(entry, row)
+    price_s = f"{price:g}¢" if entry.get("target_type") == "cents" else \
+        (row.get("best odds") or f"{price:+.0f}")
+    return (f"⭐ Watchlist hit: {label(entry)} — now {price_s} at "
+            f"{row.get('book', '')} · {_canon_pct(row)}% to hit\n"
+            f"   {row.get('game', entry.get('game', ''))} · {row.get('time', '')}")
+
+
+def pending_hits(sb, rows, now=None):
+    """[(entry, row)] watchlist hits ready to alert, without sending.
+
+    Lets the scheduled pull fold hits into one digest push and only
+    stamp last_alert_at once that push actually went out. Never raises
+    — a missing table (SQL not run yet) just means no watchlist yet."""
+    try:
+        entries = list_entries(sb)
+    except Exception:
+        return []
+    return find_alerts(entries, rows, now=now)
+
+
+def mark_hits(sb, hits, now=None):
+    """Stamp last_alert_at/price for hits whose push went out."""
+    for entry, row in hits or []:
+        try:
+            mark_alerted(sb, entry, row, now=now)
+        except Exception:
+            pass
+
+
 def check_and_alert(sb, rows, notify, app_url="", now=None):
     """Scheduled-pull hook: alert (ntfy via core.notify) on watchlist hits.
     Returns the number of alerts sent. Never raises — a missing table (SQL
     not run yet) just means no watchlist yet."""
-    try:
-        entries = list_entries(sb)
-    except Exception:
-        return 0
     sent = 0
-    for entry, row in find_alerts(entries, rows, now=now):
-        price = current_price(entry, row)
-        price_s = f"{price:g}¢" if entry.get("target_type") == "cents" else \
-            (row.get("best odds") or f"{price:+.0f}")
+    for entry, row in pending_hits(sb, rows, now=now):
         ok = notify(f"⭐ Watchlist hit: {label(entry)}",
-                    f"Now {price_s} at {row.get('book', '')} · "
-                    f"{_canon_pct(row)}% to hit\n"
-                    f"{row.get('game', entry.get('game', ''))} · {row.get('time', '')}",
+                    hit_line(entry, row).split(" — ", 1)[-1],
                     tags="star", click=app_url)
         if ok:
             sent += 1
-            try:
-                mark_alerted(sb, entry, row, now=now)
-            except Exception:
-                pass
+            mark_hits(sb, [(entry, row)], now=now)
     return sent
