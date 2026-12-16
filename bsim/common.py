@@ -68,12 +68,44 @@ _SUFFIX = re.compile(r"\b(jr|sr|ii|iii|iv|v)\b")
 
 
 def norm(s):
-    """Player-name key used to match Underdog / Kalshi / sportsbook names to box-score names."""
+    """Player-name key used to match Underdog / Kalshi / sportsbook names to
+    box-score names. Same rules as names.player_key (the sim package stays
+    standalone, so the logic is mirrored): accent fold, hyphen split,
+    initials merged, trailing suffix stripped, nickname first names."""
     s = unicodedata.normalize("NFD", str(s or ""))
     s = "".join(c for c in s if not unicodedata.combining(c)).lower()
-    s = _PUNCT.sub("", s)
-    s = _SUFFIX.sub("", s)
-    return re.sub(r"\s+", " ", s).strip()
+    for a, b in (("ø", "o"), ("đ", "d"), ("ł", "l"), ("æ", "ae"), ("ß", "ss")):
+        s = s.replace(a, b)
+    words = re.sub(r"[^a-z ]", " ", s.replace("-", " ").replace("'", "")
+                   .replace(".", "")).split()
+    while words and words[-1] in {"jr", "sr", "ii", "iii", "iv", "v"}:
+        words.pop()
+    merged, i = [], 0
+    while i < len(words):
+        if len(words[i]) == 1:
+            j = i
+            while j < len(words) and len(words[j]) == 1:
+                j += 1
+            run = "".join(words[i:j])
+            merged.append(run); i = j
+        else:
+            merged.append(words[i]); i += 1
+    alias = {"nic": "nicolas", "mo": "mohamed", "cam": "cameron",
+             "mitch": "mitchell", "gui": "guilherme", "bones": "nahshon",
+             "sasha": "aleksandar", "bub": "carlton", "tank": "nathaniel",
+             "hollywood": "marquise"}
+    if merged and merged[0] in alias:
+        merged[0] = alias[merged[0]]
+    return " ".join(merged)
+
+
+def today_et():
+    """Today in America/New_York. Servers run UTC, where date.today()
+    rolls over at 7pm ET in winter -- mid-slate -- and tonight's games
+    vanish from the sim's upcoming list every evening."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo("America/New_York")).date()
 
 
 def days_between(a, b):

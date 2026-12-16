@@ -527,10 +527,19 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
     if period:
         checks.append({"key": "period", "label": f"{period} share", "prob": None, "n": 0,
                        "detail": f"{f:.0%} of the full-game projection ({margin:+.1f} margin, {tot:.1f} total)"})
+    def cond_over(mu, sd, line):
+        """P(over | no push) for a whole-number line; plain P(over) else.
+        A push refunds, so the shipped chance conditions it out -- the
+        NHL/MLB grid and football paths already do."""
+        if line is None or not float(line).is_integer() or not sd:
+            return 1 - phi((line - mu) / sd) if sd else 0.5
+        p_over = 1 - phi((line + 0.5 - mu) / sd)
+        p_under = phi((line - 0.5 - mu) / sd)
+        return p_over / (p_over + p_under) if p_over + p_under > 0 else 0.5
     if market == "Game Total":
         proj = pt_
-        z = (proj - point) / ptsd
-        p = phi(z) if side == "Over" else 1 - phi(z)
+        p_over = cond_over(proj, ptsd, point)
+        p = p_over if side == "Over" else 1 - p_over
         checks.append({"key": "total", "label": "Projected total" + tag, "prob": p, "n": min(h["n"], a["n"]),
                        "detail": f"{proj:.1f} vs the {point:g} line ({how}"
                                  + (f", × {f:.2f} for the {period}" if period else "") + ")"})
@@ -538,8 +547,8 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
         m = pm if side_is_home else -pm
         proj = (pt_ + m) / 2
         sd_t = math.sqrt(ptsd ** 2 + psd ** 2) / 2
-        z = (proj - point) / sd_t
-        p = phi(z) if side == "Over" else 1 - phi(z)
+        p_over = cond_over(proj, sd_t, point)
+        p = p_over if side == "Over" else 1 - p_over
         checks.append({"key": "total", "label": "Projected team points" + tag, "prob": p,
                        "n": min(h["n"], a["n"]),
                        "detail": f"{proj:.1f} vs the {point:g} line: half of the {pt_:.1f} total "
@@ -548,7 +557,9 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
         m = pm if side_is_home else -pm
         football = sport in KEY_NUMBERS and not period
         if market == "Spread":
-            p = football_cover(sport, m, psd, point) if football else phi((m + point) / psd)
+            # Cover = margin over -point; whole-number spreads push.
+            p = football_cover(sport, m, psd, point) if football else \
+                cond_over(m, psd, -float(point or 0))
             detail = f"Projects {'+' if m >= 0 else ''}{m:.1f} for this side vs {point:+g}"
         else:
             p = football_cover(sport, m, psd, 0.0) if football else phi(m / psd)

@@ -117,9 +117,10 @@ def to_num(raw):
     if re.match(r"^\d+-\d+$", s):
         s = s.split("-")[0]
     try:
-        return float(s)
+        v = float(s)
     except ValueError:
         return None
+    return v if math.isfinite(v) else None  # "nan"/"inf" is missing data
 
 
 def value(market, stats):
@@ -400,6 +401,10 @@ def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None,
     A whole-number line can push. A push is a refund, not a win for either side, so the
     chance is of winning given the bet doesn't push.
     shape: "normal" or "skew" to force a curve for a smooth stat; None uses the learned choice."""
+    vals = [v for v in vals or []
+            if isinstance(v, (int, float)) and math.isfinite(v)]
+    if not vals:
+        return 0.5, 0.0
     mu, sd, phi = outcome_spread(vals, market, sport, weights=weights, minutes_cv=minutes_cv)
     line = float(line)
     whole = line.is_integer()
@@ -440,7 +445,8 @@ def hit(v, line, side):
 
 def hit_rate(vals, line, side):
     """Share of games the side won. Games that would have pushed on a whole-number line don't count."""
-    graded = [v for v in vals if v != line]
+    graded = [v for v in vals
+              if isinstance(v, (int, float)) and math.isfinite(v) and v != line]
     return sum(hit(v, line, side) for v in graded) / len(graded) if graded else None
 
 
@@ -606,7 +612,10 @@ def dvp_from_logs(rows, kind, grp, market, now=None, pos_map=None):
             # Stored NHL logs may lack positions; Justin's uploaded NHL
             # leaders CSV has Pos for every stat row -- use it as fallback
             # only (never override a stored position).
-            g = _dvp_group(kind, pos_map.get(r.get("player_key") or pkey(r.get("player_name") or "")))
+            # Stored keys may predate the accent-folding pkey; the stored
+            # name re-keys correctly, so try it before giving up coverage.
+            g = _dvp_group(kind, pos_map.get(r.get("player_key"))
+                           or pos_map.get(pkey(r.get("player_name") or "")))
         if g is None:
             continue
         covered += 1
@@ -1431,7 +1440,15 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             phi_vol = max(0.0, (att_var - att_mu) / (att_mu ** 2)) if att_mu > 0 else 0.0
             phi_vol += nb_phi(market, sport)
             p_over = 1 - nb_cdf(kk - 1, lam, phi_vol)
-            p_v = p_over if side == "Over" else 1 - p_over
+            if whole:
+                # Push-conditional, like every other check: 1-p_over would
+                # count the push mass as an Under win (22pp at lambda=line=3).
+                p_push = nb_cdf(kk - 1, lam, phi_vol) - nb_cdf(kk - 2, lam, phi_vol)
+                p_under = nb_cdf(kk - 2, lam, phi_vol)
+                denom = p_over + p_under
+                p_v = (p_over if side == "Over" else p_under) / denom if denom > 0 else 0.5
+            else:
+                p_v = p_over if side == "Over" else 1 - p_over
             blend.append((p_v, W("volume", 0.25)))
             checks.append({"key": "volume", "label": "Volume model", "prob": p_v, "n": len(att),
                            "detail": f"{att_mu:.1f} attempts × {rate:.0%} rate → {lam:.2f} expected (NB volume)"})
@@ -1462,8 +1479,11 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         except ValueError:
             past = []
         if past:
-            days = (gt.date() - past[0].date()).days
-            dense = sum(1 for d in past if 0 < (gt.date() - d.date()).days <= 3)
+            # Sports-day (ET) dates, not UTC: matinee/late-game swings
+            # otherwise flip the back-to-back read.
+            et = lambda d: d.astimezone(LOCAL_TZ).date() if d.tzinfo else d.date()
+            days = (et(gt) - et(past[0])).days
+            dense = sum(1 for d in past if 0 < (et(gt) - et(d)).days <= 3)
             scale, why = 1.0, []
             if kind in ("nba", "nhl"):
                 if days <= 1:
@@ -1758,6 +1778,8 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         notes.append(f"{len(mates_out)} teammate(s) out: " + ", ".join(list(mates_out)[:4]))
     if opp_out:
         notes.append(f"{len(opp_out)} opponent player(s) out")
+    if not math.isfinite(prob):
+        prob = 0.5  # a NaN check must not clamp to 0.99 via min/max order
     prob = max(0.01, min(0.99, prob))
     # Role-change guard: a book line far from his recent average usually means the market knows
     # something the game log doesn't (new starter, injury return).

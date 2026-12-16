@@ -138,11 +138,19 @@ def _solve_mu(dist, line, side, p, sd, phi=0.0, shift=None):
             lo, hi = (mid, hi) if 1 - model.skew_cdf(line, mid, sd, shift) < p_over else (lo, mid)
         return (lo + hi) / 2
     k = int(math.floor(line)) + 1  # need k or more
+    whole = float(line).is_integer()
+    def cond_over(mu):
+        # p is push-conditional (model_prob); solve for the same quantity
+        # or whole-line mus land systematically low/high.
+        if whole:
+            p_o = 1 - model.nb_cdf(k - 1, mu, phi or 0.0)
+            p_u = model.nb_cdf(k - 2, mu, phi or 0.0)
+            return p_o / (p_o + p_u) if p_o + p_u > 0 else 0.5
+        return 1 - model.nb_cdf(k - 1, mu, phi or 0.0)
     lo, hi = 0.01, max(4.0, line * 4 + 4)
     for _ in range(40):
         mid = (lo + hi) / 2
-        cdf = model.nb_cdf(k - 1, mid, phi or 0.0)
-        lo, hi = (mid, hi) if 1 - cdf < p_over else (lo, mid)
+        lo, hi = (mid, hi) if cond_over(mid) < p_over else (lo, mid)
     return (lo + hi) / 2
 
 
@@ -492,8 +500,10 @@ def _price(r, g, gp, lp):
         med = float(np.median(x))
     else:
         sc, med = g.score(lp), None
-    p = float(np.mean(sc > 0))          # a push counts as no win, like the books
     ties = float(np.mean(sc == 0))
+    # Push-conditional like the stats model it blends into: a push refunds,
+    # it is not a loss. Unconditional here dragged whole-line probs down.
+    p = float(np.mean(sc > 0)) / (1 - ties) if ties < 1 else 0.5
     r["sim"] = {"prob": round(p * 100, 1), "median": None if med is None else round(med, 1),
                 "runs": g.runs, "src": gp["src"], "push": round(ties * 100, 1)}
 

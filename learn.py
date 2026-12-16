@@ -705,14 +705,14 @@ def pick_half_life(xs, min_n=MIN_RECENCY, weights=None, groups=None):
 def fit(rows):
     """Learn one calibrator per (sport, market) from graded rows. `prob` is the model's probability."""
     buckets = defaultdict(list)
+    # model_prob only. The old fallback trained on `prob`, which since the
+    # unified-probability change IS the calibrated/shrunk output -- the
+    # calibrator was learning from its own answer and double-shrinking
+    # buckets whose rows lack a stats model (team markets, model failures).
     rows = [r for r in rows or [] if r.get("result") in ("win", "loss", "hit")
-            and _prob(r.get("model_prob")) is not None or
-            (r.get("result") in ("win", "loss", "hit") and _prob(r.get("prob")) is not None
-             and _prob(r.get("model_prob")) is None)]
+            and _prob(r.get("model_prob")) is not None]
     for r, gw in zip(rows, group_weights(rows)):
         p = _prob(r.get("model_prob"))
-        if p is None:
-            p = _prob(r.get("prob"))
         # Learned on the Over's chance, so a lean toward one side can be corrected.
         p, y, m = over_space(p, 1.0 if r["result"] in ("win", "hit") else 0.0, _market_p(r), r.get("side"))
         buckets[(r.get("sport") or "", r.get("market") or "")].append(
@@ -1165,9 +1165,8 @@ def size_rows(rows, profile):
     groups = defaultdict(list)
     for r in rows:
         ask = (r.get("kalshi") or {}).get("ask")
-        p_can = next((q for q in (_prob(r.get(k)) for k in
-                      ("p_cal", "p_canonical", "prob_canonical", "true_prob", "prob"))
-                      if q is not None), None)
+        from pricing import canonical_prob as _canonical_prob
+        p_can = _canonical_prob(r)
         from pricing import contracts_for_stake
         contracts = contracts_for_stake(unit * max_u, ask) if ask else 1.0
         raw = quarter_kelly_units(p_can, ask, frac, max_u, contracts=contracts, margin=margin) \

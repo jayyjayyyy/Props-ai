@@ -146,10 +146,24 @@ def label(entry):
 
 
 # ---------- storage (Supabase REST via core.sb) ----------
+def _paged(sb, table, params, cap=20000):
+    """Read every row 1000 at a time: PostgREST silently caps a single
+    read at 1000, so an unpaged watchlist/tracked read drops entries
+    once lifetime rows pass 1000."""
+    out = []
+    while len(out) < cap:
+        got = sb("GET", table, params={**params, "limit": "1000",
+                                       "offset": str(len(out))}) or []
+        out += got
+        if len(got) < 1000:
+            break
+    return out
+
+
 def list_entries(sb):
-    return sb("GET", "props_watchlist",
-              params={"select": "*", "active": "eq.true",
-                      "order": "created_at.desc"}) or []
+    return _paged(sb, "props_watchlist",
+                  {"select": "*", "active": "eq.true",
+                   "order": "created_at.desc,id.desc"})
 
 
 def add_entry(sb, entry):
@@ -190,8 +204,13 @@ def tracked_event_id_sets(sb):
     games only force a refresh inside the pre-game closing window."""
     clicked, watched = set(), set()
     try:
-        for t in sb("GET", "props_tracked_games",
-                    params={"select": "event_id"}) or []:
+        # Only recent/upcoming games need a closing snapshot; bounding by
+        # commence keeps this read small forever, paging covers the rest.
+        since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        for t in _paged(sb, "props_tracked_games",
+                        {"select": "event_id",
+                         "commence_time": f"gte.{since}",
+                         "order": "commence_time.asc,event_id.asc"}):
             if t.get("event_id"):
                 clicked.add(t["event_id"])
     except Exception:
@@ -243,15 +262,10 @@ def mark_closing(sb, event_id, when=None):
 
 
 def _canon_pct(row):
-    """Shipped hit chance % for alert text: canonical first, prob fallback."""
-    for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob", "prob"):
-        try:
-            v = float(row.get(k))
-        except (TypeError, ValueError):
-            continue
-        if 0 < v < 100:
-            return f"{v * 100:.0f}" if v <= 1 else f"{v:.0f}"
-    return "?"
+    """Shipped hit chance % for alert text (pricing.canonical_prob)."""
+    from pricing import canonical_prob
+    p = canonical_prob(row or {})
+    return "?" if p is None else f"{p * 100:.0f}"
 
 
 def check_and_alert(sb, rows, notify, app_url="", now=None):

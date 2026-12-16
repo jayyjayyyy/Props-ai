@@ -29,7 +29,8 @@ import pricing
 import profiles
 import signals as signals_mod
 from logutil import log_fail, db_error_info, classify_db_error, note_success
-from pricing import decimal, devig, fmt_odds, implied
+from pricing import canonical_prob, decimal, devig, fmt_odds, implied
+from names import player_key as _player_key
 
 from bsim import engine as bsim_engine
 
@@ -252,20 +253,6 @@ def _finite_prob(v):
     return v if 0 < v < 1 else None
 
 
-def canonical_prob(r):
-    """One probability for PLAY, Kelly, edge and parlays (0-1), or None."""
-    bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
-    # p_cal is the source; p_canonical/prob_canonical/true_prob are mirrors
-    # stamped from it, so a refreshed p_cal must win over a stale mirror.
-    for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob"):
-        for src in (r, bp):
-            v = _finite_prob(src.get(k) if k in src else src.get("_meta_" + k))
-            if v is not None:
-                return v
-    m = _finite_prob((r.get("model") or {}).get("prob"))
-    if m is not None:
-        return m
-    return _finite_prob(r.get("prob"))
 
 
 def prob_meta(r):
@@ -410,9 +397,10 @@ def same_team(espn_name, odds_name):
 
 
 def pkey(name):
-    """Player match key: lowercase, no punctuation, no Jr./III suffixes."""
-    w = re.sub(r"[^a-z ]", "", name.lower()).split()
-    return " ".join(x for x in w if x not in {"jr", "sr", "ii", "iii", "iv", "v"})
+    """Player match key (names.player_key): accent-folded, hyphen-split,
+    initials merged, suffix stripped, nicknames unified. Book/ESPN/Kalshi
+    spellings of one player must land on one key or joins miss silently."""
+    return _player_key(name)
 
 
 def sigma_for(mk, sport, line):
@@ -609,6 +597,14 @@ def analyze(event, sport, stale_min):
             mkey = m["key"].removesuffix("_alternate")  # alt lines feed the same market
             groups = defaultdict(list)
             for o in m["outcomes"]:
+                # A glitch quote (NaN/inf price, -50 "American" odds, NaN
+                # point) must not enter the consensus or be crowned best.
+                if not pricing.valid_american(o.get("price")):
+                    continue
+                if o.get("point") is not None and not (
+                        isinstance(o["point"], (int, float))
+                        and math.isfinite(o["point"])):
+                    continue
                 pt = o.get("point")
                 gpt = abs(pt) if (m["key"].startswith("spreads") and pt is not None) else pt
                 groups[(o.get("description", ""), gpt)].append(o)
@@ -776,22 +772,40 @@ def espn_day(espn_path, day):
 
 
 def espn_match(espn_path, start, home, away):
-    """The ESPN game for an odds-feed game. Matches on nicknames, then settles ties (two games with
-    the same nicknames, or both teams sharing one, like Georgia vs Mississippi State Bulldogs) by full name."""
+    """The ESPN game for an odds-feed game. Matches on nicknames, settles
+    same-nickname ties by full name, and settles doubleheaders (same teams
+    twice in a day) by nearest start time. Searches the ET day either side:
+    a game starting after midnight ET may sit in ESPN's prior sports day,
+    and grading game 2 on game 1's box score corrupts the record."""
     keys = {tkey(home), tkey(away)}
-    hits = []
-    for e in espn_day(espn_path, start.astimezone(LOCAL_TZ).strftime("%Y%m%d")):
-        comp = (e.get("competitions") or [{}])[0]
-        if {tkey(c["team"]["displayName"]) for c in comp.get("competitors", [])} == keys:
-            hits.append((e, comp))
-    if len(hits) == 1 and len(keys) == 2:
-        return hits[0]
     want = {team_full(home), team_full(away)}
-    for e, comp in hits:
-        if {team_full(c["team"]["displayName"]) for c in comp.get("competitors", [])} == want:
-            return e, comp
-    # Names spelled differently: take the nickname match only when it's the only such game that day.
-    return hits[0] if len(hits) == 1 else (None, None)
+    hits, seen = [], set()
+    for delta in (-1, 0, 1):
+        day = (start.astimezone(LOCAL_TZ) + timedelta(days=delta)).strftime("%Y%m%d")
+        for e in espn_day(espn_path, day):
+            if e.get("id") in seen:
+                continue
+            seen.add(e.get("id"))
+            comp = (e.get("competitions") or [{}])[0]
+            names = [c["team"]["displayName"] for c in comp.get("competitors", [])]
+            if {tkey(n) for n in names} == keys:
+                hits.append((e, comp, {team_full(n) for n in names} == want))
+    if not hits:
+        return None, None
+    full = [h for h in hits if h[2]]
+    pool = full or hits
+    if len(pool) == 1 and (full or len(keys) == 2):
+        e, comp, _ = pool[0]
+        return e, comp
+    def _gap(h):
+        try:
+            return abs((ts(h[0].get("date")) - start).total_seconds())
+        except Exception:
+            return float("inf")
+    e, comp, _ = min(pool, key=_gap)
+    # Nearest start wins a doubleheader; a "match" half a day away is a
+    # different game (postponed/rescheduled), not this one.
+    return (e, comp) if _gap((e, comp, _)) <= 6 * 3600 else (None, None)
 
 
 @cache(1800)
@@ -935,10 +949,14 @@ def stat_value(d, market):
             if v is None and part.startswith("p_"):
                 v = d.get(part[2:])
             try:
-                total += float(str(v).split("-")[0])
+                part_v = float(str(v).split("-")[0])
             except (TypeError, ValueError):
                 ok = False  # a missing part would make the sum wrong, so try the next one
                 break
+            if not math.isfinite(part_v):
+                ok = False  # "nan"/"inf" from a feed glitch is missing data, not a stat
+                break
+            total += part_v
         if ok:
             return total
     return None
@@ -1130,9 +1148,9 @@ def line_moves(rows):
         return
     ids = sorted({r["event_id"] for r in rows})
     try:
-        hist = _paged("props_snapshots", {
+        hist = _paged_snapshots({
             "select": "event_id,market,selection,side,point,fair_prob,taken_at",
-            "event_id": f"in.({','.join(ids)})", "order": SNAP_ORDER}, cap=50000, strict=True)
+            "event_id": f"in.({','.join(ids)})"}, cap=50000, strict=True)
     except Exception as _exc:
         log_fail("core", _exc)
         hist = []
@@ -1265,7 +1283,12 @@ def _pick_payload(r, now_iso):
         "pick_key": k, "sport": r["sport"], "event_id": r["event_id"], "game": r["game"],
         "home_team": r["home"], "away_team": r["away"], "commence_time": r["commence"],
         "market": r["market"], "selection": r["selection"], "side": r["side"],
-        "point": r["point"], "prob": round((canonical_prob(r) or r["prob"] / 100), 4), "price": r["price"],
+        "point": r["point"],
+        # None when the ticket line differs from the board line: no shipped
+        # probability exists for that bet, and inventing one poisons learning.
+        "prob": (round(canonical_prob(r), 4) if canonical_prob(r) is not None
+                 else round(r["prob"] / 100, 4) if r.get("prob") is not None else None),
+        "price": r["price"],
         "book": r["book"], "ev": r["ev"], "alerts": r.get("alerts", ""),
         "book_probs": {**(r.get("book_probs") or {}), **prob_meta(r),
                        **({"kalshi_ask_cents": r["kalshi"]["ask_cents"],
@@ -1274,10 +1297,11 @@ def _pick_payload(r, now_iso):
         "p_cal": _finite_prob(r.get("p_cal")),
         "raw_sim_prob": _finite_prob((r.get("sim") or {}).get("prob")),
         "cal_key": f"{r.get('sport') or ''}|{r.get('market') or ''}|{r.get('side') or ''}",
-        # When this read was pulled. Never written before, so the leakage
-        # guards in learn/validation/sim_cal/signals (board pulled at/after
-        # tip = exclude) could not see saved picks at all.
-        "board_pulled_at": r.get("_board_pulled_at") or r.get("board_pulled_at") or now_iso,
+        # When this read was pulled, for the leakage guards and the
+        # latest-read-wins comparison. Never fabricate it: re-logging a
+        # stale saved board with a fresh stamp defeats both. _save_picks
+        # stamps genuinely new rows at insertion time.
+        "board_pulled_at": r.get("_board_pulled_at") or r.get("board_pulled_at"),
         "verdict": r.get("verdict"),
         "model_prob": _num((r.get("model") or {}).get("prob"), 100),
         "model_checks": {c["key"]: round(float(c["prob"]), 4) for c in r["model"]["checks"]
@@ -1327,16 +1351,22 @@ def _existing_picks(keys):
     (caller then falls back to insert-only, the old behavior)."""
     out = {}
     keys = sorted(keys)
-    for i in range(0, len(keys), 40):
-        chunk = ",".join('"' + k.replace('"', '') + '"' for k in keys[i:i + 40])
+    for select in ("pick_key,result,verdict,commence_time,board_pulled_at",
+                   "pick_key,result,verdict,commence_time"):
         try:
-            for r in sb("GET", "props_picks", params={
-                    "select": "pick_key,result,verdict,commence_time",
-                    "pick_key": f"in.({chunk})"}) or []:
-                out[r["pick_key"]] = r
+            for i in range(0, len(keys), 40):
+                chunk = ",".join('"' + k.replace('"', '') + '"' for k in keys[i:i + 40])
+                for r in sb("GET", "props_picks", params={
+                        "select": select,
+                        "pick_key": f"in.({chunk})"}) or []:
+                    out[r["pick_key"]] = r
+            return out
         except Exception as _exc:
-            log_fail("core", _exc)
-            return None
+            status = getattr(getattr(_exc, "response", None), "status_code", None)
+            if status != 400 or select.endswith("commence_time"):
+                log_fail("core", _exc)
+                return None
+            out = {}  # older DB without board_pulled_at: retry without it
     return out
 
 
@@ -1371,10 +1401,21 @@ def _save_picks(payload, refresh_keys=()):
                         continue  # frozen at tip
                 except Exception:
                     continue
+                # Latest read wins by PULL TIME, not write order: an older
+                # board finishing later (concurrent pull vs refresh, a
+                # retry) must not overwrite the newer read, and an
+                # unstamped re-log must not overwrite a stamped one.
+                old_stamp, new_stamp = old.get("board_pulled_at"), r.get("board_pulled_at")
+                if old_stamp and (not new_stamp or str(new_stamp) <= str(old_stamp)):
+                    continue
                 if r["pick_key"] in refresh_keys and old.get("verdict") not in ("PLAY", "HIGH"):
                     continue  # refresh only downgrades a former highlight
             elif r["pick_key"] in refresh_keys:
                 continue  # refresh rows never create picks
+            if not r.get("board_pulled_at"):
+                # New row (or unstamped old row): insertion time is the
+                # honest stamp, so post-tip inserts stay leakage-visible.
+                r = {**r, "board_pulled_at": now.isoformat()}
             rows.append(r)
         prefer = "resolution=merge-duplicates,return=minimal"
     if not rows:
@@ -1386,8 +1427,25 @@ def _save_picks(payload, refresh_keys=()):
         status = getattr(getattr(e, "response", None), "status_code", None)
         if status != 400:  # an unknown column is a 400; anything else is a real failure
             raise
-        sb("POST", "props_picks", json=[{k: v for k, v in row.items() if k not in PICK_SIM_COLS}
-                                        for row in rows], **kw)
+        # Partial schema: dropping the sim columns on a merge-upsert would
+        # update prob/verdict while keeping the OLD p_cal/board_pulled_at,
+        # leaving canonical readers on a stale prob forever. Null the
+        # mirrors so readers fall back to the new prob; if even those
+        # columns don't exist, save inserts only and leave existing rows
+        # internally consistent.
+        retry = [{**{k: v for k, v in row.items() if k not in PICK_SIM_COLS},
+                  "p_cal": None, "p_canonical": None,
+                  "board_pulled_at": row.get("board_pulled_at")} for row in rows]
+        try:
+            sb("POST", "props_picks", json=retry, **kw)
+        except Exception as e2:
+            if getattr(getattr(e2, "response", None), "status_code", None) != 400:
+                raise
+            inserts = [{k: v for k, v in row.items() if k not in PICK_SIM_COLS}
+                       for row in rows
+                       if existing is None or row["pick_key"] not in existing]
+            if inserts:
+                sb("POST", "props_picks", json=inserts, **kw)
 
 
 def box_stats(espn_path, espn_event_id):
@@ -1526,6 +1584,8 @@ def grade_one(p, espn, e, comp, boxes):
         if val is None:
             return None, None  # can't find the player - leave for manual grading
         line = pt if pt is not None else 0.5
+    if val is None or line is None or not math.isfinite(val) or not math.isfinite(line):
+        return None, None  # a NaN actual is ungraded, never a phantom push
     if p["side"] in ("Under", "No"):
         res = "win" if val < line else "loss" if val > line else "push"
     else:
@@ -1709,7 +1769,8 @@ def pace_ratio(espn, c, total_line):
 
 def rate(vals, line, side):
     """Hit rate excluding pushes; No grades like Under, Yes like Over."""
-    graded = [v for v in vals or [] if v != line]
+    graded = [v for v in vals or []
+              if isinstance(v, (int, float)) and math.isfinite(v) and v != line]
     if not graded:
         return None, 0, 0
     hits = sum(v > line if side not in ("Under", "No") else v < line for v in graded)
@@ -1904,7 +1965,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         for r in rows:
             rs_ = r.pop("rsim", None)
             if rs_ and r.get("model") and r["model"].get("kind") != "team":
-                r["sim"] = {**(r.get("sim") or {}), **rs_, "push": 0.0}
+                r["sim"] = {**(r.get("sim") or {}), **rs_,
+                            "push": rs_.get("push", (r.get("sim") or {}).get("push", 0.0))}
     for r in rows:
         m, sm = r.get("model"), r.get("sim")
         if not m or not sm or m.get("kind") == "team":
@@ -1956,7 +2018,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 gates["Lineup"] = ("fail", f"Listed {s_['status']}")
             elif kind == "pending":
                 gates["Lineup"] = ("pending", f"{s_['status']}: {s_['detail'] or 'waiting on news'}")
-            elif (c.get("lineup") or {}).get(r["selection"].lower(), {}).get("active") is False:
+            elif (c.get("lineup") or {}).get(pkey(r["selection"]), {}).get("active") is False:
                 gates["Lineup"] = ("fail", "Inactive in confirmed lineup")
             elif r["market"] == "Saves" and not any(
                     pkey(x) == pkey(r["selection"]) and
@@ -2257,6 +2319,7 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
             float(prof.get("unit_dollars") or 10) * float(prof.get("max_units") or 2), kq["ask"])
         margin = float(prof.get("ev_margin") or 0.0) if prof.get("id") == "justin" else 0.0
         kq["model_p"] = r["p_cal"]
+        kq["margin"] = margin
         kq["contracts_at_stake"] = round(contracts, 1)
         kq["beats"] = pricing.beats_ask(r["p_cal"], kq["ask"], contracts=contracts, margin=margin) \
             if r["p_cal"] is not None else False
@@ -2297,6 +2360,17 @@ def _refresh_price_risk(r):
     dd = decimal(r["price"])
     kelly = (p * dd - 1) / (dd - 1) if dd > 1 else 0
     r["units"] = round(min(MAX_UNITS, max(0.0, KELLY_FRAC * kelly * 100)) * 4) / 4
+    # The ladder pass can move p_cal after _stamp_profile priced the Kalshi
+    # fields; beats/ev/model_p must follow the shipped number too.
+    kq = r.get("kalshi")
+    if kq and kq.get("ask") is not None:
+        contracts = kq.get("contracts_at_stake") or 1.0
+        kq["model_p"] = p
+        kq["beats"] = pricing.beats_ask(p, kq["ask"], contracts=contracts,
+                                        margin=kq.get("margin") or 0.0)
+        ev = pricing.ev_pct(p, kq["ask"], contracts=contracts)
+        kq["ev"] = None if ev is None else round(ev, 1)
+        kq["implied"] = pricing.cost_per_contract(kq["ask"], contracts)
     if r["units"] <= 0:
         gates["Risk"] = ("fail", "Kelly says 0 units at this price")
     else:
@@ -2375,11 +2449,16 @@ def order_ladders(rows):
                          (lambda r: (r.get("model") or {}).get("prob"), "model"),
                          (lambda r: None if r.get("p_cal") is None else r["p_cal"] * 100, "p_cal"),
                          (lambda r: (r.get("sim") or {}).get("prob"), "sim")):
-            vals = [get(r) for r in rs]
-            if any(v is None for v in vals):
+            # Present rungs only: one rung missing p_cal (or NaN) used to
+            # skip the whole field and ship a non-monotone ladder
+            # (Over 24.5 likelier than Over 22.5).
+            present = [(r, get(r)) for r in rs
+                       if isinstance(get(r), (int, float)) and math.isfinite(get(r))]
+            if len(present) < 2:
                 continue
+            vals = [v for _, v in present]
             fixed = [sign * v for v in _pav([sign * v for v in vals])]
-            for r, old, new in zip(rs, vals, fixed):
+            for (r, old), new in zip(present, fixed):
                 if abs(new - old) < 0.05:
                     continue
                 new = round(new, 1)
@@ -2730,7 +2809,18 @@ MIN_BLEND_N = 120  # graded bets a sport needs in the training slice before its 
 
 # Snapshots saved in one batch share a taken_at, so paging needs a full tie-break or a page boundary
 # can skip or repeat rows.
-SNAP_ORDER = "taken_at.asc,event_id.asc,market.asc,selection.asc,side.asc,point.asc"
+SNAP_ORDER = "taken_at.asc,event_id.asc,market.asc,selection.asc,side.asc,point.asc,id.asc"
+# Fetch newest-first so a cap drops the OLDEST snapshots, never the closing
+# ones CLV/close-blend learning exists to read; reversed back to chrono.
+SNAP_ORDER_DESC = ("taken_at.desc,event_id.desc,market.desc,selection.desc,"
+                   "side.desc,point.desc,id.desc")
+
+
+def _paged_snapshots(params, cap=20000, strict=False):
+    rows = _paged("props_snapshots", {**params, "order": SNAP_ORDER_DESC},
+                  cap=cap, strict=strict)
+    rows.reverse()
+    return rows
 
 
 def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_statuses=()):
@@ -2776,15 +2866,20 @@ def graded_rows(select, extra=None, optional=()):
     # props_outcomes is RLS-locked like the watchlist: with an anon key (or
     # before its setup SQL) it 403/404s while props_picks reads fine. That
     # must degrade to picks-only, not log a failure on every rerun.
-    rows = _paged("props_outcomes", params, quiet_400=bool(optional),
+    # Whole-board outcomes grow 1k-5k rows/day; the old 20k default cap
+    # would bind within weeks and quietly re-base every training window
+    # on the last ~2 weeks (and trip the failure banner every learn run).
+    # 50k newest-first is the explicit horizon until a date window is set.
+    rows = _paged("props_outcomes", params, cap=50000, quiet_400=bool(optional),
                   quiet_statuses=(403, 404))
     if not rows and optional:
         rows = _paged("props_outcomes", {**params, "select": "pick_key," + select},
-                      quiet_statuses=(403, 404))
+                      cap=50000, quiet_statuses=(403, 404))
     have = {r["pick_key"] for r in rows}
-    mine = _paged("props_picks", params, quiet_400=bool(optional))
+    mine = _paged("props_picks", params, cap=50000, quiet_400=bool(optional))
     if not mine and optional:
-        mine = _paged("props_picks", {**params, "select": "pick_key," + select})
+        mine = _paged("props_picks", {**params, "select": "pick_key," + select},
+                      cap=50000)
     rows += [r for r in mine if r["pick_key"] not in have]
     # Global time sort (newest first). Outcomes and picks were each sorted,
     # but interleaving them unsorted corrupted every oldest-first refit.
@@ -2831,9 +2926,9 @@ def _line_history(events):
     num = lambda x: None if x is None else float(x)
     hist = defaultdict(list)
     for i in range(0, len(ids), 40):
-        snaps = _paged("props_snapshots", {
+        snaps = _paged_snapshots({
             "select": "event_id,market,selection,side,point,fair_prob,taken_at",
-            "event_id": f"in.({','.join(ids[i:i + 40])})", "order": SNAP_ORDER})
+            "event_id": f"in.({','.join(ids[i:i + 40])})"})
         for s_ in snaps:
             if (s_.get("selection") or "").startswith("Kalshi|") or s_.get("fair_prob") is None:
                 continue
@@ -3513,6 +3608,20 @@ def save_board(gv):
     if not SB_ON:
         return
     g = gv["game"]
+    # A post-tip pull must not overwrite the last pre-game board:
+    # grade_boards grades that board into props_outcomes, and an in-play
+    # board destroys the closing read (leakage guards then exclude the
+    # game from learning entirely).
+    try:
+        if ts(gv["pulled"]) >= ts(g["commence_time"]):
+            old = sb("GET", "props_board", params={
+                "select": "pulled_at,commence_time",
+                "event_id": f"eq.{gv['id']}"}) or []
+            if old and old[0].get("pulled_at") and \
+                    ts(old[0]["pulled_at"]) < ts(g["commence_time"]):
+                return
+    except Exception as _exc:
+        log_fail("core.save_board", _exc)
     row = {"event_id": gv["id"], "sport": gv["sport"], "game": f"{g['away_team']} @ {g['home_team']}",
            "home_team": g["home_team"], "away_team": g["away_team"],
            "commence_time": g["commence_time"], "pulled_at": gv["pulled"],
@@ -3827,15 +3936,36 @@ def parlay_math(legs, sims=40000):
     """
     import hashlib
     import numpy as np
-    probs = [min(max(canonical_prob(l) or l["prob"] / 100, 0.001), 0.999) for l in legs]
+    # Identical/nested legs (Over 20.5 + Over 24.5, same player/market)
+    # are one event: the joint chance is the harder leg's chance, not a
+    # correlation approximation that understates it (0.577 vs true 0.60).
+    # Reduce for probability; the book payout below still prices every leg.
+    reduced = {}
+    for l in legs:
+        key = (l.get("event_id"), l.get("market"), pkey(l.get("selection") or ""),
+               l.get("side"))
+        pt = l.get("point")
+        if key not in reduced or pt is None:
+            reduced.setdefault(key, l)
+            if pt is None:
+                reduced[key] = l
+            continue
+        cur = reduced[key].get("point")
+        if cur is None:
+            continue
+        harder = pt > cur if l.get("side") in ("Over", "Yes") else pt < cur
+        if harder:
+            reduced[key] = l
+    legs_p = list(reduced.values()) if len(reduced) < len(legs) else legs
+    probs = [min(max(canonical_prob(l) or l["prob"] / 100, 0.001), 0.999) for l in legs_p]
     if probs and (min(probs) < 0.05 or float(np.prod(probs)) < 0.02):
         sims = max(sims, 100000)
     indep = float(np.prod(probs)) if probs else 1.0
     prob = indep
-    n = len(legs)
+    n = len(legs_p)
     # Same-game legs: replay the simulated game when every leg in it has sim inputs.
     groups = defaultdict(list)
-    for l in legs:
+    for l in legs_p:
         groups[l["event_id"]].append(l)
     if n >= 2 and any(len(g) > 1 for g in groups.values()):
         import sim
@@ -3848,12 +3978,12 @@ def parlay_math(legs, sims=40000):
             n = 0  # skip the rough-correlation fallback below
         else:
             PARLAY_METHOD["last"] = "corr"
-    if n >= 2 and any(legs[i]["event_id"] == legs[j]["event_id"]
+    if n >= 2 and any(legs_p[i]["event_id"] == legs_p[j]["event_id"]
                       for i in range(n) for j in range(i + 1, n)):
         C = np.eye(n)
         for i in range(n):
             for j in range(i + 1, n):
-                C[i, j] = C[j, i] = leg_corr(legs[i], legs[j])
+                C[i, j] = C[j, i] = leg_corr(legs_p[i], legs_p[j])
         w, V = np.linalg.eigh(C)  # make sure it's a valid correlation matrix
         C = V @ np.diag(np.clip(w, 1e-6, None)) @ V.T
         d = np.sqrt(np.diag(C))
@@ -3896,7 +4026,7 @@ def grade_bets():
         return 0
     try:
         bets = sb("GET", "props_bets", params={"select": "id,pick_key", "result": "is.null",
-                                                "limit": "500"}) or []
+                                                "order": "id.asc", "limit": "500"}) or []
     except Exception as _exc:
         log_fail("core", _exc)
         return 0
@@ -3977,7 +4107,8 @@ def grade_tickets():
     if not SB_ON:
         return 0
     try:
-        tix = sb("GET", "props_tickets", params={"select": "id,legs", "result": "is.null", "limit": "300"}) or []
+        tix = sb("GET", "props_tickets", params={"select": "id,legs", "result": "is.null",
+                                                  "order": "id.asc", "limit": "300"}) or []
     except Exception as _exc:
         log_fail("core.grade_tickets", _exc, optional=True)
         return 0
@@ -4028,18 +4159,22 @@ def my_tickets():
         TICKETS_ERROR = None
         return []
     try:
-        rows = sb("GET", "props_tickets",
-                  params={"select": "*", "order": "created_at.desc", "limit": "500"}) or []
+        # Paged: a hard 500 limit silently undercounted lifetime
+        # record/profit once tickets passed 500.
+        rows = _paged("props_tickets",
+                      {"select": "*", "order": "created_at.desc,id.desc"},
+                      cap=50000, strict=True)
         TICKETS_ERROR = None
         return rows
     except Exception as _exc:
         status = getattr(_exc, "status_code", None)
         if status == 400:
-            # Older table without created_at: retry unordered rather than
+            # Older table without created_at: retry by id rather than
             # losing every ticket to one missing column.
             try:
-                rows = sb("GET", "props_tickets",
-                          params={"select": "*", "limit": "500"}) or []
+                rows = _paged("props_tickets",
+                              {"select": "*", "order": "id.desc"},
+                              cap=50000, strict=True)
                 TICKETS_ERROR = None
                 return rows
             except Exception as _exc2:
@@ -4066,9 +4201,9 @@ def closing_line_value(done):
     snaps = []
     for i in range(0, len(ids), 40):
         try:
-            snaps += _paged("props_snapshots", {
+            snaps += _paged_snapshots({
                 "select": "event_id,market,selection,side,point,fair_prob,taken_at",
-                "event_id": f"in.({','.join(ids[i:i + 40])})", "order": SNAP_ORDER},
+                "event_id": f"in.({','.join(ids[i:i + 40])})"},
                 cap=50000, strict=True)
         except Exception as _exc:
             log_fail("core", _exc)
@@ -4108,10 +4243,10 @@ def kalshi_clv(done):
     snaps = []
     for i in range(0, len(ids), 40):
         try:
-            snaps += _paged("props_snapshots", {
+            snaps += _paged_snapshots({
                 "select": "event_id,market,selection,side,point,best_price,best_book,taken_at",
-                "event_id": f"in.({','.join(ids[i:i + 40])})", "best_book": "eq.Kalshi",
-                "order": SNAP_ORDER}, cap=50000, strict=True)
+                "event_id": f"in.({','.join(ids[i:i + 40])})", "best_book": "eq.Kalshi"},
+                cap=50000, strict=True)
         except Exception as exc:
             log_fail("kalshi clv", exc)
             return None

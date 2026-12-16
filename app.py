@@ -3962,7 +3962,13 @@ def _ticket_rows(rows):
         leg = r.get("_leg") or {}
         if leg.get("line") is not None and r.get("point") is not None and abs(float(r["point"]) - leg["line"]) > 1e-9:
             r["point"] = leg["line"]
-            r["model"], r["book_probs"] = None, {}   # the checks were for a different line
+            # The checks AND the shipped probability were for a different
+            # line; saving that prob against the new point trains learning
+            # on a probability for a bet that was never priced.
+            r["model"], r["book_probs"] = None, {}
+            for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob",
+                      "prob", "ev", "verdict"):
+                r[k] = None
         if leg.get("odds"):
             r["price"] = leg["odds"]
         r["pick"] = f"{r['selection']} {r['side']} {'' if r.get('point') is None else format(float(r['point']), 'g')}".strip()

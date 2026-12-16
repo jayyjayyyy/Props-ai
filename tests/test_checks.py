@@ -339,7 +339,8 @@ def test_a_failed_check_is_not_a_play_and_kalshi_price_is_in_cents():
     clear = {"verdict": "PLAY", "profile_checks": [{"status": "pass", "blocks": True}]}
     assert ui_panels.effective_verdict(clear) == "PLAY"
     line = ui_panels.price_line({"kalshi": {"action": "YES", "ask_cents": 42}, "best odds": "-115", "book": "Kalshi"})
-    assert "42¢" in line and "42%" in line and "-115" not in line
+    # Plain-English Kalshi label (PR #45): implied chance, no cents, no American odds.
+    assert "42¢" not in line and "42% implied chance" in line and "-115" not in line
     book = ui_panels.price_line({"best odds": "-110", "book": "DraftKings"})
     assert "-110" in book and "DraftKings" in book
 
@@ -403,7 +404,7 @@ def test_place_bet_saves_the_parlay_as_a_graded_ticket():
         err = core.save_ticket(rows, price=264, stake=10, book="FanDuel", source="parlay")
     finally:
         core.sb, core.SB_ON = old
-    picks = [c for c in calls if c[1] == "props_picks"]
+    picks = [c for c in calls if c[1] == "props_picks" and c[0] == "POST"]  # GET = existence lookup
     tix = [c for c in calls if c[1] == "props_tickets"]
     # The board leg is saved as a pick, so it's graded and feeds the learning; the Underdog leg can't be.
     assert len(picks) == 1 and len(picks[0][2]) == 1 and picks[0][2][0]["selection"] == "Jalen Brunson"
@@ -504,7 +505,10 @@ def test_picks_save_the_sim_and_market_chance_and_older_tables_still_work():
     first, retry = calls[0][0], calls[1][0]
     assert first["market_prob"] == 0.54 and first["sim_prob"] == 0.59 and first["sim_runs"] == 20000
     assert first["board_pulled_at"]  # stamped, so leakage guards can see it
-    assert "sim_prob" not in retry and "board_pulled_at" not in retry and retry["prob"] == 0.57
+    # Partial-schema retry drops sim cols but NULLS the canonical mirrors,
+    # so readers cannot keep a stale p_cal beside the new prob.
+    assert "sim_prob" not in retry and retry["p_cal"] is None and retry["prob"] == 0.57
+    assert retry["board_pulled_at"] == first["board_pulled_at"]
 
 
 def test_nhl_and_nfl_counts_use_their_own_wider_curves():
@@ -1073,7 +1077,12 @@ def _fake_capped_table(rows):
         calls.append(dict(params or {}))
         off = int((params or {}).get("offset", 0))
         lim = min(1000, int((params or {}).get("limit", 1000)))
-        return rows[off:off + lim]
+        ordered = rows
+        if "taken_at.desc" in (params or {}).get("order", ""):
+            ordered = sorted(rows, key=lambda r: r.get("taken_at", ""), reverse=True)
+        elif "taken_at.asc" in (params or {}).get("order", ""):
+            ordered = sorted(rows, key=lambda r: r.get("taken_at", ""))
+        return ordered[off:off + lim]
     return fake_sb, calls
 
 

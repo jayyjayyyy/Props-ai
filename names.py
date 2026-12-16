@@ -1,0 +1,73 @@
+"""One canonical player-name key for every join in the app.
+
+Book names, ESPN names, seed CSVs and Kalshi titles spell the same player
+differently: accents (Doncic/Doncic with caron), hyphens (Gilgeous-Alexander
+vs Gilgeous Alexander), initials (P.J. vs P J), suffixes (Jr./III) and a few
+nicknames (Nic/Nicolas Claxton). The old key deleted accented letters
+outright, so "Luka Doncic" (book) and the accented ESPN spelling produced
+different keys and the join silently missed: no stats model, the injury
+gate passing as "not on the report", grading voided after 3 days.
+
+player_key folds accents to ASCII, turns hyphens into spaces, merges
+single-letter initial tokens, strips a trailing suffix, and maps a small
+curated set of nickname first names. legacy_player_key is the old key,
+kept only so stored Supabase rows written before this change can still be
+found during the transition.
+"""
+import re
+import unicodedata
+
+# Letters NFD does not decompose.
+_FOLD = {"ø": "o", "đ": "d", "ð": "d", "ł": "l", "æ": "ae", "œ": "oe",
+         "ß": "ss", "þ": "th", "ı": "i"}
+_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
+# Curated nickname -> full first name. Both spellings map to the same key;
+# keep this small and unambiguous (no Mike/Michael-style collisions).
+_FIRST_ALIAS = {
+    "nic": "nicolas", "mo": "mohamed", "cam": "cameron",
+    "mitch": "mitchell", "gui": "guilherme", "bones": "nahshon",
+    "sasha": "aleksandar", "bub": "carlton", "tank": "nathaniel",
+    "hollywood": "marquise",
+}
+
+
+def _fold(s):
+    s = unicodedata.normalize("NFD", str(s or ""))
+    s = "".join(c for c in s if not unicodedata.combining(c)).lower()
+    return "".join(_FOLD.get(c, c) for c in s)
+
+
+def player_key(name):
+    """Canonical match key: accent-folded, hyphen-split, initials merged,
+    trailing suffix stripped, nickname first names unified."""
+    s = _fold(name).replace("-", " ").replace("'", "").replace(".", "")
+    words = re.sub(r"[^a-z ]", " ", s).split()
+    while words and words[-1] in _SUFFIXES:
+        words.pop()
+    # Merge runs of single-letter tokens ("p j" -> "pj") and a leading
+    # initial into the next word ("d angelo" -> "dangelo", matching
+    # "D'Angelo" -> "dangelo").
+    merged, i = [], 0
+    while i < len(words):
+        if len(words[i]) == 1:
+            j = i
+            while j < len(words) and len(words[j]) == 1:
+                j += 1
+            run = "".join(words[i:j])
+            # "p j washington" -> "pj washington"; a lone initial stays
+            # its own token ("j smith") so surname matching still works.
+            merged.append(run)
+            i = j
+        else:
+            merged.append(words[i])
+            i += 1
+    if merged and merged[0] in _FIRST_ALIAS:
+        merged[0] = _FIRST_ALIAS[merged[0]]
+    return " ".join(merged)
+
+
+def legacy_player_key(name):
+    """The pre-2026-12 key (accented letters deleted). Only for finding
+    stored rows written under it; never for new joins."""
+    w = re.sub(r"[^a-z ]", "", str(name or "").lower()).split()
+    return " ".join(x for x in w if x not in _SUFFIXES)

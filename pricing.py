@@ -3,23 +3,52 @@
 Kalshi charges a taker fee of 7% of price × (1 − price), rounded up to the next
 cent, on top of the contract price. The number that has to beat the model is
 the all-in cost of one contract, which is also the break-even probability.
+
+This module is also the leaf home of canonical_prob: the ONE shipped
+probability every consumer (gates, Kelly, parlays, watchlist, grading,
+learning) reads. It lives here so no consumer needs its own copy that can
+drift from the others.
 """
 import math
 
 
+def _finite(x):
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def valid_american(odds):
+    """True for a real American price: finite and |odds| >= 100. A feed
+    glitch like -50 or NaN must never be crowned the best price."""
+    v = _finite(odds)
+    return v is not None and abs(v) >= 100
+
+
 def implied(odds):
-    """American odds → implied probability (with the vig still in it)."""
+    """American odds → implied probability (with the vig still in it).
+    Invalid prices return NaN so comparisons fail closed instead of
+    pricing a glitch as a huge edge."""
+    if not valid_american(odds):
+        return float("nan")
     odds = float(odds)
     return 100 / (odds + 100) if odds > 0 else -odds / (-odds + 100)
 
 
 def decimal(odds):
+    if not valid_american(odds):
+        return float("nan")
     odds = float(odds)
     return 1 + (odds / 100 if odds > 0 else 100 / -odds)
 
 
 def fmt_odds(odds):
-    odds = int(round(float(odds)))
+    v = _finite(odds)
+    if v is None:
+        return ""
+    odds = int(round(v))
     return f"+{odds}" if odds > 0 else str(odds)
 
 
@@ -27,10 +56,21 @@ def devig(prices):
     """Power method: raise both implied probs to the power k that makes them sum to 1.
 
     Unlike splitting the vig evenly, this takes more of it from the longshot, which is
-    where books actually put it.
+    where books actually put it. Markets whose raw implied sum is at or under
+    1 (an arb, a stale or one-sided quote) or so extreme the power bracket
+    can't normalize them fall back to proportional normalization, so the
+    fair probs always sum to 1. Invalid prices de-vig to NaN, never to a
+    usable-looking number.
     """
     raw = [implied(x) for x in prices]
+    if not raw or any(not math.isfinite(p) or p <= 0 for p in raw):
+        return [float("nan")] * len(raw)
+    total = sum(raw)
+    if total <= 1.0:
+        return [p / total for p in raw]
     lo, hi = 0.3, 4.0
+    if sum(p ** hi for p in raw) > 1:
+        return [p / total for p in raw]  # bracket can't reach; normalize
     for _ in range(60):
         k = (lo + hi) / 2
         if sum(p ** k for p in raw) > 1:
@@ -38,7 +78,55 @@ def devig(prices):
         else:
             hi = k
     k = (lo + hi) / 2
-    return [p ** k for p in raw]
+    out = [p ** k for p in raw]
+    s = sum(out)
+    return [p / s for p in out] if s > 0 else out
+
+
+# Field scales are decided by NAME, not magnitude: p_cal/p_canonical are
+# fractions, prob_canonical/true_prob/prob/model.prob are percents. The old
+# magnitude guess turned an invalid 150% into 1.5% and let p_cal=1 read as
+# 100% in one consumer and fall through in another.
+_FRACTION_FIELDS = ("p_cal", "p_canonical")
+_PERCENT_FIELDS = ("prob_canonical", "true_prob")
+
+
+def _prob_field(r, bp, key, percent):
+    for src in (r, bp):
+        if not isinstance(src, dict):
+            continue
+        v = _finite(src.get(key) if key in src else src.get("_meta_" + key))
+        if v is None:
+            continue
+        v = v / 100.0 if percent else v
+        if 0 < v < 1:
+            return v
+    return None
+
+
+def canonical_prob(r):
+    """The one shipped probability (0-1) for PLAY, Kelly, edge, parlays,
+    watchlist and learning, or None. p_cal is the source; the mirrors
+    follow; saved rows carry it in book_probs _meta_ keys. NaN/garbage and
+    out-of-range values fall through to the next field instead of being
+    rescaled into a plausible-looking number."""
+    if not isinstance(r, dict):
+        return None
+    bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+    for k in _FRACTION_FIELDS:
+        v = _prob_field(r, bp, k, percent=False)
+        if v is not None:
+            return v
+    for k in _PERCENT_FIELDS:
+        v = _prob_field(r, bp, k, percent=True)
+        if v is not None:
+            return v
+    m = _finite((r.get("model") or {}).get("prob")) \
+        if isinstance(r.get("model"), dict) else None
+    if m is not None and 0 < m < 100:
+        return m / 100.0
+    v = _finite(r.get("prob"))
+    return v / 100.0 if v is not None and 0 < v < 100 else None
 
 
 FEE_RATE = 0.07
@@ -50,9 +138,9 @@ def kalshi_fee(price, contracts=1.0, rate=FEE_RATE):
     Fee = ceil(rate × contracts × P × (1 − P) to the next cent). One contract at 50¢
     costs 2¢. A price of 0 or 1 has no fee because nothing is at risk.
     """
-    price = float(price)
-    contracts = float(contracts)
-    if price <= 0 or price >= 1 or contracts <= 0:
+    price = _finite(price)
+    contracts = _finite(contracts)
+    if price is None or contracts is None or price <= 0 or price >= 1 or contracts <= 0:
         return 0.0
     raw = rate * contracts * price * (1.0 - price)
     cents = math.ceil(raw * 100 - 1e-9)
@@ -60,9 +148,12 @@ def kalshi_fee(price, contracts=1.0, rate=FEE_RATE):
 
 
 def cost_per_contract(ask, contracts=1.0, rate=FEE_RATE):
-    """Dollars paid per $1 of payout: the ask plus the fee. Also the break-even probability."""
-    ask = float(ask)
-    contracts = float(contracts or 1.0)
+    """Dollars paid per $1 of payout: the ask plus the fee. Also the break-even probability.
+    A non-finite ask costs NaN, so every comparison against it fails closed."""
+    ask = _finite(ask)
+    if ask is None:
+        return float("nan")
+    contracts = _finite(contracts) or 1.0
     return ask + kalshi_fee(ask, contracts, rate) / max(contracts, 1e-9)
 
 
@@ -72,39 +163,34 @@ def beats_ask(model_p, ask, rate=FEE_RATE, contracts=1.0, margin=0.0):
     Fee rounding is evaluated at the actual contract count when supplied; the
     one-contract default preserves the historical conservative check.
     """
-    if model_p is None or ask is None:
+    model_p, ask = _finite(model_p), _finite(ask)
+    if model_p is None or ask is None or ask <= 0 or ask >= 1:
         return False
-    ask = float(ask)
-    if ask <= 0 or ask >= 1:
-        return False
-    return float(model_p) > cost_per_contract(ask, contracts, rate) + float(margin or 0.0)
+    return model_p > cost_per_contract(ask, contracts, rate) + (_finite(margin) or 0.0)
 
 
 def ev_pct(model_p, ask, rate=FEE_RATE, contracts=1.0):
     """Expected value in percent of cost, with fee rounding at `contracts`."""
-    if model_p is None or ask is None:
-        return None
-    ask = float(ask)
-    if ask <= 0 or ask >= 1:
+    model_p, ask = _finite(model_p), _finite(ask)
+    if model_p is None or ask is None or ask <= 0 or ask >= 1:
         return None
     cost = cost_per_contract(ask, contracts, rate)
-    if cost <= 0:
+    if not math.isfinite(cost) or cost <= 0:
         return None
-    return (float(model_p) / cost - 1.0) * 100.0
+    return (model_p / cost - 1.0) * 100.0
 
 
 def contracts_for_stake(stake_dollars, ask):
     """Approximate contracts bought by a dollar stake (at least one)."""
-    try:
-        ask = float(ask); stake = float(stake_dollars)
-    except (TypeError, ValueError):
+    ask, stake = _finite(ask), _finite(stake_dollars)
+    if ask is None or stake is None:
         return 1.0
     return max(1.0, stake / ask) if ask > 0 and stake > 0 else 1.0
 
 
 def american_from_prob(p):
     """Fair American odds for a probability. Empty string when p is 0 or 1."""
-    p = float(p)
-    if not 0 < p < 1:
+    p = _finite(p)
+    if p is None or not 0 < p < 1:
         return ""
     return f"{round(-100 * p / (1 - p))}" if p >= 0.5 else f"+{round(100 * (1 - p) / p)}"
