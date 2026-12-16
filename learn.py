@@ -1148,11 +1148,18 @@ def depth_units(ask, depth, fraction, unit_dollars):
     return dollars / unit_dollars
 
 
-def size_rows(rows, profile):
+def size_rows(rows, profile, headline_keys=None):
     """Stake every PLAY together: one Kelly budget per game, split by edge, then a day cap.
 
     Correlated legs (same game) share the single best leg's Kelly instead of adding up.
     Depth clips each leg. A PLAY that sizes to 0 is no longer a play.
+
+    headline_keys (core.pk of each combined card's headline option):
+    only headlines are staked. The other lines of the same prop are
+    options on its card, not separate bets -- staking them too split
+    one prop's budget across its own alt lines and could flip the
+    headline to NO. Non-headline PLAYs keep their verdict (they are the
+    card's best-value option) with 0 units.
     """
     frac = float(profile.get("kelly_frac") or 0.25)
     max_u = float(profile.get("max_units") or 2)
@@ -1169,8 +1176,11 @@ def size_rows(rows, profile):
         p_can = _canonical_prob(r)
         from pricing import contracts_for_stake
         contracts = contracts_for_stake(unit * max_u, ask) if ask else 1.0
+        _pk = (f"{r.get('event_id')}|{r.get('market')}|{r.get('selection')}"
+               f"|{r.get('side')}|{r.get('point')}")
         raw = quarter_kelly_units(p_can, ask, frac, max_u, contracts=contracts, margin=margin) \
-            if r.get("verdict") == "PLAY" else 0.0
+            if r.get("verdict") == "PLAY" \
+            and (headline_keys is None or _pk in headline_keys) else 0.0
         depth = (r.get("kalshi") or {}).get("depth")
         cap = depth_units(ask, depth, depth_f, unit)
         if cap is not None:

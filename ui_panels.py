@@ -102,6 +102,93 @@ def price_line(r):
     return f"<b>{_esc(odds)}</b> at {_esc(book)}" if book else f"<b>{_esc(odds)}</b>"
 
 
+def _option_label(r, o):
+    """Plain-English name of one option: 'Over 3.5 assists', 'Boston
+    Celtics -3.5 (spread)', 'Over 224.5 (game total)'."""
+    pick = str(o.get("pick") or "").strip()
+    market = str(o.get("market") or r.get("market") or "").strip()
+    if not pick:
+        side, pt = o.get("side") or "", o.get("point")
+        pick = f"{side} {pt:g}".strip() if isinstance(pt, (int, float)) else str(side)
+    if market in ("Moneyline", "Spread", "Game Total", "Team Total") \
+            or market.endswith((" Spread", " Total", " Moneyline")):
+        return f"{pick} ({market.lower()})" if pick else market
+    return f"{pick} {market.lower()}".strip() if market else pick
+
+
+def _option_price(o):
+    """Best price at this line, plainly: 'Pinnacle −160', or the Kalshi
+    ask when no sportsbook price survived."""
+    if o.get("price") is not None and o.get("book"):
+        p = int(o["price"])
+        return f"{o['book']} {'+' if p > 0 else ''}{p}"
+    kq = o.get("kalshi") or {}
+    if kq.get("ask_cents") is not None:
+        return f"Kalshi {int(kq['ask_cents'])}¢"
+    return ""
+
+
+def options_html(r, limit=3):
+    """The combined card's options: most likely to hit first (the
+    headline, whose numbers the card face shows), then every other
+    line/book sorted by hit chance, plus a labeled best-value line when
+    a different option's EV materially beats the headline's. limit=None
+    shows every option (the card's More area); the face shows the top
+    few and says how many more are inside. Nothing is hidden silently:
+    same-line books, Kalshi asks/depth, push chance and steam/stale
+    flags all ride along."""
+    opts = [o for o in (r.get("options") or []) if isinstance(o, dict)]
+    if len(opts) <= 1 and not (opts and len(opts[0].get("books") or []) > 1):
+        return ""
+    shown = opts if limit is None else opts[:limit]
+    lines = []
+    for i, o in enumerate(shown):
+        chance = (f"{o['hit_pct']:.0f}% chance" if o.get("hit_pct") is not None
+                  else "")
+        push = (f" · {o['push_pct']:.0f}% push (refunds)"
+                if (o.get("push_pct") or 0) >= 1 else "")
+        price = _option_price(o)
+        head = (f"Most likely to hit: <b>{_esc(_option_label(r, o))}</b>"
+                if i == 0 else f"<b>{_esc(_option_label(r, o))}</b>")
+        bits = " · ".join(x for x in (price, chance) if x)
+        line = f'<div class="opt{" opt-head" if i == 0 else ""}">{head}' \
+               + (f" — {_esc(bits)}" if bits else "") + _esc(push)
+        others = [b for b in (o.get("books") or [])[1:]]
+        if others:
+            line += ('<span class="opt-books"> · also '
+                     + " · ".join(f"{_esc(b['book'])} "
+                                  f"{'+' if int(b['price']) > 0 else ''}{int(b['price'])}"
+                                  for b in others) + "</span>")
+        kq = o.get("kalshi") or {}
+        if kq.get("ask_cents") is not None and o.get("price") is not None:
+            depth = (f", {int(kq['depth']):,} contracts"
+                     if isinstance(kq.get("depth"), (int, float)) else "")
+            line += (f'<span class="opt-books"> · Kalshi '
+                     f"{int(kq['ask_cents'])}¢{_esc(depth)}</span>")
+        if o.get("alt_only"):
+            line += '<span class="opt-books"> · alt line</span>'
+        if o.get("stale"):
+            line += '<span class="opt-flag"> ⚠️ possible stale book</span>'
+        elif o.get("steam"):
+            line += '<span class="opt-flag"> 💨 steam</span>'
+        lines.append(line + "</div>")
+    bv = r.get("best_value") or {}
+    if bv:
+        chance = (f"{bv['hit_pct']:.0f}% chance" if bv.get("hit_pct") is not None
+                  else "")
+        bits = " · ".join(x for x in (_option_price(bv), chance,
+                                      f"EV {bv['ev_best']:+.1f}%"
+                                      if bv.get("ev_best") is not None else "")
+                          if x)
+        lines.append(f'<div class="opt opt-val">Best value: '
+                     f"<b>{_esc(_option_label(r, bv))}</b>"
+                     + (f" — {_esc(bits)}" if bits else "") + "</div>")
+    if limit is not None and len(opts) > limit:
+        lines.append(f'<div class="opt opt-more">and {len(opts) - limit} more '
+                     f"line{'s' if len(opts) - limit != 1 else ''} in More below</div>")
+    return f'<div class="opts">{"".join(lines)}</div>'
+
+
 def price_vs(r):
     k = kalshi_quote(r)
     if not k:

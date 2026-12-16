@@ -238,8 +238,13 @@ def line_shop(r, your_book=None):
     book is than the best (implied-probability points + odds gap)."""
     lines = [b for b in (r or {}).get("book_lines") or []
              if _num(b.get("price")) is not None]
-    # Exact-line prices first: a converted alt line isn't the same bet.
-    lines.sort(key=lambda b: (bool(b.get("converted")), -float(b["price"])))
+    # Exact-line prices only: a converted alt line isn't the same bet,
+    # so it must never drive the "your book is worse" warning. The
+    # combined card lists other lines as their own options instead.
+    exact = [b for b in lines if not b.get("converted")]
+    if exact:
+        lines = exact
+    lines.sort(key=lambda b: -float(b["price"]))
     if not lines:
         return {"rows": [], "best": None, "yours": None, "warning": ""}
     best = lines[0]

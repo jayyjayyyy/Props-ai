@@ -76,19 +76,40 @@ def known_verdicts(event_id):
 
 
 def new_alerts(rows, before, alert_high=True):
-    """PLAY/HIGH rows worth a push: brand-new highlights, plus a HIGH (or
+    """PLAY/HIGH cards worth a push: brand-new highlights, plus a HIGH (or
     NO) that upgraded to PLAY. Key-existence alone (the old test) meant an
     upgrade never alerted, because the pick was already saved as HIGH.
-    log_picks now updates the saved verdict, so an upgrade alerts once."""
+    log_picks now updates the saved verdict, so an upgrade alerts once.
+
+    Rows are combined into one card per bet first (headline = most
+    likely to hit), so Over 3.5 PLAY + Over 4.5 PLAY is one alert, not
+    two. A headline line switch between pulls (3.5 was the headline,
+    now 4.5 is) does not re-alert: any saved PLAY/HIGH for the same
+    game + market + selection + side counts as already known."""
     if before is None:
         return []
-    out = []
+    # Saved verdicts by card identity (pick_key minus the point).
+    known = {}
+    for k, v in before.items():
+        parts = str(k).rsplit("|", 1)
+        if len(parts) == 2:
+            known.setdefault(parts[0], set()).add(v)
+    originals = {}
     for r in rows or []:
+        if isinstance(r, dict):
+            originals.setdefault(core.pk(r), r)
+    out = []
+    for card in core.combine_cards(rows):
+        # Alert on the board row itself, not the combined copy: the
+        # ledger snapshot and alert line read the row's own fields.
+        r = originals.get(core.pk(card), card)
         v = r.get("verdict")
+        group = core.pk(r).rsplit("|", 1)[0]
         if v == "PLAY":
-            if before.get(core.pk(r)) != "PLAY":
+            if "PLAY" not in known.get(group, set()):
                 out.append(r)
-        elif v == "HIGH" and alert_high and core.pk(r) not in before:
+        elif v == "HIGH" and alert_high and not (
+                known.get(group, set()) & {"PLAY", "HIGH"}):
             out.append(r)
     return out
 

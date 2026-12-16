@@ -83,20 +83,23 @@ def test_sim_uses_the_stats_models_curves():
 
 def test_best_bets_rank_by_edge_one_line_per_prop():
     import core
-    def row(sel, mk, pt, prob, price, verdict, p_cal=None, eid="e1", side="Over"):
+    def row(sel, mk, pt, prob, price, verdict, p_cal=None, eid="e1", side="Over",
+            alt_only=False):
         return {"event_id": eid, "selection": sel, "market": mk, "point": pt, "prob": prob, "price": price,
-                "verdict": verdict, "p_cal": p_cal, "side": side}
+                "verdict": verdict, "p_cal": p_cal, "side": side,
+                "alt": alt_only, "alt_only": alt_only}
     rows = [
-        row("Al", "Points", 10.5, 92.0, -900, "HIGH", 0.89),     # a lock at a price with no edge
-        row("Al", "Points", 14.5, 80.0, -300, "HIGH", 0.80),     # same prop, another alt line
-        row("Al", "Points", 18.5, 64.0, -150, "HIGH", 0.66),     # same prop, the best edge of the three
+        row("Al", "Points", 10.5, 92.0, -900, "HIGH", 0.89, alt_only=True),  # deep alt lock, no edge
+        row("Al", "Points", 14.5, 80.0, -300, "HIGH", 0.80, alt_only=True),  # same prop, another alt line
+        row("Al", "Points", 18.5, 64.0, -150, "HIGH", 0.66),     # main line: the card headline, best edge
         row("Bo", "Rebounds", 7.5, 61.0, +110, "HIGH", 0.61),
         row("Cy", "Assists", 5.5, 58.0, +120, "PLAY", 0.58),
         row("Di", "Points", 20.5, 70.0, -110, "NO", 0.70),
     ]
     best = core.rank_best(rows)
     assert [r["selection"] for r in best] == ["Cy", "Bo", "Al"]   # PLAY first, then by edge
-    assert best[2]["point"] == 18.5                              # Al's best-value line, once
+    assert best[2]["point"] == 18.5                              # Al's main line headlines, once
+    assert len(best[2]["options"]) == 3                          # alt lines ride along as options
     assert core.edge_of(rows[0]) < 0 < core.edge_of(rows[2])
     # A Kalshi ask counts after fees.
     k = {**rows[3], "kalshi": {"ask": 0.5, "implied": 0.52}}

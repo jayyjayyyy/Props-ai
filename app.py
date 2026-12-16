@@ -249,6 +249,13 @@ st.markdown("<style>" + FONTS + """
   .hist {margin-top: 12px; padding: 8px 10px 4px; border-radius: 10px; background: #0A1522;}
   .hist-t {font-size: .78rem; color: var(--chalk); margin-bottom: 2px;}
   .hist-n {font-size: .68rem; color: var(--fog); margin-top: 2px;}
+  .opts {margin-top: 7px; padding: 7px 9px; border: 1px solid var(--line);
+    border-radius: 10px; font-size: .8rem; line-height: 1.45; color: var(--fog);}
+  .opt-head {color: var(--chalk);}
+  .opt-val {color: var(--hit); font-weight: 600;}
+  .opt-books {opacity: .85;}
+  .opt-flag {color: var(--heat);}
+  .opt-more {opacity: .8; font-style: italic;}
   .bks {margin-top: 8px; font-size: .82rem;}
   .bks summary {cursor: pointer; color: var(--heat); font-size: .8rem; font-weight: 600;}
   /* Full card: the deep detail waits behind one tap so a card reads at a glance on a phone. */
@@ -1872,7 +1879,7 @@ def card(r, highlight, compact=False, score=None):
         detail_bits = (stat_strip(r) + extra + why_html(r, nested=False) + line_shop_html(r)
                        + gates_why_html(r) + history_chart(r)
                        + model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))
-                       + books_html(r))
+                       + ui_panels.options_html(r, limit=None) + books_html(r))
         return H(f"""<div class="tk tk-compact v-{vcls}{' tc' if tv else ''}" style="{tv}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
     {score_strip_html(score)}
@@ -1884,6 +1891,7 @@ def card(r, highlight, compact=False, score=None):
         {ui_panels.vs_books_html(r)}
         <div class="tk-odds">{ui_panels.price_line(r)}</div>
         {ui_panels.kalshi_line(r)}
+        {ui_panels.options_html(r)}
         {edge}
         {ui_panels.tags_html(r)}
         {f'<div class="pc-sub">{ui_panels.spark_html(r.get("l10_marks"))}{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
@@ -1902,6 +1910,7 @@ def card(r, highlight, compact=False, score=None):
         {ui_panels.vs_books_html(r)}
         <div class="tk-odds">{ui_panels.price_line(r)}</div>
         {ui_panels.kalshi_line(r)}
+        {ui_panels.options_html(r)}
         {edge}
         {ui_panels.tags_html(r)}
         {f'<div class="pc-sub">{ui_panels.spark_html(r.get("l10_marks"))}{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
@@ -1914,7 +1923,7 @@ def card(r, highlight, compact=False, score=None):
     {bars_html(r)}
     {history_chart(r)}
     {model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))}
-    {books_html(r)}</details></div></div>""")
+    {ui_panels.options_html(r, limit=None)}{books_html(r)}</details></div></div>""")
 
 
 SHOW_COLS = ["game", "time", "market", "player/team", "pick", "lean", "conviction", "prob", "best odds", "book",
@@ -2206,6 +2215,7 @@ def show(picks, highlight, tab, limit=8, compact=False):
     elif _density == "full":
         compact = False
     legs = st.session_state.setdefault("parlay", {})
+    picks = core.combine_cards(picks)
     seen = set()
     picks = [r for r in picks if not (pk(r) in seen or seen.add(pk(r)))]
     # 📌 Pinned players/teams surface first, but never above a higher
@@ -3328,9 +3338,10 @@ def best_verdict(rs):
 
 def player_html(name, rs, open_):
     r0 = rs[0]
-    flags = sum(r.get("verdict") in ("PLAY", "HIGH") for r in rs)
-    plays = sum(r.get("verdict") == "PLAY" for r in rs)
-    pend_n = sum(r.get("verdict") == "PENDING" for r in rs)
+    _cards = core.combine_cards(rs)
+    flags = sum(r.get("verdict") in ("PLAY", "HIGH") for r in _cards)
+    plays = sum(r.get("verdict") == "PLAY" for r in _cards)
+    pend_n = sum(r.get("verdict") == "PENDING" for r in _cards)
     pend = bool(pend_n)
     top = max(rs, key=lambda r: (r.get("verdict") in ("PLAY", "HIGH"), r["prob"]))
     chips = (f'<span class="ch c-play">✅ {plays}</span>' if plays else "") + \
@@ -3392,15 +3403,19 @@ def game_view(gv, min_prob):
         r["verdict"] = ui_panels.effective_verdict(r)
         if r.get("conviction") is not None:
             r["lean"] = core.lean_word(int(r["conviction"]), r["verdict"])
-    st.markdown(ui_panels.hero_html(rows, gv.get("game", {}).get("home_team") and
+    # Card lists and counts use combined cards (one per bet, headline =
+    # most likely to hit); Every player / Game lines below keep the full
+    # alt-line ladders from the ungrouped rows.
+    cards = core.combine_cards(rows)
+    st.markdown(ui_panels.hero_html(cards, gv.get("game", {}).get("home_team") and
                                  f"{gv['game'].get('away_team', '')} @ {gv['game'].get('home_team', '')}"
                                  or "Tonight's plays"), unsafe_allow_html=True)
     st.markdown(game_header(gv, score=scores_for_games(
         gv.get("sport"), [{**gv["game"], "id": gv["id"]}]).get(gv["id"])),
         unsafe_allow_html=True)
     openers_button(gv, min_prob)
-    count = lambda v: sum(r.get("verdict") == v for r in rows)
-    tiles = [("Bets priced", len(rows), ""), ("✅ Pass every check", count("PLAY"), "#4ade80"),
+    count = lambda v: sum(r.get("verdict") == v for r in cards)
+    tiles = [("Bets priced", len(cards), ""), ("✅ Pass every check", count("PLAY"), "#4ade80"),
              (f"🔥 {min_prob}%+ to hit", count("HIGH"), "#fbbf24"),
              ("⏳ Pending news", count("PENDING"), "#c4b5fd")]
     st.markdown(H('<div class="tiles">' + "".join(
@@ -3425,7 +3440,7 @@ def game_view(gv, min_prob):
         (view != "🔥 + ✅" or r.get("verdict") in ("PLAY", "HIGH")) and (view != "✅ only" or r.get("verdict") == "PLAY")
 
     _favs = favorites()
-    hl = sorted([r for r in rows if r.get("verdict") in ("PLAY", "HIGH") and keep(r)],
+    hl = sorted([r for r in cards if r.get("verdict") in ("PLAY", "HIGH") and keep(r)],
                 key=lambda r: (r["verdict"] != "PLAY",
                                not quickadd.is_favorite(r, _favs), -r["prob"]))
     st.subheader("Highlighted bets")
@@ -3446,7 +3461,7 @@ def game_view(gv, min_prob):
             "No plays in the highlights",
             "Nothing cleared every check. That is a result, not a miss. The prices below show what it would take."),
             unsafe_allow_html=True)
-    missed = [r for r in rows if r.get("verdict") == "NO" and keep(r)]
+    missed = [r for r in cards if r.get("verdict") == "NO" and keep(r)]
     if missed:
         st.subheader("Didn't clear a check")
         st.caption("One of the checks failed, so this is not a play.")
@@ -3682,6 +3697,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         # Next-game/exposure card must describe the same every-sport pool
         # as the picks below it, not just this sport's slate.
         pool_games = [gv["game"] for gv in _boards]
+    pool = core.combine_cards(pool)
     best = core.rank_best(pool)
     tonight_10s(pool, pool_games)
     books_seen = sorted({b.get("book") for r in pool for b in (r.get("book_lines") or [])
@@ -3921,14 +3937,19 @@ def watchlist_panel(gv=None):
         rows = (gv or {}).get("rows") or []
         if rows:
             event_id = (gv or {}).get("id") or rows[0].get("event_id") or "game"
+            # Star the combined card's headline option, not one line of
+            # the same prop per book/line. Hit checks below still scan
+            # every row, so an entry watched at a non-headline line
+            # still matches its exact line.
+            cards = core.combine_cards(rows)
             labels = [f"{r['player/team']} {r['pick']} ({r['market']}) {r['best odds']}"
-                      for r in rows]
+                      for r in cards]
             # Widget keys carry the event/selection: a target typed for one
             # pick must never carry over to the next pick or game.
-            pick_i = st.selectbox("Star a bet from this game", range(len(rows)),
+            pick_i = st.selectbox("Star a bet from this game", range(len(cards)),
                                   format_func=lambda i: labels[i],
                                   key=f"wl_pick_{event_id}")
-            r = rows[pick_i]
+            r = cards[pick_i]
             pick_key = f"{event_id}_{r.get('selection')}_{r.get('side')}_{r.get('point')}"
             c1, c2 = st.columns(2)
             label = c1.selectbox("Alert me when", ["Odds at least", "Kalshi cents at most"],
@@ -3990,7 +4011,7 @@ def tonight_digest(boards, total_games=None, game_ids=None):
                 f"0 of {total_games} games pulled yet — pull below to see best bets."),
                 unsafe_allow_html=True)
         return
-    d = signals.digest_counts(rows)
+    d = signals.digest_counts(core.combine_cards(rows))
     bits = [f"<span>✅ <b>{d['play']} PLAY</b></span>",
             f"<span>🔥 <b>{d['high']} HIGH %</b></span>"]
     if d["pending"]:
@@ -4117,9 +4138,10 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     for g in games:
         b = boards.get(g["id"])
         if b:
-            p = sum(signals.effective_verdict(r) == "PLAY" for r in b["rows"])
-            h = sum(signals.effective_verdict(r) == "HIGH" for r in b["rows"])
-            pend = sum(signals.effective_verdict(r) == "PENDING" for r in b["rows"])
+            _cards = core.combine_cards(b["rows"])
+            p = sum(signals.effective_verdict(r) == "PLAY" for r in _cards)
+            h = sum(signals.effective_verdict(r) == "HIGH" for r in _cards)
+            pend = sum(signals.effective_verdict(r) == "PENDING" for r in _cards)
             status = " ".join(x for x in (f"<b>✅ {p}</b>" if p else "", f"<em>🔥 {h}</em>" if h else "",
                                           f"⏳ {pend} pending" if pend else "") if x) \
                 or "no plays yet"
@@ -4139,6 +4161,11 @@ def toggle_leg(k, r):
     if k in legs:
         del legs[k]
     else:
+        # One leg per combined card: adding a different line of a prop
+        # already on the slip replaces it instead of nesting both.
+        for old in [x for x, leg in legs.items()
+                    if core.card_key(leg) == core.card_key(r)]:
+            del legs[old]
         legs[k] = r
 
 
@@ -4148,7 +4175,10 @@ def auto_parlay(rows, n, by):
     """Build a slip from PLAY legs first, HIGH only to fill, never NO/PENDING
     silently. Returns (chosen, tier_label)."""
     chosen, games = [], set()
-    pool = [r for r in rows if not r["alerts"] and (by == "prob" or r["ev"] > 0)
+    # Headline options only: Safest must not pick a deep alt line whose
+    # card displays a different (most-likely main) line.
+    pool = [r for r in core.combine_cards(rows)
+            if not r.get("alerts") and (by == "prob" or (r.get("ev") or 0) > 0)
             and signals.effective_verdict(r) in ("PLAY", "HIGH")
             and not (r.get("sport") == "NHL" and r.get("market") == "Team Total")]
     for tier in ("PLAY", "HIGH"):
@@ -4215,6 +4245,23 @@ GATE_LEGEND = """
 
 
 
+def _check_cards(cards, res, min_prob):
+    """Run the checks on combined-card headline copies, then write the
+    results back onto the board rows they came from, so the next rerun
+    inherits the gates instead of re-checking the same cards."""
+    todo = [r for r in cards if "gates" not in r]
+    if not todo:
+        return
+    add_recent(todo, res["sport"], res["ctx"])
+    apply_checks(todo, res["sport"], res["ctx"], res["inj"], min_prob)
+    by_pk = {pk(r): r for r in res["rows"]}
+    for r in todo:
+        orig = by_pk.get(pk(r))
+        if orig is not None:
+            orig.update({k: v for k, v in r.items()
+                         if k not in ("options", "best_value", "card_key")})
+
+
 def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hide_flagged):
     st.caption("Scans several games at once and ranks the best value and most likely bets "
                "across all of them. Uses more API credits than opening one game.")
@@ -4237,10 +4284,7 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
             boards_cached.clear()
             st.toast(f"{res['reused']} game(s) from saved pulls, {res['fresh']} pulled with credits")
             v, l = filtered(res["rows"], min_ev, min_prob, hide_flagged)
-            todo = [r for r in v[:15] + l[:15] if "gates" not in r]  # saved pulls are already checked
-            if todo:
-                add_recent(todo, res["sport"], res["ctx"])
-                apply_checks(todo, res["sport"], res["ctx"], res["inj"], min_prob)
+            _check_cards(v[:15] + l[:15], res, min_prob)
             log_picks(v + l)
             grade_pending(40)
             try:
@@ -4261,10 +4305,8 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
         return []
 
     value, likely = filtered(res["rows"], min_ev, min_prob, hide_flagged)
+    _check_cards(value[:15] + likely[:15], res, min_prob)
     add_recent(value[:15] + likely[:15], res["sport"], ctx)
-    unchecked = [r for r in value[:15] + likely[:15] if "gates" not in r]
-    if unchecked:
-        apply_checks(unchecked, res["sport"], ctx, res["inj"], min_prob)
 
     _res_at = st.session_state.get("res_at")
     if _res_at:
