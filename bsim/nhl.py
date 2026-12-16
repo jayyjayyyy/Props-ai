@@ -353,6 +353,26 @@ def _cat(rng, W, mask):
     return idx, np.minimum(j, W.shape[1] - 1)
 
 
+def blowout_toi(mj, m_exp, lead, rate):
+    """Ice time after the blowout cut: leading stars (expected TOI >= 17)
+    lose up to 18% when the lead passes 2, and the cut minutes are
+    redistributed to the rest of the bench so team TOI is preserved.
+    Applied to mj BEFORE stats are drawn, so the cut actually reaches
+    shots/goals/blocks instead of only relabelling the toi column."""
+    mj = np.asarray(mj, dtype=float)
+    m_exp = np.asarray(m_exp, dtype=float)
+    cut = np.clip(rate * np.maximum(0.0, np.asarray(lead, dtype=float) - 2), 0, 0.18)
+    if not np.any(cut) or mj.size == 0:
+        return mj
+    star = (m_exp >= 17)[:, None]
+    out = mj * np.where(star, 1.0 - cut[None, :], 1.0)
+    cut_total = (mj - out).sum(axis=0)
+    bench_total = np.where(star, 0.0, mj).sum(axis=0)
+    gain = np.where(bench_total > 0, cut_total / np.where(bench_total > 0, bench_total, 1.0), 0.0)
+    out = np.where(star, out, out * (1.0 + gain[None, :]))
+    return out
+
+
 def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
     o = {**DEFAULTS, **kw}
     if seed is None:
@@ -462,9 +482,14 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
 
     N = n
     pace = rng.gamma(30, 1 / 30, N)
+    # Ice time for both sides first, so the blowout TOI cut can be applied
+    # before any stats are drawn. The lead that drives the cut is a proxy
+    # score drawn from each side's expected goals at this run's pace/shot
+    # factor (the real score is not known until the stats exist, and
+    # cutting toi after the fact left shots/goals untouched).
     for s in sides:
         P = len(s["act"])
-        tf = rng.gamma(o["gkShot"], 1 / o["gkShot"], N)
+        s["_tf"] = rng.gamma(o["gkShot"], 1 / o["gkShot"], N)
         mexp = s["mExp"][:, None]
         mj = mexp * np.exp(o["toiSd"] * rng.standard_normal((P, N)) - o["toiSd"] ** 2 / 2)
         played = [None] * P
@@ -476,6 +501,16 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
                     played[j] = on
                     mj[j] = np.where(on, mj[j] * 0.88, 0.0)
         s["played"] = played
+        s["_mj"] = mj
+    # Proxy drawn unconditionally so toggling blowToi keeps common random numbers.
+    proxy = [rng.poisson(np.maximum(s["eGoals"] * pace * s["_tf"], 0.0)) for s in sides]
+    if o.get("blowToi"):
+        for i, s in enumerate(sides):
+            s["_mj"] = blowout_toi(s["_mj"], s["mExp"], proxy[i] - proxy[1 - i],
+                                   o["blowToi"])
+    for s in sides:
+        P = len(s["act"])
+        tf, mj = s["_tf"], s["_mj"]
         R = s["rate"]
         rs = lambda k: np.array([r[k] for r in R], dtype=float)[:, None]
         sog = rng.poisson(np.maximum(0, rs("sog") * mj * s["sScale"] * pace * tf * rng.gamma(6, 1 / 6, (P, N))))
@@ -499,16 +534,6 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         s["hsog"], s["hg"], s["hblk"], s["hhit"], s["toi"] = sog, goals, blk, hit, mj
         s["shotsI"] = sog.sum(axis=0)
         s["score"] = goals.sum(axis=0)
-    # Leading stars lose ice in a blowout. Goals stay: deleting them pulled the total
-    # further below the 2025-26 games. Ice time is what actually shrinks.
-    if o.get("blowToi"):
-        for i, s in enumerate(sides):
-            lead = s["score"] - sides[1 - i]["score"]
-            cut = np.clip(o["blowToi"] * np.maximum(0, lead - 2), 0, 0.18)
-            for j in range(len(s["act"])):
-                if s["mExp"][j] < 17 or not np.any(cut):
-                    continue
-                s["toi"][j] = s["toi"][j] * (1 - cut)
     # Empty-net goals count for the total, the team total, and the puck line. They are
     # real goals, so one skater on that side is credited. Shootouts are still separate.
     def credit(s, extra):

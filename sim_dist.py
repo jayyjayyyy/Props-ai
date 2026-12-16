@@ -14,11 +14,15 @@ market. phi is clamped to [0, PHI_MAX] so a tiny-mean count (NHL goals,
 prior phi = 1.33) cannot explode.
 
 What this deliberately does NOT include, because model.outcome_spread adds
-them separately and double-counting would widen every tail:
-  * mean uncertainty  (his average is estimated from n games), and
-  * minutes/usage CV  (phi += minutes_cv^2 there; sim.py draws the minutes
-    multiplier explicitly and subtracts its variance from the residual phi).
-phi here is only the player's intrinsic game-to-game overdispersion.
+it separately and double-counting would widen every tail:
+  * mean uncertainty  (his average is estimated from n games).
+Minutes/usage CV is the opposite case: per-game totals already swing with
+the minutes he played, so phi here already contains that swing.
+outcome_spread carves the minutes share out and puts it back
+(intrinsic = max(phi - cv^2, floor); total = intrinsic + cv^2) rather than
+adding cv^2 on top, and sim.py spends the minutes multiplier out of the
+same phi budget as correlation. phi here is the player's total
+game-to-game overdispersion, minutes included.
 
 League dispersion from stored logs: league_phi_from_logs() is a pure pooled
 aggregate over rows a caller already fetched (e.g. the props_player_game_logs

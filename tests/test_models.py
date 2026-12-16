@@ -178,6 +178,24 @@ def test_matchup_factors():
     assert matchup.factors({}, "NBA", "B", "A")["h"] == 1.0
 
 
+
+def test_joint_nested_alt_legs_cannot_both_land():
+    # Over 25.5 + Under 20.5 on the same player's points, priced through
+    # sim.joint: same underlying draw, so the joint is exactly zero.
+    gp = {"sport": "NBA", "margin": 0.0, "total": 226.0, "sd": 12.5, "tsd": 19.0,
+          "event_id": "e1", "home": "H", "away": "A", "commence": "t"}
+    def leg(side, point, mu, prob):
+        return {"event_id": "e1", "prob": prob, "sim_game": gp,
+                "sim_leg": {"kind": "prop", "market": "Points", "dist": "normal",
+                            "mu": mu, "sd": 6.0, "phi": 0.0, "home": True,
+                            "starter": True, "player": "a", "side": side,
+                            "point": point}}
+    over = leg("Over", 25.5, 20.4, 19.0)
+    under = leg("Under", 20.5, 19.6, 56.0)
+    assert sim.joint([over, under]) == 0.0
+    assert sim.joint([under, over]) == 0.0   # leg order does not matter
+
+
 if __name__ == "__main__":
     for k, f in list(globals().items()):
         if k.startswith("test_"):

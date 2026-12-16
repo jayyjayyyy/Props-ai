@@ -19,6 +19,8 @@ price pattern deserves a second look before betting:
 """
 from datetime import datetime
 
+from pricing import canonical_prob
+
 
 def _num(x):
     try:
@@ -137,15 +139,7 @@ def _meta(row):
 
 
 def _canon_p(row):
-    bp = _meta(row)
-    for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob", "prob"):
-        for src in (row, bp):
-            v = _num(src.get(k) if k in src else src.get("_meta_" + k))
-            if v is not None:
-                v = v / 100.0 if v > 1 else v
-                if 0 < v < 1:
-                    return v
-    return None
+    return canonical_prob(row)
 
 
 def _implied(price):

@@ -84,7 +84,93 @@ def new_alerts(rows, before, alert_high=True):
     return out
 
 
-def send_alerts(rows, watch_hits, prefs, notify, app_url=""):
+# --- alert idempotency ledger (props_settings "alert_ledger") ---
+# {pick_key|verdict|board_pulled_at: {"state": sent|pending, "row": snap}}
+# A PLAY whose save failed must not alert (it would re-fire every pull);
+# a PLAY whose push failed must retry (the saved verdict suppresses
+# new_alerts next pull, so pending snapshots re-enter from the ledger).
+ALERT_LEDGER_KEY = "alert_ledger"
+ALERT_LEDGER_MAX = 2000
+ALERT_LEDGER_DAYS = 3
+_SNAP_FIELDS = ("event_id", "market", "selection", "side", "point", "verdict",
+                "prob", "pick", "player/team", "best odds", "book", "ev",
+                "game", "time", "units", "_board_pulled_at")
+
+
+def _alert_key(r):
+    return f"{core.pk(r)}|{r.get('verdict')}|{r.get('_board_pulled_at') or ''}"
+
+
+def load_alert_ledger():
+    v = core.setting(ALERT_LEDGER_KEY)
+    return dict(v) if isinstance(v, dict) else {}
+
+
+def _ledger_state(v):
+    return v.get("state") if isinstance(v, dict) else v
+
+
+def _prune_ledger(ledger, now=None):
+    now = now or datetime.now(timezone.utc)
+    keep = {}
+    for k, v in ledger.items():
+        stamp = str(k).rsplit("|", 1)[-1]
+        try:
+            age = (now - core.ts(stamp)).total_seconds()
+        except Exception:
+            age = 0
+        if age <= ALERT_LEDGER_DAYS * 86400:
+            keep[k] = v
+    if len(keep) > ALERT_LEDGER_MAX:
+        keep = dict(list(keep.items())[-ALERT_LEDGER_MAX:])
+    return keep
+
+
+def collect_alerts(rows, before, after, save_error, failures):
+    """New PLAY/HIGH rows confirmed saved, safe to alert. Save failure or
+    an unreadable re-read defers to the next pull (before still shows the
+    old verdict, so the alert fires once the save lands)."""
+    if save_error:
+        failures.append(f"alert save: {save_error}")
+        return []
+    if after is None:
+        return []
+    return [r for r in new_alerts(rows, before, alert_high=True)
+            if after.get(core.pk(r)) == r.get("verdict")]
+
+
+def pending_alert_rows(ledger):
+    return [v["row"] for v in (ledger or {}).values()
+            if isinstance(v, dict) and v.get("state") == "pending"
+            and isinstance(v.get("row"), dict)]
+
+
+def filter_unalerted(rows, ledger):
+    out, seen = [], set()
+    for r in rows or []:
+        k = _alert_key(r)
+        if k in seen or _ledger_state((ledger or {}).get(k)) == "sent":
+            continue
+        seen.add(k)
+        out.append(r)
+    return out
+
+
+def record_alerts(ledger, worthy, sent_rows):
+    """Mark worthy rows sent/pending in the ledger (mutates + returns it).
+    Pending rows keep a snapshot so the next run can retry the push."""
+    sent_keys = {_alert_key(r) for r in sent_rows or []}
+    for r in worthy or []:
+        k = _alert_key(r)
+        if k in sent_keys:
+            ledger[k] = {"state": "sent"}
+        else:
+            ledger[k] = {"state": "pending",
+                         "row": {f: r.get(f) for f in _SNAP_FIELDS}}
+    return _prune_ledger(ledger)
+
+
+def send_alerts(rows, watch_hits, prefs, notify, app_url="", sent_rows=None):
     """Send this run's alerts per Justin's Settings -> Phone alerts.
 
     rows: new PLAY/HIGH rows across every sport pulled this run.
@@ -107,6 +193,8 @@ def send_alerts(rows, watch_hits, prefs, notify, app_url=""):
                       tags="white_check_mark" if r["verdict"] == "PLAY" else "fire",
                       click=app_url):
                 sent += 1
+                if sent_rows is not None:
+                    sent_rows.append(r)
         marked = []
         for entry, row in watch_hits or []:
             if notify(f"⭐ Watchlist hit: {watchlist.label(entry)}",
@@ -121,6 +209,8 @@ def send_alerts(rows, watch_hits, prefs, notify, app_url=""):
         return 0, []
     title, body = push
     if notify(title, body, tags="bell", click=app_url):
+        if sent_rows is not None:
+            sent_rows.extend(worthy)
         return 1, list(watch_hits or [])
     return 0, []
 
@@ -387,8 +477,10 @@ def main():
         # sports + watchlist hits) instead of up to 6 pushes per game.
         # ALERT_HIGH env is only the pre-Settings default level now;
         # sensitivity filtering happens in send_alerts.
-        new = new_alerts(gv["rows"], before, alert_high=True)
-        _alert_rows.extend(new)
+        save_error = gv.get("save_error")
+        after = None if save_error else known_verdicts(g["id"])
+        _alert_rows.extend(collect_alerts(gv["rows"], before, after,
+                                          save_error, failures))
         print(sport, gv["game"]["away_team"], "@", gv["game"]["home_team"], "rows:", len(gv["rows"]),
               "new alerts:", len(new), "credits left:", left,
               f"({mins_to_start:.0f}m to start)")
@@ -417,8 +509,16 @@ def main():
             core.setting(ease.ALERT_SETTING_KEY),
             default_level="high" if ALERT_HIGH else "play")
         hits = watchlist.pending_hits(core.sb, _watch_rows, now=now)
-        sent, marked = send_alerts(_alert_rows, hits, prefs, core.notify,
-                                   app_url=APP_URL)
+        ledger = load_alert_ledger()
+        alert_rows = filter_unalerted(
+            _alert_rows + pending_alert_rows(ledger), ledger)
+        worthy = [r for r in alert_rows if ease.alert_worthy(r, prefs)]
+        sent_rows = []
+        sent, marked = send_alerts(alert_rows, hits, prefs, core.notify,
+                                   app_url=APP_URL, sent_rows=sent_rows)
+        if prefs.get("mode") != "off" and worthy:
+            core.save_setting(ALERT_LEDGER_KEY,
+                              record_alerts(ledger, worthy, sent_rows))
         if sent:
             print("alert pushes sent:", sent, f"({prefs['mode']})",
                   "watchlist hits:", len(hits))

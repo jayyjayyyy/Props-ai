@@ -890,6 +890,89 @@ st.markdown("<style>" + FONTS + """
       content: none !important; animation: none !important;}
   .tk {box-shadow: none !important; box-sizing: border-box;}
   .tk.tc .tk-head {box-shadow: none !important;}
+
+  /* ================= pass 50 slice C: phone polish =================
+     Appended last on purpose: every layer above loses to this one. */
+
+  /* 1. edge number on the card, red when EV is negative */
+  .edge-l {font-size: .82rem; color: var(--fog); margin-top: 8px;}
+  .edge-l b {font-family: var(--display); font-size: 1.05rem; font-weight: 800; color: var(--hit);}
+  .edge-l.neg b {color: #FF8A93;}
+  .edge {margin-top: 4px;}
+  .edge.neg i {background: linear-gradient(90deg, #FF5C6C, #FF8A93);}
+
+  /* 2. verdict borders for NO / PENDING / OUT (PLAY/HIGH already had
+     theirs; the rest wore the default gold tint, so PASS looked HIGH) */
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-no),
+  div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk.v-no) {
+      border-color: rgba(154,171,188,.28) !important;}
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-pending),
+  div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk.v-pending) {
+      border-color: rgba(196,181,253,.55) !important;}
+  div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-out),
+  div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk.v-out) {
+      border-color: rgba(255,92,108,.55) !important;}
+  .tk.v-no .tk-pick, .tk.v-out .tk-pick {color: var(--chalk) !important;}
+
+  /* 3. contrast: no-bet pill, Pass lean, Kalshi NO badge, slip payout */
+  .tk.v-no .vd-no {background: #334155 !important; color: var(--chalk) !important;}
+  .vr-l.lean-pass {color: #A9BCCF !important;}
+  .kx-badge.no {background: #C92A3A;}
+  .slip .pay b {color: #067A3F;}
+
+  /* 4. motion: PLAY/HIGH badges hold a static glow instead of pulsing,
+     shimmering and flickering forever (and escaping reduced-motion) */
+  .tk.v-play .vd, .tk.v-high .vd {animation: none !important; background-position: 50% 0 !important;}
+  .tk.v-play .vd {box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 0 18px rgba(61,220,151,.55);}
+  .tk.v-high .vd {box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 0 18px rgba(245,193,74,.55);}
+  .ring .ga {animation: sweep .45s cubic-bezier(.2, .85, .25, 1) both;}
+  .ring .rv {animation: none;}
+  .ring .gk {animation: pop .3s .35s both;}
+
+  /* 5. live pill: CSS dot with a soft pulse, no emoji in the text */
+  .lv-live::before, .mu .mid .lvp:not(.fin)::before {
+      content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+      background: #FF5C6C; margin-right: 7px; vertical-align: 1px;
+      animation: lvPulse 1.6s ease-in-out infinite;}
+  .mu .mid .lvp:not(.fin)::before {width: 7px; height: 7px; margin-right: 5px;}
+  @keyframes lvPulse {0%, 100% {box-shadow: 0 0 0 0 rgba(255,92,108,.55);}
+                      50% {box-shadow: 0 0 0 5px rgba(255,92,108,0);}}
+
+  /* 6. long names shrink on the card, same fit() as the pick line */
+  .tk-name.fit-m {font-size: 1.22rem !important;}
+  .tk-name.fit-s {font-size: 1.05rem !important;}
+
+  /* 7. tap target: the Why + stats summary was ~20px tall */
+  .bks summary {min-height: 40px; display: flex; align-items: center;}
+
+  /* 8. overflow hardening: long labels wrap or trim, never spill */
+  .pill {white-space: normal; overflow-wrap: anywhere; max-width: 100%;}
+  .bk {grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.3fr) minmax(0, .8fr) minmax(0, .8fr);}
+  .bk span {white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;}
+  .hc {white-space: normal; line-height: 1.15;}
+  .ck {overflow-wrap: anywhere;}
+
+  /* 9. Kalshi: price lives in the .kx box only, a touch tighter */
+  .kx {padding: 8px 10px; margin-top: 6px;}
+  .kx-ask {font-size: 1.35rem;}
+  .tk-odds:empty {display: none;}
+
+  /* 10. tonight: tighter strip, gold Best PLAY, quieter secondary
+     buttons so the primary gold fill is the only loud object */
+  .status-strip {padding: 6px 10px; margin: 2px 0 8px;}
+  .status-strip .ss-best {color: var(--gold); font-weight: 700;}
+  .status-strip .ss-best b {color: var(--gold);}
+  .stButton button, [data-testid="stPopover"] button, .stDownloadButton button {
+      border-color: rgba(245,193,74,.35) !important;
+      transition: border-color .15s, background .15s;}
+
+  /* 11. spinner in gold to match the board */
+  [data-testid="stSpinner"] {color: var(--gold);}
+
+  /* reduced motion, re-asserted last so no layer above escapes it */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {animation: none !important; transition: none !important;}
+  }
 </style>
 """, unsafe_allow_html=True)
 # Theme + text size (Settings -> Appearance), applied before the lock
@@ -1292,7 +1375,8 @@ def tonight_10s(rows, games):
         prob = best.get("prob")
         prob_s = f" · {prob:.0f}% to hit" if isinstance(prob, (int, float)) else ""
         odds_s = f" · {best.get('best odds')}" if best.get("best odds") else ""
-        best_s = f"⚡ Best PLAY: <b>{_esc(experience.pick_label(best))}</b>{_esc(prob_s + odds_s)}"
+        best_s = (f'<span class="ss-best">⚡ Best PLAY: '
+                  f'<b>{_esc(experience.pick_label(best))}</b>{_esc(prob_s + odds_s)}</span>')
     else:
         best_s = "⚡ <b>No PLAY yet</b> on the pulled board"
     strip_bits = [f"<span>{best_s}</span>"]
@@ -1341,7 +1425,8 @@ def read_strip(r):
         bits.append(f'Worth <b>{worth}</b> <span class="vr-s">vs {ui_panels.price_vs(r)}</span>')
     stake = r.get("tier_units")
     stake = f" · {stake:g} units" if stake and v == "PLAY" else ""
-    return (f'<div class="vr"><div class="vr-top"><span class="vr-l" style="color:{col}">{lean}{stake}</span>'
+    lean_cls = " lean-pass" if lean == "Pass" else ""
+    return (f'<div class="vr"><div class="vr-top"><span class="vr-l{lean_cls}" style="color:{col}">{lean}{stake}</span>'
             f'<span class="vr-c">Conviction <b>{c}</b>/10</span></div><div class="vr-d">{dots}</div>'
             f'<div class="vr-b">{" · ".join(bits)}</div></div>')
 
@@ -1352,7 +1437,7 @@ def verdict_pill(r):
         return ""
     lab, col = VERDICT[v]
     units = f" · {r['units']:g} units" if v == "PLAY" and r.get("units") else ""
-    return f'<span class="vd" style="background:{col}">{lab}{units}</span>'
+    return f'<span class="vd vd-{v.lower()}" style="background:{col}">{lab}{units}</span>'
 
 
 ICON_FALLBACK = {"fail": "❌", "pending": "⏳"}
@@ -1627,7 +1712,8 @@ def score_strip_html(info):
     so the card renders exactly as it did without scores."""
     if not info:
         return ""
-    return f'<div><span class="lv lv-{info["state"]}">{_esc(info["text"])}</span></div>'
+    text = str(info["text"]).replace("🔴 ", "", 1)
+    return f'<div><span class="lv lv-{info["state"]}">{_esc(text)}</span></div>'
 
 
 def scores_for_rows(rows):
@@ -1675,40 +1761,42 @@ def card(r, highlight, compact=False, score=None):
     when = r["time"].split(" ", 1)[-1] if r.get("time") else ""
     mk = f"{r['market']} " if player else ""
     tv = team_vars(r)
+    vcls = (ui_panels.effective_verdict(r) or "no").lower()
+    edge = ui_panels.edge_html(r, label=compact or r.get("conviction") is None)
     flag = signals.flag_label(r)
     flag_html = f'<span class="pill p-warn">{_esc(flag)}</span>' if flag else ""
     if compact:
         # Truly compact: smaller ring, gate chips only (failed checks and
         # alerts stay visible), why/stat/extra folded into one details.
         detail_bits = stat_strip(r) + extra + why_html(r) + line_shop_html(r)
-        return H(f"""<div class="tk tk-compact v-{(r.get('verdict') or 'no').lower()}{' tc' if tv else ''}" style="{tv}">
+        return H(f"""<div class="tk tk-compact v-{vcls}{' tc' if tv else ''}" style="{tv}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
     {score_strip_html(score)}
     <div class="tk-body">
       <div class="sb rg">{ring(r['prob'], sub="to hit", size=72, big=True)}</div>
       <div>
         <div class="tk-who">{img(r.get('head'), 'hs') if player else ''}<div style="min-width:0">
-          <div class="tk-name">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
+          <div class="tk-name {fit(name, 16, 21)}">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
         <div class="tk-odds">{ui_panels.price_line(r)}</div>
         {ui_panels.kalshi_line(r)}
-        {ui_panels.edge_html(r)}
+        {edge}
         {ui_panels.tags_html(r)}
         {f'<div class="pc-sub">{ui_panels.spark_html(r.get("l10_marks"))}{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
       </div>
     </div>
     <div class="tk-foot">{alt}{good}{warns}{flag_html}{gates_html(r, detail=False)}
     <details class="bks"><summary>Why + stats</summary>{read_strip(r)}{detail_bits}</details></div></div>""")
-    return H(f"""<div class="tk v-{(r.get('verdict') or 'no').lower()}{' tc' if tv else ''}" style="{tv}">
+    return H(f"""<div class="tk v-{vcls}{' tc' if tv else ''}" style="{tv}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
     {score_strip_html(score)}
     <div class="tk-body">
       <div class="sb rg">{ring(r['prob'], sub="to hit", size=112, big=True)}</div>
       <div>
         <div class="tk-who">{img(r.get('head'), 'hs') if player else ''}<div style="min-width:0">
-          <div class="tk-name">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
+          <div class="tk-name {fit(name, 16, 21)}">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
         <div class="tk-odds">{ui_panels.price_line(r)}</div>
         {ui_panels.kalshi_line(r)}
-        {ui_panels.edge_html(r)}
+        {edge}
         {ui_panels.tags_html(r)}
         {f'<div class="pc-sub">{ui_panels.spark_html(r.get("l10_marks"))}{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
       </div>
@@ -2033,23 +2121,34 @@ def parlay_tab(rows, n_games):
     if not legs:
         st.info("No legs yet.")
         return
-    prob, book, dec, indep = parlay_math(legs)
+    detail = core.parlay_detail(legs)
+    prob, book, dec, indep = detail["prob"], detail["book"], detail["dec"], detail["indep"]
     g, m = st.columns([1.1, 1])
     with g:
         st.markdown(H(f'<div style="text-align:center">{gauge(prob * 100, width=300, sub=f"{len(legs)}-leg parlay hits", big=True)}</div>'),
                     unsafe_allow_html=True)
-        st.markdown(H(f'<div class="bigodds">Fair odds <b>{american(1 / prob) if prob > 0 else "—"}</b></div>'),
+        fair_dec = detail.get("fair_dec")
+        st.markdown(H(f'<div class="bigodds">Fair odds <b>{american(fair_dec) if fair_dec and fair_dec > 1 else american(1 / prob) if prob > 0 else "—"}</b></div>'),
                     unsafe_allow_html=True)
+        if detail["p_no_loss"] > prob + 0.0005:
+            st.caption(f"Whole-line legs can push (that leg refunds, the rest still pays "
+                       f"at reduced odds): {detail['p_no_loss']:.1%} chance of no loss vs "
+                       f"{prob:.1%} all hit outright."
+                       + (" Push chance estimated." if detail["push_est"] else "")
+                       + (" Push correction is approximate for linked legs."
+                          if detail["push_approx"] else ""))
         if abs(prob - indep) >= 0.002:
-            how = (" Priced from 10,000 simulated games." if core.PARLAY_METHOD.get("last") == "sim" else "")
+            how = (" Priced from 10,000 simulated games." if detail["method"] == "sim" else "")
             st.caption(f"Linked legs: {prob:.1%} together vs {indep:.1%} if they were unrelated.{how}")
     same_game = len(legs) != len({l["event_id"] for l in legs})
     with m:
         if book:
-            ev = prob * dec - 1
+            ev = detail["ev"] if detail["ev"] is not None else prob * dec - 1
             st.metric(f"Best price ({book})", american(dec))
             st.metric("$10 pays", f"${10 * dec:,.2f}")
-            st.metric("Edge", f"{ev:+.1%}", help="Chance × payout − 1. Positive = good price.")
+            st.metric("Edge", f"{ev:+.1%}", help="Push-correct expected profit per unit: "
+                      "pushes refund that leg instead of paying the full payout. "
+                      "Positive = good price.")
             if same_game:
                 st.caption("Books price same-game parlays with their own (usually shorter) odds, "
                            "not legs multiplied together. Check the real price in the app before "
@@ -2093,14 +2192,16 @@ def parlay_tab(rows, n_games):
     st.button("Clear parlay", on_click=lambda: st.session_state.update(parlay={}))
     with st.expander("📋 Copy slip"):
         st.caption("Tap the copy icon — legs, lines, odds and payout, ready to paste.")
-        st.code(experience.slip_text(legs, dec=dec, book=book, prob=prob, indep=indep),
+        st.code(experience.slip_text(legs, dec=dec, book=book, prob=prob, indep=indep,
+                                     detail=detail),
                 language=None)
     place_bet_ui(legs, dec, book)
     hedge_ui(dec)
     price = f"{american(dec)} at {book}" if book else "no single book offers every leg"
-    summary = (f"{len(legs)} legs; app's chance all hit {prob:.1%} ({indep:.1%} if unrelated); fair odds "
-               f"{american(1 / prob) if prob > 0 else 'n/a'}; best price {price}"
-               + (f"; edge {prob * dec - 1:+.1%}" if book else "")
+    summary = (f"{len(legs)} legs; app's chance all hit outright {prob:.1%} "
+               f"({indep:.1%} if unrelated; {detail['p_no_loss']:.1%} no loss with pushes); fair odds "
+               f"{american(detail['fair_dec']) if detail.get('fair_dec') and detail['fair_dec'] > 1 else 'n/a'}; best price {price}"
+               + (f"; push-correct edge {detail['ev']:+.1%}" if book and detail["ev"] is not None else "")
                + ("; includes same-game legs" if same_game else ""))
     parlay_chat_section(legs, summary)
 
@@ -2278,13 +2379,16 @@ def slip_bar():
     legs = list(st.session_state.get("parlay", {}).values())
     if not legs:
         return
-    prob, book, dec, _ = parlay_math(legs, sims=15000)
+    detail = core.parlay_detail(legs, sims=15000)
+    prob, book, dec = detail["prob"], detail["book"], detail["dec"]
     price = f" · {american(dec)} at {book}" if book else ""
     pay = f'<span class="pay">&#36;10 pays <b>&#36;{10 * dec:,.2f}</b></span>' if dec and dec > 1 else ""
     chips = "".join(f'<i>{_esc((l_.get("player/team") or l_.get("pick") or "").split(" ")[-1])}</i>' for l_ in legs[:6])
     more = f"<i>+{len(legs) - 6}</i>" if len(legs) > 6 else ""
+    noloss = (f' · {detail["p_no_loss"]:.0%} no loss'
+              if detail["p_no_loss"] > prob + 0.0005 else "")
     st.markdown(H(f'<div class="slip"><span>🎰 <b>{len(legs)}</b> leg{"s" if len(legs) > 1 else ""}</span>'
-                  f'<span><b>{prob:.0%}</b> to hit{price}</span>{pay}'
+                  f'<span><b>{prob:.0%}</b> to hit{noloss}{price}</span>{pay}'
                   f'<span class="chips">{chips}{more}</span></div>'), unsafe_allow_html=True)
     if st.session_state.get("section") != "🎰 Parlay":
         st.button(f"🎰 Open Parlay ({len(legs)} leg{'s' if len(legs) > 1 else ''})",
@@ -3036,10 +3140,9 @@ def matchup_html(g, look, status, score=None):
     if score and score["state"] in ("live", "final"):
         # Live/final: the score takes the tip-time slot (away–home, same
         # orientation as the team columns either side of it).
-        dot = "🔴 " if score["state"] == "live" else ""
         mid = (f'<div class="sc">{score["away_score"]}–{score["home_score"]}</div>'
                f'<div class="lvp{" fin" if score["state"] == "final" else ""}">'
-               f'{dot}{_esc(score["period"])}</div>'
+               f'{_esc(score["period"])}</div>'
                f'<div class="s">{status}</div>')
     elif score and score["state"] == "postponed":
         mid = (f'{soon}<div class="t">{local_time(g["commence_time"])}</div>'
@@ -3220,9 +3323,11 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
     elif have:
         far_only = games and min((ts(g["commence_time"]) - datetime.now(timezone.utc)).total_seconds() / 60
                                  for g in games) > 180
-        st.info("Preview board — PLAY checks run closer to game time when prices refresh."
-                if far_only else
-                "Nothing passes the checks in tonight's pulled games yet — no forced picks.")
+        st.markdown(ui_panels.empty_html(
+            "Preview board" if far_only else "Nothing passes yet",
+            "PLAY checks run closer to game time when prices refresh." if far_only else
+            "Nothing passes the checks in tonight's pulled games yet — no forced picks."),
+            unsafe_allow_html=True)
     if books_seen:
         # Below the cards, collapsed: picking your book is a once-ever
         # setting, not something between Justin and the first pick. The
@@ -3461,7 +3566,10 @@ def tonight_digest(boards, total_games=None, game_ids=None):
     rows = [r for b in boards.values() for r in b.get("rows", [])]
     if not rows:
         if total_games:
-            st.caption(f"0 of {total_games} games pulled yet — pull below to see best bets.")
+            st.markdown(ui_panels.empty_html(
+                "No games pulled yet",
+                f"0 of {total_games} games pulled yet — pull below to see best bets."),
+                unsafe_allow_html=True)
         return
     d = signals.digest_counts(rows)
     bits = [f"<span>✅ <b>{d['play']} PLAY</b></span>",
@@ -3813,15 +3921,12 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
 
 
 # ---------- check any prop (from PropEdge) ----------
-def board_row_for(sport, name, market):
-    """Today's market row for this player + market, if an odds pull has it."""
-    best = None
-    for gv in boards_cached(sport).values():
-        for r in gv["rows"]:
-            if r["market"] == market and pkey(r["selection"]) == pkey(name) and not r.get("alt"):
-                best = best or {}
-                best[r["side"]] = r
-    return best
+def board_row_for(sport, name, market, nxt=None, team_name=None):
+    """Tonight's board row for this player + market, pinned to the
+    player's next game (core.board_rows_for): no doubleheader game 2 or
+    tomorrow bleed."""
+    return core.board_rows_for(boards_cached(sport).values(), name, market,
+                               nxt=nxt, team_name=team_name)
 
 
 def log_chart(log, line):
@@ -3882,7 +3987,8 @@ def check_tab(sport):
 
     mk = st.pills("Stat", markets, default=markets[0], key=f"cm_{sport}_{pick['id']}", label_visibility="collapsed") \
         or markets[0]
-    market_row = board_row_for(sport, prof["name"] or pick["name"], mk)
+    market_row = board_row_for(sport, prof["name"] or pick["name"], mk,
+                               nxt=nxt, team_name=prof.get("team_name"))
     vals = [v for g in games if (v := model.value(mk, g["stats"])) is not None][:10]
     _mr_point = next((r.get("point") for r in (market_row or {}).values()
                       if r.get("point") is not None), None)
@@ -3946,41 +4052,58 @@ def check_tab(sport):
         st.caption("⚠️ Odds look off — use American odds like -110 or "
                    "+150 to see the edge.")
     be = implied(price) * 100 if price else None
-    edge = res["prob"] - be if be else None
+    # Headline = the shipped canonical number when tonight's board has
+    # this exact line; the stats model is then a diagnostic only. The
+    # board number already blends model + market + calibration, so
+    # calling it "Market says" (the old label) was wrong on both counts.
+    head = experience.check_headline(res["prob"], mr, price)
+    prob_h, edge = head["prob_pct"], head["edge_pp"]
     market_bit = ""
-    if mr:
-        agree = (res["prob"] >= be) == (mr["prob"] >= be) if be else True
-        market_bit = (f'<div class="xl">📊 Market says <b>{mr["prob"]:.0f}%</b> ({mr["books"]} books, best {mr["best odds"]} '
-                      f'at {mr["book"]}) — {"agrees" if agree else "disagrees"} with the model</div>')
+    if head["source"] == "board":
+        agree = (res["prob"] >= be) == (prob_h >= be) if be else True
+        market_bit = (f'<div class="xl">🤖 Stats model says <b>{res["prob"]:.0f}%</b> — '
+                      f'{"agrees" if agree else "disagrees"} with the shipped '
+                      f'<b>{prob_h:.0f}%</b> ({mr["books"]} books, best {mr["best odds"]} '
+                      f'at {mr["book"]})</div>')
+    else:
+        market_bit = ('<div class="xl">🤖 Model only — tonight\'s board has no row at '
+                      'this line, so there is no shipped number to headline.</div>')
     edge_bit = (f'<span class="vd" style="background:{"#2BD47D" if edge >= 2.5 else "#FFB020" if edge >= 0 else "#FF5A5F"}">'
                 f'{"no edge" if abs(edge) < 0.05 else f"{edge:+.1f}% edge"}</span>') if edge is not None else ""
     rd = {}
     if price:
-        evu_ = round(res["prob"] / 100 * decimal(price) - 1, 2)
+        evu_ = head["ev_units"]
         cv = conviction(edge, confidence=res.get("confidence"), n_risks=len(res["notes"]),
-                        model_pp=(res["prob"] - mr["prob"]) if mr else None, ev_units=evu_,
+                        model_pp=(res["prob"] - prob_h) if head["source"] == "board" else None,
+                        ev_units=evu_,
                         move_pp=(mr or {}).get("move_pp") or 0,
                         gates={"Lineup": "pending" if prof.get("status") else "pass"})
-        rd = {"prob": res["prob"], "true_prob": res["prob"], "implied": round(be, 1), "edge_pp": round(edge, 1),
+        rd = {"prob": prob_h, "implied": round(be, 1), "edge_pp": round(edge, 1),
               "edge_kind": "implied", "ev_units": evu_, "conviction": cv, "lean": lean_word(cv),
               "tier_units": TIER_UNITS[lean_word(cv)], "best odds": odds_txt,
-              "worth": american(100 / res["prob"]) if 0 < res["prob"] < 100 else ""}
+              "worth": american(100 / prob_h) if 0 < prob_h < 100 else ""}
+        if head["source"] == "board":
+            rd["true_prob"] = prob_h
+        else:
+            rd["model_only"] = True
     box = st.container(border=True)
     box.markdown(H(f"""<div class="tk"><div class="tk-head"><span class="gm">{game_line}</span>{edge_bit}</div>
       <div class="tk-body">
-      <div class="sb rg">{ring(res['prob'], sub="model", size=112, big=True)}</div>
+      <div class="sb rg">{ring(prob_h, sub="shipped" if head['source'] == 'board' else "model only", size=112, big=True)}</div>
       <div><div class="tk-name">{prof['name'] or pick['name']}</div><div class="tk-pick">{mk} {side} {line:g}</div>
-      <div class="tk-odds"><b>{model.fair_odds(res['prob'])}</b> fair odds · projects {res['proj']:g}</div>
+      <div class="tk-odds"><b>{model.fair_odds(prob_h)}</b> fair odds · projects {res['proj']:g}</div>
       <div class="pc-sub">{res['confidence']} confidence · {res['n']} games</div></div></div>
       <div style="padding:0 12px">{read_strip(rd)}</div>{market_bit}{"".join(f'<div class="xl">⚠️ {n}</div>' for n in res['notes'])}
       {log_chart(res['log'], line)}</div>"""), unsafe_allow_html=True)
     box.markdown(H(model_table(res, (prof['name'] or pick['name'], mk)).replace("<details class=\"bks\">", "<details class=\"bks\" open>")),
                  unsafe_allow_html=True)
     pseudo = {"player/team": prof["name"] or pick["name"], "pick": f"{side} {line:g}", "market": mk,
-              "prob": res["prob"], "best odds": odds_txt, "book": (mr or {}).get("book", "your book"),
+              "prob": prob_h, "best odds": odds_txt, "book": (mr or {}).get("book", "your book"),
               "game": game_line.replace("Next: ", ""), "time": "", "team": prof.get("team", ""),
               "head": prof.get("head") or pick.get("head", ""),
-              "l10_marks": [g["hit"] for g in reversed(res["log"][:10])], "model": res}
+              "l10_marks": [g["hit"] for g in reversed(res["log"][:10])], "model": res,
+              **({"true_prob": prob_h} if head["source"] == "board"
+                 else {"model_only": True})}
     with box:
         share_button(pseudo, f"chk_{pick['id']}_{mk}")
     line_history_block(sport, prof, pick, mk, games, line, side)
@@ -4064,7 +4187,8 @@ def read_leg(leg, sports):
             note = f"Tonight's board has {r['point']:g}, not {leg['line']:g} — read is for {r['point']:g}."
         if leg["odds"]:  # judge it at YOUR price
             r["price"], r["best odds"], r["book"] = price, fmt_odds(price), "your book"
-            r["ev"] = round((r["prob"] / 100 * decimal(price) - 1) * 100, 1)
+            q_ = core.push_prob(r) or 0.0
+            r["ev"] = round((1 - q_) * (r["prob"] / 100 * decimal(price) - 1) * 100, 1)
         score_bet(r)
         factors_ = [f"{GATE_ICON['pass']} {g}: {v[1]}" for g, v in (r.get("gates") or {}).items() if v[0] == "pass"]
         if r.get("move_pp", 0) >= 3:
@@ -4090,16 +4214,23 @@ def read_leg(leg, sports):
             imp = implied(price)
             line_ = leg["line"] if leg["line"] is not None else 0.5
             edge = round(res["prob"] - imp * 100, 1)
-            evu_ = round(res["prob"] / 100 * decimal(price) - 1, 2)
+            q_ = core.push_prob({"market": leg["market"], "point": leg["line"],
+                                 "sport": sp, "model": res}) or 0.0
+            evu_ = round((1 - q_) * (res["prob"] / 100 * decimal(price) - 1), 2)
             c = conviction(edge, confidence=res.get("confidence"), n_risks=len(res["notes"]),
                            gates={"Lineup": "pending" if prof.get("status") else "pass"}, ev_units=evu_)
             top = sorted([x for x in res["checks"] if x["prob"] is not None and not x.get("trial")], key=lambda x: -abs(x["prob"] - imp))[:4]
             pick = f"{leg['side']} {line_:g}"
             return {"source": "model", "player/team": hit["name"], "selection": hit["name"], "market": leg["market"],
                     "pick": f"{hit['name']} {pick}", "side": leg["side"], "point": leg["line"],
-                    "prob": res["prob"], "price": price, "best odds": fmt_odds(price), "book": "your book",
-                    "ev": round((res["prob"] / 100 * decimal(price) - 1) * 100, 1), "implied": round(imp * 100, 1),
-                    "edge_pp": edge, "ev_units": evu_, "true_prob": res["prob"], "edge_kind": "implied",
+                    # Model-only: prob field + flag, never true_prob/p_cal --
+                    # it must not masquerade as the shipped canonical number.
+                    # canonical/parlay read prob as the fallback estimate and
+                    # parlay_detail labels the leg model_only.
+                    "prob": res["prob"], "model_only": True, "push_prob": round(q_, 4),
+                    "price": price, "best odds": fmt_odds(price), "book": "your book",
+                    "ev": round(evu_ * 100, 1), "implied": round(imp * 100, 1),
+                    "edge_pp": edge, "ev_units": evu_, "edge_kind": "implied",
                     "worth": american(100 / res["prob"]) if 0 < res["prob"] < 100 else "",
                     "conviction": c, "lean": lean_word(c), "tier_units": TIER_UNITS[lean_word(c)], "model": res, "event_id": f"model-{hit['id']}",
                     "game": f"{prof.get('team', '')} {'vs' if (nxt or {}).get('home') else '@'} "
@@ -4139,7 +4270,7 @@ def leg_card(r):
       <div class="tk-head"><span class="gm">{r.get('game', '')}</span>
         <span class="vd" style="background:{col}">{lean} · {c}/10</span></div>
       <div class="tk-body">
-      <div class="sb rg">{ring(r.get('true_prob', r['prob']), sub="true %", size=104, big=True)}</div>
+      <div class="sb rg">{ring(r.get('true_prob', r['prob']), sub="model only" if r.get('model_only') else "true %", size=104, big=True)}</div>
       <div><div class="tk-name">{r['player/team']}</div>
       <div class="tk-pick">{pick[len(r['player/team']):].strip() if pick.startswith(r['player/team']) else pick}</div>
       <div class="tk-odds"><b>{r['best odds']}</b> · {r['market']}</div>
@@ -4207,20 +4338,17 @@ def analyze_tab(sport):
                               f'<div class="xl">Not on a pulled board and the stats model can\'t cover it. '
                               f'Open that game in Tonight, then analyze again.</div></div></div>'), unsafe_allow_html=True)
     if len(legs) > 1 and len(rows) == len(legs):
-        if all(r["source"] == "board" for r in rows):
-            prob, _, _, indep = parlay_math(rows, sims=20000)  # canonical legs inside
-        else:
-            prob = indep = 1.0
-            for r in rows:
-                prob *= (core.canonical_prob(r) or r["prob"] / 100)
-            indep = prob
         dec = 1.0
         for r in rows:
             dec *= decimal(r["price"])
         po = ab["parsed"].get("parlay_odds")
         if po:
             dec = decimal(po)
-        evu = prob * dec - 1
+        # Push-correct for board and model-only legs alike; model-only
+        # legs are labeled in detail, not masquerading as shipped.
+        detail = core.parlay_detail(rows, sims=20000, dec=dec)
+        prob, indep = detail["prob"], detail["indep"]
+        evu = detail["ev"] if detail["ev"] is not None else prob * dec - 1
         imp = 1 / dec
         c = conviction((prob - imp) * 100 * min(1.0, 3 / len(rows)),
                        n_risks=sum(len(r["risk_list"]) for r in rows) // 2)
@@ -4231,8 +4359,8 @@ def analyze_tab(sport):
           {american(dec)}</span><span class="vd" style="background:{col}">{lean} · {c}/10</span></div>
           <div class="tk-body"><div class="sb rg">{ring(prob * 100, sub="all hit", size=104, big=True)}</div>
           <div><div class="tk-name">Whole ticket</div>
-          <div class="pc-sub">Implied {imp:.1%} · true {prob:.1%}{" (legs move together)" if abs(prob - indep) > .005 else ""}</div>
-          <div class="tk-odds">EV <b style="color:{"#2BD47D" if evu > 0 else "#FF5A5F"}">{evu:+.2f} units</b> per 1 unit</div>
+          <div class="pc-sub">Implied {imp:.1%} · all hit outright {prob:.1%}{" (legs move together)" if abs(prob - indep) > .005 else ""}{f" · {detail['p_no_loss']:.1%} no loss (pushes refund that leg)" if detail["p_no_loss"] > prob + 0.0005 else ""}{f" · {detail['model_only']} model-only leg(s)" if detail["model_only"] else ""}</div>
+          <div class="tk-odds">EV <b style="color:{"#2BD47D" if evu > 0 else "#FF5A5F"}">{evu:+.2f} units</b> per 1 unit{" (approx.)" if detail["approximate"] or detail["push_approx"] else ""}</div>
           <div class="pc-sub">Weakest leg: {min(rows, key=lambda r: r["conviction"])["player/team"]}</div></div></div></div>"""),
                     unsafe_allow_html=True)
     if not stale_inputs:
@@ -4253,7 +4381,7 @@ def _ticket_rows(rows):
             # on a probability for a bet that was never priced.
             r["model"], r["book_probs"] = None, {}
             for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob",
-                      "prob", "ev", "verdict"):
+                      "prob", "ev", "verdict", "push_prob", "push_est"):
                 r[k] = None
         if leg.get("odds"):
             r["price"] = leg["odds"]

@@ -142,6 +142,15 @@ def _cat(rng, W, mask):
     return idx, np.minimum(j, W.shape[1] - 1)
 
 
+RUSH_YDS_FLOOR = -10.0   # a rusher's game total essentially never goes below this
+
+
+def breakaway_prob(carries, bk_rate=0.25):
+    """P(one breakaway run) for a back with this many carries, clamped to
+    a probability (the unclamped rate exceeds 1 past ~60 carries)."""
+    return np.minimum(1.0, bk_rate * np.asarray(carries, dtype=float) / 15.0)
+
+
 def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, **opts):
     opts = {**opts, "out": out or {}}
     if "qMix" not in opts:
@@ -343,11 +352,11 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
                 team_cmp += rc
             if s["carSh"][j] > 0.005:
                 ca = rng.poisson(carries * uC[j])
-                bk = BK * ca / 15
+                bk = breakaway_prob(ca, BK)
                 y = ca * (s["pypc"][j] * s["ypcScale"] * RUSHS * (0.92 + 0.08 * score_f) - bk * 30 / np.maximum(1, ca)) \
                     + np.sqrt(ca) * RN * rng.standard_normal(N)
                 y = y + np.where((ca > 0) & (rng.random(N) < bk), 15 + 30 * rng.random(N), 0)
-                st["car"][j], st["ryds"][j] = ca, y
+                st["car"][j], st["ryds"][j] = ca, np.maximum(y, RUSH_YDS_FLOOR)
         if s["qbIdx"] >= 0:
             st["pyds"][s["qbIdx"]] = team_rec_yds * QBS * qbF
             st["cmp"][s["qbIdx"]] = np.floor(team_cmp * qbF + 0.5)

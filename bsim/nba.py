@@ -208,6 +208,12 @@ def _gamma(rng, k, n):
     return rng.gamma(k, 1.0 / k, n)
 
 
+def minutes_cap(ot):
+    """Most minutes one player can play: 48 regulation + 5 per overtime.
+    (The old flat 53 cap let ~1% of star runs exceed 48 in regulation.)"""
+    return 48.0 + 5.0 * np.asarray(ot, dtype=float)
+
+
 def simulate(D, g, n=10000, seed=None, out=None, **kw):
     """One game played n times. g may carry total/spread (home favored by) for the market blend (mw)."""
     o = {**DEFAULTS, **kw}
@@ -328,7 +334,7 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
         sF = s["score"] / np.maximum(60, s["e"] * tm / 240)
         stats = []
         for j in range(P):
-            mj = np.minimum(53, mm[j] * f)
+            mj = np.minimum(minutes_cap(ot), mm[j] * f)
             R, on = s["rate"][j], mj > 0
             hot = _gamma(rng, o["gk"]["pts"], N)
             night = s["teamHot"]

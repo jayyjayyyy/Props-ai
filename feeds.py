@@ -164,17 +164,30 @@ def parse_score_event(event):
             start = datetime.fromisoformat(str(event.get("date")).replace("Z", "+00:00"))
         except (TypeError, ValueError):
             pass
+        per = status.get("period")
+        try:
+            per = int(float(per)) if not isinstance(per, bool) else None
+        except (TypeError, ValueError):
+            per = None
         return {"id": str(event.get("id") or ""), "start": start,
                 "state": (stype.get("state") or "").lower(),
                 "type": (stype.get("name") or "").upper(),
                 "completed": bool(stype.get("completed")),
-                "period": status.get("period"),
+                "period": per,
                 "clock": (status.get("displayClock") or "").strip(),
                 "short": (stype.get("shortDetail") or "").strip(),
                 "detail": (stype.get("detail") or "").strip(),
                 "home": sides["home"], "away": sides["away"]}
     except Exception:
         return None
+
+def _is_full_name(name):
+    return len(str(name or "").split()) >= 2
+
+
+def _same_team(a, b):
+    return _team_full(a) == _team_full(b) or _team_key(a) == _team_key(b)
+
 
 def match_score_event(entries, home, away, start):
     """The parsed ESPN entry for an odds-feed game: nickname match, full-name
@@ -189,7 +202,14 @@ def match_score_event(entries, home, away, start):
             continue
         names = [e["home"]["name"], e["away"]["name"]]
         if {_team_key(n) for n in names} == keys and len(keys) == 2:
-            hits.append((e, {_team_full(n) for n in names} == want))
+            full_match = {_team_full(n) for n in names} == want
+            # Nickname-only match with full names known on both sides and
+            # disagreeing is a different school/team (Georgia vs
+            # Mississippi State Bulldogs), not this game.
+            if not full_match and all(_is_full_name(n) for n in names) \
+                    and _is_full_name(home) and _is_full_name(away):
+                continue
+            hits.append((e, full_match))
     if not hits:
         return None
     full = [h for h in hits if h[1]]
@@ -202,7 +222,15 @@ def match_score_event(entries, home, away, start):
             return abs((s - start).total_seconds())
         except Exception:
             return float("inf")
-    best = min(pool, key=gap)
+    # Same start, one postponed and one live/final (a rescheduled listing
+    # next to the game actually being played): the played game wins.
+    nearest = min(gap(h) for h in pool)
+    near = [h for h in pool if gap(h) <= nearest + 300]
+    def rank(h):
+        typ = h[0].get("type") or ""
+        dead = "POSTPONED" in typ or "CANCEL" in typ
+        return (1 if dead else 0, gap(h))
+    best = min(near, key=rank)
     # Unlike grading, a score must be THIS game: yesterday's final between
     # the same teams must never attach to tonight's card, so start-time
     # proximity is required whenever ESPN gave us a start to compare.
@@ -265,15 +293,23 @@ def _period_label(entry, sport):
             label = f"Q{per}" if per <= 4 else "OT"
     return f"{label} · {clock}" if clock and clock not in ("0:00", "0.0") else label
 
-def score_info(entry, sport):
+def score_info(entry, sport, home=None, away=None):
     """Display dict for a matched entry, or None when there's nothing to
     show (pregame, or a live/final game whose scores didn't parse).
-    Pregame keeps the existing tip-time display — no clutter."""
+    Pregame keeps the existing tip-time display — no clutter. When the
+    odds feed's home/away are given, scores are oriented to THEM: ESPN
+    occasionally lists the venue side opposite the odds feed, and the
+    card's away-home columns must never show reversed scores."""
     if not entry:
         return None
     typ = entry.get("type") or ""
     state = entry.get("state") or ""
     a, h = entry["away"], entry["home"]
+    if home and away:
+        straight = _same_team(h["name"], home) and _same_team(a["name"], away)
+        crossed = _same_team(h["name"], away) and _same_team(a["name"], home)
+        if crossed and not straight:
+            a, h = h, a
     abbr = lambda s: s["abbr"] or _team_key(s["name"]).upper()[:4]
     if "POSTPONED" in typ or "CANCELED" in typ or "CANCELLED" in typ:
         word = "Postponed" if "POSTPONED" in typ else "Canceled"

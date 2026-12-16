@@ -56,9 +56,9 @@ assert "60,010 contracts available at this price" in _kx, _kx
 assert "58¢" in _kx and "per contract" in _kx, _kx
 # ticker still reachable for finding the market (More -> copy control)
 assert "KXNHLTOTAL-26DEC15FLABOS-6" in ui_panels.copy_text(_row)
-# price line no longer repeats the cents shown in the box below it
+# price line no longer repeats the price shown in the box below it
 _pl = ui_panels.price_line(_row)
-assert "58¢" not in _pl and "58% implied chance" in _pl, _pl
+assert _pl == "", _pl
 assert ui_panels.recent_label("L20: 14/20") == "Last 20 games: hit 14 of 20"
 assert ui_panels.recent_label("L10: 7/10 · avg 28.4") == \
     "Last 10 games: hit 7 of 10 · averaged 28.4 per game"
@@ -86,3 +86,57 @@ assert _nav.index('pop("pending_section"') < _nav.index('key="section"'), \
 assert _app.count("_open_parlay()") == 3  # def + Best + Safest
 assert "on_click=_open_parlay" in _app
 print("parlay nav jump ok")
+
+# --- Pass 50 slice C: eye-catching phone UI ---
+# Edge number on the card, red at negative EV; bar-only where the read
+# strip already prints it (full density).
+_e = ui_panels.edge_html({"edge_pp": 4.2, "ev_units": 0.08, "ev": 8.0})
+assert "Edge <b>+4.2 pts</b> · EV <b>+0.08u</b>" in _e and "neg" not in _e, _e
+_e = ui_panels.edge_html({"edge_pp": -1.3, "ev_units": -0.05, "ev": -5.0})
+assert 'class="edge-l neg"' in _e and 'class="edge neg"' in _e, _e
+_e = ui_panels.edge_html({"edge_pp": 4.2, "ev_units": 0.08}, label=False)
+assert "edge-l" not in _e and 'class="edge"' in _e, _e
+assert ui_panels.edge_html({}) == ""
+assert "EV <b>+3.1%</b>" in ui_panels.edge_html({"ev": 3.1})  # no edge_pp/ev_units fallback
+# Kalshi ask printed once: empty price line, cents only in the .kx box.
+assert ui_panels.price_line(_row) == "" and "58¢" in ui_panels.kalshi_line(_row)
+assert "-110" in ui_panels.price_line({"best odds": "-110", "book": "FanDuel"})
+
+# CSS layer sits after the PR #45 even-outline block (earlier layers lose),
+# verdict borders cover NO/PENDING/OUT, badges are static, and the
+# reduced-motion kill switch is the last word in the style block.
+_css = _app.split("</style>")[0]
+assert _css.index("pass 50 slice C") > _css.index("even card outline")
+for _sel in (".tk.v-no)", ".tk.v-pending)", ".tk.v-out)",
+             ".tk.v-no .tk-pick, .tk.v-out .tk-pick",
+             ".tk.v-no .vd-no", ".vr-l.lean-pass", ".kx-badge.no {background: #C92A3A;}",
+             ".slip .pay b {color: #067A3F;}",
+             ".tk.v-play .vd, .tk.v-high .vd {animation: none !important;",
+             ".ring .ga {animation: sweep .45s", ".ring .rv {animation: none;}",
+             ".ring .gk {animation: pop .3s .35s both;}",
+             ".lv-live::before", "@keyframes lvPulse",
+             ".tk-name.fit-m {font-size: 1.22rem !important;}",
+             ".tk-name.fit-s {font-size: 1.05rem !important;}",
+             ".bks summary {min-height: 40px;",
+             ".pill {white-space: normal; overflow-wrap: anywhere; max-width: 100%;}",
+             ".hc {white-space: normal; line-height: 1.15;}",
+             ".ck {overflow-wrap: anywhere;}",
+             ".kx {padding: 8px 10px; margin-top: 6px;}", ".kx-ask {font-size: 1.35rem;}",
+             ".status-strip .ss-best", "rgba(245,193,74,.35) !important",
+             '[data-testid="stSpinner"] {color: var(--gold);}'):
+    assert _sel in _css, _sel
+assert _css.rstrip().endswith("}") and \
+    _css.rindex("prefers-reduced-motion") > _css.rindex("stSpinner"), \
+    "reduced-motion re-assert must close the style block"
+assert "border: 1.5px solid var(--edge) !important" in _css  # #45 outline kept
+
+# Builders: card border verdict = pill verdict, name fit both densities,
+# live emoji stripped at render (feeds.py still bakes it into the text),
+# tonight Best PLAY gold class, empty states through empty_html.
+assert _app.count('class="tk-name {fit(name, 16, 21)}"') == 2
+assert "vcls = (ui_panels.effective_verdict(r) or \"no\").lower()" in _app
+assert 'class="vd vd-{v.lower()}"' in _app and '" lean-pass" if lean == "Pass"' in _app
+assert 'replace("🔴 ", "", 1)' in _app and _app.count("🔴") == 1
+assert 'class="ss-best"' in _app
+assert '"Nothing passes yet"' in _app and '"No games pulled yet"' in _app
+print("pass 50 slice C ok")

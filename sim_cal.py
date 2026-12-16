@@ -43,7 +43,8 @@ import learn as learn_mod
 SETTING_KEY = "sim_cal_v1"
 MIN_TRAIN_EFF = 250.0     # effective (group-weighted) rows to fit a bucket
 MIN_HOLDOUT_EFF = 100.0   # effective rows to judge it
-ADOPT_MARGIN = 0.002      # holdout log-loss must improve by this much
+ADOPT_MARGIN = 0.002      # holdout log-loss must improve by at least this much
+ADOPT_Z = 2.2             # ...and by this many paired holdout SEs (see _adopt_margin)
 PRIOR_STRENGTH = 120.0    # pseudo-rows of identity prior (alpha=0, beta=1)
 SHRINK_K = 400.0          # composition shrink toward current CAL: n/(n+K)
 DIRECT_TAIL = 0.05        # direct fit uses raw_over in [5%, 95%] only
@@ -229,6 +230,30 @@ def _direct_logloss(xs, cal):
     return err / den if den else None
 
 
+def _row_logloss(q, y):
+    q = min(0.999, max(0.001, q))
+    return -(y * math.log(q) + (1 - y) * math.log(1 - q))
+
+
+def _adopt_margin(diffs):
+    """Required holdout improvement: max(ADOPT_MARGIN, ADOPT_Z * paired SE).
+
+    diffs: [(base_loss - new_loss, weight)] per holdout row. A flat 0.002
+    margin adopted noise ~7-10% of the time per bucket at n=400 in null
+    simulation (the fitted curve is already shrunk, so holdout diffs are
+    small and their SE is the right scale). Pairing per row removes the
+    shared outcome noise; the SE uses the effective (group-weighted)
+    holdout size. Persistence/ratchet behaviour is unchanged."""
+    tot = sum(w for _d, w in diffs)
+    if tot <= 0 or len(diffs) < 2:
+        return ADOPT_MARGIN, 0.0
+    mean = sum(w * d for d, w in diffs) / tot
+    var = sum(w * (d - mean) ** 2 for d, w in diffs) / tot
+    n_eff = learn_mod.n_eff([w for _d, w in diffs])
+    se = math.sqrt(var / n_eff) if n_eff > 0 else 0.0
+    return max(ADOPT_MARGIN, ADOPT_Z * se), se
+
+
 def _event_split(xs):
     """Index where the newest ~30% starts, snapped so one event never
     straddles train/holdout. xs items carry event id at index 3."""
@@ -270,12 +295,18 @@ def _gate_direct(xs, current):
     fitted = fit_direct(train, current)
     base = _direct_logloss(hold, current)
     new = _direct_logloss(hold, fitted)
+    diffs = [(_row_logloss(_sigmoid(_cal_z(current, _logit(raw))), y)
+              - _row_logloss(_sigmoid(_cal_z(fitted, _logit(raw))), y), w)
+             for raw, y, w in hold]
+    margin, se = _adopt_margin(diffs)
     info.update({"fitted": fitted,
                  "holdout_logloss": round(new, 5) if new is not None else None,
-                 "base_logloss": round(base, 5) if base is not None else None})
-    if new is None or base is None or new >= base - ADOPT_MARGIN:
+                 "base_logloss": round(base, 5) if base is not None else None,
+                 "adopt_margin": round(margin, 5), "holdout_se": round(se, 5)})
+    if new is None or base is None or new >= base - margin:
         info["reason"] = (f"direct holdout log-loss {new:.5f} vs current "
-                          f"{base:.5f}; not adopted")
+                          f"{base:.5f} (needs {margin:.5f} = max({ADOPT_MARGIN}, "
+                          f"{ADOPT_Z:.0f} paired SE)); not adopted")
         return None, info
     w = n_eff / (n_eff + SHRINK_K)
     cal = [round(max(-1.0, min(1.0, current[i] + w * (fitted[i] - current[i]))), 4)
@@ -344,10 +375,17 @@ def _gate(xs):
     alpha, beta = fit_residual(train)
     base = _logloss(hold, 0.0, 1.0)
     new = _logloss(hold, alpha, beta)
+    diffs = [(_row_logloss(p, y)
+              - _row_logloss(_sigmoid(alpha + beta * _logit(p)), y), w)
+             for p, y, w in hold]
+    margin, se = _adopt_margin(diffs)
     info.update({"alpha": round(alpha, 4), "beta": round(beta, 4),
-                 "holdout_logloss": round(new, 5), "base_logloss": round(base, 5)})
-    if new is None or base is None or new >= base - ADOPT_MARGIN:
-        info["reason"] = f"holdout log-loss {new:.5f} vs current {base:.5f}; not adopted"
+                 "holdout_logloss": round(new, 5), "base_logloss": round(base, 5),
+                 "adopt_margin": round(margin, 5), "holdout_se": round(se, 5)})
+    if new is None or base is None or new >= base - margin:
+        info["reason"] = (f"holdout log-loss {new:.5f} vs current {base:.5f} "
+                          f"(needs {margin:.5f} = max({ADOPT_MARGIN}, "
+                          f"{ADOPT_Z:.0f} paired SE)); not adopted")
         return None, None, info
     info["adopted"] = True
     info["reason"] = f"holdout log-loss {new:.5f} beats current {base:.5f}"

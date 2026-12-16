@@ -282,6 +282,143 @@ def test_learn_fit_ignores_calibrated_prob_fallback():
     assert not models.get(("NBA", "Points")), models
 
 
+
+def _push_leg(q, event="e1", point=20):
+    return {"event_id": event, "market": "Points", "selection": "Al",
+            "side": "Over", "point": point, "prob": 60.0, "p_cal": 0.60,
+            "price": -110, "prices": {"Book": -110}, "push_prob": q,
+            "sport": "NBA"}
+
+
+def test_parlay_push_correct_ev_acceptance():
+    # A p=.60 q=.20, B p=.60 q=0, both -110: EV +27.9%, fair dec 2.677.
+    d = core.parlay_detail([_push_leg(0.20), _push_leg(0.0, "e2", 20.5)])
+    assert abs(d["ev"] - 0.279) < 0.001, d
+    assert abs(d["fair_dec"] - 2.677) < 0.002, d
+    assert abs(d["prob"] - 0.288) < 1e-9 and abs(d["p_no_loss"] - 0.408) < 1e-9
+    assert d["method"] == "indep" and not d["push_approx"]
+    # Both q=.20: EV +24.6%.
+    d = core.parlay_detail([_push_leg(0.20), _push_leg(0.20, "e2")])
+    assert abs(d["ev"] - 0.246) < 0.001, d
+    # q=0 regression: identical to the pre-push math.
+    prob, book, dec, indep = core.parlay_math(
+        [_push_leg(0.0, "e1", 20.5), _push_leg(0.0, "e2", 20.5)])
+    assert abs(prob - 0.36) < 1e-9 and abs(indep - 0.36) < 1e-9 and book == "Book"
+    d = core.parlay_detail([_push_leg(0.0, "e1", 20.5), _push_leg(0.0, "e2", 20.5)])
+    assert abs(d["ev"] - (0.36 * dec - 1)) < 1e-9
+    assert abs(d["fair_dec"] - 1 / 0.36) < 1e-9 and d["p_no_loss"] == d["prob"]
+
+
+def test_parlay_push_correlated_approx_and_frechet():
+    # Same game, no sim inputs: corr path, push correction labeled approx,
+    # joint clamped inside the Frechet bounds of the outright-win legs.
+    a, b = _push_leg(0.20), _push_leg(0.10)
+    b["selection"] = "Bo"
+    d = core.parlay_detail([a, b], sims=4000)
+    assert d["method"] == "corr" and d["push_approx"], d
+    ws = [leg["w"] for leg in d["legs"]]
+    assert max(0.0, sum(ws) - 1) - 1e-9 <= d["prob"] <= min(ws) + 1e-9
+    assert d["prob"] <= d["p_no_loss"] <= 1.0
+
+
+def test_stamp_canonical_push_correct_ev():
+    r = {"prob": 60.0, "p_cal": 0.60, "price": -110, "market": "Points",
+         "point": 20, "sport": "NBA", "push_prob": 0.20}
+    core.stamp_canonical(r)
+    assert r["push_prob"] == 0.20 and not r["push_est"]
+    assert abs(r["ev"] - round(0.8 * (0.60 * core.decimal(-110) - 1) * 100, 1)) < 0.01
+    half = {"prob": 60.0, "p_cal": 0.60, "price": -110, "market": "Points",
+            "point": 20.5, "sport": "NBA"}
+    core.stamp_canonical(half)
+    assert half["push_prob"] == 0.0
+    assert abs(half["ev"] - round((0.60 * core.decimal(-110) - 1) * 100, 1)) < 0.01
+
+
+def test_push_info_sources():
+    assert core.push_info({"market": "Points", "point": 20.5, "sport": "NBA"}) == (0.0, "zero")
+    assert core.push_info({"market": "Moneyline", "point": None, "sport": "NBA"}) == (0.0, "zero")
+    assert core.push_info({"market": "Anytime TD", "point": None, "sport": "NFL"}) == (0.0, "zero")
+    q, src = core.push_info({"market": "Game Total", "point": 5, "sport": "NHL",
+                             "sim": {"push": 20.4}})
+    assert src == "sim" and abs(q - 0.204) < 1e-9
+    # bsim's old claimed 0.0 on a whole line is unknown, not zero: estimate.
+    q, src = core.push_info({"market": "Points", "point": 20, "sport": "NBA",
+                             "sim": {"push": 0.0, "src": "full rosters"},
+                             "model": {"proj": 20}})
+    assert src == "estimate" and 0.03 < q < 0.12
+    q, src = core.push_info({"market": "Spread", "point": -3, "sport": "NFL",
+                             "model": {"kind": "team", "push_prob": 0.067}})
+    assert src == "model" and q == 0.067
+
+
+def test_teams_push_mass():
+    import teams
+    p, q = teams.football_cover_push("NFL", 3.0, 13.5, -3)
+    assert 0.04 < q < 0.10 and 0 < p < 1          # key number 3 pushes often
+    assert teams.football_cover_push("NFL", 3.0, 13.5, -3.5)[1] == 0.0
+    grid = teams.score_grid("NHL", 3.0, 2.5, counting=True)
+    p, q = teams.count_chance_push(grid, "Game Total", True, "Over", 5)
+    assert 0.10 < q < 0.30
+    grid_ml = teams.score_grid("NHL", 3.0, 2.5, counting=False)
+    assert teams.count_chance_push(grid_ml, "Moneyline", True, "Home", 0)[1] == 0.0
+
+
+def test_alert_idempotency():
+    sys.path.insert(0, os.path.join(ROOT, "jobs"))
+    import pull
+    def row(i=0, pulled="2026-12-15T20:00:00+00:00"):
+        return {"event_id": "e1", "market": "Points", "selection": f"P{i}",
+                "side": "Over", "point": 20.5, "verdict": "PLAY", "prob": 62,
+                "pick": "Over 20.5", "player/team": f"P{i}", "best odds": "-110",
+                "book": "DK", "ev": 5.0, "game": "A @ B", "time": "7pm",
+                "units": 1, "_board_pulled_at": pulled}
+    prefs = {"mode": "each", "level": "high", "min_prob": 0}
+    sent = []
+    def notify(t, b, tags="", click=""):
+        sent.append(t)
+        return True
+    def run(rows, ledger, notify_fn=notify):
+        """One pull's alert stage: ledger filter -> send -> record."""
+        alert_rows = pull.filter_unalerted(
+            rows + pull.pending_alert_rows(ledger), ledger)
+        sent_rows = []
+        n, _ = pull.send_alerts(alert_rows, [], prefs, notify_fn,
+                                sent_rows=sent_rows)
+        pull.record_alerts(ledger, alert_rows, sent_rows)
+        return n
+    r = row()
+    after = {core.pk(r): "PLAY"}
+    ledger, failures = {}, []
+    # Save fails: nothing collected, failure surfaced; next healthy pull
+    # collects and alerts exactly once; then the ledger suppresses it.
+    assert pull.collect_alerts([r], {}, {}, "db down", failures) == []
+    assert failures
+    got = pull.collect_alerts([r], {}, after, None, [])
+    assert got == [r] and run(got, ledger) == 1 and len(sent) == 1
+    assert run([r], ledger) == 0 and len(sent) == 1
+    # Notify fails: pending snapshot refires exactly once next pull, even
+    # though the saved verdict now suppresses new_alerts.
+    sent.clear()
+    ledger = {}
+    def bad(t, b, tags="", click=""):
+        sent.append(t)
+        return False
+    assert run([r], ledger, bad) == 0
+    assert pull.pending_alert_rows(ledger)
+    assert run([], ledger) == 1
+    assert run([], ledger) == 0
+    # No cap: 8 PLAYs -> 8 alerts (each mode).
+    rows = [row(i) for i in range(8)]
+    after8 = {core.pk(x): "PLAY" for x in rows}
+    sent.clear()
+    got = pull.collect_alerts(rows, {}, after8, None, [])
+    assert len(got) == 8 and run(got, {}) == 8 and len(sent) == 8
+    # Unpersisted verdict (after disagrees) defers instead of alerting.
+    assert pull.collect_alerts([r], {}, {core.pk(r): "HIGH"}, None, []) == []
+    # Unreadable re-read defers too.
+    assert pull.collect_alerts([r], {}, None, None, []) == []
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

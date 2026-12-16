@@ -17,6 +17,7 @@ from collections import defaultdict
 
 import learn as learn_mod
 import signals as signals_mod
+from pricing import canonical_prob
 
 FROZEN_FRACTION = 0.15
 PRICE_BUCKETS = ((0.0, 0.40), (0.40, 0.50), (0.50, 0.60), (0.60, 0.70),
@@ -37,13 +38,9 @@ def _finite_prob(v):
 
 
 def _p(row):
-    bp = row.get("book_probs") if isinstance(row.get("book_probs"), dict) else {}
-    for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob", "prob"):
-        for src in (row, bp):
-            v = _finite_prob(src.get(k) if k in src else src.get("_meta_" + k))
-            if v is not None:
-                return v
-    return None
+    # The one canonical reader (pricing): DB prob/prob_db are fractions,
+    # board prob is a percent, decided by row shape -- no local copy.
+    return canonical_prob(row)
 
 
 def _y(row):

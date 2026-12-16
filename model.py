@@ -358,31 +358,51 @@ def outcome_spread(vals, market, sport=None, weights=None, minutes_cv=0.0):
     # Player-specific dispersion: his own game values, shrunk toward the
     # market prior (a cached league aggregate when one is parked in sim_dist,
     # else the static NB_SHAPE table). A steady player prices tighter than a
-    # volatile one in the same market. Mean uncertainty and minutes CV are
-    # added below, separately, exactly as before -- they are not in phi_hat,
-    # so nothing is double-counted.
+    # volatile one in the same market.
+    #
+    # Minutes CV is NOT added on top of the fitted dispersion: phi_hat / the
+    # sample variance are measured on per-game totals, which already swing
+    # with the minutes he actually played, and minutes_cv is estimated from
+    # that same usage spread -- adding cv^2 again double-counted it and
+    # inflated predictive variance by ~1.5x in synthetic recovery. Instead
+    # the minutes share is carved out of the fitted dispersion and put back:
+    # intrinsic = max(fitted - cv^2, floor), total = intrinsic + cv^2. That
+    # is a no-op when the fitted dispersion already covers the minutes
+    # swing, and only widens the curve when his usage is more volatile than
+    # his stat totals have been (role change, questionable tag), where the
+    # floor keeps a minimum intrinsic rate dispersion. Mean uncertainty
+    # (his average is estimated from n games) is still added on top; that
+    # part really is not in the fitted dispersion. The light sim spends
+    # this same total budget: its minutes multiplier is one of the shared
+    # factors scaled into the phi/sd budget, not added to it.
     phi0 = sim_dist.league_phi(sport, market)
-    fit = sim_dist.fitted_phi(vals, nb_phi(market, sport) if phi0 is None else phi0,
-                              weights=w)
+    prior = nb_phi(market, sport) if phi0 is None else phi0
+    fit = sim_dist.fitted_phi(vals, prior, weights=w)
     phi = fit["phi"]
+    cv = min(abs(float(minutes_cv or 0.0)), 0.5)
     if is_continuous(market, sport):
         var = sum(a * (v - mu) ** 2 for a, v in zip(w, vals)) / tot
         if n > 1.5:
             var = var / (1 - 1 / n) * (1 + 1 / n)
-        # Minutes/usage uncertainty: stat roughly proportional to minutes.
-        var += (float(minutes_cv or 0.0) * mu) ** 2
+        if cv > 0:
+            mins_var = (cv * mu) ** 2
+            intrinsic = max(var - mins_var, (0.10 * mu) ** 2)
+            var = intrinsic + mins_var
         return mu, max(math.sqrt(var), 1.0), phi
+    if cv > 0:
+        intrinsic = max(phi - cv ** 2, 0.10 * prior)
+        phi = intrinsic + cv ** 2
     if mu > 0 and n > 0:
         phi = phi + (1 / mu + phi) / n
-    phi += float(minutes_cv or 0.0) ** 2
     return mu, None, phi
 
 
 def dispersion_info(vals, market, sport=None, weights=None):
     """Provenance of the fitted phi for this player/market (see sim_dist).
 
-    phi here is the intrinsic player dispersion before outcome_spread adds
-    mean uncertainty and minutes_cv^2; source/n say how much of it is his
+    phi here is the fitted total dispersion (his per-game totals already
+    include his minutes swing) before outcome_spread adds mean uncertainty
+    and rebalances the minutes share; source/n say how much of it is his
     own log vs the market prior."""
     phi0 = sim_dist.league_phi(sport, market)
     fit = sim_dist.fitted_phi(vals, nb_phi(market, sport) if phi0 is None else phi0,

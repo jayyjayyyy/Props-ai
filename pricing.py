@@ -104,12 +104,36 @@ def _prob_field(r, bp, key, percent):
     return None
 
 
+# Saved (DB) rows store `prob` as a FRACTION (core._pick_payload /
+# grade_boards: round(canonical, 4)); board rows store it as a PERCENT.
+# A bare {prob: 0.62} is therefore ambiguous -- 62% saved or a 0.62% board
+# longshot -- so the scale is decided by row SHAPE, never magnitude:
+# DB rows carry pick_key/commence_time/created_at, a model_prob fraction
+# column, _meta_ keys inside book_probs, or a p_cal/p_canonical column
+# (board rows carry those too, but only alongside a percent prob >= 1 in
+# practice and valid mirrors that win above; a board row whose mirrors are
+# all invalid and whose prob is under 1% is the one casualty, and it
+# reads as the saved fraction instead of 0.00x). The validation boundary
+# (core.validation_rows) also renames prob -> prob_db, which is read as a
+# fraction unconditionally, so graded rows never depend on shape at all.
+_DB_MARKERS = ("pick_key", "commence_time", "created_at", "model_prob",
+               "p_cal", "p_canonical")
+
+
+def _is_db_row(r, bp):
+    if any(k in r for k in _DB_MARKERS):
+        return True
+    return any(str(k).startswith("_meta_") for k in bp)
+
+
 def canonical_prob(r):
     """The one shipped probability (0-1) for PLAY, Kelly, edge, parlays,
     watchlist and learning, or None. p_cal is the source; the mirrors
     follow; saved rows carry it in book_probs _meta_ keys. NaN/garbage and
     out-of-range values fall through to the next field instead of being
-    rescaled into a plausible-looking number."""
+    rescaled into a plausible-looking number. `prob` is a percent on board
+    rows and a fraction on saved rows (see _DB_MARKERS); prob_db (the
+    validation boundary's rename) and model_prob are always fractions."""
     if not isinstance(r, dict):
         return None
     bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
@@ -121,12 +145,20 @@ def canonical_prob(r):
         v = _prob_field(r, bp, k, percent=True)
         if v is not None:
             return v
+    v = _finite(r.get("prob_db"))
+    if v is not None and 0 < v < 1:
+        return v
+    v = _finite(r.get("prob"))
+    if v is not None and 0 < v < 1 and _is_db_row(r, bp):
+        return v
     m = _finite((r.get("model") or {}).get("prob")) \
         if isinstance(r.get("model"), dict) else None
     if m is not None and 0 < m < 100:
         return m / 100.0
-    v = _finite(r.get("prob"))
-    return v / 100.0 if v is not None and 0 < v < 100 else None
+    if v is not None and 0 < v < 100:
+        return v / 100.0
+    v = _finite(r.get("model_prob"))
+    return v if v is not None and 0 < v < 1 else None
 
 
 FEE_RATE = 0.07

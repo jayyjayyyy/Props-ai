@@ -339,8 +339,9 @@ def test_a_failed_check_is_not_a_play_and_kalshi_price_is_in_cents():
     clear = {"verdict": "PLAY", "profile_checks": [{"status": "pass", "blocks": True}]}
     assert ui_panels.effective_verdict(clear) == "PLAY"
     line = ui_panels.price_line({"kalshi": {"action": "YES", "ask_cents": 42}, "best odds": "-115", "book": "Kalshi"})
-    # Plain-English Kalshi label (PR #45): implied chance, no cents, no American odds.
-    assert "42¢" not in line and "42% implied chance" in line and "-115" not in line
+    # Kalshi price lives in the .kx box only (pass 50 slice C): the price
+    # line above it stays empty so the ask is not printed twice.
+    assert line == ""
     book = ui_panels.price_line({"best odds": "-110", "book": "DraftKings"})
     assert "-110" in book and "DraftKings" in book
 

@@ -147,7 +147,8 @@ for needle in ("🔔 Phone alerts", "Save alert settings", "alert_prefs_json",
                "import ease"):
     assert needle in src, needle
 pull_src = open(os.path.join(ROOT, "jobs", "pull.py")).read()
-assert "send_alerts(_alert_rows" in pull_src
+assert "send_alerts(alert_rows" in pull_src  # ledger-filtered rows
+assert "collect_alerts(" in pull_src  # save-confirmed collection
 assert '[:6]' not in pull_src.split("def pull_one")[1].split("return \"pulled\"")[0]
 
 print("test_ease_bundle: all passed")
