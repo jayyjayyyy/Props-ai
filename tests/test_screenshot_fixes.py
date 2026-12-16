@@ -136,7 +136,10 @@ assert "border: 1.5px solid var(--edge) !important" in _css  # #45 outline kept
 assert _app.count('class="tk-name {fit(name, 16, 21)}"') == 2
 assert "vcls = (ui_panels.effective_verdict(r) or \"no\").lower()" in _app
 assert 'class="vd vd-{v.lower()}"' in _app and '" lean-pass" if lean == "Pass"' in _app
-assert 'replace("🔴 ", "", 1)' in _app and _app.count("🔴") == 1
+# The Recap tab's live pill ("rcap-live") draws its own 🔴 on purpose; any
+# other 🔴 in app.py would be a card baking the live emoji back in.
+_recap_pill = "f\"🔴 {game.get('label') or 'Live'}\""
+assert 'replace("🔴 ", "", 1)' in _app and _app.replace(_recap_pill, "").count("🔴") == 1
 assert 'class="ss-best"' in _app
 assert '"Nothing passes yet"' in _app and '"No games pulled yet"' in _app
 print("pass 50 slice C ok")
