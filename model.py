@@ -22,6 +22,7 @@ import time as _time_mod
 
 import core
 import sim_dist
+import usage_feeds
 from core import ESPN, ESPN_WEB, LOCAL_TZ, cache, get, pkey, stat_value
 
 import time as _time
@@ -1221,7 +1222,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
              opp_abbr="", status=None, mates_out=(), opp_out=(), weather=None, starters=None,
              team_key="", opp_key="", espn_event=None, book_line_mu=None, team_total=None, spread=None,
              game_time=None, city=None, key_def_out=(), mate_logs=(), team_id=None, returning=(),
-             minutes=None, usage_pct=None, pace_ratio=None):
+             minutes=None, usage_pct=None, pace_ratio=None, team_abbr=""):
     """The stats model's chance for one prop. Returns a dict, or None without enough games.
     minutes: your expected minutes (NBA/NCAAB) or ice time (NHL) tonight; usage_pct: +/- % change in
     his role for other sports. Either one re-projects him and outweighs the normal checks."""
@@ -1600,6 +1601,38 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             scaled("targets", "Target share", scale, 0.15,
                    f"{recent:.0%} of targets last 4 (season {season_:.0%}) · {ays:.0%} of air yards · "
                    f"aDOT {adot:.1f} → {(scale - 1) * 100:+.0f}%", len(wk))
+
+    # Context-only accuracy feeds (display; prob None, never scale/gate):
+    # NBA rotation stability from logs already pulled, NFL red-zone usage
+    # and pressure proxy from the daily nflverse snapshot (jobs/pull.py).
+    # Target share/air yards above already move the number; these must not
+    # double-count role, so they stay evidence Justin can read.
+    if kind == "nba":
+        rot = usage_feeds.rotation_context(
+            [g["nums"].get("minutes") for g in games[:15]])
+        if rot:
+            checks.append({"key": "rotation", "label": "Rotation", "prob": None,
+                           "n": rot["n"], "detail": rot["detail"]})
+            if rot["volatile"] and rot["dipping"]:
+                notes.append("Rotation unstable and minutes dipping — "
+                             "role risk the trend check may understate")
+    if kind == "nfl" and sport == "NFL":
+        try:
+            snap = core.setting(usage_feeds.SETTING_KEY)
+        except Exception:
+            snap = None
+        if usage_feeds.snapshot_fresh(snap, _time.time()):
+            if market in ("Anytime TD", "Rec Yds", "Receptions", "Rush Yds",
+                          "Rush+Rec Yds"):
+                rz = usage_feeds.redzone_detail(snap, name)
+                if rz:
+                    checks.append({"key": "redzone", "label": "Red-zone usage",
+                                   "prob": None, "n": 0, "detail": rz})
+            if market in ("Pass Yds", "Pass TDs", "Completions"):
+                pr = usage_feeds.pressure_detail(snap, team_abbr, opp_abbr)
+                if pr:
+                    checks.append({"key": "pressure", "label": "Pressure proxy",
+                                   "prob": None, "n": 0, "detail": pr})
 
     # Opponent missing key defenders at his position
     if key_def_out:

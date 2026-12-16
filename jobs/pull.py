@@ -442,13 +442,20 @@ def main():
     try:
         core.save_setting("feeds_snapshot", {
             "at": datetime.now(timezone.utc).isoformat(),
-            "feeds": ["lineups/goalies", "rest/travel", "stadium weather"],
+            "feeds": ["lineups/goalies", "rest/travel", "stadium weather",
+                      "officials crew", "NFL red-zone/pressure snapshot",
+                      "NBA rotation context"],
             "failures": len(failures),
             "boards_pulled": coverage.get("pulled"),
             "closing_pulled": coverage.get("closing_pulled"),
             "credits_left": left})
     except Exception as e:
         print("feeds snapshot failed (non-fatal):", e)
+    try:
+        import usage_feeds
+        print("NFL usage snapshot:", usage_feeds.refresh_snapshot(core))
+    except Exception as e:
+        print("NFL usage snapshot failed (non-fatal):", e)
     try:
         import sim_cal
         sim_cal.refit_from_core(core)
