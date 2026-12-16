@@ -35,7 +35,7 @@ for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs,
 import freshen  # noqa: E402
 # The engine's own helpers come first; if any of them changed, reload the engine too, since
 # it copies names out of them (log_fail, devig, ...).
-if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds", "signals", "usage_feeds")):
+if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "names")):
     _bsim_new = True
 if _bsim_new:  # the engine holds the simulator: reload it too so it sees the new version
     core.LOADED_AT = 0

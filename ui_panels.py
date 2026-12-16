@@ -278,8 +278,13 @@ def health_banner():
         info = []
     if bits:
         st.warning("Data stale or failed — " + " · ".join(bits))
-    for line in info:
-        st.caption("🩺 " + line)
+    if info:
+        # Quiet status (pull health + game memory) collapsed: two long
+        # lines atop every section pushed Tonight's cards down the phone.
+        # Warnings above stay visible; this is tap-to-check detail.
+        with st.expander("🩺 Pull & game-memory status"):
+            for line in info:
+                st.caption(line)
 
 
 def roi_bars(table):
