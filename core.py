@@ -4177,20 +4177,53 @@ def save_board(gv):
             continue
 
 
+# Boards are read a few at a time. A night of NBA boards is ~24 MB of
+# rows, and asking for all of them in one request ran past the
+# database's 8-second limit (Dec 16, 2 PM pull: HTTP 500, NBA skipped).
+BOARD_LOAD_CHUNK = 3
+
+
 def load_boards(sport, event_ids=None, strict=False):
-    """Stored boards for upcoming games: {event_id: gv}."""
+    """Stored boards for upcoming games: {event_id: gv}.
+
+    Lists the matching boards first (ids only), then reads their rows
+    BOARD_LOAD_CHUNK at a time; a chunk that fails is retried one board
+    at a time. strict: raise if any board still can't be read, so the
+    odds pull skips the sport instead of re-buying boards it already has."""
     if not SB_ON:
         return {}
-    params = {"select": "event_id,sport,home_team,away_team,commence_time,pulled_at,rows,ctx", "sport": f"eq.{sport}",
-              "commence_time": f"gt.{datetime.now(timezone.utc).isoformat()}"}
+    base = {"sport": f"eq.{sport}", "commence_time": f"gt.{datetime.now(timezone.utc).isoformat()}"}
     if event_ids:
-        params["event_id"] = f"in.({','.join(event_ids)})"
+        base["event_id"] = f"in.({','.join(event_ids)})"
     try:
-        data = sb("GET", "props_board", params=params) or []
+        ids = [b["event_id"] for b in sb("GET", "props_board", params={
+            "select": "event_id", **base, "order": "commence_time.asc"}) or [] if b.get("event_id")]
     except Exception as _exc:
         log_fail("core", _exc)
         if strict: raise
         return {}
+    cols = "event_id,sport,home_team,away_team,commence_time,pulled_at,rows,ctx"
+
+    def read(chunk):
+        return sb("GET", "props_board", params={
+            "select": cols, "event_id": f"in.({','.join(chunk)})"}) or []
+
+    data, failed = [], None
+    for i in range(0, len(ids), BOARD_LOAD_CHUNK):
+        chunk = ids[i:i + BOARD_LOAD_CHUNK]
+        try:
+            data += read(chunk)
+            continue
+        except Exception as _exc:
+            log_fail("core", _exc)
+        for eid in chunk:  # one at a time, so one heavy board can't sink the rest
+            try:
+                data += read([eid])
+            except Exception as _exc:
+                log_fail("core", _exc)
+                failed = _exc
+    if failed is not None and strict:
+        raise failed
     out = {}
     for b in data:
         extra = b.get("ctx") or {}
