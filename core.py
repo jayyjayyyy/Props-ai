@@ -72,7 +72,12 @@ def cache(ttl):
                         store.pop(k, None)
             return copy.deepcopy(val)
 
+        def clear_matching(pred):
+            with lock:
+                for k in [k for k in store if pred(k)]:
+                    store.pop(k, None)
         wrapper.clear = store.clear
+        wrapper.clear_matching = clear_matching
         wrapper.__wrapped__ = fn
         return wrapper
     return deco
@@ -544,6 +549,19 @@ def get(url, **params):
     return r.json(), r.headers.get("x-requests-remaining")
 
 
+def evict_cached_odds(event_id=None):
+    """Drop cached Odds API event quotes (one game's, or all) without
+    nuking the whole get() cache. Refresh used to get.clear() before
+    every game, which also threw away the ESPN injuries/news/weather
+    responses the next games were about to reuse, so a 9-game refresh
+    re-downloaded the league injury report 9 times."""
+    def _odds(key):
+        url = key[0][0] if key and key[0] else ""
+        return "/events/" in url and (event_id is None
+                                      or f"/events/{event_id}/" in url)
+    get.clear_matching(_odds)
+
+
 def sb(method, table, params=None, json=None, prefer=None):
     """Tiny Supabase REST client."""
     h = {"apikey": SB_KEY, "Content-Type": "application/json"}
@@ -968,10 +986,19 @@ def analyze(event, sport, stale_min):
 
 # ---------- everything else that moves a bet ----------
 @cache(900)
+def _injuries_raw(espn_path):
+    """The league injury payload, fetched once per league per 15 min.
+    injuries() used to cache per team-pair, so every game on the slate
+    re-downloaded the same league report (and get.clear() between
+    refresh games forced it again)."""
+    data, _ = get(f"{ESPN}/{espn_path}/injuries")
+    return data if isinstance(data, dict) else {}
+
+
 def injuries(espn_path, team_keys):
     """team_keys: full team names for the game (or nicknames, or empty for every team)."""
     try:
-        data, _ = get(f"{ESPN}/{espn_path}/injuries")
+        data = _injuries_raw(espn_path)
         out = []
         names = [t.get("displayName", "") for t in data.get("injuries", [])]
         keep = set()
@@ -4888,20 +4915,37 @@ def load_boards(sport, event_ids=None, strict=False):
         return sb("GET", "props_board", params={
             "select": cols, "event_id": f"in.({','.join(chunk)})"}) or []
 
-    data, failed = [], None
-    for i in range(0, len(ids), BOARD_LOAD_CHUNK):
-        chunk = ids[i:i + BOARD_LOAD_CHUNK]
+    # Chunks read concurrently (max 3 in flight): sequential chunk reads
+    # made opening Tonight wait on 3 round-trips of multi-MB boards.
+    # Each request is still only BOARD_LOAD_CHUNK boards, so no single
+    # query approaches the database statement limit that chunking fixed.
+    chunks = [ids[i:i + BOARD_LOAD_CHUNK]
+              for i in range(0, len(ids), BOARD_LOAD_CHUNK)]
+
+    def read_chunk(chunk):
         try:
-            data += read(chunk)
-            continue
+            return read(chunk), None
         except Exception as _exc:
             log_fail("core", _exc)
+        rows, failed = [], None
         for eid in chunk:  # one at a time, so one heavy board can't sink the rest
             try:
-                data += read([eid])
+                rows += read([eid])
             except Exception as _exc:
                 log_fail("core", _exc)
                 failed = _exc
+        return rows, failed
+
+    data, failed = [], None
+    if len(chunks) > 1:
+        with ThreadPoolExecutor(min(3, len(chunks))) as ex:
+            results = list(ex.map(read_chunk, chunks))
+    else:
+        results = [read_chunk(c) for c in chunks]
+    for rows, exc in results:
+        data += rows
+        if exc is not None:
+            failed = exc
     if failed is not None and strict:
         raise failed
     out = {}
