@@ -104,3 +104,54 @@ exists.
 - Storage: roughly 2–3M player-game rows across all seasons. Watch the
   Supabase database size as it fills; the status line's per-league
   counts are the check.
+
+## Shadow trainer (learns as chunks land)
+
+Justin chose Dec 16, 2026 not to wait for the full fill: `shadow_trainer.py`
+(step 8 in `jobs/pull.py`, after the warehouse step) refits a challenger
+per league whenever a new training-grade season lands, from whatever
+history is loaded so far. Most recent seasons load first, so the most
+useful training data arrives earliest; the current season stays owned by
+the rolling refresh. A fingerprint of each league's loaded seasons lives
+in `props_settings` (`shadow_trainer_v1`), so unchanged data does no
+work, and at most one league refits per pull inside a bounded budget
+(`SHADOW_BUDGET_MIN`, default 4 minutes). Zero Odds API credits, never
+fatal to the pull, no new SQL.
+
+Challengers are principled and point-in-time only:
+
+- **Team model** — recency-weighted attack/defense ratings plus home
+  edge, fitted on final scores, with margin/total dispersion and
+  correlation from residuals. Moneyline, spread, game total, and team
+  total all come from that one score distribution.
+- **Player model** — opportunity first (minutes, time on ice,
+  attempts/carries/targets, plate appearances/batters faced), then
+  per-opportunity production shrunk toward the league prior by sample
+  size, with fitted dispersion per stat. Covers the main prop markets
+  per league (points/rebounds/assists/3PM and combos, shots on goal,
+  pass/rush/rec yards, hits/total bases/strikeouts, and similar).
+
+Shadow scoring runs two ways, both graded automatically:
+
+1. **Historical walk-forward** — once a league has two or more
+   training-grade seasons, the newest season is scored by a model
+   trained only on the older ones. Player stats are tested against a
+   synthetic line at the prior projection; that is a distribution
+   calibration test, explicitly not a market test, and it can never
+   pass the promotion gate by itself.
+2. **Live shadow picks** — upcoming highlighted picks get a challenger
+   probability stored beside (never replacing) the live one. When the
+   pick grades, the shadow row grades with it, and log loss / Brier /
+   calibration accumulate against the current model and market no-vig.
+
+**Promotion gate is unchanged** (`history_backtest.py`): a challenger
+must beat both the current model and the market out of sample over
+200+ graded test rows per league/market, calibration no worse. Below
+that the status says the sample is not meaningful yet, with its size.
+No live pick probability, gate, sizing, or alert reads shadow output;
+even a passed gate only earns a recommendation to Justin.
+
+The app banner shows it in plain English, e.g. “Shadow trainer: NBA
+learning from 3 seasons, 412 shadow picks graded · shadow only, live
+picks unchanged until a challenger beats the current model and the
+market over 200+ graded shadow picks”.

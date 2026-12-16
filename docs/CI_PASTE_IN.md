@@ -28,7 +28,7 @@ source module, the jobs, `bsim/`, `scripts/` and all tests):
 
 ```yaml
       - run: python tests/run_all.py
-      - run: python -m py_compile app.py appearance.py auto_backfill.py backfill_5wk.py backtest.py bankroll.py core.py demo_board.py ease.py experience.py feeds.py freshen.py gates.py grading.py kalshi_client.py league_priors.py learn.py logutil.py model.py moneypuck.py names.py nba_prior.py nfl_team_stats.py pricing.py profiles.py quickadd.py share.py signals.py sim.py sim_cal.py sim_dist.py slip.py teams.py ui_auth.py ui_panels.py usage_feeds.py validation.py watchlist.py jobs/*.py bsim/*.py scripts/*.py tests/*.py
+      - run: python -m py_compile app.py appearance.py auto_backfill.py backfill_5wk.py backtest.py bankroll.py core.py demo_board.py ease.py experience.py feeds.py freshen.py gates.py grading.py kalshi_client.py league_priors.py learn.py history_backtest.py history_warehouse.py logutil.py model.py shadow_trainer.py moneypuck.py names.py nba_prior.py nfl_team_stats.py pricing.py profiles.py quickadd.py share.py signals.py sim.py sim_cal.py sim_dist.py slip.py teams.py ui_auth.py ui_panels.py usage_feeds.py validation.py watchlist.py jobs/*.py bsim/*.py scripts/*.py tests/*.py
 ```
 
 Notes:

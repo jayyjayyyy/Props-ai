@@ -1,0 +1,224 @@
+"""Shadow trainer: leakage guards, fingerprint trigger, gate, grading."""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import history_backtest
+import shadow_trainer as st
+from logutil import shadow_lines
+
+
+def _games(n=80, season_year=2025, strong="Strong", weak="Weak"):
+    games = []
+    for i in range(n):
+        home, away = (strong, weak) if i % 2 == 0 else (weak, strong)
+        hs = 115 if home == strong else 95
+        aws = 95 if home == strong else 115
+        games.append({
+            "league": "NBA", "espn_event_id": str(i),
+            "game_date": f"{season_year}-11-{(i % 28) + 1:02d}T12:00:00+00:00",
+            "season_year": season_year + 1,
+            "home_team": home, "away_team": away,
+            "home_score": hs + (i % 5), "away_score": aws - (i % 3),
+            "neutral_site": False, "source": "history_sdv_nba_box",
+        })
+    return games
+
+
+def _players(n_games=40, season_year=2025):
+    rows = []
+    for i in range(n_games):
+        rows.append({
+            "league": "NBA", "espn_event_id": str(i),
+            "game_date": f"{season_year}-11-{(i % 28) + 1:02d}T12:00:00+00:00",
+            "player_id": "10", "player_key": "a star",
+            "player_name": "A Star", "position": "G", "team": "Strong",
+            "played": True, "starter": True,
+            "stats": {"minutes": 32, "points": 24 + (i % 7),
+                      "rebounds": 6, "assists": 5,
+                      "threePointFieldGoalsMade": 3},
+            "source": "history_sdv_nba_box",
+        })
+    return rows
+
+
+def test_team_model_rates_strong_team_and_prices_markets():
+    params = st.fit_team_model("NBA", _games())
+    assert params and params["att"]["Strong"] > params["att"]["Weak"]
+    p = st.team_prob(params, "Strong", "Weak", "Moneyline", "home")
+    assert p > 0.8
+    p_away = st.team_prob(params, "Strong", "Weak", "Moneyline", "away")
+    assert abs(p + p_away - 1) < 0.02
+    assert st.team_prob(params, "Strong", "Weak", "Game Total", "over",
+                        point=150) > 0.9
+    assert st.team_prob(params, "Strong", "Weak", "Team Total", "home",
+                        point=100) > 0.5
+    # Unknown team: never guess a rating.
+    assert st.team_prob(params, "Nope", "Weak", "Moneyline", "home") is None
+
+
+def test_player_model_opportunity_shrinkage_and_prob():
+    model = st.fit_player_model("NBA", _players(60))
+    proj = model["Points"]["players"]["a star"]
+    assert 20 < proj["mean"] < 32 and proj["sd"] > 1
+    assert st.player_prob(model, "Points", "a star", "over", 10) > 0.95
+    assert st.player_prob(model, "Points", "a star", "under", 40) > 0.95
+    assert st.player_prob(model, "Points", "nobody", "over", 10) is None
+    # Too few games: no projection ships.
+    assert st.fit_player_model("NBA", _players(4)) is None
+
+
+def test_walk_forward_uses_only_earlier_seasons():
+    games = _games(60, 2023) + _games(60, 2024)
+    players = _players(30, 2023) + _players(30, 2024)
+    rows = st.walk_forward_history("NBA", games, players, [2024, 2025])
+    assert rows
+    # Every test row is in the newest season; features cut off before it.
+    assert all(r["commence_time"] >= "2024-11" for r in rows)
+    assert all(r["feature_cutoff"] < r["commence_time"] for r in rows)
+    rep = history_backtest.walk_forward(rows)
+    assert rep["leakage_dropped"] == 0
+    # History alone has no current/market probs: gate must not pass.
+    assert not rep["promotion_gate"]["passed"]
+    # One season is not enough to walk forward.
+    assert st.walk_forward_history("NBA", games, players, [2025]) == []
+
+
+def test_training_grade_seasons_and_fingerprint():
+    marker = {
+        "done": ["NBA:2026", "NBA:2025", "NHL:2026"],
+        "progress": {}, "failures": {},
+        "reports": {
+            "NBA:2026": {"training_grade": True},
+            "NBA:2025": {"training_grade": False},
+            "NHL:2026": {"training_grade": True},
+        },
+    }
+    grade = st.training_grade_seasons(marker)
+    assert grade["NBA"] == [2026]      # failed season excluded
+    assert grade["NHL"] == [2026]
+    assert grade["NFL"] == []
+    assert st.fingerprint("NBA", [2026]) != st.fingerprint("NBA", [2026, 2025])
+    assert st.fingerprint("NBA", [2025, 2026]) == \
+        st.fingerprint("NBA", [2026, 2025])
+
+
+class _FakeDB:
+    """In-memory settings + table reads for maybe_run."""
+
+    def __init__(self, marker, games, players, picks):
+        self.settings = {"history_warehouse_v1": json.dumps(marker)}
+        self.games, self.players, self.picks = games, players, picks
+        self.reads = 0
+
+    def get(self, name):
+        return self.settings.get(name)
+
+    def save(self, name, value):
+        self.settings[name] = value
+
+    def sb(self, method, table, params=None, json=None, prefer=None):
+        self.reads += 1
+        params = params or {}
+        if table == "props_game_results":
+            return self.games if params.get("offset") == "0" else []
+        if table == "props_player_game_logs":
+            return self.players if params.get("offset") == "0" else []
+        if table == "props_picks":
+            if "pick_key" in params:
+                return [{"pick_key": p["pick_key"], "result": p.get("result")}
+                        for p in self.picks]
+            return [p for p in self.picks if not p.get("result")]
+        return []
+
+
+def _marker():
+    return {
+        "done": ["NBA:2026", "NBA:2025"], "progress": {}, "failures": {},
+        "reports": {"NBA:2026": {"training_grade": True},
+                    "NBA:2025": {"training_grade": True}},
+    }
+
+
+def test_maybe_run_refits_once_then_noops_and_shadow_prices():
+    games = _games(60, 2024) + _games(60, 2025)
+    players = _players(30, 2024) + _players(30, 2025)
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 16, 18, 0, tzinfo=timezone.utc)
+    picks = [{
+        "pick_key": "e1|Points|A Star|over|20.5", "sport": "NBA",
+        "event_id": "e1", "home_team": "Strong", "away_team": "Weak",
+        "commence_time": (now + timedelta(hours=5)).isoformat(),
+        "market": "Points", "selection": "A Star", "side": "over",
+        "point": 20.5, "prob": 0.55, "market_prob": 0.52,
+        "result": None,
+    }]
+    db = _FakeDB(_marker(), games, players, picks)
+    out = st.maybe_run(db.get, db.save, db.sb, budget_s=60, now=now)
+    assert out["retrained"] == ["NBA"] and out["shadow_made"] == 1
+    state = json.loads(db.settings[st.STATE_KEY])
+    assert state["seasons"]["NBA"] == [2025, 2026]
+    assert state["shadow_picks"][0]["challenger_prob"] > 0.5
+    assert state["history_metrics"]["NBA"]["test_rows"] > 0
+    status = json.loads(db.settings[st.STATUS_KEY])
+    assert status["per_league"]["NBA"]["seasons"] == 2
+    # Same fingerprint: no refit, no duplicate shadow pick.
+    out2 = st.maybe_run(db.get, db.save, db.sb, budget_s=60, now=now)
+    assert out2["retrained"] == [] and out2["shadow_made"] == 0
+    # Pick grades -> shadow row grades with it.
+    picks[0]["result"] = "win"
+    out3 = st.maybe_run(db.get, db.save, db.sb, budget_s=60, now=now)
+    assert out3["shadow_graded"] == 1
+    state = json.loads(db.settings[st.STATE_KEY])
+    assert state["shadow_picks"][0]["result"] == "win"
+
+
+def test_gate_needs_200_rows_and_beating_both():
+    def rows(n, challenger, current, market):
+        return [{
+            "league": "NBA", "market": "Points",
+            "commence_time": f"2026-01-{(i % 28) + 1:02d}",
+            "event_id": str(i), "outcome": i % 2,
+            "challenger_prob": challenger if i % 2 else 1 - challenger,
+            "current_prob": current if i % 2 else 1 - current,
+            "market_prob": market if i % 2 else 1 - market,
+        } for i in range(n)]
+    small = history_backtest.walk_forward(rows(100, 0.9, 0.5, 0.5))
+    assert not small["promotion_gate"]["passed"]
+    assert small["sample_strength"] == "not meaningful"
+    big = history_backtest.walk_forward(rows(600, 0.99, 0.5, 0.5))
+    assert big["promotion_gate"]["passed"]
+    loses_to_market = history_backtest.walk_forward(rows(600, 0.6, 0.5, 0.99))
+    assert not loses_to_market["promotion_gate"]["passed"]
+
+
+def test_shadow_lines_plain_english():
+    assert shadow_lines(None) == []
+    lines = shadow_lines({"per_league": {
+        "NBA": {"seasons": 3, "graded_shadow": 412},
+        "NHL": {"seasons": 0, "graded_shadow": 0}}})
+    assert len(lines) == 1
+    assert "NBA learning from 3 seasons" in lines[0]
+    assert "412 shadow picks graded" in lines[0]
+    assert "live picks unchanged" in lines[0]
+    waiting = shadow_lines({"per_league": {}})
+    assert "waiting for the first history season" in waiting[0]
+
+
+def test_shadow_pick_team_markets_and_unknowns():
+    params = {"team": st.fit_team_model("NBA", _games()),
+              "player": st.fit_player_model("NBA", _players(60))}
+    pick = {"sport": "NBA", "market": "Moneyline", "selection": "Strong",
+            "side": "home", "point": None, "home_team": "Strong",
+            "away_team": "Weak"}
+    assert st.shadow_prob_for_pick(params, pick) > 0.8
+    pick2 = dict(pick, market="Game Total", selection="Over",
+                 side="over", point=150)
+    assert st.shadow_prob_for_pick(params, pick2) > 0.9
+    pick3 = dict(pick, market="Points", selection="A Star",
+                 side="over", point=20.5)
+    assert st.shadow_prob_for_pick(params, pick3) > 0.5
+    pick4 = dict(pick, selection="Unknown Team")
+    assert st.shadow_prob_for_pick(params, pick4) is None

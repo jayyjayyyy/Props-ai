@@ -342,3 +342,33 @@ def history_lines(status):
                  + ", ".join(sorted(flagged)[:4])
                  + " (stored, not used for training)")
     return [line]
+
+
+def shadow_lines(status):
+    """Plain-English shadow-trainer line from the shadow_trainer setting
+    the scheduled pull saves: seasons each challenger is learning from,
+    graded shadow picks, and whether the promotion gate has passed.
+    Pure; returns [] until the first shadow pass saves it. Shadow picks
+    never affect live probabilities -- the line says so."""
+    st = _as_dict(status)
+    if not st:
+        return []
+    per = st.get("per_league") if isinstance(st.get("per_league"), dict) else {}
+    bits = []
+    for lg in ["NBA", "NHL", "NFL", "NCAAF", "NCAAB", "MLB"]:
+        c = per.get(lg) if isinstance(per.get(lg), dict) else {}
+        if c.get("seasons"):
+            bit = f"{lg} learning from {c['seasons']} season" \
+                  + ("s" if c["seasons"] != 1 else "")
+            if c.get("graded_shadow"):
+                bit += f", {c['graded_shadow']} shadow picks graded"
+            if c.get("gate_passed"):
+                bit += ", BEATING current model and market (gate passed)"
+            bits.append(bit)
+    if not bits:
+        return ["Shadow trainer: waiting for the first history season "
+                "to land (shadow only, live picks unchanged)"]
+    return ["Shadow trainer: " + " · ".join(bits)
+            + " · shadow only, live picks unchanged until a challenger "
+              "beats the current model and the market over 200+ graded "
+              "shadow picks"]

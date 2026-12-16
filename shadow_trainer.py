@@ -1,0 +1,846 @@
+"""Shadow trainer: history-trained challengers that learn as chunks land.
+
+Justin chose this Dec 16, 2026 instead of waiting for the full warehouse
+fill: as each league-season chunk lands in the historical warehouse
+(history_warehouse.py), refit a challenger model per league from whatever
+training-grade history is loaded so far, score it in shadow mode, and
+grade it honestly. Nothing here feeds live pick probabilities, gates,
+sizing, or alerts -- shadow output is stored separately and only the
+walk-forward promotion gate in history_backtest.py (beat BOTH the current
+model and the market out of sample over 200+ test rows per league/market)
+can ever argue for promotion, and even then only with Justin's approval.
+
+How it runs: step 8 of the scheduled pull (jobs/pull.py), after the
+warehouse step. Guarded, time-budgeted (SHADOW_BUDGET_MIN, default 4),
+never fatal to the odds pull, zero Odds API credits. A fingerprint of
+the loaded training-grade seasons per league is kept in props_settings;
+unchanged data does no work. When a new season lands for a league, that
+league refits (one league per pull, most-stale first, so a big refit
+never starves the pull).
+
+Challenger design (principled, testable, point-in-time only):
+  * Team model: recency-weighted attack/defense ratings + home edge,
+    fitted by iterative proportional fitting on final scores, with
+    margin/total dispersion and correlation from residuals. Predicts
+    moneyline, spread, game total, and team-total probabilities from
+    one coherent score distribution.
+  * Player model: opportunity first (minutes / time on ice / targets+
+    carries+attempts / plate appearances or batters faced), then
+    per-opportunity production shrunk toward the league prior by
+    sample size, with fitted dispersion (variance/mean) per stat.
+    Predicts main prop stat distributions per league.
+  * Features for a game use only earlier games. Walk-forward grading
+    trains on earlier seasons and tests on the next loaded season;
+    blend weight vs market is learned on train rows only
+    (history_backtest.py).
+
+Shadow scoring, two streams, both graded automatically:
+  1. Historical walk-forward: as soon as a league has 2+ training-grade
+     seasons, the newest season is scored by a model trained only on
+     the older ones (moneyline/total vs actual scores; player stats vs
+     a synthetic line at the player's prior projection, labelled as a
+     distribution test, not a market test).
+  2. Live shadow picks: upcoming highlighted picks (props_picks) get a
+     challenger probability stored next to the live one in
+     props_settings; when the pick grades, the shadow row grades with
+     it and log loss / Brier / calibration accumulate vs the current
+     model and vs market no-vig where prices exist.
+
+Storage: props_settings only (shadow_trainer_v1 state + shadow_trainer
+status). No new SQL. Parameters are compact (team ratings, player
+projections for players with enough history); raw history stays in the
+warehouse tables.
+"""
+import hashlib
+import json
+import math
+import os
+import time
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from statistics import NormalDist
+
+import history_backtest
+import history_warehouse as hw
+
+STATE_KEY = "shadow_trainer_v1"
+STATUS_KEY = "shadow_trainer"
+LEAGUES = hw.LEAGUES
+_N = NormalDist()
+
+# Main prop markets per league -> (stat keys summed, opportunity key).
+# Stat keys are the warehouse stats-dict names (history_warehouse.py).
+PLAYER_MARKETS = {
+    "NBA": {
+        "Points": (("points",), "minutes"),
+        "Rebounds": (("rebounds",), "minutes"),
+        "Assists": (("assists",), "minutes"),
+        "3PM": (("threePointFieldGoalsMade",), "minutes"),
+        "Pts+Reb+Ast": (("points", "rebounds", "assists"), "minutes"),
+        "Pts+Reb": (("points", "rebounds"), "minutes"),
+        "Pts+Ast": (("points", "assists"), "minutes"),
+        "Reb+Ast": (("rebounds", "assists"), "minutes"),
+        "Blocks": (("blocks",), "minutes"),
+        "Steals": (("steals",), "minutes"),
+        "Turnovers": (("turnovers",), "minutes"),
+    },
+    "NCAAB": {
+        "Points": (("points",), "minutes"),
+        "Rebounds": (("rebounds",), "minutes"),
+        "Assists": (("assists",), "minutes"),
+        "3PM": (("threePointFieldGoalsMade",), "minutes"),
+    },
+    "NHL": {
+        "Shots on Goal": (("shotsOnGoal",), "timeOnIceMinutes"),
+        "Points": (("points",), "timeOnIceMinutes"),
+        "Assists": (("assists",), "timeOnIceMinutes"),
+        "Goals": (("goals",), "timeOnIceMinutes"),
+        "Blocked Shots": (("blockedShots",), "timeOnIceMinutes"),
+        "Saves": (("p_saves",), "timeOnIceMinutes"),
+    },
+    "NFL": {
+        "Pass Yds": (("passing_yards",), "attempts"),
+        "Rush Yds": (("rushing_yards",), "carries"),
+        "Rec Yds": (("receiving_yards",), "targets"),
+        "Receptions": (("receptions",), "targets"),
+        "Rush+Rec Yds": (("rushing_yards", "receiving_yards"), "targets"),
+        "Pass TDs": (("passing_tds",), "attempts"),
+        "Completions": (("completions",), "attempts"),
+        "Anytime TD": (("touchdowns",), None),  # per-game rate
+    },
+    "NCAAF": {
+        "Pass Yds": (("passingYards",), "passingAttempts"),
+        "Rush Yds": (("rushingYards",), "rushingAttempts"),
+        "Rec Yds": (("receivingYards",), "receptions"),
+    },
+    "MLB": {
+        "Hits": (("hits",), "plateAppearances"),
+        "Total Bases": (("totalBases",), "plateAppearances"),
+        "Strikeouts": (("p_strikeOuts",), "p_battersFaced"),
+    },
+}
+TEAM_MARKETS = ("Moneyline", "Spread", "Game Total", "Team Total")
+# nflverse stores team abbreviations; boards carry full names.
+NFL_TEAM_NAMES = {
+    "ARI": "Arizona Cardinals", "ATL": "Atlanta Falcons",
+    "BAL": "Baltimore Ravens", "BUF": "Buffalo Bills",
+    "CAR": "Carolina Panthers", "CHI": "Chicago Bears",
+    "CIN": "Cincinnati Bengals", "CLE": "Cleveland Browns",
+    "DAL": "Dallas Cowboys", "DEN": "Denver Broncos",
+    "DET": "Detroit Lions", "GB": "Green Bay Packers",
+    "HOU": "Houston Texans", "IND": "Indianapolis Colts",
+    "JAX": "Jacksonville Jaguars", "KC": "Kansas City Chiefs",
+    "LA": "Los Angeles Rams", "LAC": "Los Angeles Chargers",
+    "LV": "Las Vegas Raiders", "MIA": "Miami Dolphins",
+    "MIN": "Minnesota Vikings", "NE": "New England Patriots",
+    "NO": "New Orleans Saints", "NYG": "New York Giants",
+    "NYJ": "New York Jets", "PHI": "Philadelphia Eagles",
+    "PIT": "Pittsburgh Steelers", "SF": "San Francisco 49ers",
+    "SEA": "Seattle Seahawks", "TB": "Tampa Bay Buccaneers",
+    "TEN": "Tennessee Titans", "WAS": "Washington Commanders",
+}
+
+# Recency half-life in days per league for rating/projection weights.
+HALF_LIFE_DAYS = {"NBA": 540, "NHL": 540, "NFL": 720, "NCAAF": 540,
+                  "NCAAB": 450, "MLB": 540}
+MIN_PLAYER_GAMES = 8       # history games before a player projection ships
+SHRINK_GAMES = 12.0        # prior strength, in games, for player rates
+MAX_SHADOW_PICKS = 400     # stored live shadow rows (graded ones pruned)
+MAX_PLAYERS_STORED = 300   # per league, by recent opportunity
+
+
+def _num(v):
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        return None
+    return n if math.isfinite(n) else None
+
+
+def _clip(p, lo=0.01, hi=0.99):
+    return min(hi, max(lo, p))
+
+
+def season_of_date(league, iso):
+    """Warehouse season label for a game date (matches SEASONS naming)."""
+    try:
+        y, m = int(str(iso)[:4]), int(str(iso)[5:7])
+    except (TypeError, ValueError):
+        return None
+    if league in ("NBA", "NHL", "NCAAB"):
+        return y + 1 if m >= 9 else y
+    if league in ("NFL", "NCAAF"):
+        return y if m >= 8 else y - 1
+    return y  # MLB
+
+
+def training_grade_seasons(marker):
+    """{league: [seasons]} that are fully loaded AND passed the warehouse
+    accuracy gate. MLB loads by month: a season counts when every month
+    unit is done and month reports show reconciliation exceptions under
+    the same 2% bar validate_season uses."""
+    marker = hw._parse_marker(marker)
+    done = set(marker["done"])
+    reports = marker["reports"]
+    out = {}
+    for league in LEAGUES:
+        seasons = []
+        for season in hw.SEASONS[league]:
+            units = [u for u in hw.work_units()
+                     if u.startswith(league + ":")
+                     and hw.season_of(u)[1] == season]
+            if not units or not all(u in done for u in units):
+                continue
+            if league == "MLB":
+                reps = [reports.get(u) or {} for u in units]
+                games = sum(r.get("games_in_month") or r.get("games") or 0
+                            for r in reps)
+                recon = sum(r.get("recon_exceptions") or 0 for r in reps)
+                if games and recon <= 0.02 * 2 * games:
+                    seasons.append(season)
+            else:
+                rep = reports.get(units[0]) or {}
+                if rep.get("training_grade"):
+                    seasons.append(season)
+        out[league] = sorted(seasons)
+    return out
+
+
+def fingerprint(league, seasons):
+    raw = league + ":" + ",".join(str(s) for s in sorted(seasons))
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+# ---------- team model ----------
+
+def _weight(league, game_date, ref_date):
+    try:
+        days = (datetime.fromisoformat(str(ref_date)[:10])
+                - datetime.fromisoformat(str(game_date)[:10])).days
+    except ValueError:
+        return 1.0
+    return 0.5 ** (max(0, days) / HALF_LIFE_DAYS.get(league, 540))
+
+
+def fit_team_model(league, games, ref_date=None):
+    """Attack/defense ratings by iterative proportional fitting on
+    recency-weighted final scores. games: warehouse game rows (dicts
+    with home_team/away_team/home_score/away_score/game_date).
+    Returns compact params or None when there is too little data."""
+    rows = [g for g in games or []
+            if _num(g.get("home_score")) is not None
+            and _num(g.get("away_score")) is not None
+            and g.get("home_team") and g.get("away_team")]
+    if len(rows) < 40:
+        return None
+    ref = ref_date or max(str(g["game_date"])[:10] for g in rows)
+    teams = sorted({g["home_team"] for g in rows}
+                   | {g["away_team"] for g in rows})
+    att = {t: 1.0 for t in teams}
+    dfn = {t: 1.0 for t in teams}
+    wsum = sum(_weight(league, g["game_date"], ref) for g in rows)
+    league_avg = sum(_weight(league, g["game_date"], ref)
+                     * (g["home_score"] + g["away_score"]) / 2
+                     for g in rows) / max(wsum, 1e-9)
+    # Home edge: weighted home-minus-away scoring ratio, shrunk.
+    hw_ = sum(_weight(league, g["game_date"], ref) * g["home_score"]
+              for g in rows)
+    aw_ = sum(_weight(league, g["game_date"], ref) * g["away_score"]
+              for g in rows)
+    home_edge = min(1.25, max(0.85, (hw_ / max(aw_, 1e-9)) ** 0.5))
+    for _ in range(30):
+        for side in ("home", "away"):
+            num, den = defaultdict(float), defaultdict(float)
+            for g in rows:
+                w = _weight(league, g["game_date"], ref)
+                if side == "home":
+                    t, o, scored = g["home_team"], g["away_team"], g["home_score"]
+                    base = league_avg * home_edge
+                else:
+                    t, o, scored = g["away_team"], g["home_team"], g["away_score"]
+                    base = league_avg / home_edge
+                num[t] += w * scored
+                den[t] += w * base * dfn[o]
+            for t in teams:
+                if den[t] > 0:
+                    att[t] = min(2.5, max(0.3, num[t] / den[t]))
+            num, den = defaultdict(float), defaultdict(float)
+            for g in rows:
+                w = _weight(league, g["game_date"], ref)
+                if side == "home":
+                    t, o, allowed = g["away_team"], g["home_team"], g["home_score"]
+                    base = league_avg * home_edge
+                else:
+                    t, o, allowed = g["home_team"], g["away_team"], g["away_score"]
+                    base = league_avg / home_edge
+                num[t] += w * allowed
+                den[t] += w * base * att[o]
+            for t in teams:
+                if den[t] > 0:
+                    dfn[t] = min(2.5, max(0.3, num[t] / den[t]))
+        # Normalize so ratings stay identified (mean attack = 1).
+        mean_att = sum(att.values()) / len(att)
+        for t in teams:
+            att[t] /= mean_att
+            dfn[t] *= mean_att
+    # Residual dispersion: margin and total sd, and their correlation,
+    # so moneyline/spread/total/team-total come from one distribution.
+    margins, totals, weights = [], [], []
+    for g in rows:
+        eh, ea = expected_scores({"league_avg": league_avg,
+                                  "home_edge": home_edge,
+                                  "att": att, "def": dfn},
+                                 g["home_team"], g["away_team"],
+                                 bool(g.get("neutral_site")))
+        margins.append((g["home_score"] - g["away_score"]) - (eh - ea))
+        totals.append((g["home_score"] + g["away_score"]) - (eh + ea))
+        weights.append(_weight(league, g["game_date"], ref))
+
+    def wsd(xs):
+        mu = sum(w * x for w, x in zip(weights, xs)) / sum(weights)
+        return math.sqrt(sum(w * (x - mu) ** 2
+                             for w, x in zip(weights, xs)) / sum(weights))
+    margin_sd, total_sd = wsd(margins), wsd(totals)
+    cov = sum(w * a * b for w, a, b in zip(weights, margins, totals)) \
+        / sum(weights)
+    corr = cov / (margin_sd * total_sd) if margin_sd and total_sd else 0.0
+    att_out = {t: round(att[t], 4) for t in teams}
+    def_out = {t: round(dfn[t], 4) for t in teams}
+    for abbr, full in NFL_TEAM_NAMES.items():
+        if abbr in att_out and full not in att_out:
+            att_out[full] = att_out[abbr]
+            def_out[full] = def_out[abbr]
+    return {
+        "league_avg": round(league_avg, 3),
+        "home_edge": round(home_edge, 4),
+        "att": att_out, "def": def_out,
+        "margin_sd": round(max(margin_sd, 1.0), 3),
+        "total_sd": round(max(total_sd, 1.0), 3),
+        "margin_total_corr": round(min(0.9, max(-0.9, corr)), 3),
+        "games": len(rows), "ref_date": ref,
+    }
+
+
+def expected_scores(params, home, away, neutral=False):
+    edge = 1.0 if neutral else params["home_edge"]
+    eh = params["league_avg"] * edge \
+        * params["att"].get(home, 1.0) * params["def"].get(away, 1.0)
+    ea = params["league_avg"] / edge \
+        * params["att"].get(away, 1.0) * params["def"].get(home, 1.0)
+    return eh, ea
+
+
+def team_prob(params, home, away, market, side, point=None, neutral=False):
+    """Challenger probability for a team market, or None if the teams
+    are unknown to the model (never guess a rating)."""
+    if not params or home not in params["att"] or away not in params["att"]:
+        return None
+    eh, ea = expected_scores(params, home, away, neutral)
+    margin_mu, total_mu = eh - ea, eh + ea
+    if market == "Moneyline":
+        p_home = 1 - _N.cdf((0 - margin_mu) / params["margin_sd"])
+        return _clip(p_home if side == "home" else 1 - p_home)
+    if market == "Spread" and point is not None:
+        # point is the selected team's spread (negative = favored).
+        mu = margin_mu if side == "home" else -margin_mu
+        return _clip(1 - _N.cdf((-point - mu) / params["margin_sd"]))
+    if market == "Game Total" and point is not None:
+        p_over = 1 - _N.cdf((point - total_mu) / params["total_sd"])
+        return _clip(p_over if side == "over" else 1 - p_over)
+    if market == "Team Total" and point is not None:
+        mu = eh if side == "home" else ea
+        # Team-score sd from margin/total variances: Var(team) =
+        # (Var(total)+Var(margin)+2Cov)/4 for home, minus for away.
+        cov = params["margin_total_corr"] * params["margin_sd"] \
+            * params["total_sd"]
+        var = (params["total_sd"] ** 2 + params["margin_sd"] ** 2
+               + (2 * cov if side == "home" else -2 * cov)) / 4
+        sd = math.sqrt(max(var, 0.25))
+        p_over = 1 - _N.cdf((point - mu) / sd)
+        return _clip(p_over if side in ("home", "over") else 1 - p_over)
+    return None
+
+
+# ---------- player model ----------
+
+def fit_player_model(league, player_rows, ref_date=None):
+    """Per-player opportunity + shrunk per-opportunity rate + dispersion
+    for each main market. player_rows: warehouse player rows with a
+    stats dict. Returns {market: {player_key: projection}} plus league
+    priors; projections carry mean/sd for the next game."""
+    markets = PLAYER_MARKETS.get(league) or {}
+    rows = [r for r in player_rows or []
+            if r.get("played") and isinstance(r.get("stats"), dict)
+            and r.get("player_key")]
+    if len(rows) < 50 or not markets:
+        return None
+    ref = ref_date or max(str(r["game_date"])[:10] for r in rows)
+    out = {}
+    for market, (stat_keys, opp_key) in markets.items():
+        per_player = defaultdict(list)
+        league_num = league_den = 0.0
+        for r in rows:
+            stats = r["stats"]
+            opp = 1.0 if opp_key is None else _num(stats.get(opp_key))
+            if opp is None or opp <= 0:
+                continue
+            val = sum(_num(stats.get(k)) or 0.0 for k in stat_keys)
+            w = _weight(league, r["game_date"], ref)
+            per_player[r["player_key"]].append(
+                (w, opp, val, r.get("player_name") or ""))
+            league_num += w * val
+            league_den += w * opp
+        if league_den <= 0:
+            continue
+        prior_rate = league_num / league_den
+        projections = {}
+        for key, games in per_player.items():
+            if len(games) < MIN_PLAYER_GAMES:
+                continue
+            wsum = sum(w for w, _, _, _ in games)
+            opp_mu = sum(w * o for w, o, _, _ in games) / wsum
+            # Opportunity uncertainty: weighted sd, floored so a locked
+            # role still carries some minutes risk.
+            opp_sd = math.sqrt(sum(w * (o - opp_mu) ** 2
+                                   for w, o, _, _ in games) / wsum)
+            opp_sd = max(opp_sd, 0.12 * opp_mu)
+            eff_games = wsum  # recency-weighted sample size
+            rate = (sum(w * v for w, _, v, _ in games)
+                    + SHRINK_GAMES * prior_rate * opp_mu) \
+                / (sum(w * o for w, o, _, _ in games)
+                   + SHRINK_GAMES * opp_mu)
+            mean = rate * opp_mu
+            # Dispersion: weighted variance of the stat around its
+            # per-game expectation, floored at Poisson-like variance.
+            var = sum(w * (v - rate * o) ** 2
+                      for w, o, v, _ in games) / wsum
+            var = max(var, mean, (rate * opp_sd) ** 2, 0.05)
+            projections[key] = {
+                "name": games[-1][3], "mean": round(mean, 3),
+                "sd": round(math.sqrt(var), 3),
+                "opp_mu": round(opp_mu, 2), "games": len(games),
+                "eff_games": round(eff_games, 1),
+            }
+        if projections:
+            # Keep the most relevant players (largest projections) so
+            # the settings blob stays compact.
+            top = sorted(projections.items(),
+                         key=lambda kv: -kv[1]["mean"])[:MAX_PLAYERS_STORED]
+            out[market] = {"prior_rate": round(prior_rate, 5),
+                           "players": dict(top)}
+    return out or None
+
+
+def player_prob(player_model, market, player_key, side, point):
+    """P(over/under point) from the fitted distribution, or None."""
+    if not player_model or point is None:
+        return None
+    proj = (player_model.get(market) or {}).get("players", {}) \
+        .get(player_key)
+    if not proj:
+        return None
+    p_over = 1 - _N.cdf((float(point) - proj["mean"]) / proj["sd"])
+    return _clip(p_over if side == "over" else 1 - p_over)
+
+
+# ---------- walk-forward grading on loaded history ----------
+
+def walk_forward_history(league, games, player_rows, seasons):
+    """Train on earlier loaded seasons, test on the newest one. Returns
+    history_backtest rows (challenger vs actual; current/market absent
+    for historical games, so the gate honestly reports it cannot pass
+    on history alone -- live shadow picks supply those comparisons)."""
+    seasons = sorted(seasons)
+    if len(seasons) < 2:
+        return []
+    test_season = seasons[-1]
+    train_games = [g for g in games
+                   if season_of_date(league, g["game_date"]) < test_season]
+    test_games = [g for g in games
+                  if season_of_date(league, g["game_date"]) == test_season]
+    train_dates = [str(g["game_date"]) for g in train_games] + \
+        [str(r["game_date"]) for r in player_rows
+         if (season_of_date(league, r["game_date"]) or 0) < test_season]
+    cutoff = max(train_dates) if train_dates else f"{test_season - 1}-01-01"
+    rows = []
+    team = fit_team_model(league, train_games)
+    if team:
+        for g in test_games:
+            if _num(g.get("home_score")) is None:
+                continue
+            p = team_prob(team, g["home_team"], g["away_team"],
+                          "Moneyline", "home",
+                          neutral=bool(g.get("neutral_site")))
+            if p is not None and g["home_score"] != g["away_score"]:
+                rows.append({
+                    "league": league, "market": "Moneyline",
+                    "commence_time": str(g["game_date"]),
+                    "event_id": g.get("espn_event_id"),
+                    "outcome": 1 if g["home_score"] > g["away_score"] else 0,
+                    "challenger_prob": p,
+                    "feature_cutoff": cutoff,
+                })
+            eh, ea = expected_scores(team, g["home_team"], g["away_team"],
+                                     bool(g.get("neutral_site")))
+            line = round((eh + ea) * 2) / 2
+            p = team_prob(team, g["home_team"], g["away_team"],
+                          "Game Total", "over", point=line,
+                          neutral=bool(g.get("neutral_site")))
+            total = g["home_score"] + g["away_score"]
+            if p is not None and total != line:
+                rows.append({
+                    "league": league, "market": "Game Total",
+                    "commence_time": str(g["game_date"]),
+                    "event_id": g.get("espn_event_id"),
+                    "outcome": 1 if total > line else 0,
+                    "challenger_prob": p,
+                    "feature_cutoff": cutoff,
+                })
+    train_players = [r for r in player_rows
+                     if (season_of_date(league, r["game_date"]) or 0)
+                     < test_season]
+    test_players = [r for r in player_rows
+                    if season_of_date(league, r["game_date"]) == test_season]
+    player = fit_player_model(league, train_players)
+    if len(test_players) > 20000:
+        stride = len(test_players) / 20000
+        test_players = [test_players[int(i * stride)]
+                        for i in range(20000)]
+    if player:
+        for market, (stat_keys, opp_key) in \
+                (PLAYER_MARKETS.get(league) or {}).items():
+            for r in test_players:
+                if not r.get("played"):
+                    continue
+                proj = (player.get(market) or {}).get("players", {}) \
+                    .get(r.get("player_key"))
+                if not proj:
+                    continue
+                # Synthetic line at the prior projection: a distribution
+                # calibration test, explicitly not a market test.
+                line = round(proj["mean"] * 2) / 2
+                if line == proj["mean"]:
+                    line += 0.5
+                actual = sum(_num((r.get("stats") or {}).get(k)) or 0.0
+                             for k in stat_keys)
+                if actual == line:
+                    continue
+                p = player_prob(player, market, r["player_key"],
+                                "over", line)
+                if p is not None:
+                    rows.append({
+                        "league": league, "market": market,
+                        "commence_time": str(r["game_date"]),
+                        "event_id": r.get("espn_event_id"),
+                        "outcome": 1 if actual > line else 0,
+                        "challenger_prob": p,
+                        "feature_cutoff": cutoff,
+                    })
+    return rows
+
+
+# ---------- live shadow picks ----------
+
+def shadow_prob_for_pick(league_params, pick):
+    """Challenger probability for one upcoming highlighted pick row
+    (props_picks shape), or None when the challenger cannot price it.
+    Side conventions match core: team markets side home/away or
+    over/under; props side over/under with selection = player name."""
+    if not league_params:
+        return None
+    market = pick.get("market") or ""
+    side = str(pick.get("side") or "").lower()
+    point = _num(pick.get("point"))
+    team = league_params.get("team")
+    if market in TEAM_MARKETS and team:
+        home, away = pick.get("home_team"), pick.get("away_team")
+        sel = str(pick.get("selection") or "")
+        if market in ("Moneyline", "Spread"):
+            tside = "home" if sel == home else "away" if sel == away \
+                else side if not sel and side in ("home", "away") else None
+            if tside is None:
+                return None
+            return team_prob(team, home, away, market, tside, point=point)
+        if market == "Game Total":
+            return team_prob(team, home, away, market,
+                             "over" if side == "over" else "under",
+                             point=point)
+        if market == "Team Total":
+            tside = "home" if sel == home else "away" if sel == away \
+                else None
+            if tside is None:
+                return None
+            p_over = team_prob(team, home, away, market, tside, point=point)
+            if p_over is None:
+                return None
+            return p_over if side == "over" else _clip(1 - p_over)
+    player = league_params.get("player")
+    if player and market in (PLAYER_MARKETS.get(pick.get("sport")) or {}):
+        from names import player_key
+        return player_prob(player, market,
+                           player_key(pick.get("selection") or ""),
+                           "over" if side == "over" else "under", point)
+    return None
+
+
+def grade_shadow_picks(shadow_rows, graded_by_key):
+    """Attach results to stored shadow rows whose pick has graded.
+    Pure: returns (rows, newly_graded)."""
+    newly = 0
+    for r in shadow_rows or []:
+        if r.get("result") in ("win", "loss"):
+            continue
+        g = (graded_by_key or {}).get(r.get("pick_key"))
+        if g and g.get("result") in ("win", "loss"):
+            r["result"] = g["result"]
+            r["graded_at"] = datetime.now(timezone.utc).isoformat()
+            newly += 1
+    return shadow_rows, newly
+
+
+def shadow_report(shadow_rows, history_rows_by_league=None):
+    """Per league/market gate report from graded live shadow picks,
+    using the shared history_backtest gate. History walk-forward rows
+    are reported separately (no market/current comparison exists for
+    them, so they can never pass the gate alone)."""
+    live = []
+    for r in shadow_rows or []:
+        if r.get("result") not in ("win", "loss"):
+            continue
+        live.append({
+            "league": r.get("sport"), "market": r.get("market"),
+            "commence_time": r.get("commence_time"),
+            "event_id": r.get("event_id"),
+            "outcome": 1 if r["result"] == "win" else 0,
+            "current_prob": r.get("current_prob"),
+            "market_prob": r.get("market_prob"),
+            "challenger_prob": r.get("challenger_prob"),
+            "feature_cutoff": r.get("made_at"),
+        })
+    report = history_backtest.walk_forward_by_group(live) if live else None
+    history = {}
+    for league, rows in (history_rows_by_league or {}).items():
+        if rows:
+            history[league] = history_backtest.walk_forward(rows)
+    return {"live": report, "history": history,
+            "graded_live": len(live)}
+
+
+# ---------- pull integration ----------
+
+def _paged(sb, table, params, cap, deadline, clock=time.monotonic):
+    out, offset = [], 0
+    while len(out) < cap and clock() < deadline:
+        page = sb("GET", table, params={
+            **params, "limit": "1000", "offset": str(offset)}) or []
+        out += page
+        if len(page) < 1000:
+            break
+        offset += 1000
+    return out[:cap]
+
+
+def _load_league(sb, league, seasons, deadline, clock=time.monotonic):
+    games = _paged(sb, hw.GAMES_TABLE, {
+        "select": "league,espn_event_id,game_date,season_year,home_team,"
+                  "away_team,home_score,away_score,neutral_site,source",
+        "league": f"eq.{league}",
+        "season_year": "in.(" + ",".join(str(s) for s in seasons) + ")",
+        "source": "like.history*",
+        "order": "game_date.asc",
+    }, cap=30000, deadline=deadline, clock=clock)
+    players = _paged(sb, hw.PLAYERS_TABLE, {
+        "select": "league,espn_event_id,game_date,player_id,player_key,"
+                  "player_name,position,team,stats,played,starter,source",
+        "league": f"eq.{league}", "source": "like.history*",
+        "order": "game_date.desc",
+    }, cap=300000, deadline=deadline, clock=clock)
+    # Player rows carry no season_year; keep only training-grade seasons.
+    keep = set(seasons)
+    players = [r for r in players
+               if season_of_date(league, r.get("game_date")) in keep]
+    return games, players
+
+
+def _parse_state(raw):
+    try:
+        s = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+    except (ValueError, TypeError):
+        s = {}
+    if not isinstance(s, dict):
+        s = {}
+    return {
+        "fingerprints": s.get("fingerprints") or {},
+        "params": s.get("params") or {},
+        "seasons": s.get("seasons") or {},
+        "history_metrics": s.get("history_metrics") or {},
+        "shadow_picks": s.get("shadow_picks") or [],
+        "failures": s.get("failures") or {},
+    }
+
+
+def maybe_run(get_setting, save_setting, sb, budget_s=240,
+              clock=time.monotonic, log=print, now=None):
+    """One bounded shadow-trainer pass. Never raises. Returns a small
+    summary dict (also saved as the plain-English status)."""
+    now = now or datetime.now(timezone.utc)
+    summary = {"retrained": [], "shadow_made": 0, "shadow_graded": 0,
+               "skipped": None}
+    try:
+        deadline = clock() + budget_s
+        marker = hw._parse_marker(get_setting(hw.MARKER_KEY))
+        grade = training_grade_seasons(marker)
+        state = _parse_state(get_setting(STATE_KEY))
+        # 1. Refit at most one stale league per pull (most seasons
+        #    waiting first), so chunk arrivals trigger learning without
+        #    starving the odds pull.
+        stale = []
+        for league in LEAGUES:
+            seasons = grade.get(league) or []
+            if seasons and state["fingerprints"].get(league) \
+                    != fingerprint(league, seasons):
+                stale.append((len(seasons), league, seasons))
+        stale.sort(reverse=True)
+        if stale and clock() < deadline:
+            _, league, seasons = stale[0]
+            games, players = _load_league(sb, league, seasons, deadline,
+                                          clock)
+            team = fit_team_model(league, games)
+            player = fit_player_model(league, players)
+            if team or player:
+                state["params"][league] = {"team": team, "player": player}
+                state["seasons"][league] = seasons
+                state["fingerprints"][league] = fingerprint(league, seasons)
+                hist_rows = walk_forward_history(league, games, players,
+                                                 seasons)
+                if hist_rows:
+                    rep = history_backtest.walk_forward(hist_rows)
+                    state["history_metrics"][league] = {
+                        "test_rows": rep["test_rows"],
+                        "challenger": rep["pooled"]["challenger"],
+                        "sample_strength": rep["sample_strength"],
+                        "seasons": seasons,
+                    }
+                summary["retrained"].append(league)
+                log(f"shadow trainer: refit {league} from "
+                    f"{len(seasons)} season(s), {len(games)} games, "
+                    f"{len(players)} player rows")
+            else:
+                log(f"shadow trainer: {league} history too thin to fit yet")
+        # 2. Shadow-price upcoming highlighted picks (never replacing
+        #    the live probability; stored separately in settings).
+        if state["params"] and clock() < deadline:
+            horizon = (now + timedelta(hours=36)).isoformat()
+            picks = sb("GET", "props_picks", params={
+                "select": "pick_key,sport,event_id,home_team,away_team,"
+                          "commence_time,market,selection,side,point,"
+                          "prob,market_prob,result",
+                "result": "is.null",
+                "commence_time": f"gte.{now.isoformat()}",
+                "order": "commence_time.asc",
+                "limit": "500",
+            }) or []
+            have = {r.get("pick_key") for r in state["shadow_picks"]}
+            for pick in picks:
+                if str(pick.get("commence_time") or "") > horizon:
+                    continue
+                if pick.get("pick_key") in have:
+                    continue
+                p = shadow_prob_for_pick(
+                    state["params"].get(pick.get("sport")), pick)
+                if p is None:
+                    continue
+                state["shadow_picks"].append({
+                    "pick_key": pick["pick_key"], "sport": pick.get("sport"),
+                    "event_id": pick.get("event_id"),
+                    "market": pick.get("market"),
+                    "selection": pick.get("selection"),
+                    "side": pick.get("side"), "point": pick.get("point"),
+                    "commence_time": pick.get("commence_time"),
+                    "challenger_prob": round(p, 4),
+                    "current_prob": pick.get("prob"),
+                    "market_prob": pick.get("market_prob"),
+                    "made_at": now.isoformat(), "result": None,
+                })
+                summary["shadow_made"] += 1
+        # 3. Grade shadow rows whose picks have graded.
+        pending = [r for r in state["shadow_picks"]
+                   if r.get("result") not in ("win", "loss")]
+        if pending and clock() < deadline:
+            graded = {}
+            keys = [r["pick_key"] for r in pending if r.get("pick_key")]
+            for i in range(0, len(keys), 40):
+                chunk = ",".join('"' + k.replace('"', "") + '"'
+                                 for k in keys[i:i + 40])
+                for r in sb("GET", "props_picks", params={
+                        "select": "pick_key,result",
+                        "pick_key": f"in.({chunk})"}) or []:
+                    graded[r["pick_key"]] = r
+            state["shadow_picks"], summary["shadow_graded"] = \
+                grade_shadow_picks(state["shadow_picks"], graded)
+        # Prune: keep graded history for the gate, cap total size.
+        state["shadow_picks"] = state["shadow_picks"][-MAX_SHADOW_PICKS:]
+        status = build_status(state, grade)
+        if summary["retrained"] or summary["shadow_made"] \
+                or summary["shadow_graded"] \
+                or not get_setting(STATUS_KEY):
+            save_setting(STATE_KEY, json.dumps(state))
+            save_setting(STATUS_KEY, json.dumps(status))
+        summary["status"] = status
+    except Exception as e:
+        summary["skipped"] = str(e)
+        log(f"shadow trainer: skipped ({e})")
+    return summary
+
+
+def build_status(state, grade):
+    """Compact plain-English-ready status for the app banner."""
+    per_league = {}
+    live_rows = [r for r in state.get("shadow_picks") or []
+                 if r.get("result") in ("win", "loss")]
+    for league in LEAGUES:
+        seasons = state.get("seasons", {}).get(league) or []
+        graded = [r for r in live_rows if r.get("sport") == league]
+        entry = {
+            "seasons": len(seasons),
+            "seasons_loaded": len(grade.get(league) or []),
+            "graded_shadow": len(graded),
+            "history_test_rows": (state.get("history_metrics", {})
+                                  .get(league) or {}).get("test_rows", 0),
+        }
+        if graded:
+            rep = history_backtest.walk_forward([{
+                "league": league, "market": r.get("market"),
+                "commence_time": r.get("commence_time"),
+                "event_id": r.get("event_id"),
+                "outcome": 1 if r["result"] == "win" else 0,
+                "current_prob": r.get("current_prob"),
+                "market_prob": r.get("market_prob"),
+                "challenger_prob": r.get("challenger_prob"),
+                "feature_cutoff": r.get("made_at"),
+            } for r in graded])
+            entry["gate_passed"] = rep["promotion_gate"]["passed"]
+            entry["gate_reasons"] = rep["promotion_gate"]["reasons"]
+            entry["pooled"] = rep["pooled"]
+        per_league[league] = entry
+    return {"at": datetime.now(timezone.utc).isoformat(),
+            "per_league": per_league,
+            "shadow_pending": sum(
+                1 for r in state.get("shadow_picks") or []
+                if r.get("result") not in ("win", "loss"))}
+
+
+def run_from_pull(core, log=print):
+    """Wire maybe_run to the pull's Supabase access. Zero odds credits."""
+    try:
+        budget = float(os.environ.get("SHADOW_BUDGET_MIN") or 4) * 60
+        if budget <= 0:
+            raise ValueError
+    except ValueError:
+        log("shadow trainer: invalid SHADOW_BUDGET_MIN; using 4 min")
+        budget = 240.0
+    if not getattr(core, "SB_ON", False):
+        log("shadow trainer: Supabase not configured; skipped")
+        return {"skipped": "no supabase"}
+    return maybe_run(core.setting, core.save_setting, core.sb,
+                     budget_s=budget, log=log)
