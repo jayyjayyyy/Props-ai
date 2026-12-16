@@ -3,7 +3,8 @@
 Grades yesterday's finished picks, the bets you placed and your saved tickets (including parlays saved
 with 📝 Place bet) from ESPN box scores, and saves every finished game's board for learning. It uses no
 odds-API credits. The 30-minute odds pull grades too; this run makes sure it happens every morning even
-when GitHub skips scheduled pulls.
+when GitHub skips scheduled pulls. Boards graded over a week ago then have their bet rows cleared
+(core.trim_graded_boards); their bets are already saved in props_outcomes for learning.
 
 Needs the same repo secrets as the odds pull: SUPABASE_URL, SUPABASE_KEY.
 """
@@ -23,6 +24,7 @@ def main():
           "graded tickets:", core.grade_tickets())
     g, n = core.grade_boards(40)
     print("graded boards:", g, "games,", n, "bets saved for learning")
+    print("old graded boards trimmed:", core.trim_graded_boards())
     try:
         import sim_cal
         sim_cal.refit_from_core(core)
