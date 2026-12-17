@@ -4786,6 +4786,7 @@ def _learn_impl():
         _f, LEARN_REPORT["fade"] = learn_mod.fit_fade(oldest)
         LEARN_REPORT["kinds"] = learn_mod.kind_scores(oldest[-KIND_SCORE_ROWS:])
         LEARN_REPORT["kinds_daily"] = learn_mod.kind_scores_by_day(oldest[-KIND_SCORE_ROWS:])
+        LEARN_REPORT["timeline"] = {ch["at"]: ch for ch in learn_mod.change_effects(oldest, TRAINING_CHANGES)}
     except Exception as _exc:
         log_fail("big-gap fade", _exc)
     try:
@@ -4892,6 +4893,12 @@ def _learn_impl():
 
 
 KIND_SCORE_ROWS = 8000  # newest graded rows scored for the training report
+# When each change to how picks are made went live (merge time, UTC), so
+# the Training report can show app vs books before and after each one.
+TRAINING_CHANGES = (
+    ("2026-12-17T03:20:58Z", "big-gap pull back toward the books"),
+    ("2026-12-17T03:31:19Z", "Sim calibration from older bets and the PLAY check"),
+)
 
 
 def training_report(get_setting=None):
@@ -4927,6 +4934,21 @@ def training_report(get_setting=None):
             bits.append(f"{label} {who}" + (f" by {abs(d):.4f}" if who != "even" else "") + f" ({n:,} bets)")
         if bits:
             out.append((f"{names[kind]} by day", "; ".join(bits) + "."))
+    for _at, ch in sorted((LEARN_REPORT.get("timeline") or {}).items()):
+        try:
+            when = datetime.fromisoformat(ch["at"].replace("Z", "+00:00")).astimezone(
+                LOCAL_TZ).strftime("%b %d").replace(" 0", " ")
+        except Exception:
+            when = ch.get("at", "")
+
+        def _side(nv):
+            n_, g_ = nv
+            if not n_ or g_ is None:
+                return "no graded bets yet"
+            who = "app ahead" if g_ < -0.0005 else "books ahead" if g_ > 0.0005 else "even"
+            return who + (f" by {abs(g_):.4f}" if who != "even" else "") + f" ({n_:,} bets)"
+        out.append((f"Since {when}: {ch['label']}",
+                    f"Before: {_side(ch['before'])}. After: {_side(ch['after'])}."))
     pc = learn_mod.STATE.get("play_check") or {}
     raised = [f"{s_} +{v['bump']:g} EV pts (PLAYs won {v['wins']} of {v['n']}, books expected {v['expected']:.1f})"
               for s_, v in sorted(pc.items()) if isinstance(v, dict) and v.get("bump")]
@@ -5373,6 +5395,7 @@ def pack_board_rows(rows):
                     and all(r[k] == rows[0][k] for r in rows):
                 const[k] = rows[0][k]
     packed = []
+    pc_table, pc_index = [], {}
     for r in rows:
         out = {k: v for k, v in r.items() if k not in const}
         dropped = ""
@@ -5398,11 +5421,19 @@ def pack_board_rows(rows):
         if isinstance(out.get("book_probs"), dict):
             out["book_probs"] = [[k, v] for k, v in out["book_probs"].items()]
         pc = out.get("profile_checks")
-        if isinstance(pc, list) and pc and all(
-                isinstance(c, dict) and set(c) == set(_PROFILE_CHECK_KEYS)
-                for c in pc):
-            out["profile_checks"] = [[c[k] for k in _PROFILE_CHECK_KEYS]
-                                     for c in pc]
+        if isinstance(pc, list) and pc and all(isinstance(c, dict) for c in pc):
+            # The same check (Kalshi ask, data freshness, ...) repeats on
+            # most rows of a board: keep each distinct one once in the
+            # board's table and point to it.
+            idx = []
+            for c in pc:
+                key = json.dumps(c, sort_keys=True)
+                if key not in pc_index:
+                    pc_index[key] = len(pc_table)
+                    pc_table.append(c)
+                idx.append(pc_index[key])
+            del out["profile_checks"]
+            out["_pc"] = idx
         model = out.get("model")
         if isinstance(model, dict):
             checks = model.get("checks")
@@ -5435,7 +5466,10 @@ def pack_board_rows(rows):
         if dropped:
             out["_d"] = dropped
         packed.append(out)
-    return {"v": 2, "c": const, "r": packed}
+    env = {"v": 2, "c": const, "r": packed}
+    if pc_table:
+        env["pc"] = pc_table
+    return env
 
 
 def unpack_board_rows(stored):
@@ -5448,12 +5482,18 @@ def unpack_board_rows(stored):
             or not isinstance(stored.get("r"), list):
         return []
     const = stored.get("c") if isinstance(stored.get("c"), dict) else {}
+    pc_table = stored.get("pc") if isinstance(stored.get("pc"), list) else []
     rows = []
     for packed in stored["r"]:
         if not isinstance(packed, dict):
             continue
         r = {**const, **packed}
         dropped = r.pop("_d", "") or ""
+        if "_pc" in r:
+            ix = r.pop("_pc")
+            if isinstance(ix, list) and all(isinstance(i, int) and 0 <= i < len(pc_table)
+                                            for i in ix):
+                r["profile_checks"] = [copy.deepcopy(pc_table[i]) for i in ix]
         bl = r.get("book_lines")
         if isinstance(bl, list) and bl and all(
                 isinstance(b, list) and len(b) == 5 for b in bl):
@@ -5504,6 +5544,10 @@ def unpack_board_rows(stored):
     return rows
 
 
+BOARD_SAVE_TRIES = 2      # each payload (with raw, then without) gets a second try
+BOARD_SAVE_WAIT_S = 5
+
+
 def save_board(gv):
     """Persist the board; True when saved (or when the post-tip guard
     deliberately keeps the last pre-game board), False on failure --
@@ -5541,13 +5585,17 @@ def save_board(gv):
            "ctx": json.loads(json.dumps({"ctx": gv["ctx"], "inj": gv["inj"],
                                          "markets": list(gv["markets"])}, default=str))}
     for extra in ([{"raw": gv["raw"]}] if gv.get("raw") else []) + [{}]:  # without raw if that fails
-        try:
-            sb("POST", "props_board", params={"on_conflict": "event_id"},
-               prefer="resolution=merge-duplicates,return=minimal", json=[{**row, **extra}])
-            return True
-        except Exception as _exc:
-            log_fail("core", _exc)
-            continue
+        for attempt in range(BOARD_SAVE_TRIES):
+            try:
+                sb("POST", "props_board", params={"on_conflict": "event_id"},
+                   prefer="resolution=merge-duplicates,return=minimal", json=[{**row, **extra}])
+                return True
+            except Exception as _exc:
+                log_fail("core", _exc)
+                # A database timeout while another job is busy (Dec 17,
+                # 9:06 PM: the history archive) usually clears in seconds.
+                if attempt + 1 < BOARD_SAVE_TRIES:
+                    time.sleep(BOARD_SAVE_WAIT_S)
     return False
 
 

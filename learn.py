@@ -1817,6 +1817,44 @@ def kind_scores_by_day(rows, days=7, tz_hours=-5):
     return {k: v[-days:] for k, v in out.items()}
 
 
+def change_effects(rows, changes, before_days=7, now=None):
+    """For each training change (iso time, label): app vs books on graded
+    bets priced before it (the `before_days` before) and after it. A bet's
+    time is its board_pulled_at, else its commence_time. Gap = app Brier
+    minus books Brier, so negative means the app was closer.
+    [{"at", "label", "before": (n, gap), "after": (n, gap)}]"""
+    from datetime import datetime, timedelta, timezone
+
+    def _ts(v):
+        try:
+            t = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+            return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+        except Exception:
+            return None
+    graded = []
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("result") not in ("win", "loss", "hit"):
+            continue
+        p = _prob(r.get("prob_db", r.get("prob")))
+        m = _prob(r.get("market_prob"))
+        t = _ts(r.get("board_pulled_at")) or _ts(r.get("commence_time"))
+        if p is None or m is None or t is None:
+            continue
+        y = 1.0 if r["result"] in ("win", "hit") else 0.0
+        graded.append((t, (p - y) ** 2 - (m - y) ** 2))
+    out = []
+    for at, label in changes or []:
+        t0 = _ts(at)
+        if t0 is None:
+            continue
+        b = [g for t, g in graded if t0 - timedelta(days=before_days) <= t < t0]
+        a = [g for t, g in graded if t >= t0]
+        out.append({"at": at, "label": label,
+                    "before": (len(b), round(sum(b) / len(b), 4) if b else None),
+                    "after": (len(a), round(sum(a) / len(a), 4) if a else None)})
+    return out
+
+
 def kind_scores(rows):
     """Brier score of the shipped number, the books and the stats model, for
     player props and team props, on graded rows that carry all three. Lower
