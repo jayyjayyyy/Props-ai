@@ -2572,7 +2572,20 @@ def grade_boards(max_games=20):
         boxes, out, seen = {}, [], set()
         game = f"{b['away_team']} @ {b['home_team']}"
         espn_down = False
-        for r in b.get("rows") if isinstance(b.get("rows"), list) else []:
+        _brows = b.get("rows") if isinstance(b.get("rows"), list) else []
+        # The board shows one headline per player/market/side (combine_cards);
+        # its alt lines are options on that card, and props_picks already
+        # logs only the headline. Grade the record the same way: a PLAY/HIGH
+        # on a non-headline line is stored as NO, so one ladder is one bet in
+        # the hit rate and in every learner that filters on verdict.
+        try:
+            _heads = {pk({**r, "event_id": b["event_id"]})
+                      for r in combine_cards([{**r, "event_id": b["event_id"]}
+                                              for r in _brows if isinstance(r, dict)])}
+        except Exception as _exc:
+            log_fail("core", _exc)
+            _heads = None
+        for r in _brows:
             if not isinstance(r, dict) or not r.get("market") \
                     or not r.get("selection") or not r.get("side"):
                 continue
@@ -2614,7 +2627,9 @@ def grade_boards(max_games=20):
                 "model_checks": {c["key"]: round(float(c["prob"]), 4) for c in m.get("checks") or []
                                  if c.get("key") and _finite_prob(c.get("prob")) is not None} if m else None,
                 "sim_prob": _num(sm.get("prob"), 100), "sim_runs": sm.get("runs"),
-                "verdict": r.get("verdict"), "actual": actual, "result": res,
+                "verdict": ("NO" if _heads is not None and k not in _heads
+                            and r.get("verdict") in ("PLAY", "HIGH") else r.get("verdict")),
+                "actual": actual, "result": res,
                 "graded_at": datetime.now(timezone.utc).isoformat(),
                 "board_pulled_at": b.get("pulled_at")})
         if espn_down:
