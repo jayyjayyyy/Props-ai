@@ -4664,6 +4664,31 @@ def ai_pick_brief(r):
     return {k: v for k, v in out.items() if v not in ("", [], None)}
 
 
+def ai_vet_pick(r, why=None, forced=False):
+    """One pick, one question for Gemini with Google Search: is there news
+    from the last 48 hours that breaks this read? Returns short markdown:
+    a Keep / Caution / Drop verdict, the news (or 'nothing found'), and
+    whether anything contradicts the app's lineup assumptions."""
+    brief = ai_pick_brief(r)
+    prompt = (
+        f"Today is {datetime.now(LOCAL_TZ):%B %d, %Y}. A betting app rates this bet "
+        f"{'as a full PLAY (every check passed)' if not forced else 'its forced pick of the night (nothing cleared every check)'}:\n"
+        f"{brief}\nWhy the app likes it: {why or []}\n\n"
+        "The numbers are already the app's stats model, a full-roster game simulation with tonight's "
+        "lineups, and the no-vig market, calibrated on graded results. Do NOT re-derive or second-guess "
+        "them. Use Google Search for the last 48 hours only: injury and practice reports, the confirmed "
+        "starting lineup / goalie / pitcher, minutes or role changes, beat-reporter news, a line that moved "
+        "after news, rest and travel, weather. Answer in at most 6 short lines of markdown:\n"
+        "1. **Keep** / **Caution** / **Drop** and one sentence why, news first.\n"
+        "2. What you found (with the source and when), or 'No news found that changes it'.\n"
+        "3. Anything that contradicts what the app assumed (a starter it counts as in who is out or "
+        "questionable, a teammate back it still lists as out, a goalie change) - that is what breaks "
+        "the simulation. If nothing, say so.\n"
+        "Never invent a report or a stat. Estimates, not guarantees."
+    )
+    return gemini(prompt)
+
+
 def ai_breakdown(sport, value, likely, inj, ctx_text, headlines, pick=None, parlay=None):
     """Gemini vets the app's picks with live news. It gets the app's full read
     (ai_pick_brief) so it does not re-derive stats; its job is what the

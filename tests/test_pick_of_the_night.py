@@ -85,10 +85,26 @@ def test_ai_brief_carries_the_apps_whole_read():
     assert "Do NOT re-derive" in p and "contradicts what the app assumed" in p
 
 
+def test_ai_vet_pick_asks_only_the_news_question():
+    r = _row("X", 64.0, 58.0, 66.0, 65.0)
+    captured = {}
+    old = core.gemini
+    core.gemini = lambda prompt, system=None: captured.setdefault("p", prompt) or "**Keep**"
+    try:
+        out = core.ai_vet_pick(r, why=["w1"], forced=True)
+    finally:
+        core.gemini = old
+    assert out == "**Keep**"
+    p = captured["p"]
+    assert "forced pick of the night" in p and "Do NOT re-derive" in p and "last 48 hours" in p
+    assert "'app_chance': '64%'" in p and "w1" in p
+
+
 if __name__ == "__main__":
     test_forced_pick_prefers_the_best_this_season_evidence()
     test_a_play_is_the_pick_when_there_is_one()
     test_alt_lines_collapse_to_one_pick_per_player()
     test_empty_and_unlooked_boards_give_no_pick()
     test_ai_brief_carries_the_apps_whole_read()
+    test_ai_vet_pick_asks_only_the_news_question()
     print("pick of the night ok")

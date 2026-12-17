@@ -2432,6 +2432,19 @@ def pick_of_the_night_section(rows, tab, when_play=False):
         st.markdown("\n".join(f"- {ui_guard.text(w, 200)}" for w in why))
     if top["forced"] and top.get("short"):
         st.caption("Short of a play on: " + ", ".join(ui_guard.text(x, 60) for x in top["short"][:6]) + ".")
+    # One Gemini call, on demand, cached per pick: the news check the sim cannot do.
+    if core.GEMINI_KEY and not DEMO:
+        _vk = f"ai_vet_{pk(top['row'])}"
+        if st.button("🤖 Vet this pick with AI (news check)", key=f"{tab}_vet_btn", width="stretch",
+                     disabled=_vk in st.session_state):
+            with st.spinner("Checking the last 48 hours of news…"):
+                try:
+                    st.session_state[_vk] = core.ai_vet_pick(top["row"], why, top["forced"])
+                except Exception as e:
+                    st.session_state[_vk] = f"AI check failed: {redact(e)}"
+            st.rerun()
+        if isinstance(st.session_state.get(_vk), str):
+            st.markdown(st.session_state[_vk])
     if len(picks) > 1:
         bits = []
         for d in picks[1:]:
