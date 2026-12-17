@@ -746,6 +746,37 @@ def test_move_edge_learned_and_applied():
     assert '"_meta_p_pre_move"' in src and 'learn_mod.move_adjust(r["p_cal"], _mv, sport)' in src
 
 
+def test_anchor_cal_learned_per_market_and_applied_in_over_space():
+    import learn
+    rng = random.Random(5)
+    rows = []
+    # The books are under-confident on rebounds (truth = stretched logit) and
+    # exactly right on points: only rebounds should adopt; points is pinned.
+    for i in range(8000):   # a calibration gain is small in Brier terms: ~1,500 held-out rows to clear 2 SE
+        m = rng.uniform(0.3, 0.7)
+        mk = "Rebounds" if i % 2 else "Points"
+        lm = math.log(m / (1 - m))
+        truth = 1 / (1 + math.exp(-1.5 * lm)) if mk == "Rebounds" else m
+        over = i % 4 < 2
+        y_over = 1.0 if rng.random() < truth else 0.0
+        rows.append({"sport": "NBA", "market": mk, "side": "Over" if over else "Under",
+                     "market_prob": m if over else 1 - m, "result": "win" if (y_over if over else 1 - y_over) else "loss",
+                     "event_id": f"e{i // 6}", "selection": f"p{i}", "commence_time": f"2026-{1 + i // 2400:02d}-{1 + (i // 80) % 28:02d}T00:00:00Z"})
+    out = learn.fit_anchor_cal(rows)
+    assert "NBA|Rebounds" in out and out["NBA|Rebounds"][1] > 1.15, learn.LAST_ANCHOR.get("NBA|Rebounds")
+    assert "NBA|Points" not in out and learn.ANCHOR_CAL.get("NBA|Points") == (0.0, 1.0)
+    p_over = learn.anchor_cal(0.65, "NBA", "Rebounds", "Over")
+    p_under = learn.anchor_cal(0.35, "NBA", "Rebounds", "Under")
+    assert p_over > 0.67 and abs(p_over + p_under - 1.0) < 1e-9        # stretched, mirror-consistent
+    assert learn.anchor_cal(0.65, "NBA", "Points", "Over") == 0.65          # pinned: the books as is
+    assert learn.anchor_cal(0.65, "NHL", "Shots on Goal", "Over") == 0.65    # nothing learned
+    assert learn.anchor_cal(None, "NBA", "Rebounds") is None
+    learn.ANCHOR_CAL.clear()
+    src = open(os.path.join(os.path.dirname(__file__), "..", "core.py")).read()
+    assert 'learn_mod.anchor_cal(anchor_p, sport, r.get("market"), r.get("side"))' in src
+    assert 'r["market_prob"] = anchor' in src   # the raw books' number is what is saved and shown
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

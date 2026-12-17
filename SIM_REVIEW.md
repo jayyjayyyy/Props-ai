@@ -686,3 +686,32 @@ nights confirm it. The sidebar says so.
 verdict) over the graded picks. On the live record: NBA Points Unders rated HIGH 26-11 (+7% ROI);
 NBA Points Overs rated HIGH 24-15 (-7%); NBA Pts+Reb+Ast Overs rated HIGH 14-12 (-17%); NHL Assists
 Unders rated HIGH 12-0 (+49%). Shown on the card footer and in the pick of the night's reasons.
+
+## Round 15 (Dec 17): the books' own number, corrected
+
+45 days of graded NBA props, the books' no-vig chance against what hit:
+
+| market | books said | hit | n |
+|---|---|---|---|
+| Points / PRA / Assists / 3PM | 36.0% | 39.3% | 1,675 |
+| Points / PRA / Assists / 3PM | 64.0% | 60.7% | 1,698 |
+| Rebounds | 35.4% | 29.4% | 401 |
+| Rebounds | 64.6% | 70.4% | 402 |
+
+The books are over-confident on most props and under-confident on rebounds, and the app inherits
+both by anchoring to them. `learn.fit_anchor_cal`: an Over-space logit correction a + b*logit(m) per
+(sport, market) and per sport, fitted on the oldest 70% (event-blocked, game-weighted), adopted only
+when the newest 30% beats the raw books' Brier by max(0.0005, 2 paired SE) without losing log-loss; a
+market with enough rows that shows nothing is pinned to identity so it never inherits the sport's.
+Applied in `_stamp_profile` to the anchor the model is shrunk toward (`anchor_cal`); "Books say", the
+lean rule, the guard and every learner keep the raw books' number.
+
+On the live rows: Rebounds fits a -0.12, b 1.11 (holdout 0.2294 vs 0.2332) but the paired margin is
+0.0058 on 114 effective held-out rows, so nothing is adopted yet; the other-props shrink (b 0.89)
+does not hold on the newest slice at all. A calibration gain is small in Brier terms (~0.001 for a
+1.5x stretch over 30-70% lines) and needs ~1,500 held-out rows to clear 2 SE; NBA grades ~1,000 rows
+a night. Sidebar line "Books corrected" reports whatever is in force.
+
+Also this round: the board's hero block is gone (its matchup and counts were the game header and
+the strip right under it); the sim's part picker and the market chips swipe in one row on phones;
+the Record section shows every highlighted kind with W-L, hit, said and ROI.

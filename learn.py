@@ -555,6 +555,139 @@ def fit_sim_share(rows, min_n=MIN_BLEND):
     return out
 
 
+# ---------- anchor calibration: the books' own number, corrected ----------
+# 45 days of graded NBA props: on points, combos, assists and threes the books
+# are over-confident (36% lines hit 39%, 64% lines hit 61%; n~1,700 each);
+# on rebounds under-confident (35% lines hit 29%, 65% lines hit 70%; n~400).
+# The app anchors to the books, so it inherits both. A logit correction
+# logit(p') = a + b*logit(m) per (sport, market), learned held-out, applied
+# to the anchor the model is shrunk toward. "Books say" still shows the books.
+ANCHOR_CAL = {}          # key "sport|market" or "sport" -> (a, b)
+ANCHOR_PRIOR = 20.0      # pseudo-rows of identity prior
+ANCHOR_MIN_TRAIN = 150.0 # effective rows (game-weighted) in the training slice
+LAST_ANCHOR = {}
+
+
+def _logit_fit(xs, prior_strength=ANCHOR_PRIOR):
+    """Weighted logit fit a + b*logit(p) with an identity prior; xs: (p, y, w)."""
+    a, b = 0.0, 1.0
+    pts = [(min(0.999, max(0.001, p)), y, w) for p, y, w in xs]
+    for _ in range(60):
+        ga, gb = prior_strength * a, prior_strength * (b - 1.0)
+        haa, hab, hbb = prior_strength, 0.0, prior_strength
+        for p, y, w in pts:
+            x = math.log(p / (1 - p))
+            z = max(-30.0, min(30.0, a + b * x))
+            q = 1.0 / (1.0 + math.exp(-z))
+            d = w * (q - y)
+            ga += d
+            gb += d * x
+            v = w * q * (1 - q)
+            haa += v
+            hab += v * x
+            hbb += v * x * x
+        det = haa * hbb - hab * hab
+        if abs(det) < 1e-12:
+            break
+        da = (ga * hbb - gb * hab) / det
+        db = (gb * haa - ga * hab) / det
+        a -= max(-0.5, min(0.5, da))
+        b -= max(-0.5, min(0.5, db))
+        if abs(da) < 1e-9 and abs(db) < 1e-9:
+            break
+    return max(-0.7, min(0.7, a)), max(0.5, min(1.8, b))
+
+
+def _anchor_apply(p, ab):
+    a, b = ab
+    p = min(0.999, max(0.001, p))
+    z = max(-30.0, min(30.0, a + b * math.log(p / (1 - p))))
+    return 1.0 / (1.0 + math.exp(-z))
+
+
+def anchor_cal(p, sport, market=None, side="Over"):
+    """The anchor after the learned correction for this sport and market
+    (market's own, else the sport's), in Over-space: an Under's chance is
+    flipped, corrected and flipped back. p back when nothing is learned."""
+    p = _prob(p)
+    if p is None:
+        return None
+    spec = None
+    if market is not None:
+        spec = ANCHOR_CAL.get(f"{_key(sport)}|{_key(market)}")
+    if spec is None:
+        spec = ANCHOR_CAL.get(_key(sport))
+    if not spec:
+        return p
+    over = side not in ("Under", "No")
+    q = _anchor_apply(p if over else 1 - p, spec)
+    return min(0.99, max(0.01, q if over else 1 - q))
+
+
+def fit_anchor_cal(rows, min_train=ANCHOR_MIN_TRAIN):
+    """Learn the anchor correction per (sport, market) and per sport from
+    graded rows (market_prob + result, Over/Under sides, oldest first):
+    Over-space logit fit on the oldest 70% (event-blocked), kept only when
+    the newest 30% beats the raw market's Brier by 0.0005 without losing
+    log-loss. A market with enough rows that shows nothing is pinned to
+    identity so it does not inherit the sport's. Returns {key: (a, b)}."""
+    by = {}
+    for r in rows or []:
+        m = _prob(r.get("market_prob"))
+        res = r.get("result")
+        side = r.get("side")
+        if m is None or res not in ("win", "loss", "hit") or side not in OU_SIDES:
+            continue
+        y = 1.0 if res in ("win", "hit") else 0.0
+        over = side in ("Over", "Yes")
+        pt = (m if over else 1 - m, y if over else 1 - y)
+        sk = _key(r.get("sport"))
+        by.setdefault(sk, []).append((pt, r))
+        by.setdefault(f"{sk}|{_key(r.get('market'))}", []).append((pt, r))
+    out, report = {}, {}
+    for key, items in by.items():
+        gw = group_weights([r for _, r in items])
+        groups = [r.get("event_id") or None for _, r in items]
+        pts = [(p, y, w) for (p, y), w in zip([t for t, _ in items], gw)]
+        tr_i, ho_i = blocked_split(groups)
+        n_tr, n_ho = n_eff([pts[i][2] for i in tr_i]), n_eff([pts[i][2] for i in ho_i])
+        info = {"n": len(pts), "n_train": round(n_tr), "n_holdout": round(n_ho)}
+        if n_tr < min_train or n_ho < 50:
+            report[key] = {**info, "adopted": False, "reason": "need more graded rows"}
+            continue
+        ab = _logit_fit([pts[i] for i in tr_i])
+        hold = [(pts[i][0], pts[i][1]) for i in ho_i]
+        hw = [pts[i][2] for i in ho_i]
+        base = _wbrier(hold, lambda x: x[0], hw)
+        new = _wbrier(hold, lambda x: _anchor_apply(x[0], ab), hw)
+        base_ll = _wlogloss(hold, lambda x: x[0], hw)
+        new_ll = _wlogloss(hold, lambda x: _anchor_apply(x[0], ab), hw)
+        # Paired margin: the mean per-row Brier gain must clear 2 of its own
+        # standard errors (weighted, so one game's lines count once) and a
+        # floor, like the sim refit. A fixed floor alone adopted noise fits.
+        diffs = [((p - y) ** 2 - (_anchor_apply(p, ab) - y) ** 2, w) for (p, y), w in zip(hold, hw)]
+        wsum = sum(w for _, w in diffs) or 1.0
+        mean = sum(d * w for d, w in diffs) / wsum
+        var = sum(w * (d - mean) ** 2 for d, w in diffs) / wsum
+        se = math.sqrt(var / max(1.0, n_eff(hw)))
+        margin = max(0.0005, 2.0 * se)
+        info.update({"a": round(ab[0], 4), "b": round(ab[1], 4), "holdout": new, "prior": base,
+                     "margin": round(margin, 5)})
+        if new < base - margin and new_ll <= base_ll + LOGLOSS_GUARD:
+            out[key] = (round(ab[0], 4), round(ab[1], 4))
+            report[key] = {**info, "adopted": True}
+        else:
+            if "|" in key:
+                out[key] = (0.0, 1.0)   # tested, nothing there: never inherit the sport's
+            report[key] = {**info, "adopted": False,
+                           "reason": "held-out Brier did not beat the books by the margin"}
+    ANCHOR_CAL.clear()
+    ANCHOR_CAL.update(out)
+    LAST_ANCHOR.clear()
+    LAST_ANCHOR.update(report)
+    return {k: v for k, v in out.items() if v != (0.0, 1.0)}
+
+
 MOVE_LAMBDA = {}      # sport -> share of a line move (open -> board) added to the chance
 MOVE_CAP_PP = 3.0     # most a move can add, in points
 LAST_MOVE = {}

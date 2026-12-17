@@ -586,6 +586,7 @@ def prob_meta(r):
         "_meta_p_pre_fade": _finite_prob(r.get("p_pre_fade")),
         "_meta_p_pre_sim_share": _finite_prob(r.get("p_pre_sim_share")),
         "_meta_p_pre_move": _finite_prob(r.get("p_pre_move")),
+        "_meta_anchor_cal": _pct_prob(r.get("anchor_cal")),
         "_meta_move_edge_w": _num(r.get("move_edge_w")),
         "_meta_sim_share_w": _num(r.get("sim_share_w")),
         # The test model's pre-game chance (shadow_trainer.board_shadow_prob).
@@ -3642,10 +3643,24 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
     anchor = round(anchor_p * 100, 1) if anchor_p is not None else r.get("prob")
     r["prob_market"] = anchor
     r["market_prob"] = anchor
-    r["p_cal"] = learn_mod.calibrated(raw, anchor_p, sport, r["market"],
-                                      r.get("side")) if raw is not None else None
-    if r["p_cal"] is not None and anchor_p is not None:  # few games: pull toward market
-        mkt = anchor_p
+    # Anchor calibration (learn.fit_anchor_cal): the books' own number is
+    # corrected where graded rows show it is off (rebounds: under-confident)
+    # before the model is shrunk toward it. "Books say", the lean rule and
+    # the guard keep the raw books' number.
+    cal_anchor = learn_mod.anchor_cal(anchor_p, sport, r.get("market"), r.get("side")) \
+        if anchor_p is not None else None
+    if cal_anchor is not None and abs(cal_anchor - anchor_p) >= 0.0005:
+        r["anchor_cal"] = round(cal_anchor * 100, 1)
+    else:
+        cal_anchor = anchor_p
+    if raw is not None:
+        r["p_cal"] = learn_mod.calibrated(raw, cal_anchor, sport, r["market"], r.get("side"))
+    elif cal_anchor is not None:
+        r["p_cal"] = round(min(0.99, max(0.01, cal_anchor)), 4)   # no model: the corrected books
+    else:
+        r["p_cal"] = None
+    if r["p_cal"] is not None and cal_anchor is not None:  # few games: pull toward market
+        mkt = cal_anchor
         r["p_cal"] = round(mkt + (r["p_cal"] - mkt) * thin_factor((r.get("model") or {}).get("n")), 4)
     if r["p_cal"] is not None:
         # Full-roster sim share: a learned slice of the chance goes to the
@@ -5556,6 +5571,12 @@ def _learn_impl():
                                         "info": dict(learn_mod.LAST_SHARP)}
     except Exception as _exc:
         log_fail("sharp anchor", _exc)
+    # The books' own number, corrected where graded rows show it is off (learn.fit_anchor_cal).
+    try:
+        LEARN_REPORT["anchor_cal"] = {"cal": learn_mod.fit_anchor_cal(oldest),
+                                      "info": dict(learn_mod.LAST_ANCHOR)}
+    except Exception as _exc:
+        log_fail("anchor cal", _exc)
     # Line moves the books under-react to (learn.fit_move_edge).
     try:
         LEARN_REPORT["move_edge"] = {"lambda": learn_mod.fit_move_edge(oldest),
@@ -5930,6 +5951,17 @@ def learn_summary():
         out.append(("Sharp books", f"The market anchor is {round(learn_mod.SHARP_PRIOR_W * 100)}% the sharp books "
                     "(Pinnacle, exchanges) when they price the line; a learned share per sport turns on once "
                     "graded bets pick one."))
+    # The books' number, corrected per market where the record says it is off.
+    ac = {k: v for k, v in (learn_mod.ANCHOR_CAL or {}).items() if v != (0.0, 1.0)}
+    if ac:
+        out.append(("Books corrected", "; ".join(
+            f"{k.replace('|', ' ')}: " + ("stretched" if v[1] > 1 else "shrunk") + f" x{v[1]:.2f}"
+            + (f", tilted {v[0] * 100:+.0f}% toward the Over" if abs(v[0]) >= 0.02 else "")
+            for k, v in sorted(ac.items())) + ". The books' own number was off there on your graded bets; "
+            "the model is shrunk toward the corrected number."))
+    else:
+        out.append(("Books corrected", "The model is shrunk toward the books' own number as is; a per-market "
+                    "correction turns on where graded bets show the books are off."))
     # Line moves: how much of a move since the opener the books left on the table.
     ml = dict(learn_mod.MOVE_LAMBDA or {})
     if ml:
