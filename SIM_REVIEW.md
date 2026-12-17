@@ -490,3 +490,11 @@ defense / environment / weather nudges below zero; NHL was noise apart from game
 `fit_stack_members` now decides per sport as well as pooled: a sport gets its own off-set
 (`model.STACK_OFF_BY_SPORT`, read by `model.stack_off(sport)`) once one of its checks clears
 1,000 rows with a CI on one side of zero; until then it uses the shared set.
+
+### Check weights per sport (adopted)
+
+The sim check's slope was +0.35 on NBA props and about -0.20 on NHL and NFL props in the same
+week, and `learn.walk_forward` fitted one multiplier set for every sport. It now also runs per
+sport (`model.CHECK_W_SPORT`, read through `model.check_w(sport)`; the sim's mix in
+`core.apply_checks` reads the same), adopting a sport's own set only when that sport's held-out
+slice improves; the pooled set stays the fallback.

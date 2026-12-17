@@ -3085,7 +3085,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                                        f"{sm['runs']:,} simulated games: median {sm['median']:g}, "
                                        f"hits in {sm['prob']:.0f}% of runs, {adj_pct:.0f}% used") + lean_note
                                       + script_note(r.get("sim_game"))})
-        w = SIM_W * model.CHECK_W.get("sim", 1.0) * USER_W.get("sim", 1.0)
+        w = SIM_W * model.check_w(sport).get("sim", 1.0) * USER_W.get("sim", 1.0)
         m["prob_pre_sim"] = m["prob"]
         m["prob"] = round((1 - w) * m["prob"] + w * adj_pct, 1)
 
@@ -5106,6 +5106,22 @@ def _learn_impl():
     weights, _report = learn_mod.walk_forward(oldest, model.BASE_W)
     if weights:
         model.CHECK_W.update(weights)
+    # Per sport as well: the sim helps NBA props and has hurt NHL / NFL props
+    # in the same weeks, so a pooled multiplier nets them out. A sport gets
+    # its own set only when its own held-out slice adopts one.
+    model.CHECK_W_SPORT.clear()
+    LEARN_REPORT["check_w_sport"] = {}
+    _pooled_wf = learn_mod.LAST_WF   # the sidebar reports the pooled fit; per-sport runs must not overwrite it
+    for _sp in sorted({str(r.get("sport")) for r in oldest if r.get("sport")}):
+        try:
+            _w, _rep = learn_mod.walk_forward([r for r in oldest if str(r.get("sport")) == _sp], model.BASE_W)
+        except Exception as _exc:
+            log_fail("walk_forward " + _sp, _exc)
+            continue
+        LEARN_REPORT["check_w_sport"][_sp] = {k: _rep.get(k) for k in ("n", "adopted", "reason", "holdout_brier", "base_brier")}
+        if _w:
+            model.CHECK_W_SPORT[_sp] = dict(_w)
+    learn_mod.LAST_WF = _pooled_wf
     # Curve shape and the trial checks: each turns on only when graded picks say it helps.
     model.SKEW_ON.clear()
     skew_on, LEARN_REPORT["skew"] = learn_mod.fit_skew(oldest, set(model.SKEW_SHIFT))

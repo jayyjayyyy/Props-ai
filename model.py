@@ -53,6 +53,13 @@ KIND = {"NBA": "nba", "NCAAB": "nba", "NHL": "nhl", "NFL": "nfl", "NCAAF": "nfl"
 PASS_GAME = {"Pass Yds", "Pass TDs", "Completions", "Rec Yds", "Receptions"}
 RUSH_GAME = {"Rush Yds"}
 CHECK_W = {}  # learned multipliers per check (core.learn fills this from graded picks)
+CHECK_W_SPORT = {}  # sport -> {check: multiplier}, learned per sport when it has enough graded picks
+
+
+def check_w(sport=None):
+    """Learned check multipliers for this sport (its own when adopted, else the pooled set)."""
+    own = CHECK_W_SPORT.get(sport) if sport else None
+    return own if isinstance(own, dict) and own else CHECK_W
 # New checks start as trials: they are worked out and saved with each pick, but they don't move
 # the number until graded results show they help (core.learn fills TRIAL_ON). Once on, each
 # one gets this share of the final number.
@@ -1510,7 +1517,8 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             minutes_cv = min(0.35, (var_u ** 0.5) / mean_u) if mean_u else 0.0
     mp_kw = {"weights": rec_w[:20], "minutes_cv": minutes_cv}
     checks, blend, notes = [], [], []
-    W = lambda key, w: w * CHECK_W.get(key, 1.0) * core.USER_W.get(key, 1.0)
+    _cw = check_w(sport)
+    W = lambda key, w: w * _cw.get(key, 1.0) * core.USER_W.get(key, 1.0)
 
     def add(key, label, sub, base_w, shrink, detail):
         """A slice of his games (last 5, home games, vs this team...). A slice of a few games

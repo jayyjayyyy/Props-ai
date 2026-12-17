@@ -524,3 +524,17 @@ def test_stack_off_checks_are_shown_but_do_not_move_the_number():
     scaled("luck", "Shooting luck", 1.1, 0.15)
     scaled("defense", "Defense", 1.1, 0.18)
     assert blend == [(0.6, 0.0), (0.6, 0.18)] and stack == [("Defense", 1.1)] and checks[0]["off"]
+
+
+def test_check_w_per_sport_falls_back_to_pooled():
+    import model as _m
+    saved, saved_sp = dict(_m.CHECK_W), dict(_m.CHECK_W_SPORT)
+    try:
+        _m.CHECK_W.clear(); _m.CHECK_W.update({"sim": 1.2})
+        _m.CHECK_W_SPORT.clear(); _m.CHECK_W_SPORT["NHL"] = {"sim": 0.5}
+        assert _m.check_w("NHL")["sim"] == 0.5 and _m.check_w("NBA")["sim"] == 1.2 and _m.check_w(None)["sim"] == 1.2
+        _m.CHECK_W_SPORT["NFL"] = {}
+        assert _m.check_w("NFL") is _m.CHECK_W
+    finally:
+        _m.CHECK_W.clear(); _m.CHECK_W.update(saved)
+        _m.CHECK_W_SPORT.clear(); _m.CHECK_W_SPORT.update(saved_sp)
