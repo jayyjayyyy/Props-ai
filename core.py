@@ -3005,13 +3005,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
 
         # 2. Price
         p = r["prob"] / 100
-        bump = EV_BUMP.get((r.get("sport") or "", r["market"]), 0.0)
+        bump, bar = _ev_bar(r)
         ev_min = EV_MIN + bump
-        bar = ""
-        if bump:
-            sc = MARKET_CLV.get((r.get("sport") or "", r["market"])) or {}
-            bar = (f" · bar raised +{bump:g}%: your {r['market']} plays averaged {sc.get('clv', 0):+.1f} pts "
-                   f"vs the closing line over {sc.get('n', 0)}")
         q_ = push_prob(r) or 0.0
         r["price_needed"] = american((1 + ev_min / (100 * (1 - q_))) / p) \
             if p and q_ < 0.95 else ""
@@ -3347,14 +3342,8 @@ def _refresh_price_risk(r):
     if not isinstance(gates, dict) or not gates or p is None \
             or r.get("price") is None:
         return
-    bump = EV_BUMP.get((r.get("sport") or "", r.get("market")), 0.0)
-    bump = _num(bump)
-    ev_min = EV_MIN + bump if bump is not None and bump >= 0 else EV_MIN
-    bar = ""
-    if bump:
-        sc = MARKET_CLV.get((r.get("sport") or "", r.get("market"))) or {}
-        bar = (f" · bar raised +{bump:g}%: your {r['market']} plays averaged {sc.get('clv', 0):+.1f} pts "
-               f"vs the closing line over {sc.get('n', 0)}")
+    bump, bar = _ev_bar(r)
+    ev_min = EV_MIN + bump
     q_ = push_prob(r) or 0.0
     # A push chance near 1 makes the needed price explode toward
     # +millions; that is not a price anyone can shop for.
@@ -4659,6 +4648,27 @@ LEARN_REPORT = {"close": {}, "corr": {}, "momentum": {}, "skew": {}, "trials": {
 # Per (sport, market): EV points added to the bar when that market's plays keep losing to the
 # closing line (learn.market_clv). Empty until a market has enough plays to show it.
 EV_BUMP = {}
+PLAY_BUMP = {}  # sport -> extra EV points while its newest PLAYs lose to the books (learn.fit_play_check)
+
+
+def _ev_bar(r):
+    """(extra EV points a play needs, plain note) for this row: the market's
+    closing-line bump plus its sport's PLAY results bump. Never negative."""
+    sport, market = r.get("sport") or "", r.get("market")
+    clv_b = _num(EV_BUMP.get((sport, market), 0.0))
+    clv_b = clv_b if clv_b is not None and clv_b > 0 else 0.0
+    play_b = _num(PLAY_BUMP.get(sport, 0.0))
+    play_b = play_b if play_b is not None and play_b > 0 else 0.0
+    bar = ""
+    if clv_b:
+        sc = MARKET_CLV.get((sport, market)) or {}
+        bar += (f" · bar raised +{clv_b:g}%: your {market} plays averaged {sc.get('clv', 0):+.1f} pts "
+                f"vs the closing line over {sc.get('n', 0)}")
+    if play_b:
+        pc = (learn_mod.STATE.get("play_check") or {}).get(sport) or {}
+        bar += (f" · bar raised +{play_b:g}%: {sport} PLAYs won {pc.get('wins', 0)} of {pc.get('n', 0)} "
+                f"lately, where the books expected {pc.get('expected', 0):.1f}")
+    return round(clv_b + play_b, 2), bar
 MARKET_CLV = {}
 
 
@@ -4775,6 +4785,7 @@ def _learn_impl():
     try:
         _f, LEARN_REPORT["fade"] = learn_mod.fit_fade(oldest)
         LEARN_REPORT["kinds"] = learn_mod.kind_scores(oldest[-KIND_SCORE_ROWS:])
+        LEARN_REPORT["kinds_daily"] = learn_mod.kind_scores_by_day(oldest[-KIND_SCORE_ROWS:])
     except Exception as _exc:
         log_fail("big-gap fade", _exc)
     try:
@@ -4837,6 +4848,12 @@ def _learn_impl():
     MARKET_CLV.update(learn_mod.market_clv(plays))
     EV_BUMP.clear()
     EV_BUMP.update({k: v["bump"] for k, v in MARKET_CLV.items() if v["bump"]})
+    try:
+        _pb, LEARN_REPORT["play_check"] = learn_mod.fit_play_check(oldest)
+        PLAY_BUMP.clear()
+        PLAY_BUMP.update(_pb)
+    except Exception as _exc:
+        log_fail("PLAY results check", _exc)
     LEARN_REPORT["clv"] = {f"{s} {m}": v for (s, m), v in MARKET_CLV.items()}
     # How much should the stats model move the market number? Picked per sport on older
     # bets and kept only when the newest bets agree (learn.pick_blend, prior = market only).
@@ -4897,6 +4914,27 @@ def training_report(get_setting=None):
                    "The app's number and the books scored the same.")
         out.append((names[kind], f"{verdict} Score (lower is better) on {k['n']:,} graded bets: "
                     f"app {k['final']:.4f}, books {k['market']:.4f}, stats model alone {k['model']:.4f}."))
+    for kind in ("player", "team"):
+        days = (LEARN_REPORT.get("kinds_daily") or {}).get(kind) or []
+        bits = []
+        for day, n, fin, mkt in days[-5:]:
+            try:
+                label = datetime.strptime(day, "%Y-%m-%d").strftime("%b %d").replace(" 0", " ")
+            except Exception:
+                label = day
+            d = fin - mkt
+            who = ("app ahead" if d < -0.0005 else "books ahead" if d > 0.0005 else "even")
+            bits.append(f"{label} {who}" + (f" by {abs(d):.4f}" if who != "even" else "") + f" ({n:,} bets)")
+        if bits:
+            out.append((f"{names[kind]} by day", "; ".join(bits) + "."))
+    pc = learn_mod.STATE.get("play_check") or {}
+    raised = [f"{s_} +{v['bump']:g} EV pts (PLAYs won {v['wins']} of {v['n']}, books expected {v['expected']:.1f})"
+              for s_, v in sorted(pc.items()) if isinstance(v, dict) and v.get("bump")]
+    seen = [f"{s_} won {v['wins']} of {v['n']} (books expected {v['expected']:.1f})"
+            for s_, v in sorted(pc.items()) if isinstance(v, dict) and not v.get("bump") and v.get("n")]
+    out.append(("PLAY check", ("Bar raised: " + "; ".join(raised) + ". It drops back as newer PLAYs win."
+                               if raised else "No sport's bar is raised.")
+                + (" Last 14 days, others: " + "; ".join(seen) + "." if seen else "")))
     fades = {key: v for key, v in (learn_mod.STATE.get("fade") or {}).items()
              if isinstance(v, dict) and not v.get("off")}
     if fades:

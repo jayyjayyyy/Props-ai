@@ -1727,6 +1727,96 @@ def fit_fade(rows, min_n=MIN_FADE_N):
     return out, report
 
 
+# ---------- PLAY results check ----------
+PLAY_CHECK_DAYS = 14     # only PLAYs from games in this window count, so a raised bar wears off
+PLAY_CHECK_MIN = 15      # graded PLAYs a sport needs before its bar can move
+PLAY_CHECK_Z = (-2.0, -3.0)      # how far short of the books, in standard errors...
+PLAY_CHECK_BUMPS = (2.0, 4.0)    # ...raises the EV bar by this many points
+STATE.setdefault("play_check", {})
+
+
+def fit_play_check(rows, now=None, days=PLAY_CHECK_DAYS, min_n=PLAY_CHECK_MIN):
+    """Per sport: did graded PLAY picks from the last `days` win about as
+    often as the books said they would? When they fell clearly short
+    (z <= -2), the sport's EV bar goes up 2 points; z <= -3, 4 points. It is
+    recomputed on every learn, so the bar drops back as those PLAYs age out
+    of the window or newer ones win. {sport: bump} and a report."""
+    from datetime import datetime, timedelta, timezone
+    now = now or datetime.now(timezone.utc)
+    cut = now - timedelta(days=days)
+    by = defaultdict(lambda: [0, 0.0, 0.0, 0, set()])
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("verdict") != "PLAY" \
+                or r.get("result") not in ("win", "loss", "hit"):
+            continue
+        m = _prob(r.get("market_prob"))
+        if m is None:
+            continue
+        try:
+            ct = datetime.fromisoformat(str(r.get("commence_time")).replace("Z", "+00:00"))
+            if ct.tzinfo is None:
+                ct = ct.replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
+        if ct < cut or ct > now:
+            continue
+        a = by[str(r.get("sport") or "")]
+        a[0] += 1
+        a[1] += m
+        a[2] += m * (1 - m)
+        a[3] += 1 if r["result"] in ("win", "hit") else 0
+        if r.get("event_id"):
+            a[4].add(r["event_id"])
+    out, report = {}, {}
+    for sport, (n, e, v, w, games) in by.items():
+        z = (w - e) / math.sqrt(v) if v > 0 else 0.0
+        info = {"n": n, "wins": w, "expected": round(e, 1), "z": round(z, 2), "games": len(games)}
+        bump = 0.0
+        if n >= min_n and len(games) >= 5:
+            for zc, b in zip(PLAY_CHECK_Z, PLAY_CHECK_BUMPS):
+                if z <= zc:
+                    bump = b
+        else:
+            info["reason"] = f"need {min_n} graded PLAYs in {days} days"
+        info["bump"] = bump
+        report[sport] = info
+        if bump:
+            out[sport] = bump
+    STATE["play_check"] = report
+    return out, report
+
+
+def kind_scores_by_day(rows, days=7, tz_hours=-5):
+    """Player and team props, app vs books, per game day (Eastern by
+    default), newest `days` days. {kind: [(YYYY-MM-DD, n, final, market)]}
+    oldest day first."""
+    from datetime import datetime, timedelta, timezone
+    acc = defaultdict(lambda: [0, 0.0, 0.0])
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("result") not in ("win", "loss", "hit"):
+            continue
+        p = _prob(r.get("prob_db", r.get("prob")))
+        m = _prob(r.get("market_prob"))
+        if p is None or m is None:
+            continue
+        try:
+            ct = datetime.fromisoformat(str(r.get("commence_time")).replace("Z", "+00:00"))
+            if ct.tzinfo is None:
+                ct = ct.replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
+        day = (ct + timedelta(hours=tz_hours)).date().isoformat()
+        y = 1.0 if r["result"] in ("win", "hit") else 0.0
+        a = acc[(prop_kind(r.get("market")), day)]
+        a[0] += 1
+        a[1] += (p - y) ** 2
+        a[2] += (m - y) ** 2
+    out = defaultdict(list)
+    for (kind, day), a in sorted(acc.items(), key=lambda kv: kv[0][1]):
+        out[kind].append((day, a[0], round(a[1] / a[0], 4), round(a[2] / a[0], 4)))
+    return {k: v[-days:] for k, v in out.items()}
+
+
 def kind_scores(rows):
     """Brier score of the shipped number, the books and the stats model, for
     player props and team props, on graded rows that carry all three. Lower
