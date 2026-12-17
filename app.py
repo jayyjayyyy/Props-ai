@@ -2891,10 +2891,10 @@ def tickets_section():
                    "real results. Bet types under about 52% over 20+ legs are worth dropping from parlays.")
 
 
-def learned_card_html(lines):
+def learned_card_html(lines, title="🧠 What it learned"):
     """The 'What it learned' card: one row per thing learning switched on or is still testing."""
     rows = "".join(f'<div class="lr"><b>{_esc(a)}</b><span>{_esc(b)}</span></div>' for a, b in lines)
-    return H(f'<div class="learned"><div class="lt">🧠 What it learned</div>{rows}</div>')
+    return H(f'<div class="learned"><div class="lt">{_esc(title)}</div>{rows}</div>')
 
 
 
@@ -3325,6 +3325,17 @@ def track_record():
         n = st.session_state.get("_learn_n", 0)
         st.markdown(learned_card_html(core.learn_summary()), unsafe_allow_html=True)
         st.caption(core.learn_mod.blend_line())
+        try:
+            _train_lines = core.training_report()
+        except Exception as e:
+            _train_lines = []
+            st.caption(f"Training report unavailable: {redact(e)}")
+        if _train_lines:
+            st.subheader("📊 Training report")
+            st.caption("How the newest graded bets score, player props and team props apart. "
+                       "It refreshes each time the app learns.")
+            st.markdown(learned_card_html(_train_lines, "📊 Newest graded bets"),
+                        unsafe_allow_html=True)
         wf = core.learn_mod.LAST_WF
         if n < 150:
             st.caption(f"{n} graded picks so far. Book weights wait for 150. "

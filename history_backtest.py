@@ -41,6 +41,10 @@ import math
 from collections import defaultdict
 
 MIN_MEANINGFUL = 200
+# Dec 17 2026: whole-board shadow rows put dozens of correlated lines from
+# one game into the test set, so 200 rows can be a single night. The gate
+# also needs this many different games, which is what Justin was promised.
+MIN_GAMES = 200
 WEAK_SAMPLE = 1000
 _MODELS = ("current", "market", "challenger", "blend")
 
@@ -172,10 +176,12 @@ def walk_forward(rows, folds=4):
     edges = fold_edges(data, folds)
     scored = {m: [] for m in _MODELS}
     fold_reports = []
+    test_games = set()
     for i in range(len(edges) - 1):
         train, test = data[:edges[i]], data[edges[i]:edges[i + 1]]
         if not test:
             continue
+        test_games.update(r.get("event_id") or f"row{id(r)}" for r in test)
         # Leakage guard, asserted not assumed: every train game starts
         # strictly before every test game in this fold.
         assert not train or train[-1]["_when"] <= test[0]["_when"], \
@@ -205,6 +211,10 @@ def walk_forward(rows, folds=4):
         gate["reasons"].append(
             f"only {test_n} out-of-sample rows; need {MIN_MEANINGFUL}+ "
             "before this means anything")
+    elif len(test_games) < MIN_GAMES:
+        gate["reasons"].append(
+            f"only {len(test_games)} out-of-sample games; need {MIN_GAMES}+ "
+            "different games before this means anything")
     else:
         best_new = min((pooled[m]["log_loss"] for m in ("challenger", "blend")
                         if pooled[m]["log_loss"] is not None), default=None)
@@ -229,7 +239,9 @@ def walk_forward(rows, folds=4):
         "leakage_dropped": leakage, "unusable_dropped": dropped,
         "folds": fold_reports, "pooled": pooled,
         "test_rows": test_n,
+        "test_games": len(test_games),
         "sample_strength": ("not meaningful" if test_n < MIN_MEANINGFUL
+                            or len(test_games) < MIN_GAMES
                             else "weak" if test_n < WEAK_SAMPLE else "ok"),
         "promotion_gate": gate,
     }

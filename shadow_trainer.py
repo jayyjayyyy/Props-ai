@@ -583,6 +583,87 @@ def shadow_prob_for_pick(league_params, pick):
     return None
 
 
+# ---------- whole-board shadow pricing ----------
+# Dec 17 2026: the live stream above only prices highlighted picks, and
+# after a day it had 7 waiting and 0 graded, so the 200-game promotion
+# check was months away. Every row on every pre-game board now gets the
+# challenger's chance stamped in its saved metadata (_meta_shadow_prob)
+# when the board is built, before the game. Grading copies the board into
+# props_outcomes as usual, so thousands of graded shadow rows arrive each
+# night with no extra table and no extra odds credits. Priced pre-game
+# with the parameters in use at that moment, so nothing leaks from the
+# game being graded. It never feeds the live chance.
+LIVE_TTL = 1800
+_LIVE = {"t": None, "params": None}
+
+
+def live_params(get_setting, clock=time.monotonic):
+    """The challenger parameters in use, reloaded at most every LIVE_TTL
+    seconds. {} when there are none or they cannot be read."""
+    t = _LIVE["t"]
+    if _LIVE["params"] is not None and t is not None and clock() - t < LIVE_TTL:
+        return _LIVE["params"]
+    try:
+        params = _parse_state(get_setting(STATE_KEY)).get("params") or {}
+    except Exception:
+        params = {}
+    _LIVE.update(t=clock(), params=params if isinstance(params, dict) else {})
+    return _LIVE["params"]
+
+
+def board_shadow_prob(sport, row, get_setting, home=None, away=None):
+    """The challenger's chance for one board row, or None. Never raises."""
+    try:
+        params = live_params(get_setting).get(sport)
+        if not params or not isinstance(row, dict):
+            return None
+        pick = {"sport": sport, "market": row.get("market"),
+                "selection": row.get("selection"), "side": row.get("side"),
+                "point": row.get("point"),
+                "home_team": home or row.get("home_team") or row.get("home"),
+                "away_team": away or row.get("away_team") or row.get("away")}
+        p = shadow_prob_for_pick(params, pick)
+        return round(p, 4) if p is not None and 0 < p < 1 else None
+    except Exception:
+        return None
+
+
+BOARD_SHADOW_DAYS = 21
+BOARD_SHADOW_CAP = 30000
+
+
+def board_shadow_rows(sb, now, deadline, clock=time.monotonic):
+    """Graded board rows that carry a pre-game challenger chance, newest
+    BOARD_SHADOW_DAYS days, in the history_backtest row shape."""
+    since = (now - timedelta(days=BOARD_SHADOW_DAYS)).isoformat()
+    rows = _paged(sb, "props_outcomes", {
+        "select": "pick_key,sport,event_id,market,commence_time,prob,"
+                  "market_prob,result,board_pulled_at,"
+                  "shadow:book_probs->>_meta_shadow_prob",
+        "book_probs->>_meta_shadow_prob": "not.is.null",
+        "result": "in.(win,loss)",
+        "commence_time": f"gte.{since}",
+        "order": "commence_time.asc",
+    }, cap=BOARD_SHADOW_CAP, deadline=deadline, clock=clock)
+    out = []
+    for r in rows:
+        ch = _num(r.get("shadow"))
+        cur = _num(r.get("prob"))
+        if ch is None or not 0 < ch < 1 or cur is None:
+            continue
+        out.append({
+            "league": r.get("sport"), "market": r.get("market"),
+            "commence_time": r.get("commence_time"),
+            "event_id": r.get("event_id"),
+            "outcome": 1 if r.get("result") == "win" else 0,
+            "current_prob": cur if cur <= 1 else cur / 100.0,
+            "market_prob": _num(r.get("market_prob")),
+            "challenger_prob": ch,
+            "feature_cutoff": r.get("board_pulled_at"),
+        })
+    return out
+
+
 def grade_shadow_picks(shadow_rows, graded_by_key):
     """Attach results to stored shadow rows whose pick has graded.
     Pure: returns (rows, newly_graded)."""
@@ -805,11 +886,22 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
                 grade_shadow_picks(state["shadow_picks"], graded)
         # Prune: keep graded history for the gate, cap total size.
         state["shadow_picks"] = state["shadow_picks"][-MAX_SHADOW_PICKS:]
-        status = build_status(state, grade)
+        # 4. Whole-board shadow grading: graded board bets that carried
+        #    the challenger's pre-game chance (board_shadow_prob).
+        board_rows = []
+        if clock() < deadline:
+            try:
+                board_rows = board_shadow_rows(sb, now, deadline, clock=clock)
+            except Exception as e:
+                log(f"shadow trainer: board shadow read skipped ({e})")
+        summary["board_graded"] = len(board_rows)
+        status = build_status(state, grade, board_rows)
         if summary["retrained"] or summary["shadow_made"] \
-                or summary["shadow_graded"] \
-                or not get_setting(STATUS_KEY):
+                or summary["shadow_graded"]:
             save_setting(STATE_KEY, json.dumps(state))
+        if summary["retrained"] or summary["shadow_made"] \
+                or summary["shadow_graded"] or board_rows \
+                or not get_setting(STATUS_KEY):
             save_setting(STATUS_KEY, json.dumps(status))
         summary["status"] = status
     except Exception as e:
@@ -818,35 +910,48 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
     return summary
 
 
-def build_status(state, grade):
-    """Compact plain-English-ready status for the app banner."""
+def build_status(state, grade, board_rows=None):
+    """Compact plain-English-ready status for the app banner. board_rows:
+    graded whole-board shadow rows (board_shadow_rows), already in the
+    history_backtest shape."""
     per_league = {}
     live_rows = [r for r in state.get("shadow_picks") or []
                  if r.get("result") in ("win", "loss")]
+    board_rows = board_rows or []
     for league in LEAGUES:
         seasons = state.get("seasons", {}).get(league) or []
-        graded = [r for r in live_rows if r.get("sport") == league]
+        graded = [{
+            "league": league, "market": r.get("market"),
+            "commence_time": r.get("commence_time"),
+            "event_id": r.get("event_id"),
+            "outcome": 1 if r["result"] == "win" else 0,
+            "current_prob": r.get("current_prob"),
+            "market_prob": r.get("market_prob"),
+            "challenger_prob": r.get("challenger_prob"),
+            "feature_cutoff": r.get("made_at"),
+        } for r in live_rows if r.get("sport") == league]
+        board = [r for r in board_rows if r.get("league") == league]
+        # A board row and a highlighted pick can be the same bet; the
+        # board copy wins so one bet counts once.
+        seen = {(r.get("event_id"), r.get("market"), r.get("commence_time"),
+                 r.get("challenger_prob")) for r in board}
+        graded = board + [r for r in graded if (r.get("event_id"), r.get("market"),
+                          r.get("commence_time"), r.get("challenger_prob")) not in seen]
         entry = {
             "seasons": len(seasons),
             "seasons_loaded": len(grade.get(league) or []),
             "graded_shadow": len(graded),
+            "graded_shadow_games": len({r.get("event_id") for r in graded
+                                        if r.get("event_id")}),
             "history_test_rows": (state.get("history_metrics", {})
                                   .get(league) or {}).get("test_rows", 0),
         }
         if graded:
-            rep = history_backtest.walk_forward([{
-                "league": league, "market": r.get("market"),
-                "commence_time": r.get("commence_time"),
-                "event_id": r.get("event_id"),
-                "outcome": 1 if r["result"] == "win" else 0,
-                "current_prob": r.get("current_prob"),
-                "market_prob": r.get("market_prob"),
-                "challenger_prob": r.get("challenger_prob"),
-                "feature_cutoff": r.get("made_at"),
-            } for r in graded])
+            rep = history_backtest.walk_forward(graded)
             entry["gate_passed"] = rep["promotion_gate"]["passed"]
             entry["gate_reasons"] = rep["promotion_gate"]["reasons"]
             entry["pooled"] = rep["pooled"]
+            entry["test_games"] = rep.get("test_games")
         per_league[league] = entry
     return {"at": datetime.now(timezone.utc).isoformat(),
             "per_league": per_league,
