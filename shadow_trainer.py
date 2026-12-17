@@ -679,6 +679,22 @@ def _parse_state(raw):
     }
 
 
+def learned_seasons(league, grade, state):
+    """Seasons the challenger should learn from: the warehouse's current
+    training-grade seasons plus every season it already learned from.
+
+    Seasons only ever get added. On Dec 17 2026 the warehouse marker
+    listed fewer finished seasons than the model had already trained on,
+    and a refit then shrank the NFL team model to one season. Seasons
+    that passed the gate once stay in; their game results are kept in
+    the database and their raw rows in the history-archive release."""
+    seasons = set(grade.get(league) or [])
+    seasons |= set(state["seasons"].get(league) or [])
+    seasons |= set((state["history_metrics"].get(league) or {})
+                   .get("seasons") or [])
+    return sorted(s for s in seasons if isinstance(s, int))
+
+
 def maybe_run(get_setting, save_setting, sb, budget_s=240,
               clock=time.monotonic, log=print, now=None):
     """One bounded shadow-trainer pass. Never raises. Returns a small
@@ -696,7 +712,7 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
         #    starving the odds pull.
         stale = []
         for league in LEAGUES:
-            seasons = grade.get(league) or []
+            seasons = learned_seasons(league, grade, state)
             if seasons and state["fingerprints"].get(league) \
                     != fingerprint(league, seasons):
                 stale.append((len(seasons), league, seasons))

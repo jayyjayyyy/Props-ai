@@ -74,3 +74,29 @@ def test_refit_with_games_only_keeps_trained_player_model():
     after = json.loads(db.settings[st.STATE_KEY])["params"]["NBA"]
     assert after["player"] == trained["player"]
     assert after["team"]
+
+
+def test_learned_seasons_never_shrink():
+    state = {"seasons": {"NFL": [2025]},
+             "history_metrics": {"NFL": {"seasons": [2023, 2024, 2025]}}}
+    assert st.learned_seasons("NFL", {"NFL": [2025]}, state) == \
+        [2023, 2024, 2025]
+    assert st.learned_seasons("NBA", {"NBA": [2026]}, state) == [2026]
+    assert st.learned_seasons("MLB", {}, state) == []
+
+
+def test_marker_losing_seasons_does_not_refit_smaller():
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 17, 18, 0, tzinfo=timezone.utc)
+    db = _FakeDB(_marker(), _games(60, 2024) + _games(60, 2025),
+                 _players(30, 2024) + _players(30, 2025), [])
+    st.maybe_run(db.get, db.save, db.sb, budget_s=60, now=now)
+    before = json.loads(db.settings[st.STATE_KEY])
+    marker = _marker()
+    marker["done"] = ["NBA:2026"]          # marker now lists less
+    db.settings["history_warehouse_v1"] = json.dumps(marker)
+    out = st.maybe_run(db.get, db.save, db.sb, budget_s=60, now=now)
+    after = json.loads(db.settings[st.STATE_KEY])
+    assert out["retrained"] == []
+    assert after["params"] == before["params"]
+    assert after["seasons"]["NBA"] == [2025, 2026]
