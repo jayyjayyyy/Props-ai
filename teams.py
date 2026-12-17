@@ -42,6 +42,8 @@ try:
         if _lg in SPORT:
             SPORT[_lg].update({k: _spec[k] for k in ("hca", "sd", "tsd", "half", "total_bias")
                                if _spec.get(k) is not None})
+        if isinstance(_spec.get("team_priors"), dict):
+            _game_cal.TEAM_PRIORS[_lg] = dict(_spec["team_priors"])
 except Exception:
     pass
 
@@ -166,7 +168,15 @@ def rating(sport, team_id):
     # How sure the rating is: the noise of one game over (games played + the games of average
     # it started from). It widens the range of margins for teams with little to go on.
     se = cfg["sd"] / math.sqrt(n_eff + k)
-    return {**me, "sos": sos, "rating": (me["margin"] + sos) * shrink, "shrink": shrink, "league_total": league_total,
+    # Early in a season the rating is pulled toward last season's (carry x its
+    # end rating from the warehouse, game_cal) instead of the league average.
+    try:
+        import game_cal
+        prior = game_cal.prior_rating(sport, team_id)
+    except Exception:
+        prior = 0.0
+    return {**me, "sos": sos, "rating": (me["margin"] + sos) * shrink + (1 - shrink) * prior,
+            "shrink": shrink, "prior": prior, "league_total": league_total,
             "last": games[0]["date"] if games else "", "se": se, "regress": k}
 
 

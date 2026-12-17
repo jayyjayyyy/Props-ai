@@ -135,7 +135,8 @@ Its chance is shrunk halfway to the market's no-vig % to give the "true %" used 
   The game script is the team model blended toward the books' main spread and total (Pinnacle and
   the exchanges first, Kalshi's quote when attached; learned weight, prior 80% market). The model's
   spread of results, home edge and half-life per league are fitted from three seasons of final scores
-  in the history warehouse (`game_cal.py`, refit weekly). Underdog's pick'em lines ride in the market
+  in the history warehouse (`game_cal.py`, refit weekly; early in a season a team's rating starts from
+  last season's instead of the league average). Underdog's pick'em lines ride in the market
   consensus as a low-weight line source (`underdog_feed.py`, `UD_LINES=0` to turn off).
   Same-game parlays are priced from the same runs (each leg keeps its own chance).
 - **Team props**: team totals plus 1st-half / 1st-quarter lines (NHL: 1st period), priced by the team

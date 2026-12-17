@@ -96,7 +96,26 @@ def vs_books_html(r):
         d = p - b
         gap = (" · same as the app" if abs(d) < 0.5
                else f' · app <b style="color:{"#2BD47D" if d > 0 else "#FF5A5F"}">{d:+.0f} pts</b>')
-    return f'<div class="vb">Books say <b>{b:.0f}%</b>{gap}</div>'
+    return f'<div class="vb">Books say <b>{b:.0f}%</b>{sharp_note(r, b)}{gap}</div>'
+
+
+def sharp_note(r, books=None):
+    """' · Pinnacle/exchanges 58%' when a sharp book priced the line and its number
+    differs from the books' blended chance; '' otherwise. Lets a card show what the
+    sharp side of the market says without a second line."""
+    if not isinstance(r, dict):
+        return ""
+    sp = ui_guard.finite(r.get("prob_sharp"), None)
+    n = ui_guard.finite(r.get("sharp_books"), 0) or 0
+    if sp is None or n < 1:
+        return ""
+    sp = sp * 100 if 0 < sp <= 1 else sp
+    if not 0 <= sp <= 100:
+        return ""
+    if books is not None and abs(sp - books) < 0.5:
+        return ""
+    who = "sharp books" if n > 1 else "Pinnacle/exchange"
+    return f' · {who} <b>{sp:.0f}%</b>'
 
 
 def price_line(r):
@@ -310,9 +329,12 @@ def kalshi_line(r):
     depth_n = ui_guard.finite(kq.get("depth"), None)
     depth = ("contracts available unknown" if depth_n is None
              else f"{int(depth_n):,} contracts available at this price")
+    fair = ui_guard.finite(kq.get("fair"), None)
+    fair_txt = (f" · Kalshi's own line {fair * 100:.0f}¢ with the spread out"
+                if fair is not None and 0 < fair < 1 else "")
     return (f'<div class="kx"><div class="kx-top"><span class="kx-badge {cls}">{_esc(action)}</span>'
             f'<div class="kx-ask">{kq.get("ask_cents")}¢<small>per contract</small></div></div>'
-            f'<div class="kx-label">{_esc(kalshi_label(r))} · {depth}</div></div>')
+            f'<div class="kx-label">{_esc(kalshi_label(r))} · {depth}{fair_txt}</div></div>')
 
 
 def copy_text(r):

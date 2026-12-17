@@ -293,6 +293,28 @@ SD was the biggest miss: the ratings' misses are 14.3 points raw, 13.9 after the
 error, not 12.5, which had every alt spread and derived moneyline too confident. With the market
 anchor on, the level terms matter mostly for `teams.evaluate`'s own number; they are small.
 
+### Last season as the regression target (game_cal.py + teams.rating, adopted where it helped)
+
+`teams.rating` shrinks a team's margin toward the league average by n_eff / (n_eff + k). The
+warehouse has every team's previous season, so `game_cal` now also measures the carryover of
+end-of-season ratings into the next season (slope through the origin over every team in both
+seasons) and replays the fit shrinking toward carry × last season's end rating instead. It is
+adopted per league only when the judge season's margin MSE improves. NBA carry 0.38 (MSE
+211.6 → 210.8), NCAAB 0.83 (188.4 → 169.4 on the current season, where it matters most), NCAAF
+0.62 (250.3 → 245.6), NHL 0.27 and MLB 0.52 (ties). NFL (carry 0.22) did not improve the judge
+season and stays at the league average. The per-team priors ship with the fit and refresh weekly;
+MLB's warehouse ids are statsapi ids, so its priors do not match ESPN ids and read as 0.
+
+### Line-conversion spreads from player logs (core.SIGMA_K, adopted)
+
+`analyze` converts a book's line to the consensus line (27.5 vs 28.5) with sd = k × √line per
+market, and the market projection reads off the same k. Five weeks of `props_player_game_logs`
+(within-player SD / √mean: 259 NBA players, 639 NHL, 752 NFL) said the priors were off: NBA points
+1.3 → 1.6, rebounds 1.3 → 1.1, assists 1.2 → 1.05, combos 1.3 → 1.55, NHL saves 1.1 → 1.5, shots
+0.9 → 1.0, NFL pass yards 4.0 → 4.4, rush yards 2.6 → 3.4, receiving yards 3.0 → 3.6 (NFL moved
+halfway, five weeks is thin). `scripts/sigma_fit.sql` reruns it. The per-player ladder fit
+(`ladder_spread`) still overrides these when a book hangs three or more lines.
+
 ### Sharp anchor (core.py / learn.py, adopted at the prior, learnable)
 
 `analyze` now stamps `prob_sharp` and `sharp_books` (Pinnacle, betonline, lowvig, the exchanges;

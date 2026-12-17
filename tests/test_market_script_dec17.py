@@ -105,12 +105,13 @@ def test_sim_run_uses_the_blended_script():
 
 # ---------- game_cal ----------
 def _synthetic_games(league="NBA", seasons=(2024, 2025, 2026), n_teams=20, hca=2.0, sd=12.0,
-                     total=224.0, tsd=18.0, seed=3):
+                     total=224.0, tsd=18.0, seed=3, persist=0.0):
     rng = random.Random(seed)
     rows = []
     gid = 0
+    strength = {f"t{i}": rng.gauss(0, 5) for i in range(n_teams)}
     for s in seasons:
-        strength = {f"t{i}": rng.gauss(0, 5) for i in range(n_teams)}
+        strength = {t: persist * v + math.sqrt(1 - persist ** 2) * rng.gauss(0, 5) for t, v in strength.items()}
         env = {f"t{i}": rng.gauss(0, 4) for i in range(n_teams)}
         for day in range(60):
             teams_ = list(strength)
@@ -141,6 +142,39 @@ def test_game_cal_recovers_home_edge_and_spread():
     # No level bias was planted, and a bias is adopted only when every season agrees.
     assert abs(s["total_bias"]) <= abs(s["total_bias_fit"]) + 1e-9
     assert 0.5 < s["shrink"] < 1.0
+
+
+def test_game_cal_last_season_prior_when_strength_persists():
+    rows = _synthetic_games(persist=0.75, seed=11)
+    today = datetime(2025, 12, 5, tzinfo=timezone.utc)   # the 2026 season (dated Nov 2025) is being played
+    s = game_cal.fit(rows, leagues=("NBA",), today=today)["NBA"]
+    pr = s["prior"]
+    assert pr["adopted"] and 0.4 < pr["carry"] < 1.0, pr
+    assert pr["from_season"] == 2025 and len(s["team_priors"]) == 20
+    # Strengths redrawn every season: nothing to carry, nothing adopted.
+    s0 = game_cal.fit(_synthetic_games(persist=0.0, seed=11), leagues=("NBA",), today=today)["NBA"]
+    assert not s0["prior"]["adopted"] and s0["team_priors"] == {}
+    # Season over for months: the next season starts from the newest one's end ratings.
+    s2 = game_cal.fit(rows, leagues=("NBA",), today=datetime(2026, 8, 1, tzinfo=timezone.utc))["NBA"]
+    assert s2["prior"]["from_season"] == 2026
+
+
+def test_teams_rating_regresses_toward_last_season():
+    saved_season, saved_priors = teams.season, dict(game_cal.TEAM_PRIORS)
+    gl = [{"id": str(i), "date": f"2026-12-{10 + i:02d}", "home": i % 2 == 0, "neutral": True,
+           "opp_id": "o", "for": 110.0, "against": 110.0} for i in range(6)]
+    teams.season = lambda espn, tid: gl
+    try:
+        game_cal.TEAM_PRIORS["NBA"] = {}
+        r0 = teams.rating.__wrapped__("NBA", "h")
+        game_cal.TEAM_PRIORS["NBA"] = {"h": 6.0}
+        r1 = teams.rating.__wrapped__("NBA", "h")
+        assert abs(r0["rating"]) < 1e-9 and r1["prior"] == 6.0
+        assert 0 < r1["rating"] < 6.0 and abs(r1["rating"] - (1 - r1["shrink"]) * 6.0) < 1e-9
+    finally:
+        teams.season = saved_season
+        game_cal.TEAM_PRIORS.clear()
+        game_cal.TEAM_PRIORS.update(saved_priors)
 
 
 def test_game_cal_total_bias_needs_every_season_to_agree():

@@ -456,13 +456,19 @@ WEATHER_MARKETS = {"Game Total", "Pass Yds", "Rec Yds", "Hits", "Total Bases"}
 # (e.g. 265.5 vs 270.5). Player stats swing roughly with the square root of the line
 # (a 2.5-assist player varies far less than a 9.5-assist one); game lines use a fixed spread.
 SIGMA_K = {
-    "player_pass_yds": 4.0, "player_rush_yds": 2.6, "player_reception_yds": 3.0,
-    "player_points": 1.3, "player_rebounds": 1.3, "player_assists": 1.2, "player_threes": 1.0,
-    "player_points_rebounds_assists": 1.3, "player_points_rebounds": 1.3,
-    "player_points_assists": 1.3, "player_rebounds_assists": 1.2, "player_blocks": 0.9,
-    "player_steals": 0.9, "player_turnovers": 0.9, "player_shots_on_goal": 0.9,
-    "player_total_saves": 1.1, "player_blocked_shots": 0.9, "player_receptions": 0.9,
-    "player_rush_reception_yds": 3.0, "player_pass_tds": 0.8, "player_pass_completions": 1.0,
+    # Refit Dec 17 2026 from props_player_game_logs (within-player SD / sqrt(mean),
+    # NBA 259 players 8+ games at 15+ min, NHL 639 skaters/goalies 8+ games, NFL 752
+    # players 4+ games -- scripts/sigma_fit.sql). The old priors had NBA points too
+    # narrow (1.3 vs 1.6 fitted) and rebounds/assists too wide (1.3/1.2 vs 1.08/1.04);
+    # NHL saves (1.1 vs 1.53) and NFL rush yards (2.6 vs 4.1) were far too narrow.
+    # NFL is five weeks of data, so it moved halfway; the rest took the fit.
+    "player_pass_yds": 4.4, "player_rush_yds": 3.4, "player_reception_yds": 3.6,
+    "player_points": 1.6, "player_rebounds": 1.1, "player_assists": 1.05, "player_threes": 0.95,
+    "player_points_rebounds_assists": 1.55, "player_points_rebounds": 1.55,
+    "player_points_assists": 1.55, "player_rebounds_assists": 1.1, "player_blocks": 0.8,
+    "player_steals": 0.95, "player_turnovers": 0.95, "player_shots_on_goal": 1.0,
+    "player_total_saves": 1.5, "player_blocked_shots": 0.9, "player_receptions": 0.95,
+    "player_rush_reception_yds": 3.5, "player_pass_tds": 0.8, "player_pass_completions": 1.0,
     "pitcher_strikeouts": 0.9,
 }
 SIGMA_FIXED = {
@@ -3028,7 +3034,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                             "detail": (f"{sm['runs']:,} simulated games with tonight's lineups: median {sm['median']:g}, "
                                        f"{adj_pct:.0f}% to hit after calibration" if full else
                                        f"{sm['runs']:,} simulated games: median {sm['median']:g}, "
-                                       f"hits in {sm['prob']:.0f}% of runs, {adj_pct:.0f}% used") + lean_note})
+                                       f"hits in {sm['prob']:.0f}% of runs, {adj_pct:.0f}% used") + lean_note
+                                      + script_note(r.get("sim_game"))})
         w = SIM_W * model.CHECK_W.get("sim", 1.0) * USER_W.get("sim", 1.0)
         m["prob_pre_sim"] = m["prob"]
         m["prob"] = round((1 - w) * m["prob"] + w * adj_pct, 1)
@@ -3288,6 +3295,26 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
 
 
 THIN_FULL, THIN_K = 20, 5  # 20+ games = full trust in the stats model's edge
+
+
+def script_note(gp):
+    """' · game script: model 220 → 225 total with the books (80% market)' for a
+    sim_game that was anchored to the market; '' otherwise."""
+    if not isinstance(gp, dict) or gp.get("src") != "team model + market":
+        return ""
+    bits = []
+    mt, t, wt = _num(gp.get("model_total")), _num(gp.get("total")), _num(gp.get("w_total"))
+    if mt is not None and t is not None and wt is not None:
+        bits.append(f"total {mt:.1f} → {t:.1f}")
+    mm, mg, wm = _num(gp.get("model_margin")), _num(gp.get("margin")), _num(gp.get("w_margin"))
+    if mm is not None and mg is not None and wm is not None:
+        bits.append(f"home margin {mm:+.1f} → {mg:+.1f}")
+    if not bits:
+        return ""
+    w = wt if wt is not None else wm
+    src = gp.get("total_src") or gp.get("margin_src") or "consensus"
+    who = {"sharp": "Pinnacle/exchanges", "moneyline": "the moneyline"}.get(src, "the books")
+    return f" · game script: {', '.join(bits)} with {who} ({w:.0%} market)"
 
 
 def thin_factor(n):
