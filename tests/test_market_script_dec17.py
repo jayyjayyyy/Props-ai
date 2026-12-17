@@ -715,6 +715,37 @@ def test_sim_share_learned_and_applied():
         learn.SIM_SHARE.clear()
 
 
+def test_move_edge_learned_and_applied():
+    import learn
+    rng = random.Random(11)
+    rows = []
+    # The market under-reacts to its own moves by half: a +6 move means the
+    # side is really 3 pts better than the market says.
+    for i in range(1200):
+        m = rng.uniform(0.4, 0.6)
+        mv = rng.choice([0.0, 0.0, 0.0, 4.0, -4.0, 6.0, -6.0])
+        truth = m + 0.5 * mv / 100
+        y = 1.0 if rng.random() < truth else 0.0
+        rows.append({"sport": "NBA", "side": "Over", "event_id": f"e{i // 4}", "selection": f"p{i}",
+                     "market": "Points", "result": "win" if y else "loss", "market_prob": m,
+                     "commence_time": f"2026-11-{1 + i // 50:02d}T00:00:00Z",
+                     "book_probs": {"_meta_move_pp": mv}})
+    out = learn.fit_move_edge(rows)
+    assert 0.3 <= out.get("NBA", 0) <= 0.8, learn.LAST_MOVE
+    assert learn.move_lambda("NBA") == out["NBA"] and learn.move_lambda("NHL") == 0.0
+    lam = out["NBA"]
+    assert abs(learn.move_adjust(0.50, 4.0, "NBA") - (0.50 + lam * 0.04)) < 1e-9
+    assert learn.move_adjust(0.50, 40.0, "NBA") == 0.53          # capped at 3 pts
+    assert learn.move_adjust(0.50, 4.0, "NHL") == 0.50            # no learned share
+    assert learn.move_adjust(0.50, None, "NBA") == 0.50
+    # Noise moves: nothing adopted, lambda stays 0.
+    for r in rows:
+        r["result"] = "win" if rng.random() < r["market_prob"] else "loss"
+    assert learn.fit_move_edge(rows) == {} and learn.move_lambda("NBA") == 0.0
+    src = open(os.path.join(os.path.dirname(__file__), "..", "core.py")).read()
+    assert '"_meta_p_pre_move"' in src and 'learn_mod.move_adjust(r["p_cal"], _mv, sport)' in src
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

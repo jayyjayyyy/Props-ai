@@ -667,3 +667,22 @@ the pick failed -- plus the pick of the night and the best 5-leg parlay's legs. 
 not to re-derive the numbers and to search the last 48 hours for what the sim cannot know, saying
 explicitly when a report contradicts the app's lineup assumptions (that is what breaks the sim), to
 name the one bet it would take, and which parlay leg it would swap.
+
+### Line moves the books leave on the table (learner adopted; share 0 so far)
+
+30 days of graded NBA props: when the no-vig chance had moved 3+ points toward a side since the
+opener, that side hit 53.9% against a 50.3% market (n=245; the mirror 46.1% moved against). The
+existing momentum learner predicts further movement from snapshots; this is the direct question,
+result against the market plus a share of the move. `learn.fit_move_edge`: per sport, lambda 0..1
+chosen on the older 70%, kept only when the newest 30% beats the market; `move_adjust` adds the
+share of the move, capped at 3 points, before the guard, with `_meta_p_pre_move` saved. On the live
+rows the training slice picks 0.7 but the held-out slice does not beat the market, and 195 of the
+245 moved lines are from the last two nights -- the gate holds at 0 and will adopt when the newest
+nights confirm it. The sidebar says so.
+
+### Every highlighted card shows how its kind has done
+
+`experience.kind_record`: W-L, hit rate and ROI at the pick's own price per (sport, market, side,
+verdict) over the graded picks. On the live record: NBA Points Unders rated HIGH 26-11 (+7% ROI);
+NBA Points Overs rated HIGH 24-15 (-7%); NBA Pts+Reb+Ast Overs rated HIGH 14-12 (-17%); NHL Assists
+Unders rated HIGH 12-0 (+49%). Shown on the card footer and in the pick of the night's reasons.

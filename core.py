@@ -585,6 +585,8 @@ def prob_meta(r):
         # Before the big-gap fade (learn.fade): what fit_fade learns from.
         "_meta_p_pre_fade": _finite_prob(r.get("p_pre_fade")),
         "_meta_p_pre_sim_share": _finite_prob(r.get("p_pre_sim_share")),
+        "_meta_p_pre_move": _finite_prob(r.get("p_pre_move")),
+        "_meta_move_edge_w": _num(r.get("move_edge_w")),
         "_meta_sim_share_w": _num(r.get("sim_share_w")),
         # The test model's pre-game chance (shadow_trainer.board_shadow_prob).
         "_meta_shadow_prob": _finite_prob(r.get("shadow_prob")),
@@ -3658,6 +3660,14 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         if _sim_p is not None and _ws > 0:
             r["p_cal"] = round((1 - _ws) * r["p_cal"] + _ws * _sim_p, 4)
             r["sim_share_w"] = _ws
+        # Line move: the books under-react to their own moves (learn.fit_move_edge);
+        # a learned share of the move since the opener, toward this side, is
+        # added. Before the guard; the number before it is saved for the fit.
+        r["p_pre_move"] = r["p_cal"]
+        _mv = _num(r.get("move_pp"))
+        if _mv and learn_mod.move_lambda(sport):
+            r["p_cal"] = round(learn_mod.move_adjust(r["p_cal"], _mv, sport), 4)
+            r["move_edge_w"] = learn_mod.move_lambda(sport)
         # Market guard: graded boards lose when the number strays far from the
         # books, so it is held within the learned (default 5-point) distance
         # of the no-vig market and pulled toward it when results say so. The
@@ -5489,6 +5499,12 @@ def _learn_impl():
                                         "info": dict(learn_mod.LAST_SHARP)}
     except Exception as _exc:
         log_fail("sharp anchor", _exc)
+    # Line moves the books under-react to (learn.fit_move_edge).
+    try:
+        LEARN_REPORT["move_edge"] = {"lambda": learn_mod.fit_move_edge(oldest),
+                                     "info": dict(learn_mod.LAST_MOVE)}
+    except Exception as _exc:
+        log_fail("move edge", _exc)
     # Share of the shipped chance the full-roster sim takes (learn.fit_sim_share).
     try:
         LEARN_REPORT["sim_share"] = {"w": learn_mod.fit_sim_share(oldest),
@@ -5857,6 +5873,15 @@ def learn_summary():
         out.append(("Sharp books", f"The market anchor is {round(learn_mod.SHARP_PRIOR_W * 100)}% the sharp books "
                     "(Pinnacle, exchanges) when they price the line; a learned share per sport turns on once "
                     "graded bets pick one."))
+    # Line moves: how much of a move since the opener the books left on the table.
+    ml = dict(learn_mod.MOVE_LAMBDA or {})
+    if ml:
+        out.append(("Line moves", "; ".join(f"{k}: {round(v * 100)}% of a move since the opener is added "
+                                            f"(capped at {learn_mod.MOVE_CAP_PP:g} pts)" for k, v in sorted(ml.items()))
+                    + ". The books under-react to their own moves on your graded bets."))
+    else:
+        out.append(("Line moves", "A move since the opener is shown but not counted; a learned share per sport "
+                    "turns on once graded bets show the books under-react to it."))
     # Full-roster sim share of the shipped chance.
     ss = dict(learn_mod.SIM_SHARE or {})
     ssm = dict(learn_mod.SIM_SHARE_MKT or {})
