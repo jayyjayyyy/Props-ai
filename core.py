@@ -836,8 +836,11 @@ def sb(method, table, params=None, json=None, prefer=None):
     # Intern dict keys while parsing: a night of boards is ~500k row
     # dicts, and json.loads otherwise allocates a fresh copy of every
     # key string ("book_lines", "prob", ...) for every row.
+    # The json= parameter shadows the json module in here, so use an
+    # alias: json.loads on None broke every Supabase read on Dec 17.
+    import json as _jsonmod
     import sys as _sys
-    return json.loads(r.text, object_hook=lambda d: {
+    return _jsonmod.loads(r.text, object_hook=lambda d: {
         _sys.intern(k): v for k, v in d.items()})
 
 
