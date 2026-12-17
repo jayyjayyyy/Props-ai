@@ -4088,6 +4088,32 @@ def rank_best(rows):
     return [r for _, r in sorted(picked.values(), key=lambda x: x[0], reverse=True)]
 
 
+@cache(1800, max_entries=2, max_bytes=2 * 1024 * 1024)
+def kind_record_live():
+    """experience.kind_record over the graded picks, for pick scoring."""
+    try:
+        import experience
+        return experience.kind_record(tier_picks())
+    except Exception as _exc:
+        log_fail("kind record", _exc)
+        return {}
+
+
+def kind_residual(r, rec=None):
+    """How far this bet's KIND (sport, market, side, verdict) has run from
+    what the app said for it this season: hit rate minus the average
+    chance given, over graded picks. 0 with no record. Clipped to +-0.15."""
+    if not isinstance(r, dict) or r.get("verdict") not in ("PLAY", "HIGH"):
+        return 0.0
+    rec = rec if isinstance(rec, dict) else kind_record_live()
+    side = r.get("side")
+    sk = side if side in ("Over", "Under", "Yes", "No") else "side"
+    x = rec.get((str(r.get("sport") or ""), str(r.get("market") or ""), sk, r["verdict"]))
+    if not isinstance(x, dict) or x.get("said") is None or (x.get("n") or 0) < 12:
+        return 0.0
+    return max(-0.15, min(0.15, float(x["hit"]) - float(x["said"])))
+
+
 PICK_MIN_GAMES = 5      # the stats model must rest on this many of this season's games
 PICK_MAX_LEAN = 6.0     # lean over the market counts up to here (past it is fade territory)
 
@@ -4162,7 +4188,13 @@ def _pick_evidence(r):
     l10 = form.get("l10")
     if isinstance(l10, (list, tuple)) and len(l10) == 3 and l10[0] is not None and l10[2]:
         why.append(f"Last 10: {int(l10[1])} of {int(l10[2])} ({l10[0]:.0%})")
-    # 4. how far from a play
+    # 4. how bets of this kind have actually done against what the app said
+    kr = kind_residual(r)
+    if kr:
+        score += 20 * kr          # +-0.15 -> +-3 points of score
+        why.append(f"Bets of this kind this season: {'ahead of' if kr > 0 else 'behind'} "
+                   f"the app's number by {abs(kr) * 100:.0f} pts")
+    # 5. how far from a play
     short = _checks_short(r)
     score -= 1.5 * len(short)
     if v == "PLAY":

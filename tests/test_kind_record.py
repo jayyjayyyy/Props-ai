@@ -29,6 +29,21 @@ def test_kind_record_groups_and_prices_each_kind():
     assert experience.kind_record([]) == {} and experience.kind_line({}, None) == ""
 
 
+def test_kind_residual_bounded_and_needs_a_record():
+    import core
+    rows = [{**_pick("NBA", "Pts+Reb+Ast", "Over", "HIGH", "win" if i < 7 else "loss"), "prob": 0.68} for i in range(13)]
+    rec = experience.kind_record(rows)
+    k = ("NBA", "Pts+Reb+Ast", "Over", "HIGH")
+    assert abs(rec[k]["said"] - 0.68) < 1e-9
+    r = {"sport": "NBA", "market": "Pts+Reb+Ast", "side": "Over", "verdict": "HIGH"}
+    assert abs(core.kind_residual(r, rec) - (7 / 13 - 0.68)) < 1e-9        # behind: negative
+    assert core.kind_residual({**r, "verdict": "NO"}, rec) == 0.0
+    assert core.kind_residual({**r, "market": "Points"}, rec) == 0.0           # no record
+    big = experience.kind_record([{**_pick("NHL", "Assists", "Under", "HIGH", "win"), "prob": 0.5}] * 20)
+    assert core.kind_residual({"sport": "NHL", "market": "Assists", "side": "Under", "verdict": "HIGH"}, big) == 0.15
+
+
 if __name__ == "__main__":
     test_kind_record_groups_and_prices_each_kind()
+    test_kind_residual_bounded_and_needs_a_record()
     print("kind record ok")

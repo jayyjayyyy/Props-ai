@@ -613,15 +613,20 @@ def kind_record(rows, min_n=8):
             ret = price / 100.0 if price > 0 else 100.0 / -price
         else:
             ret = -1.0
-        a = acc.setdefault(key, [0, 0, 0.0])
+        a = acc.setdefault(key, [0, 0, 0.0, 0.0, 0])
         a[0] += r["result"] == "win"
         a[1] += r["result"] == "loss"
         a[2] += ret
+        sp = _share(r.get("prob_db", r.get("prob")))
+        if sp is not None and 0 < sp < 1:
+            a[3] += sp
+            a[4] += 1
     out = {}
-    for key, (w, l, ret) in acc.items():
+    for key, (w, l, ret, psum, pn) in acc.items():
         n = w + l
         if n >= max(1, int(_num(min_n) or 8)):
-            out[key] = {"w": w, "l": l, "n": n, "hit": w / n, "roi": ret / n}
+            out[key] = {"w": w, "l": l, "n": n, "hit": w / n, "roi": ret / n,
+                        "said": psum / pn if pn else None}
     return out
 
 
