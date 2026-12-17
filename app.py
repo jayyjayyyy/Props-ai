@@ -3363,6 +3363,30 @@ def shadow_likeliest_section():
             st.caption("No test-model chances on the saved boards yet. They show after the next pull.")
 
 
+def kinds_section():
+    """What has been working: the app's highlighted bets by kind (sport,
+    market, side, verdict) with W-L, hit rate, what the app said, and ROI
+    at the pick's price. Best ROI first; eight or more decided picks."""
+    rec = kind_record_cached()
+    if not rec:
+        return
+    st.subheader("📒 What's been working")
+    st.caption("Every kind of bet the app has highlighted this season, graded. 'Said' is the average "
+               "chance the app gave them; a kind that hits under what it said is one to size down.")
+    rows = []
+    for (sp, mk, sk, v), x in rec.items():
+        rows.append({"Kind": f"{sp} {mk} {({'Over': 'Overs', 'Under': 'Unders'}).get(sk, sk)}".strip(),
+                     "Rated": v, "W-L": f"{x['w']}-{x['l']}", "Hit": round(x["hit"] * 100, 1),
+                     "Said": round(x["said"] * 100, 1) if x.get("said") is not None else None,
+                     "ROI": round(x["roi"] * 100, 1), "n": x["n"]})
+    rows.sort(key=lambda r: (-r["ROI"], -r["n"]))
+    st.dataframe(rows[:ui_guard.MAX_TABLE_ROWS], hide_index=True, width="stretch",
+                 column_config={"Hit": st.column_config.NumberColumn(format="%.0f%%"),
+                                "Said": st.column_config.NumberColumn(format="%.0f%%"),
+                                "ROI": st.column_config.NumberColumn(format="%+.0f%%"),
+                                "n": st.column_config.NumberColumn("Picks")})
+
+
 def track_record():
     ui_panels.import_picks(core.save_imported_picks if core.SB_ON else None)
     if st.session_state.get("imported_picks") and not core.SB_ON:
@@ -3379,6 +3403,7 @@ def track_record():
                      f"plus {n_:,} bets from {g_} finished game boards for learning")
             refresh_record()
     bankroll_record_section()
+    kinds_section()
     tickets_section()
 
     try:
