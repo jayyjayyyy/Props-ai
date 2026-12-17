@@ -12,6 +12,12 @@ on:
         description: "Release tag for the archive"
         required: true
         default: "history-archive-2026-12-17"
+      mode:
+        description: "export (copy rows to a new release) or load (put the release's season averages into props_history_summary)"
+        required: true
+        default: "export"
+        type: choice
+        options: [export, load]
 
 permissions:
   contents: write
@@ -22,6 +28,7 @@ concurrency:
 
 jobs:
   archive:
+    if: inputs.mode == 'export'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -52,3 +59,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
+
+  load-summaries:
+    if: inputs.mode == 'load'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download the summaries from the release
+        run: gh release download "$TAG" -D dl -p "summary_*" -p manifest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+      - name: Load season averages into props_history_summary
+        run: python scripts/history_archive.py load dl
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}

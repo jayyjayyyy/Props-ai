@@ -8,6 +8,7 @@ averages so nothing that was learned from them is lost.
 
     python scripts/history_archive.py export OUT_DIR
     python scripts/history_archive.py verify OUT_DIR DOWNLOAD_DIR
+    python scripts/history_archive.py load DOWNLOAD_DIR
 
 export writes, per league:
   players_<LEAGUE>.jsonl.gz  every history_* row of props_player_game_logs
@@ -22,7 +23,9 @@ and once:
 verify re-reads the files downloaded back from the GitHub release and
 checks each one's sha256, row count and that every line parses.
 
-Read-only against Supabase. Zero odds credits.
+load upserts the two summary files into props_history_summary as
+{stat: [n, mean, sd]} per row (sum is n * mean). export and verify only
+read from Supabase. Zero odds credits.
 """
 import gzip
 import hashlib
@@ -307,6 +310,54 @@ def verify(out_dir, dl_dir, log=print):
     return problems
 
 
+SUMMARY_TABLE = "props_history_summary"
+SUMMARY_KEY = "league,season,kind,entity_key"
+
+
+def summary_db_rows(dl_dir):
+    """Rows for props_history_summary from the downloaded summary files."""
+    for name, kind in (("summary_players.jsonl.gz", "player"),
+                       ("summary_teams.jsonl.gz", "team")):
+        with gzip.open(os.path.join(dl_dir, name), "rt",
+                       encoding="utf-8") as f:
+            for line in f:
+                r = json.loads(line)
+                stats = r.get("stats") if kind == "player" \
+                    else r.get("per_game_totals")
+                if kind == "player":
+                    key, name_ = r.get("player_key"), r.get("player_name")
+                    meta = {"player_id": r.get("player_id"),
+                            "position": r.get("position"),
+                            "teams": r.get("teams") or []}
+                else:
+                    key, name_ = r.get("team_id"), r.get("team")
+                    meta = None
+                yield {"league": r["league"],
+                       "season": int(r.get("season") or 0),
+                       "kind": kind, "entity_key": str(key or ""),
+                       "entity_name": name_, "games": int(r["games"]),
+                       "starts": r.get("starts"), "meta": meta,
+                       "stats": {k: [v["n"], v["mean"], v["sd"]]
+                                 for k, v in (stats or {}).items()}}
+
+
+def load(dl_dir, upsert, batch=500, log=print):
+    sent, buf, seen = 0, [], set()
+    for row in summary_db_rows(dl_dir):
+        k = (row["league"], row["season"], row["kind"], row["entity_key"])
+        if k in seen:      # one upsert batch can't hold a key twice
+            continue
+        seen.add(k)
+        buf.append(row)
+        if len(buf) >= batch:
+            sent += upsert(SUMMARY_TABLE, buf, SUMMARY_KEY)
+            buf = []
+    if buf:
+        sent += upsert(SUMMARY_TABLE, buf, SUMMARY_KEY)
+    log(f"{SUMMARY_TABLE}: {sent} rows upserted")
+    return sent
+
+
 def main(argv):
     if len(argv) >= 3 and argv[1] == "export":
         url = (os.environ.get("SUPABASE_URL") or "").rstrip("/")
@@ -318,6 +369,14 @@ def main(argv):
         total = sum(m["player_rows_by_source"].values())
         print(f"player rows archived: {total}")
         return 0 if total else 1
+    if len(argv) >= 3 and argv[1] == "load":
+        import backfill_5wk
+        url, key = backfill_5wk.supabase_env()
+        if not url or not key:
+            print("Supabase not configured")
+            return 2
+        return 0 if load(argv[2], backfill_5wk.make_upsert(url, key)) \
+            else 1
     if len(argv) >= 4 and argv[1] == "verify":
         return 1 if verify(argv[2], argv[3]) else 0
     print(__doc__)

@@ -86,3 +86,28 @@ def test_export_summaries_and_verify():
     finally:
         shutil.rmtree(out)
         shutil.rmtree(dl)
+
+
+def test_load_upserts_compact_summaries_once_per_key():
+    rows = _fake_rows()
+    get, _ = _fake_get(rows, 1000)
+    out = tempfile.mkdtemp()
+    try:
+        ha.export(out, get, log=lambda *_: None)
+        sent = []
+
+        def upsert(table, batch, on_conflict):
+            assert table == ha.SUMMARY_TABLE and on_conflict == ha.SUMMARY_KEY
+            sent.extend(batch)
+            return len(batch)
+        n = ha.load(out, upsert, batch=4, log=lambda *_: None)
+        assert n == len(sent) == 24 + 2      # 24 players who played, 2 teams
+        p0 = next(r for r in sent if r["entity_key"] == "p0")
+        assert p0["kind"] == "player" and p0["season"] == 2025
+        assert p0["stats"]["points"] == [30, sum(range(30)) / 30,
+                                         p0["stats"]["points"][2]]
+        keys = {(r["league"], r["season"], r["kind"], r["entity_key"])
+                for r in sent}
+        assert len(keys) == len(sent)
+    finally:
+        shutil.rmtree(out)
