@@ -29,7 +29,7 @@ import pricing
 import profiles
 import signals as signals_mod
 import usage_feeds
-from logutil import log_fail, db_error_info, classify_db_error, note_success, redact, clear_where
+from logutil import log_fail, classify_db_error, note_success, redact, clear_where
 from pricing import canonical_prob, decimal, devig, fmt_odds, implied
 from names import player_key as _player_key
 
@@ -681,13 +681,6 @@ def with_alts(markets):
 
 
 # Position groups for defense-vs-position (from ESPN position abbreviations).
-def pos_group(sport, pos):
-    p = (pos or "").upper()
-    if sport in ("NBA", "NCAAB"):
-        return "C" if p.startswith("C") or p in ("F-C",) else "G" if "G" in p else "F" if p else ""
-    if sport == "NHL":
-        return "G" if p == "G" else "D" if p == "D" else "F" if p else ""
-    return p  # football / baseball: QB, RB, WR, TE, SP...
 
 # Stat names used in ESPN box scores / game logs, per market. Alternatives are tried in
 # order; a "+" alternative only counts when every part of it is there.
@@ -1504,10 +1497,6 @@ def summary_context(espn_path, espn_id):
     except Exception as _exc:
         log_fail("core", _exc); return {"lineup": {}, "officials": []}
 
-
-def lineup_summary(espn_path, espn_id):
-    """Confirmed starters/inactives from ESPN summary boxscore (posted near start)."""
-    return summary_context(espn_path, espn_id)["lineup"]
 
 
 def game_context(sport, espn_path, games):
@@ -3447,17 +3436,6 @@ def card_key(r):
     return (game, market, pkey(sel) + digits, side)
 
 
-def _hit_chance(r):
-    """True chance the bet wins (0-1): canonical prob is push-conditional,
-    so a whole line's hit chance is p x (1 - push). Ranking options by p
-    alone would let a whole line outrank a half line it actually loses
-    to more often. None when no shipped prob exists."""
-    p = canonical_prob(r or {})
-    if p is None:
-        return None
-    q = push_prob(r) or 0.0
-    return p * (1.0 - q)
-
 
 def _option_ev(opt):
     """Best EV (percent) this option offers: sportsbook best price or the
@@ -4160,7 +4138,6 @@ MIN_BLEND_N = 120  # graded bets a sport needs in the training slice before its 
 
 # Snapshots saved in one batch share a taken_at, so paging needs a full tie-break or a page boundary
 # can skip or repeat rows.
-SNAP_ORDER = "taken_at.asc,event_id.asc,market.asc,selection.asc,side.asc,point.asc,id.asc"
 # Fetch newest-first so a cap drops the OLDEST snapshots, never the closing
 # ones CLV/close-blend learning exists to read; reversed back to chrono.
 SNAP_ORDER_DESC = ("taken_at.desc,event_id.desc,market.desc,selection.desc,"
@@ -5318,10 +5295,6 @@ def _team_abbr(sport):
         log_fail("team abbreviations", exc)
         return {}
 
-
-def import_picks_csv(text):
-    """Parse a historical picks CSV. Saving is separate so the ROI panel works with Supabase off."""
-    return learn_mod.parse_picks_csv(text)
 
 
 def save_imported_picks(rows):
@@ -6672,8 +6645,6 @@ def line_history(sport, name, team_name, market, games, n=8, sharp=False):
 
 
 # ---- train on past games: closing lines graded against results
-def backfill_cost(n_games, markets, sharp, exchanges):
-    return n_games * 10 * len(markets) * n_regions(sharp, exchanges) + 2
 
 
 def past_games(sport, day):

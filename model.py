@@ -1292,7 +1292,6 @@ def fresh_mean(rows, weights=None):
     return mu_f, n_old, why
 
 
-_NBA_PRIORS = None
 _LEAGUE_PRIORS = {}
 
 

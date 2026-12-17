@@ -5,33 +5,13 @@ a simple parser handles lines like "LeBron James over 25.5 points -110" or "Celt
 """
 import json
 import math
-import os
 import re
 
 import core
+import quickadd
 
 MARKETS = sorted({*core.MARKET_NAMES.values()})
-SYN = {  # words people type -> the app's market names
-    "pts": "Points", "points": "Points", "point": "Points",
-    "reb": "Rebounds", "rebs": "Rebounds", "rebounds": "Rebounds", "boards": "Rebounds",
-    "ast": "Assists", "asts": "Assists", "assists": "Assists",
-    "3pm": "3PM", "threes": "3PM", "3s": "3PM", "3-pointers": "3PM", "three pointers": "3PM",
-    "pra": "Pts+Reb+Ast", "pts+reb+ast": "Pts+Reb+Ast", "points rebounds assists": "Pts+Reb+Ast",
-    "pr": "Pts+Reb", "pts+reb": "Pts+Reb", "pa": "Pts+Ast", "pts+ast": "Pts+Ast",
-    "ra": "Reb+Ast", "reb+ast": "Reb+Ast",
-    "blocks": "Blocks", "blk": "Blocks", "steals": "Steals", "stl": "Steals", "turnovers": "Turnovers",
-    "sog": "Shots on Goal", "shots": "Shots on Goal", "shots on goal": "Shots on Goal",
-    "goals": "Goals", "saves": "Saves", "blocked shots": "Blocked Shots", "ppp": "PP Points",
-    "pass yds": "Pass Yds", "passing yards": "Pass Yds", "pass yards": "Pass Yds",
-    "rush yds": "Rush Yds", "rushing yards": "Rush Yds", "rush yards": "Rush Yds",
-    "rec yds": "Rec Yds", "receiving yards": "Rec Yds", "rec yards": "Rec Yds",
-    "receptions": "Receptions", "catches": "Receptions", "rush+rec yds": "Rush+Rec Yds",
-    "pass tds": "Pass TDs", "passing tds": "Pass TDs", "completions": "Completions",
-    "hits": "Hits", "total bases": "Total Bases", "tb": "Total Bases",
-    "strikeouts": "Strikeouts", "ks": "Strikeouts", "k": "Strikeouts",
-    "team total": "Team Total",
-    "total": "Game Total", "game total": "Game Total",
-}
+SYN = quickadd.MARKET_SYN  # one synonym table, shared with quick-add
 
 
 def norm_market(m):

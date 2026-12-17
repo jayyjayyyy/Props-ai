@@ -53,7 +53,6 @@ import argparse
 import json
 import math
 import os
-import re
 import sys
 import time
 import urllib.error
@@ -440,37 +439,6 @@ def supabase_get(table, params, env=None, timeout=30):
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8") or "[]")
 
-
-def load_player_logs(league, player, weeks=5, limit=100, env=None):
-    """Stored game logs for one player (name or player_key), newest first.
-    Rows carry the same `stats` dict shape model.season_log produces."""
-    start, _ = window(weeks)
-    limit = max(1, min(int(limit), 1000)) if isinstance(limit, (int, float)) \
-        and math.isfinite(limit) else 100
-    # Rows written before the accent-folding key carry the legacy key;
-    # match either so stored logs don't vanish during the transition.
-    from names import legacy_player_key
-    keys = {pkey(player), legacy_player_key(player)}
-    params = {"select": "*", "league": f"eq.{league.upper()}",
-              "game_date": f"gte.{start.isoformat()}",
-              "order": "game_date.desc", "limit": str(limit)}
-    if len(keys) == 1:
-        params["player_key"] = f"eq.{keys.pop()}"
-    else:
-        params["or"] = "(" + ",".join(f"player_key.eq.{k}" for k in sorted(keys)) + ")"
-    return supabase_get(PLAYERS_TABLE, params, env=env)
-
-
-def load_team_results(league, team_id, weeks=5, limit=100, env=None):
-    """Stored results involving one ESPN team id, newest first."""
-    start, _ = window(weeks)
-    limit = max(1, min(int(limit), 1000)) if isinstance(limit, (int, float)) \
-        and math.isfinite(limit) else 100
-    return supabase_get(GAMES_TABLE, {
-        "select": "*", "league": f"eq.{league.upper()}",
-        "or": f"(home_team_id.eq.{team_id},away_team_id.eq.{team_id})",
-        "game_date": f"gte.{start.isoformat()}",
-        "order": "game_date.desc", "limit": str(limit)}, env=env)
 
 
 def stored_completed_ids(league, since, env=None):

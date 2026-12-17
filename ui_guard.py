@@ -166,9 +166,6 @@ def repair_index_state(state, key, count):
     return fixed
 
 
-def dict_or(value):
-    return value if isinstance(value, dict) else {}
-
 
 def text(value, cap=300):
     if value is None or isinstance(value, (dict, list, tuple, set)):

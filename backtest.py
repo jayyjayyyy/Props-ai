@@ -126,8 +126,6 @@ def _clv(row):
     return close - implied
 
 
-def _event_key(r):
-    return str(r.get("event_id") or r.get("commence_time") or r.get("pick_key") or "")
 
 def _fold_bounds(rows, folds):
     """Expanding folds blocked by event: an event never splits train/test.

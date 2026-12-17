@@ -207,11 +207,6 @@ def mark_alerted(sb, entry, row, now=None):
              "last_alert_price": current_price(entry, row)})
 
 
-def tracked_event_ids(sb):
-    """Event ids that must get a closing snapshot: clicked + watchlisted."""
-    clicked, watched = tracked_event_id_sets(sb)
-    return clicked | watched
-
 
 def tracked_event_id_sets(sb):
     """(clicked, watchlisted) event ids, kept separate: a game Justin merely

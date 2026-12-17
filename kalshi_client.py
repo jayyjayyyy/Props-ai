@@ -342,10 +342,6 @@ def _event_blob(q):
     return re.sub(r"^\d{2}[A-Z]{3}\d{2}", "", parts[1].upper())
 
 
-def _code(name, abbr):
-    raw = ((abbr or {}).get(name) or "").upper()
-    return raw
-
 
 def _split_codes(blob, codes):
     """Pull concatenated abbreviations out of a ticker chunk. 'BUFOTT' → ['BUF', 'OTT']."""

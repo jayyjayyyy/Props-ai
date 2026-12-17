@@ -1,5 +1,4 @@
 """Pick-card checks, the stale-data banner, the CSV import, and the ROI panel."""
-import math
 import re
 
 import ui_guard

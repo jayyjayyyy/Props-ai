@@ -63,10 +63,6 @@ def parse_csv(text, keep=None):
     return rows
 
 
-_PUNCT = re.compile(r"[^a-z ]")
-_SUFFIX = re.compile(r"\b(jr|sr|ii|iii|iv|v)\b")
-
-
 def norm(s):
     """Player-name key used to match Underdog / Kalshi / sportsbook names to
     box-score names. Same rules as names.player_key (the sim package stays
