@@ -740,11 +740,27 @@ def main():
         sim_cal.refit_from_core(core)
     except Exception as e:
         print("sim CAL refit failed (will retry next pull):", redact(e))
+    # Full-database guard: stat loading is the part of the pull that
+    # grows the database, so it pauses near the free plan's 500 MB.
+    # Picks, grading and learning above have already written.
     try:
-        import auto_backfill
-        auto_backfill.run_from_pull(core)
+        db_space = core.db_space_check()
     except Exception as e:
-        print("auto-backfill failed (will retry next pull):", redact(e))
+        print("database size check failed (non-fatal):", redact(e))
+        db_space = {"mb": None, "paused": False}
+    if db_space.get("mb") is not None:
+        print(f"database size: {db_space['mb']:.0f} of "
+              f"{db_space.get('limit_mb', 500)} MB")
+    if db_space.get("paused"):
+        print(f"auto-backfill and history warehouse paused: database at "
+              f"{db_space['mb']:.0f} MB, pause point "
+              f"{db_space.get('pause_mb', 0):.0f} MB")
+    else:
+        try:
+            import auto_backfill
+            auto_backfill.run_from_pull(core)
+        except Exception as e:
+            print("auto-backfill failed (will retry next pull):", redact(e))
     # 7. Historical stats warehouse (history_warehouse.py): free
     # multi-season reference data, bounded budget, zero odds credits,
     # never fatal. Reference/training data only -- live probabilities
@@ -752,8 +768,9 @@ def main():
     # HISTORY_WAREHOUSE variable is "on": its rows filled the free
     # database on Dec 17 2026.
     try:
-        import history_warehouse
-        history_warehouse.run_from_pull(core)
+        if not db_space.get("paused"):
+            import history_warehouse
+            history_warehouse.run_from_pull(core)
     except Exception as e:
         print("history warehouse failed (will retry next pull):", redact(e))
     # 8. Shadow trainer (shadow_trainer.py): refits history-trained

@@ -8,7 +8,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from names import player_key
+from names import player_key, team_name_key
 
 LOCAL_TZ = ZoneInfo("America/New_York")
 
@@ -214,10 +214,9 @@ def _team_key(name):
     return " ".join(w[-2:]) if w[-1] == "sox" else w[-1]
 
 def _team_full(name):
-    """Full-name key, mirroring core.team_full (keeps same-nickname schools apart)."""
-    n = " ".join(str(name or "").lower().replace(".", "").replace("&", "and")
-                 .replace("'", "").split())
-    return ("la " + n[12:]) if n.startswith("los angeles ") else n
+    """Full-name key, the same as core.team_full (keeps same-nickname schools apart,
+    folds accents and 'St'/'State' spellings)."""
+    return team_name_key(name)
 
 def _score_int(v):
     try:

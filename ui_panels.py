@@ -422,6 +422,12 @@ def health_banner():
         # each pull): seasons loaded per league, accuracy flags.
         hist = core.setting("history_warehouse") if core.SB_ON else None
         info.extend(history_lines(hist))
+        # Database size (the pull's full-database guard saves it).
+        from logutil import db_size_lines
+        dbs = core.setting("db_size") if core.SB_ON else None
+        db_info, db_warns = db_size_lines(dbs)
+        info.extend(db_info)
+        bits.extend(db_warns)
         # Shadow trainer (shadow_trainer.py saves it each pull):
         # challengers learning from landed history chunks, graded in
         # shadow only -- live picks never read it.
