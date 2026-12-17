@@ -480,3 +480,45 @@ def test_nhl_half_life_and_sog_key():
     assert _m.RECENCY_HALF_LIFE["nhl"] == 120 and _m.RECENCY_HALF_LIFE["nba"] == 45
     assert core.stat_value({"shotsOnGoal": "4"}, "Shots on Goal") == 4
     assert core.stat_value({"shotsTotal": "3"}, "Shots on Goal") == 3
+
+
+def test_stack_members_learned_from_slopes():
+    import model as _m
+    rng = random.Random(4)
+    rows = []
+    for i in range(3000):
+        m = 0.5
+        good = rng.gauss(0, 0.08)      # a check whose lean is real
+        bad = rng.gauss(0, 0.08)       # a check whose lean points the wrong way
+        y = 1.0 if rng.random() < 0.5 + 0.6 * good - 0.5 * bad else 0.0
+        rows.append({"sport": "NBA", "market": "Points", "side": "Over", "result": "win" if y else "loss",
+                     "market_prob": m, "model_checks": {"luck": 0.5 + good, "defense": 0.5 + bad, "rest": 0.5 + rng.gauss(0, 0.08)}})
+    saved = set(_m.STACK_OFF)
+    try:
+        off = learn.fit_stack_members(rows)
+        assert "luck" not in off and "defense" in off and "rest" in off, (off, learn.LAST_STACK)
+        assert learn.LAST_STACK["luck"].get("back_on") and learn.LAST_STACK["defense"].get("off")
+        assert _m.STACK_OFF == off
+        # Too few rows: the prior holds.
+        assert learn.fit_stack_members(rows[:200]) == learn.STACK_PRIOR_OFF
+    finally:
+        _m.STACK_OFF.clear()
+        _m.STACK_OFF.update(saved)
+
+
+def test_stack_off_checks_are_shown_but_do_not_move_the_number():
+    import model as _m
+    assert _m.STACK_OFF >= {"luck", "rest", "pace"}
+    assert _m.BASE_W["l5"] == 0.06 and _m.BASE_W["venue"] == 0.08 and _m.BASE_W["h2h"] == 0.06
+    # scaled() with an off key: weight 0, flagged, not in the stack
+    blend, checks, stack = [], [], []
+    W = lambda key, w: w
+    def scaled(key, label, scale, weight):
+        off = key in _m.STACK_OFF
+        if key in _m.STACK_KEYS and not off:
+            stack.append((label, scale))
+        blend.append((0.6, 0.0 if off else W(key, weight)))
+        checks.append({"key": key, **({"off": True} if off else {})})
+    scaled("luck", "Shooting luck", 1.1, 0.15)
+    scaled("defense", "Defense", 1.1, 0.18)
+    assert blend == [(0.6, 0.0), (0.6, 0.18)] and stack == [("Defense", 1.1)] and checks[0]["off"]

@@ -5048,6 +5048,12 @@ def _learn_impl():
                                         "info": dict(learn_mod.LAST_SHARP)}
     except Exception as _exc:
         log_fail("sharp anchor", _exc)
+    # Which context nudges stay in the projection (learn.fit_stack_members).
+    try:
+        LEARN_REPORT["stack_members"] = {"off": sorted(learn_mod.fit_stack_members(oldest)),
+                                         "slopes": dict(learn_mod.LAST_STACK)}
+    except Exception as _exc:
+        log_fail("stack members", _exc)
     # How much of the app's lean away from the books has been real (validation.edge_realization).
     try:
         import validation as _val
@@ -5408,6 +5414,13 @@ def learn_summary():
         ci = er.get("ci95") or [None, None]
         out.append(("Edge realized", f"{er['slope']:.2f} of the app's lean away from the books has shown up in results "
                     f"(95% CI {ci[0]:.2f} to {ci[1]:.2f}, n={er['n']}). 1.0 = fully real, 0 = none."))
+    sm = LEARN_REPORT.get("stack_members") or {}
+    off = sm.get("off") if sm else sorted(model.STACK_OFF)
+    if off:
+        names_ = model.CHECK_NAMES
+        out.append(("Context nudges shown only", ", ".join(names_.get(k, k) for k in off)
+                    + ". On your graded bets these moved the number away from what happened, so they no "
+                    "longer move the projection; a nudge comes back once its slope turns positive."))
     out.append(("Books must clear the price", "A PLAY needs the books' own no-vig chance at or above what the price "
                 "needs (Kalshi after fees, or the best book's implied odds). Picks the books did not back hit 46% "
                 "against a 52% break-even; the ones they backed hit 55% vs 54%."))

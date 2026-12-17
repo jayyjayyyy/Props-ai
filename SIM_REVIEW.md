@@ -458,3 +458,28 @@ books-must-clear rule.
 
 NCAAB, 250,000 player-games (12+ minutes), 120,000 priced lines: 45-day half-life beat 20 and
 120 in every season; width 1.0 vs 1.2 a tie. The NBA settings the college model uses hold.
+
+### Which context checks carry information (graded NBA props, adopted)
+
+Every graded board row saves each check's own probability. On ~10,000 NBA prop rows (Dec 12-17),
+the slope of (result - books) on (check - books):
+
+| Check | n | Slope | | Check | n | Slope |
+|---|---|---|---|---|---|---|
+| Game simulation | 10,230 | +0.35 | | Projection | 10,308 | +0.06 |
+| Blowout risk | 990 | +0.27 | | Season hit rate | 10,308 | +0.03 |
+| Teammate returning | 312 | +0.24 | | Game environment | 8,460 | +0.01 |
+| Defense vs position | 10,308 | +0.18 | | Home / away split | 10,290 | −0.03 |
+| Opponent-adjusted (trial) | 5,680 | +0.14 | | vs this opponent | 7,740 | −0.03 |
+| Minutes trend | 10,308 | +0.12 | | Last 5 | 9,924 | −0.06 |
+| Last 10 | 10,268 | +0.08 | | Rest & travel | 4,716 | −0.12 |
+| | | | | Pace | 2,330 | −0.16 |
+| | | | | Shooting luck | 3,588 | −0.18 |
+
+The combined context stack read −0.07 with the bottom three in it. The stack is the one place the
+learner could not reach (its multipliers skip stack members), so membership is now evidence-driven:
+`model.STACK_OFF` starts as {shooting luck, rest, pace} -- computed and shown on the card, no longer
+moving the projection or the blend -- and `learn.fit_stack_members` re-measures every key's slope
+with a 95% CI on each refit, switching a member off when its CI sits below zero and back on when
+it sits above. Last 5, home/away and head-to-head start at half their old blend weight (0.06, 0.08,
+0.06); `learn.walk_forward` tunes multipliers on top as before.

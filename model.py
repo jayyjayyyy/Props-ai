@@ -63,6 +63,15 @@ TRIAL_KEYS = ("permin", "oppadj", "fresh", "stack")
 # agree don't add up. The "stack" trial applies them all to the projection at once.
 STACK_KEYS = {"blowout", "rest", "return", "mateback", "luck", "nhlrole", "targets", "defout",
               "defense", "mates", "role", "weather", "starter", "env", "pace"}
+# Context checks that are computed and shown but no longer move the projection
+# or the blend. Graded NBA props (Dec 12-17 2026, ~10k rows): the slope of
+# (result - books) on (check - books) was +0.27 for blowout, +0.24 teammate
+# back, +0.18 defense -- real information -- but -0.18 for shooting luck
+# (n=3,588), -0.16 pace (2,330) and -0.12 rest (4,716): those nudges moved the
+# number away from what happened. The combined stack read -0.07 with them in.
+# learn.fit_stack_members re-measures every key with a confidence interval
+# and can switch a member off or back on; this is the starting set.
+STACK_OFF = {"luck", "rest", "pace"}
 # Date recency half-life (days) by kind; index weights remain a fallback.
 # Calendar half-life of a player's past games. NBA 45 and NHL 120 were checked on
 # three archived seasons (scripts/archive_fit.py, Dec 2026): NBA 20 vs 45 was a
@@ -78,7 +87,10 @@ SEASON_GAP_DAYS = 75  # a gap this long between two of his games is an off-seaso
 TAG_SCALE = {"doubtful": 0.85, "pending": 0.95}
 TRIAL_ON = set()
 # Each check's default weight in the blend, and its name in Settings → Model weights.
-BASE_W = {"proj": 0.30, "l5": 0.12, "l10": 0.18, "season": 0.12, "venue": 0.16, "h2h": 0.12,
+# l5 / venue / h2h start at half their old weight: on the same graded rows their
+# slopes were -0.06, -0.03 and -0.03 (the books already know a player's last five
+# and his splits), l10 +0.08. learn.walk_forward still tunes multipliers on top.
+BASE_W = {"proj": 0.30, "l5": 0.06, "l10": 0.18, "season": 0.12, "venue": 0.08, "h2h": 0.06,
           "defense": 0.18, "env": 0.25, "volume": 0.25, "blowout": 0.15, "rest": 0.10, "return": 0.15,
           "mateback": 0.12, "luck": 0.15, "nhlrole": 0.12, "targets": 0.15, "defout": 0.12,
           "role": 0.15, "weather": 0.12, "starter": 0.12, "mates": 0.12, "pace": 0.15,
@@ -1518,11 +1530,14 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     stack = []
 
     def scaled(key, label, scale, weight, detail, n=0):
-        if key in STACK_KEYS:
+        off = key in STACK_OFF
+        if key in STACK_KEYS and not off:
             stack.append((label, scale))
         p_x, _ = model_prob(vals[:20], line, side, market, scale, sport=sport, **mp_kw)
-        blend.append((p_x, W(key, weight)))
-        checks.append({"key": key, "label": label, "prob": p_x, "n": n, "detail": detail})
+        blend.append((p_x, 0.0 if off else W(key, weight)))
+        checks.append({"key": key, "label": label, "prob": p_x, "n": n,
+                       "detail": detail + (" · shown only: graded bets say this nudge does not help" if off else ""),
+                       **({"off": True} if off else {})})
 
     trial_mix = []
 
@@ -1980,11 +1995,14 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         if not x:
             continue
         if x.get("scale") is not None:
-            if key in STACK_KEYS:
+            off = key in STACK_OFF
+            if key in STACK_KEYS and not off:
                 stack.append((x["label"], x["scale"]))
             p_x, _ = model_prob(vals[:20], line, side, market, x["scale"], sport=sport, **mp_kw)
-            blend.append((p_x, W(key, x["weight"])))
-            checks.append({"key": key, "label": x["label"], "prob": p_x, "n": x.get("n", 0), "detail": x["detail"]})
+            blend.append((p_x, 0.0 if off else W(key, x["weight"])))
+            checks.append({"key": key, "label": x["label"], "prob": p_x, "n": x.get("n", 0),
+                           "detail": x["detail"] + (" · shown only" if off else ""),
+                           **({"off": True} if off else {})})
         else:
             checks.append({"key": key, "label": x["label"], "prob": None, "n": 0, "detail": x["detail"]})
         if x.get("risk"):
@@ -2021,6 +2039,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             keep.append((c["prob"], wgt))
         keep.append((p_adj, W("proj", 0.30) + 0.25))
         blend = keep
+    blend = [(p, w) for p, w in blend if w > 0] or blend
     prob = sum(p * w for p, w in blend) / sum(w for _, w in blend)
     if trial_mix:
         prob = (1 - TRIAL_SHARE * len(trial_mix)) * prob + TRIAL_SHARE * sum(trial_mix)
