@@ -5418,7 +5418,10 @@ def learn_summary():
     off = sm.get("off") if sm else sorted(model.STACK_OFF)
     if off:
         names_ = model.CHECK_NAMES
+        per = "; ".join(f"{sp}: {', '.join(names_.get(k, k) for k in sorted(v)) or 'none'}"
+                        for sp, v in sorted(model.STACK_OFF_BY_SPORT.items()) if v != set(off))
         out.append(("Context nudges shown only", ", ".join(names_.get(k, k) for k in off)
+                    + (f" (own sets -- {per})" if per else "")
                     + ". On your graded bets these moved the number away from what happened, so they no "
                     "longer move the projection; a nudge comes back once its slope turns positive."))
     out.append(("Books must clear the price", "A PLAY needs the books' own no-vig chance at or above what the price "

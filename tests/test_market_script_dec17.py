@@ -497,13 +497,15 @@ def test_stack_members_learned_from_slopes():
     try:
         off = learn.fit_stack_members(rows)
         assert "luck" not in off and "defense" in off and "rest" in off, (off, learn.LAST_STACK)
-        assert learn.LAST_STACK["luck"].get("back_on") and learn.LAST_STACK["defense"].get("off")
-        assert _m.STACK_OFF == off
+        assert learn.LAST_STACK["*"]["luck"].get("back_on") and learn.LAST_STACK["*"]["defense"].get("off")
+        assert _m.STACK_OFF == off and _m.STACK_OFF_BY_SPORT.get("NBA") == off
+        assert _m.stack_off("NBA") == off and _m.stack_off("NHL") == off   # NHL has no rows: shared set
         # Too few rows: the prior holds.
         assert learn.fit_stack_members(rows[:200]) == learn.STACK_PRIOR_OFF
     finally:
         _m.STACK_OFF.clear()
         _m.STACK_OFF.update(saved)
+        _m.STACK_OFF_BY_SPORT.clear()
 
 
 def test_stack_off_checks_are_shown_but_do_not_move_the_number():

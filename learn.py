@@ -452,7 +452,7 @@ def fit_stack_members(rows, prior_off=STACK_PRIOR_OFF, min_n=STACK_MEMBER_MIN):
     with a 95% CI over graded prop rows. A check comes OUT when its CI sits
     below zero and goes back IN when its CI sits above zero; otherwise the
     prior holds. Returns the off-set (also written to model.STACK_OFF)."""
-    xs = {}
+    xs = {}   # (sport or "*", key) -> [(check - books, result - books)]
     for r in rows or []:
         m = _prob(r.get("market_prob"))
         res = r.get("result")
@@ -463,38 +463,59 @@ def fit_stack_members(rows, prior_off=STACK_PRIOR_OFF, min_n=STACK_MEMBER_MIN):
         if mk in ("Spread", "Game Total", "Moneyline", "Team Total") or mk[:2] in ("1H", "1Q", "1P"):
             continue
         y = 1.0 if res in ("win", "hit") else 0.0
+        sport = _key(r.get("sport"))
         for k, v in mc.items():
             p = _prob(v)
             if p is None:
                 continue
-            xs.setdefault(_key(k), []).append((p - m, y - m))
-    off = set(prior_off)
-    report = {}
-    for k, pairs in xs.items():
-        n = len(pairs)
-        sxx = sum(a * a for a, _ in pairs)
-        if n < min_n or sxx <= 0:
-            report[k] = {"n": n, "slope": None}
-            continue
-        b = sum(a * c for a, c in pairs) / sxx
-        se = math.sqrt(sum((c - b * a) ** 2 for a, c in pairs) / max(n - 1, 1) / sxx)
-        lo, hi = b - 1.96 * se, b + 1.96 * se
-        report[k] = {"n": n, "slope": round(b, 3), "ci95": [round(lo, 3), round(hi, 3)]}
-        if hi < 0:
-            off.add(k)
-            report[k]["off"] = True
-        elif lo > 0 and k in off:
-            off.discard(k)
-            report[k]["back_on"] = True
+            xs.setdefault(("*", _key(k)), []).append((p - m, y - m))
+            if sport:
+                xs.setdefault((sport, _key(k)), []).append((p - m, y - m))
+
+    def _decide(scope):
+        off = set(prior_off)
+        rep = {}
+        for (sc, k), pairs in xs.items():
+            if sc != scope:
+                continue
+            n = len(pairs)
+            sxx = sum(a * a for a, _ in pairs)
+            if n < min_n or sxx <= 0:
+                rep[k] = {"n": n, "slope": None}
+                continue
+            b = sum(a * c for a, c in pairs) / sxx
+            se = math.sqrt(sum((c - b * a) ** 2 for a, c in pairs) / max(n - 1, 1) / sxx)
+            lo, hi = b - 1.96 * se, b + 1.96 * se
+            rep[k] = {"n": n, "slope": round(b, 3), "ci95": [round(lo, 3), round(hi, 3)]}
+            if hi < 0:
+                off.add(k)
+                rep[k]["off"] = True
+            elif lo > 0 and k in off:
+                off.discard(k)
+                rep[k]["back_on"] = True
+        return off, rep
+
+    off, report = _decide("*")
+    by_sport = {}
+    sport_reports = {}
+    for sc in sorted({s for s, _k in xs if s != "*"}):
+        o, rep = _decide(sc)
+        # A sport gets its own set only when it decided something itself.
+        if any(v.get("off") or v.get("back_on") for v in rep.values()):
+            by_sport[sc] = o
+        sport_reports[sc] = rep
     try:
         import model as _model
-        off &= set(_model.STACK_KEYS)
+        keys = set(_model.STACK_KEYS)
+        off &= keys
         _model.STACK_OFF.clear()
         _model.STACK_OFF.update(off)
+        _model.STACK_OFF_BY_SPORT.clear()
+        _model.STACK_OFF_BY_SPORT.update({sc: (o & keys) for sc, o in by_sport.items()})
     except Exception:
         pass
     LAST_STACK.clear()
-    LAST_STACK.update(report)
+    LAST_STACK.update({"*": report, **sport_reports})
     return off
 
 

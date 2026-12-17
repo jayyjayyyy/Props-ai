@@ -72,6 +72,13 @@ STACK_KEYS = {"blowout", "rest", "return", "mateback", "luck", "nhlrole", "targe
 # learn.fit_stack_members re-measures every key with a confidence interval
 # and can switch a member off or back on; this is the starting set.
 STACK_OFF = {"luck", "rest", "pace"}
+STACK_OFF_BY_SPORT = {}   # sport -> set, filled by learn.fit_stack_members when a sport has enough rows
+
+
+def stack_off(sport=None):
+    """Context checks shown only, for this sport (its own learned set, else the shared one)."""
+    own = STACK_OFF_BY_SPORT.get(sport) if sport else None
+    return own if isinstance(own, set) else STACK_OFF
 # Date recency half-life (days) by kind; index weights remain a fallback.
 # Calendar half-life of a player's past games. NBA 45 and NHL 120 were checked on
 # three archived seasons (scripts/archive_fit.py, Dec 2026): NBA 20 vs 45 was a
@@ -1529,8 +1536,10 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
 
     stack = []
 
+    _off = stack_off(sport)
+
     def scaled(key, label, scale, weight, detail, n=0):
-        off = key in STACK_OFF
+        off = key in _off
         if key in STACK_KEYS and not off:
             stack.append((label, scale))
         p_x, _ = model_prob(vals[:20], line, side, market, scale, sport=sport, **mp_kw)
@@ -1995,7 +2004,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         if not x:
             continue
         if x.get("scale") is not None:
-            off = key in STACK_OFF
+            off = key in _off
             if key in STACK_KEYS and not off:
                 stack.append((x["label"], x["scale"]))
             p_x, _ = model_prob(vals[:20], line, side, market, x["scale"], sport=sport, **mp_kw)

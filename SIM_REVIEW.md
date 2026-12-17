@@ -483,3 +483,10 @@ moving the projection or the blend -- and `learn.fit_stack_members` re-measures 
 with a 95% CI on each refit, switching a member off when its CI sits below zero and back on when
 it sits above. Last 5, home/away and head-to-head start at half their old blend weight (0.06, 0.08,
 0.06); `learn.walk_forward` tunes multipliers on top as before.
+
+Per sport: NFL's first week (538 prop rows) put target share at +0.98 (CI low +0.60, real) and its
+defense / environment / weather nudges below zero; NHL was noise apart from game environment
+(+0.33). Too thin to switch anything by hand (a week of NFL is ~13 correlated games), so
+`fit_stack_members` now decides per sport as well as pooled: a sport gets its own off-set
+(`model.STACK_OFF_BY_SPORT`, read by `model.stack_off(sport)`) once one of its checks clears
+1,000 rows with a CI on one side of zero; until then it uses the shared set.
