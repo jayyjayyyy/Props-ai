@@ -350,6 +350,26 @@ def finals_memory_lines(status, now):
     return info, warns
 
 
+def db_size_lines(status):
+    """(info, warnings) for the database size the scheduled pull saves
+    (db_size setting): a quiet size line, and a warning once the pull has
+    paused stat loading because the free database is nearly full. Pure."""
+    st = _as_dict(status)
+    if not st:
+        return [], []
+    try:
+        mb = float(st.get("mb"))
+        limit = float(st.get("limit_mb") or 500)
+    except (TypeError, ValueError):
+        return [], []
+    info = [f"Database: {mb:.0f} of {limit:.0f} MB used"]
+    warns = []
+    if st.get("paused"):
+        warns.append(f"database nearly full ({mb:.0f} of {limit:.0f} MB): "
+                     "new stat loading paused")
+    return info, warns
+
+
 def history_lines(status):
     """Plain-English historical-warehouse coverage line from the
     history_warehouse setting the scheduled pull saves: seasons loaded

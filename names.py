@@ -83,3 +83,42 @@ def legacy_player_key(name):
     stored rows written under it; never for new joins."""
     w = re.sub(r"[^a-z ]", "", str(name or "").lower()).split()
     return " ".join(x for x in w if x not in _SUFFIXES)
+
+
+# Odds-feed school spellings ESPN writes another way, after team_name_key's
+# folding. Each entry was checked against every ESPN NCAAB name stored on
+# Dec 17 2026: the right side is ESPN's spelling, and no other ESPN team
+# shares it.
+_TEAM_ALIAS = {
+    "central connecticut state blue devils": "central connecticut blue devils",
+    "tenn martin skyhawks": "ut martin skyhawks",
+    "albany great danes": "ualbany great danes",
+    "florida intl golden panthers": "florida international panthers",
+    "loyola md greyhounds": "loyola maryland greyhounds",
+}
+
+
+def team_name_key(name):
+    """Full team-name match key shared by grading, injuries and scores.
+
+    The Odds API and ESPN spell the same team differently: accents
+    ("Montréal" vs "Montreal"), "St" vs "State" ("Morehead St Eagles" vs
+    "Morehead State Eagles"), dashes and brackets ("UT-Arlington",
+    "Loyola (MD)") and a few school names. Until Dec 17 2026 those games
+    never matched ESPN, so their bets were never graded or learned from.
+    The key still keeps different schools apart ("Georgia Bulldogs" vs
+    "Mississippi State Bulldogs"): it only folds spelling, never drops a
+    word, apart from the checked aliases above."""
+    s = _fold(name).replace("&", " and ")
+    s = re.sub(r"[.'\u2018\u2019\u02bb()]", "", s).replace("-", " ")
+    words = s.split()
+    if not words:
+        return ""
+    # A leading "St" is Saint (St. Louis, St. John's); anywhere else it
+    # is State (Morehead St, Plattsburgh St).
+    words = ["saint" if (w == "st" and i == 0) else "state" if w == "st" else w
+             for i, w in enumerate(words)]
+    n = " ".join(words)
+    if n.startswith("los angeles "):
+        n = "la " + n[12:]
+    return _TEAM_ALIAS.get(n, n)

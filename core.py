@@ -31,7 +31,7 @@ import signals as signals_mod
 import usage_feeds
 from logutil import log_fail, classify_db_error, note_success, redact, clear_where
 from pricing import canonical_prob, decimal, devig, fmt_odds, implied
-from names import player_key as _player_key
+from names import player_key as _player_key, team_name_key as _team_name_key
 
 
 import time as _time
@@ -740,9 +740,10 @@ def tkey(name):
 
 
 def team_full(name):
-    """Full-name match key, so 'Georgia Bulldogs' and 'Mississippi State Bulldogs' stay apart."""
-    n = " ".join(name.lower().replace(".", "").replace("&", "and").replace("'", "").split())
-    return ("la " + n[12:]) if n.startswith("los angeles ") else n
+    """Full-name match key, so 'Georgia Bulldogs' and 'Mississippi State Bulldogs' stay apart.
+    names.team_name_key also folds accents and 'St'/'State' so Odds API and ESPN spellings of
+    the same team ('Montréal', 'Morehead St') match and their bets get graded."""
+    return _team_name_key(name)
 
 
 def same_team(espn_name, odds_name):
@@ -937,6 +938,55 @@ def clear_setting(name):
         _SETTINGS["local"].pop(name, None)
         _SETTINGS["gen"] += 1
     _BIG_SETTINGS.pop(name, None)
+
+
+# Full-database guard. The free Supabase plan stops at 500 MB and turns
+# the database read-only when it is full (Dec 17 2026: 80 minutes, three
+# odds pulls missed). The pull pauses new stat loading at DB_PAUSE_MB so
+# picks, grading and learning keep room to write.
+DB_LIMIT_MB = 500
+DB_PAUSE_MB = 440
+
+
+def db_size_mb():
+    """Database size in MB from the props_db_size_mb() function
+    (supabase/db_size.sql), or None when it can't be read (function not
+    created yet, no Supabase, or an error). None never pauses anything."""
+    if not SB_ON:
+        return None
+    try:
+        v = sb("POST", "rpc/props_db_size_mb", json={})
+        if isinstance(v, list) and v:
+            v = v[0]
+        if isinstance(v, dict):
+            v = next(iter(v.values()), None)
+        mb = float(v)
+        return mb if math.isfinite(mb) and mb >= 0 else None
+    except Exception:
+        return None
+
+
+def db_space_check(size_mb=None, pause_mb=None, save=True):
+    """{"mb", "limit_mb", "pause_mb", "paused", "at"} for this pull, saved
+    as the db_size setting for the status line. paused is True only when
+    the size is known and at or past pause_mb."""
+    mb = db_size_mb() if size_mb is None else size_mb
+    try:
+        pause = float(pause_mb if pause_mb is not None
+                      else os.environ.get("DB_PAUSE_MB") or DB_PAUSE_MB)
+        if not math.isfinite(pause) or pause <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        pause = float(DB_PAUSE_MB)
+    out = {"at": datetime.now(timezone.utc).isoformat(), "mb": mb,
+           "limit_mb": DB_LIMIT_MB, "pause_mb": pause,
+           "paused": bool(mb is not None and mb >= pause)}
+    if save and mb is not None:
+        try:
+            save_setting("db_size", out)
+        except Exception as _exc:
+            log_fail("core", _exc)
+    return out
 
 
 def setting_fresh(name):
