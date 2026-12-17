@@ -249,6 +249,22 @@ def evaluate(r, profile):
         else:
             _add(checks, "staleness", "Data freshness", "na", "No timestamps on this saved row", blocks=False)
 
+    # Books must clear the price: the no-vig market chance (sharp-tilted,
+    # Justin: without Kalshi) at or above what the price needs. See
+    # core.books_clear_price for the graded record behind it.
+    if p.get("books_clear_price", True):
+        try:
+            import core as _core
+            bc = _core.books_clear_price(r)
+        except Exception:
+            bc = None
+        if bc is None:
+            _add(checks, "books", "Books clear the price", "na", "No market chance or price to compare", blocks=False)
+        else:
+            _add(checks, "books", "Books clear the price", "pass" if bc[0] else "fail", bc[1])
+    else:
+        _add(checks, "books", "Books clear the price", "na", "Off in this profile", blocks=False)
+
     # 70% is a player-prop floor. Team sides, totals, and moneylines are not held to it.
     if not team:
         floor = _threshold(p.get("player_min_prob"), 0.0)

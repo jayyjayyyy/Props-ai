@@ -564,6 +564,8 @@ def prob_meta(r):
         "_meta_kalshi_fair": _finite_prob((r.get("kalshi") or {}).get("fair"))
         if isinstance(r.get("kalshi"), dict) else None,
         "_meta_sharp_anchor_w": _num(r.get("sharp_anchor_w")),
+        "_meta_books_clear": (True if r.get("books_clear") else False) if "books_clear" in r else None,
+        "_meta_books_need": _num(r.get("books_need")),
         "_meta_steam": True if signals_mod.steam_flag(r) else None,
         "_meta_stale": True if signals_mod.stale_flag(r) else None,
         # Officials crew (assignment only; no tendency claim). Recorded so
@@ -3102,6 +3104,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             gates["Price"] = ("fail", "EV is unreadable at this price")
         elif _ev >= ev_min and (one_ := one_book_edge(r, p, ev_min)):
             gates["Price"] = ("fail", one_)
+        elif _ev >= ev_min and (bc_ := books_clear_price(r)) and not bc_[0]:
+            gates["Price"] = ("fail", bc_[1])
         elif _ev >= ev_min:
             gates["Price"] = ("pass", f"{_ev:+.1f}% EV at {r.get('best odds')} ({r.get('book')})" + bar)
         else:
@@ -3295,6 +3299,52 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
 
 
 THIN_FULL, THIN_K = 20, 5  # 20+ games = full trust in the stats model's edge
+
+
+# Books must clear the price too. Graded boards Dec 12-17 2026 (props with a
+# best book price): where the app said +EV but the books' own no-vig chance
+# sat under the price's break-even, those bets hit 46% against a 52%
+# break-even (n=564) and 45% vs 48% when the books were 3+ points under
+# (n=197). Where the books' number cleared the price as well, they hit 55%
+# vs a 54% break-even (n=149) -- the only bucket that paid. Team props were
+# worse (37% vs 53% when the books were neutral, n=83). An edge the books
+# do not see has not been real; a price better than the books' fair number
+# is the edge that has. So a PLAY needs the market's chance (the sharp-tilted
+# no-vig consensus) at or above what the price needs: the Kalshi cost after
+# fees when the bet is a Kalshi contract, else the best price's implied chance.
+BOOKS_CLEAR_SLACK = 0.0
+
+
+def books_clear_price(r):
+    """(ok, detail) for the books-clear-the-price rule, or None when the row has
+    no market chance or no price to compare."""
+    if not isinstance(r, dict):
+        return None
+    m = _finite_prob(r.get("prob_market"))
+    if m is None:
+        m = _finite_prob(r.get("market_prob"))
+    if m is None:
+        return None
+    kq = r.get("kalshi") if isinstance(r.get("kalshi"), dict) else None
+    need, where = None, ""
+    if kq and kq.get("ask") is not None:
+        c = pricing.cost_per_contract(kq.get("ask"), float(kq.get("contracts_at_stake") or 1.0))
+        if c is not None and math.isfinite(c) and 0 < c < 1:
+            need, where = c, f"the {int(round(float(kq['ask']) * 100))}¢ Kalshi ask after fees"
+    if need is None and r.get("price") is not None and pricing.valid_american(r.get("price")):
+        need, where = implied(r["price"]), f"{fmt_odds(r['price'])} at {r.get('book') or 'the best book'}"
+    if need is None:
+        return None
+    q = push_prob(r) or 0.0
+    need_adj = need / max(1e-9, 1 - q) if q < 0.95 else need   # a push refunds: break-even on the no-push runs
+    need_adj = min(0.99, need_adj)
+    ok = m + BOOKS_CLEAR_SLACK + 1e-9 >= need_adj
+    r["books_clear"] = bool(ok)
+    r["books_need"] = round(need_adj * 100, 1)
+    if ok:
+        return True, f"Books' own chance {m:.1%} clears the {need_adj:.1%} {where} needs"
+    return False, (f"Books' own chance {m:.1%} is under the {need_adj:.1%} {where} needs: "
+                   f"an edge only the app sees hasn't been real")
 
 
 def script_note(gp):

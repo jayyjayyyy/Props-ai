@@ -36,6 +36,7 @@ JUSTIN = {
     # Accuracy-pack PLAY safeguards. Ages are absolute, not relative to the
     # freshest quote on an otherwise stale board.
     "ev_margin": 0.02,
+    "books_clear_price": True,   # the books' own no-vig chance must clear the price (core.books_clear_price)
     "max_ask_age_min": 45,
     "max_board_age_min": 60,
     "max_quote_age_min": 60,
@@ -73,6 +74,7 @@ STANDARD = {
     "depth_fraction": 1.0,
     "unit_dollars": 10.0,
     "ev_margin": 0.0,
+    "books_clear_price": True,
     "max_ask_age_min": None,
     "max_board_age_min": None,
     "max_quote_age_min": None,

@@ -362,3 +362,31 @@ before the tilt existed, so it is learning from this record already.
 
 The exchange pull (`PULL_EXCHANGES`) now defaults on in `jobs/pull.py`, so Kalshi and the other
 exchanges enter the consensus, the sharp anchor and the game script on every scheduled board.
+
+### Books must clear the price (core.books_clear_price, gates "books", adopted)
+
+The pick record split the same way in every slice: HIGH picks (the books also like the side) hit
+what they said (61-65% at ~64%); PLAY picks (app +EV, books not) hit 24-33% while rating ~55%.
+Over every graded board prop with a best book price: app +EV and the books' own no-vig chance
+at or above the price's break-even -- 55.0% hit vs 54.1% needed (n=149, the only bucket that paid);
+books within 3 points under -- 46.5% vs 52.4% (n=564); books further under -- 45.2% vs 48.3%
+(n=197). Team props: 37% vs 53% when the books were neutral (n=83). So the Price gate (Standard)
+and a blocking "Books clear the price" check (Justin) now require the market's chance -- the
+sharp-tilted consensus, without Kalshi on Justin's rows -- to clear what the price needs: the
+Kalshi cost after fees for a contract, else the best price's implied chance, push-adjusted.
+`_meta_books_clear` / `_meta_books_need` are saved so the rule can be re-scored later.
+
+### Model weights reset
+
+Settings -> Model weights had every check at 1.2-1.6x, which cancels in the weighted average
+except where it does not: the sim's share of the stats model's number went from 25% to ~38%, and
+the full-roster sim scored worse than both the books and the model on NBA points this week (Brier
+0.245 vs 0.239). The stored weights were reset to the defaults; the learned CHECK_W still applies.
+
+### Dispersion shapes left alone
+
+Five weeks of this season's player logs give method-of-moments negative-binomial shapes near the
+shipped ones for rebounds (11.1 vs 11.5) and lower for threes / steals / blocks, but a third of
+players are under-dispersed on 10-game samples and the estimator runs low at that length. The
+shapes fitted on full past seasons (`model.NB_SHAPE`, `bsim.nba.DEFAULTS`) stay; `sim_cal` refits
+the full-roster sim's curve once its buckets reach 250 effective rows (ast is at 156 as of Dec 17).

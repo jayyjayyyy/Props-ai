@@ -421,3 +421,31 @@ def test_pull_defaults_exchanges_on():
         os.path.abspath(__file__))), "jobs", "pull.py"))
     src = open(spec.origin).read()
     assert 'env("PULL_EXCHANGES", "1")' in src
+
+
+def test_books_clear_price_rule():
+    import gates
+    import profiles
+    # -110 needs 52.4%: a 52% market fails, 56% passes; a push share lifts the bar.
+    assert core.books_clear_price({"prob_market": 52.0, "price": -110, "market": "Points", "point": 25.5})[0] is False
+    r = {"prob_market": 56.0, "price": -110, "market": "Points", "point": 25.5}
+    ok, detail = core.books_clear_price(r)
+    assert ok and r["books_clear"] and abs(r["books_need"] - 52.4) < 0.1 and "clears" in detail
+    # Kalshi contract: the fee-adjusted cost is the bar, not the book price.
+    k = {"prob_market": 56.0, "kalshi": {"ask": 0.58, "contracts_at_stake": 20}, "price": -110}
+    assert core.books_clear_price(k)[0] is False and k["books_need"] > 58
+    assert core.books_clear_price({"prob_market": 70.0, "kalshi": {"ask": 0.58}})[0] is True
+    # Nothing to compare -> None, and the profile check reads n/a, not fail.
+    assert core.books_clear_price({"prob_market": 56.0}) is None
+    assert core.books_clear_price({"price": -110}) is None
+    checks = gates.evaluate({"sport": "NBA", "market": "Points", "side": "Over", "point": 25.5,
+                             "prob_market": 52.0, "price": -110, "p_cal": 0.6}, profiles.JUSTIN)
+    books = next(c for c in checks if c["key"] == "books")
+    assert books["status"] == "fail" and books.get("blocks", True)
+    checks = gates.evaluate({"sport": "NBA", "market": "Points", "side": "Over", "point": 25.5,
+                             "prob_market": 56.0, "price": -110, "p_cal": 0.6}, profiles.STANDARD)
+    assert next(c for c in checks if c["key"] == "books")["status"] == "pass"
+    checks = gates.evaluate({"sport": "NBA", "market": "Points", "side": "Over", "point": 25.5,
+                             "prob_market": 52.0, "price": -110, "p_cal": 0.6}, {**profiles.STANDARD, "books_clear_price": False})
+    assert next(c for c in checks if c["key"] == "books")["status"] == "na"
+    assert profiles.JUSTIN["books_clear_price"] and profiles.STANDARD["books_clear_price"]
