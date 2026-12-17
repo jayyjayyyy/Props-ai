@@ -17,6 +17,8 @@ def board_mode(env, query):
     raw, envf = _demo_flag(env, query)
     if raw == "empty" or (not raw and envf == "empty"):
         return "empty"
+    if raw == "forced" or (not raw and envf == "forced"):
+        return "forced"  # no PLAY on the board: shows the forced pick of the night
     if raw in ("1", "true", "yes") or envf in ("1", "true", "yes"):
         return "board"
     return ""
@@ -106,6 +108,8 @@ def _row(**extra):
             "season": (0.62, 28, 45),
             "h2h": (0.67, 2, 3),
         },
+        "model": {"prob": 68.0, "n": 45, "kind": "player", "checks": []},
+        "sim": {"prob": 66.0, "runs": 10000, "src": "full rosters"},
         "recent_games": [("Points", [("MIA", 22), ("PHI", 31), ("MIL", 29), ("DET", 18),
                                      ("NYK", 34), ("CLE", 27), ("ORL", 33), ("ATL", 19),
                                      ("CHI", 30), ("TOR", 26)])],
@@ -180,12 +184,20 @@ def sample_rows():
     return [points, moneyline]
 
 
-def game():
+def game(mode="board"):
     when = (datetime.now(timezone.utc) + timedelta(hours=3)).replace(microsecond=0).isoformat()
+    rows = sample_rows()
+    if mode == "forced":
+        # Nothing clears every check: the Price gate is short on the play, so
+        # the game view has to fall back to the forced pick of the night.
+        for r in rows:
+            if r.get("verdict") == "PLAY":
+                r["verdict"] = "NO"
+                r["gates"] = {**(r.get("gates") or {}), "Price": ("fail", "+1.9% EV — needs -105 or better")}
     return {
         "id": "demo-bos-nyk",
         "sport": "NBA",
-        "rows": sample_rows(),
+        "rows": rows,
         "game": {
             "id": "demo-bos-nyk",
             "home_team": "Boston Celtics",

@@ -135,7 +135,7 @@ assert "border: 1.5px solid var(--edge) !important" in _css  # #45 outline kept
 # tonight Best PLAY gold class, empty states through empty_html.
 assert _app.count('class="tk-name {fit(name, 16, 21)}"') == 2
 assert "vcls = (ui_panels.effective_verdict(r) or \"no\").lower()" in _app
-assert 'class="vd vd-{v.lower()}"' in _app and '" lean-pass" if lean == "Pass"' in _app
+assert 'class="vd vd-{cls}"' in _app and '" lean-pass" if lean == "Pass"' in _app
 # The Recap tab's live pill ("rcap-live") draws its own 🔴 on purpose; any
 # other 🔴 in app.py would be a card baking the live emoji back in.
 _recap_pill = "f\"🔴 {game.get('label') or 'Live'}\""

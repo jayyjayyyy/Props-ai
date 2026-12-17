@@ -1028,6 +1028,7 @@ st.markdown("<style>" + FONTS + """
 
   /* 3. contrast: no-bet pill, Pass lean, Kalshi NO badge, slip payout */
   .tk.v-no .vd-no {background: #334155 !important; color: var(--chalk) !important;}
+  .tk .vd-pick {background: #0ea5e9 !important; color: #06111c !important;}
   .vr-l.lean-pass {color: #A9BCCF !important;}
   .kx-badge.no {background: #C92A3A;}
   .slip .pay b {color: #067A3F;}
@@ -1610,8 +1611,11 @@ def verdict_pill(r):
     if v not in VERDICT:
         return ""
     lab, col = VERDICT[v]
+    cls = v.lower()
+    if r.get("_pick_of_night") and v not in ("PLAY", "OUT"):
+        lab, col, cls = "🎯 PICK · not a play", "#0ea5e9", "pick"
     units = f" · {r['units']:g} units" if v == "PLAY" and r.get("units") else ""
-    return f'<span class="vd vd-{v.lower()}" style="background:{col}">{lab}{units}</span>'
+    return f'<span class="vd vd-{cls}" style="background:{col}">{lab}{units}</span>'
 
 
 ICON_FALLBACK = {"fail": "❌", "pending": "⏳"}
@@ -2358,6 +2362,43 @@ def share_button(r, key, lazy=False):
     name = re.sub(r"[^A-Za-z0-9]+", "-", f"{r['player/team']} {r['pick']}").strip("-")[:60] or "pick"
     st.download_button("📤 Share", data=png, file_name=f"{name}.png", mime="image/png", key=f"sh_{key}",
                        width="stretch")
+
+
+def pick_of_the_night_section(rows, tab, when_play=False):
+    """Always one answer. core.pick_of_the_night ranks every headline card
+    the sim and the stats model both looked at on this season's record and
+    hands back the best; when it is not a PLAY it is shown as a forced read
+    with the checks it missed, never as a play."""
+    try:
+        picks = core.pick_of_the_night(rows)
+    except Exception as e:
+        core.log_fail("app", e)
+        picks = []
+    if not picks:
+        return None
+    top = picks[0]
+    if not top["forced"] and not when_play:
+        return None  # a real PLAY is on the board and already shown as the pick
+    st.subheader("🎯 Pick of the night")
+    if top["forced"]:
+        st.caption("Nothing cleared every check, so the sim and the model were made to pick anyway: "
+                   "the bet this season's games back most. Not a PLAY — the checks it missed are below.")
+    else:
+        st.caption("The strongest play on the board tonight.")
+    show([{**top["row"], "_pick_of_night": True}], "gate", tab, limit=1)
+    why = top.get("why") or []
+    if why:
+        st.markdown("\n".join(f"- {ui_guard.text(w, 200)}" for w in why))
+    if top["forced"] and top.get("short"):
+        st.caption("Short of a play on: " + ", ".join(ui_guard.text(x, 60) for x in top["short"][:6]) + ".")
+    if len(picks) > 1:
+        bits = []
+        for d in picks[1:]:
+            r = d["row"]
+            bits.append(f"{ui_guard.text(r.get('selection') or r.get('side'), 40)} "
+                        f"{ui_guard.text(r.get('pick') or '', 30)} ({ui_guard.text(r.get('market'), 20)})")
+        st.caption("Next best: " + " · ".join(bits))
+    return top
 
 
 def show(picks, highlight, tab, limit=8, compact=False):
@@ -3874,7 +3915,10 @@ def game_view(gv, min_prob):
                "price is short of +2.5% EV.")
     if hl:
         show(hl, "gate", "g")
-    else:
+    _forced = None
+    if not any(r.get("verdict") == "PLAY" for r in hl):
+        _forced = pick_of_the_night_section([r for r in cards if keep(r)], "pick")
+    if not hl and not _forced:
         st.markdown(ui_panels.empty_html(
             "No plays in the highlights",
             "Nothing cleared every check. That is a result, not a miss. The prices below show what it would take."),
@@ -4919,6 +4963,10 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
         for a, b, c in tiles) + "</div>"), unsafe_allow_html=True)
     if res.get("stale"):
         st.caption(f"Dropped {res['stale']} stale price(s) older than {stale_min} min.")
+    # One answer across every game scanned, forced when nothing is a play.
+    pick_of_the_night_section(
+        [r for r in ui_guard.render_rows(res.get("rows")) if not (hide_flagged and r.get("alerts"))],
+        "scanpick", when_play=True)
 
     t1, t2, t3, t4, t5 = st.tabs(["💰 Value bets", "🎯 Most likely", "🤖 AI breakdown",
                                   "🏟️ Game info", "🩹 Injuries & news"])
@@ -7898,7 +7946,7 @@ def render_demo():
     st.caption("Demo board. These picks are samples, not live odds. "
                "Leave DEMO unset and drop ?demo=1 to use the real board.")
     st.markdown(ui_panels.slate_html(demo_board.slate()), unsafe_allow_html=True)
-    game_view(demo_board.game(), 60)
+    game_view(demo_board.game(DEMO_MODE), 60)
     st.subheader("Sport and market ROI")
     st.markdown(ui_panels.roi_bars(demo_board.roi_rows()), unsafe_allow_html=True)
     st.subheader("Calibration")

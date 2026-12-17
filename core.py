@@ -4064,6 +4064,141 @@ def rank_best(rows):
     return [r for _, r in sorted(picked.values(), key=lambda x: x[0], reverse=True)]
 
 
+PICK_MIN_GAMES = 5      # the stats model must rest on this many of this season's games
+PICK_MAX_LEAN = 6.0     # lean over the market counts up to here (past it is fade territory)
+
+
+def _pick_evidence(r):
+    """(score, why, short) for pick_of_the_night, or None when the sim or the
+    model did not look at this bet. Everything here is this season's record:
+    the model's game count, the season and last-10 hit rates against the
+    live line, tonight's simulated game, the market, the price."""
+    from signals import effective_verdict
+    if not isinstance(r, dict):
+        return None
+    v = effective_verdict(r)
+    if v == "OUT":
+        return None
+    lg = (r.get("gates") or {}).get("Lineup") if isinstance(r.get("gates"), dict) else None
+    if isinstance(lg, (list, tuple)) and lg and lg[0] == "fail":
+        return None
+    m = r.get("model") if isinstance(r.get("model"), dict) else {}
+    sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+    n_games = _num(m.get("n"))
+    model_p = _pct_prob(m.get("prob"))
+    sim_p = _pct_prob(sm.get("prob"))
+    team = m.get("kind") == "team"
+    if model_p is None or (not team and (n_games is None or n_games < PICK_MIN_GAMES)):
+        return None
+    if sim_p is None:
+        return None
+    p = canonical_prob(r)
+    if p is None:
+        p = _pct_prob(r.get("prob"))
+    if p is None:
+        return None
+    mkt = _pct_prob(r.get("prob_market"))
+    if mkt is None:
+        mkt = _pct_prob(r.get("market_prob"))
+    price = r.get("price")
+    be = _finite_prob(implied(price)) if price is not None else None
+    why, score = [], 0.0
+    # 1. the read against the market
+    if mkt is not None:
+        lean = max(-PICK_MAX_LEAN, min(PICK_MAX_LEAN, (p - mkt) * 100))
+        score += lean
+        why.append(f"App {p:.0%} vs market {mkt:.0%} ({(p - mkt) * 100:+.1f} pts)")
+    else:
+        why.append(f"App {p:.0%}; no market consensus on this line")
+    # 2. model and sim on the same side of the price
+    if be is not None:
+        over = (model_p > be, sim_p > be)
+        if all(over):
+            score += 2.0
+            agree = "both clear the price"
+        elif any(over):
+            agree = "split on the price"
+        else:
+            score -= 3.0
+            agree = "neither clears the price"
+        what = "team model" if team else f"model ({int(n_games)} games this season)"
+        why.append(f"{what.capitalize()} {model_p:.0%} · sim {sim_p:.0%} "
+                   f"({sm.get('runs') or 10000:,} runs) · price needs {be:.0%} — {agree}")
+    else:
+        why.append(f"Model {model_p:.0%} · sim {sim_p:.0%}")
+    # 3. this season against the live line
+    form = r.get("form") if isinstance(r.get("form"), dict) else {}
+    sea = form.get("season")
+    if isinstance(sea, (list, tuple)) and len(sea) == 3 and sea[0] is not None and sea[2]:
+        rate_, hits, n = sea
+        if be is not None:
+            score += (rate_ - be) * (n / (n + 5.0)) * 10
+        why.append(f"This season: {int(hits)} of {int(n)} {r.get('side', '')} {r.get('point', '')}"
+                   .rstrip() + f" ({rate_:.0%})")
+    l10 = form.get("l10")
+    if isinstance(l10, (list, tuple)) and len(l10) == 3 and l10[0] is not None and l10[2]:
+        why.append(f"Last 10: {int(l10[1])} of {int(l10[2])} ({l10[0]:.0%})")
+    # 4. how far from a play
+    short = _checks_short(r)
+    score -= 1.5 * len(short)
+    if v == "PLAY":
+        score += 100
+    elif v == "HIGH":
+        score += 5
+    return score, why, short
+
+
+def _checks_short(r):
+    """Labels of the checks that stand between this bet and a PLAY."""
+    out = []
+    gates = r.get("gates") if isinstance(r.get("gates"), dict) else {}
+    for g, v_ in gates.items():
+        st_ = v_[0] if isinstance(v_, (list, tuple)) and v_ else v_
+        if st_ in ("fail", "pending"):
+            out.append(str(g))
+    for c in r.get("profile_checks") or []:
+        if isinstance(c, dict) and c.get("status") in ("fail", "pending") and c.get("blocks", True):
+            lab = str(c.get("label") or c.get("key") or "")
+            if lab and lab not in out:
+                out.append(lab)
+    return out
+
+
+def pick_of_the_night(rows, n=3):
+    """Always an answer: the bet tonight's evidence backs most, even when
+    nothing clears every check. A PLAY is the pick when there is one.
+    Otherwise every headline card (one per player/team + market + side)
+    that the sim and the stats model both looked at is scored on this
+    season's record (_pick_evidence) and the top n come back, best first,
+    as {"row", "score", "why", "short", "forced"}. forced is True when the
+    pick is not a PLAY: the card is shown with the checks it missed, never
+    as a play."""
+    out = []
+    seen = set()
+    for r in combine_cards(rows or []):
+        ev = _pick_evidence(r)
+        if ev is None:
+            continue
+        key = (r.get("event_id"), pkey(r.get("selection") or r.get("side") or ""),
+               base_market(r.get("market") or ""))
+        score, why, short = ev
+        if key in seen:
+            continue
+        out.append({"row": r, "score": score, "why": why, "short": short,
+                    "forced": r.get("verdict") != "PLAY", "_key": key})
+    out.sort(key=lambda d: d["score"], reverse=True)
+    picked = []
+    for d in out:
+        if d["_key"] in seen:
+            continue
+        seen.add(d["_key"])
+        d.pop("_key", None)
+        picked.append(d)
+        if len(picked) >= n:
+            break
+    return picked
+
+
 def _pav(xs):
     """The closest non-decreasing sequence to xs (pool adjacent values that are out of order)."""
     blocks = []
