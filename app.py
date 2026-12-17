@@ -50,6 +50,14 @@ def _pd():
     return _pandas
 
 
+def button_row(name, n=2, spec=None):
+    """st.columns that stay side by side on a phone (Streamlit stacks columns
+    under 640px). For rows of buttons only; keyed row_<name> so the CSS can
+    find it. Returns the columns."""
+    with st.container(key=f"row_{name}"):
+        return st.columns(spec or n)
+
+
 def _model():
     import model as _m
     return _m
@@ -164,6 +172,16 @@ st.markdown("<style>" + FONTS + """
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) > div[data-testid="stLayoutWrapper"] > div[data-testid="stHorizontalBlock"] > div[data-testid="column"] {
       min-width: 0 !important; flex: 1 1 0 !important; width: auto !important; max-width: none !important;}
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) div[data-testid="stHorizontalBlock"] button p {
+      font-size: .9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+  }
+  /* button rows (app.button_row): two or three buttons stay on one line on a phone */
+  @media (max-width: 640px) {
+    [class*="st-key-row_"] div[data-testid="stHorizontalBlock"] {
+      flex-direction: row !important; flex-wrap: nowrap !important; gap: 8px !important;}
+    [class*="st-key-row_"] div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+    [class*="st-key-row_"] div[data-testid="stHorizontalBlock"] > div[data-testid="column"] {
+      min-width: 0 !important; flex: 1 1 0 !important; width: auto !important; max-width: none !important;}
+    [class*="st-key-row_"] div[data-testid="stHorizontalBlock"] button p {
       font-size: .9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
   }
   /* truly compact cards: smaller ring column, tighter foot */
@@ -2440,9 +2458,9 @@ def parlay_tab(rows, n_games):
                "simulated together, because their results are linked (a QB's yards and his WR's "
                "yards rise together). The payout is priced at one book that offers every leg.")
     quickadd_ui()
-    c1, c2, c3 = st.columns([2, 1, 1])
-    n = c1.slider("Legs", 2, 6, 3, help="Auto-build uses one leg per game so legs stay "
+    n = st.slider("Legs", 2, 6, 3, help="Auto-build uses one leg per game so legs stay "
                   f"independent, so it can use at most {n_games} (games loaded).")
+    c2, c3 = button_row("parlay_auto")
     c2.button("⚡ Best value", on_click=auto_parlay, args=(rows, n, "ev"), width="stretch")
     c3.button("🛡️ Safest", on_click=auto_parlay, args=(rows, n, "prob"), width="stretch")
     leg_map = ui_guard.parlay_legs(st.session_state.get("parlay"))
@@ -4540,7 +4558,7 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         sel = None
         st.session_state.pop("game", None)
     if sel and sel.get("sport") == sport:
-        a, b = st.columns(2)
+        a, b = button_row("game_nav")
         a.button("← All games", on_click=close_game, width="stretch")
         refresh = b.button("🔄 Pull fresh odds", width="stretch")
         gv = st.session_state.get("gv")
@@ -6101,7 +6119,7 @@ def settings_tab():
             (st.success if kind == "success" else st.error)(text)
     ui_guard.repair_text_state(st.session_state, "new_odds_key", "", 500)
     st.text_input("New key", type="password", placeholder="Paste your new Odds API key", key="new_odds_key")
-    a, b = st.columns(2)
+    a, b = button_row("odds_key")
     a.button("Test and save", type="primary", width="stretch", on_click=_save_key)
     b.button("Use the server key", width="stretch", disabled=not saved, on_click=_reset_key,
              help="Remove the key saved here and go back to the one in the server settings")
@@ -6168,7 +6186,7 @@ def my_books_section():
     default = [k for k in current if k in keys]
     picked = st.multiselect("Books", keys, default=default, format_func=lambda k: labels.get(k, k),
                             key="my_books_pick")
-    a, b = st.columns(2)
+    a, b = button_row("books")
     if a.button("Save books", type="primary", width="stretch", disabled=not core.SB_ON):
         try:
             core.save_setting("my_books", json.dumps(sorted(picked)))
@@ -6220,7 +6238,7 @@ def weights_section():
                                    0.0, 2.0, default, 0.1,
                                    key=f"w_{k}", format="%.1f×")
     changed = {k: v for k, v in new.items() if abs(v - 1.0) > 1e-9}
-    a, b = st.columns(2)
+    a, b = button_row("weights")
     if a.button("Save weights", type="primary", width="stretch", disabled=not core.SB_ON):
         try:
             core.save_setting("model_weights", json.dumps(changed))
@@ -7420,7 +7438,7 @@ def sim_totals(sport, D):
     D = D if isinstance(D, dict) else {}
     live_raw = st.session_state.get(f"sim_live_{sport}")
     live = live_raw if isinstance(live_raw, dict) else None
-    a, b = st.columns(2)
+    a, b = button_row(f"tl_{sport}")
     if a.button("Pull live lines (about 3 credits)", width="stretch", key=f"tl_pull_{sport}"):
         try:
             k = pull_live_lines(sport, D)
