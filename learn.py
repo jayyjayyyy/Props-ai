@@ -1331,6 +1331,7 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN, user_weights=None):
     rows = [r for r in rows or [] if isinstance(r, dict)
             and isinstance(r.get("model_checks"), dict)
             and r.get("result") in ("win", "loss", "hit")]
+    mkts = []
     for r, gw in zip(rows, group_weights(rows)):
         checks = {_key(k): _prob(v) for k, v in r["model_checks"].items()
                   if _prob(v) is not None}
@@ -1338,6 +1339,7 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN, user_weights=None):
             continue
         usable.append((checks, 1.0 if r["result"] in ("win", "hit") else 0.0, gw,
                        r.get("event_id") or None))
+        mkts.append(_market_p(r))
     n_all = round(n_eff([u[2] for u in usable])) if usable else 0
     report = {"n": n_all, "adopted": False, "reason": "", "holdout_brier": None,
               "base_brier": None,
@@ -1381,6 +1383,34 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN, user_weights=None):
         med = sorted(scores.values())[len(scores) // 2]
         for k, v in scores.items():
             weights[k] = min(2.0, max(0.4, 1 + 15 * (med - v) / med)) if med else 1.0
+    # Second candidate: weight each check by how much of its lean away from
+    # the books has been real on the training slice (slope of result - books
+    # on check - books), the measure that separates checks the books already
+    # price from ones that add information. Needs the market chance per row.
+    slope_w = None
+    mk_by_i = {i: mkts[i] for i in tr_i if i < len(mkts) and mkts[i] is not None}
+    if len(mk_by_i) >= 0.8 * len(tr_i) and len(tr_i) >= 60:
+        slope_w = {}
+        for k in report["effective_keys"]:
+            pts = [(usable[i][0][k] - mk_by_i[i], usable[i][1] - mk_by_i[i], usable[i][2])
+                   for i in tr_i if i in mk_by_i and k in usable[i][0]]
+            if n_eff([c for _, _, c in pts]) < 25:
+                slope_w[k] = 1.0
+                continue
+            sxx = sum(c * a * a for a, _, c in pts)
+            b = sum(c * a * y for a, y, c in pts) / sxx if sxx > 0 else 0.0
+            slope_w[k] = min(2.0, max(0.4, 1.0 + 3.0 * b))
+        if all(abs(v - 1.0) < 1e-9 for v in slope_w.values()):
+            slope_w = None
+    report["candidates"] = {"brier": dict(weights), **({"slope": dict(slope_w)} if slope_w else {})}
+    if slope_w:
+        tb_b, _ = scores_of(weights, train)
+        tb_s, _ = scores_of(slope_w, train)
+        if tb_s < tb_b:
+            weights = slope_w
+            report["candidate"] = "slope"
+        else:
+            report["candidate"] = "brier"
     base_b, base_ll = scores_of({k: 1.0 for k in weights}, hold)
     new_b, new_ll = scores_of(weights, hold)
     report["holdout_brier"] = new_b

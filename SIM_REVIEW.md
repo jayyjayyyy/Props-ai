@@ -498,3 +498,8 @@ week, and `learn.walk_forward` fitted one multiplier set for every sport. It now
 sport (`model.CHECK_W_SPORT`, read through `model.check_w(sport)`; the sim's mix in
 `core.apply_checks` reads the same), adopting a sport's own set only when that sport's held-out
 slice improves; the pooled set stays the fallback.
+
+`learn.walk_forward` now tries a second candidate next to its Brier-ranked weights: each check
+weighted 1 + 3 x the slope of (result - books) on (check - books) on the training slice, clipped
+to 0.4-2.0. The candidate that scores better on the training slice goes to the held-out test;
+adoption rules are unchanged.

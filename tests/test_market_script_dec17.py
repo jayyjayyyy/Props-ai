@@ -538,3 +538,22 @@ def test_check_w_per_sport_falls_back_to_pooled():
     finally:
         _m.CHECK_W.clear(); _m.CHECK_W.update(saved)
         _m.CHECK_W_SPORT.clear(); _m.CHECK_W_SPORT.update(saved_sp)
+
+
+def test_walk_forward_slope_candidate_can_win():
+    import model as _m
+    rng = random.Random(8)
+    rows = []
+    for i in range(1200):
+        m = 0.5
+        sig = rng.gauss(0, 0.08)        # "sim" carries the signal
+        noise = rng.gauss(0, 0.08)      # "l10" is noise around the books
+        y = 1.0 if rng.random() < m + 0.7 * sig else 0.0
+        rows.append({"sport": "NBA", "side": "Over", "market": "Points", "event_id": f"g{i // 3}",
+                     "result": "win" if y else "loss", "market_prob": m,
+                     "model_checks": {"proj": 0.5 + 0.3 * sig + 0.3 * noise, "l10": 0.5 + noise, "sim": 0.5 + sig}})
+    w, rep = learn.walk_forward(rows, _m.BASE_W)
+    assert rep.get("candidates", {}).get("slope"), rep
+    assert rep["candidates"]["slope"]["sim"] > 1.3 and rep["candidates"]["slope"]["l10"] <= 1.05
+    if w:
+        assert w["sim"] > w["l10"]
