@@ -12,12 +12,12 @@ def test_freshen_before_helper_name_imports():
     assert not [m for m in local if m not in ("collections", "datetime")], local
 
 def test_redact_import_has_fallback():
-    block = SRC[SRC.index("\n    from logutil import redact"):SRC.index("if _bsim_new:  # the engine")]
+    block = SRC[SRC.index("\n    from logutil import redact"):SRC.index("for _mod in (core,):")]
     assert "except Exception" in block and "def redact" in block
 
 def test_all_app_modules_freshened_or_reloaded():
     imported = set(re.findall(r"^(?:import|from) (\w+)", SRC, re.M))
-    local = imported - {"hashlib","json","os","re","requests","zlib","numpy","pandas","streamlit","collections","datetime","importlib","freshen"}
+    local = imported - {"hashlib","json","os","re","requests","zlib","numpy","pandas","streamlit","collections","datetime","importlib","freshen","concurrent"}
     covered = set(re.findall(r'"(\w+)"', SRC[SRC.index("freshen.freshen"):SRC.index("from core import *")]))
     covered |= {"core", "model", "share", "bsim"}  # explicit mtime reload loops
     assert local <= covered, local - covered

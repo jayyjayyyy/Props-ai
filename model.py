@@ -176,7 +176,7 @@ def _stored_log(espn_path, pid):
     return games
 
 
-@cache(10800, max_entries=320)
+@cache(10800, max_entries=160, max_bytes=16*1024*1024)
 def season_log(espn_path, pid):
     """This season + last season (regular + playoffs), newest first, without games he didn't
     really play (0 minutes / an all-zero line). Stored finals-memory
@@ -624,7 +624,7 @@ def group_of(kind, pos):
     return "ALL"
 
 
-@cache(21600, max_entries=64)
+@cache(21600, max_entries=32, max_bytes=8*1024*1024)
 def box_lines(espn_path, kind, eid):
     """[(team id, group, stats)] for every player in a finished game."""
     try:
@@ -696,7 +696,7 @@ def allowed(espn_path, kind, eid, defending, grp, market):
     return out
 
 
-@cache(21600, max_entries=16)
+@cache(21600, max_entries=12, max_bytes=6*1024*1024)
 def league_events(espn_path, kind):
     days = 14 if kind == "nfl" else 4
     now = datetime.now(LOCAL_TZ)
@@ -882,7 +882,7 @@ def _dvp_rows(league):
             "select": "espn_event_id,game_date,position,opponent_id,played,stats,player_name,player_key",
             "league": f"eq.{league}", "game_date": f"gte.{since}",
             "played": "eq.true",
-            "order": "game_date.desc,espn_event_id.asc,player_key.asc"}, cap=60000)
+            "order": "game_date.desc,espn_event_id.asc,player_key.asc"}, cap=30000)
     except Exception:
         return None
     with _DVP_ROWS_LOCK:
@@ -891,12 +891,12 @@ def _dvp_rows(league):
         # Up to 60k rows per league: keeping all six resident OOM'd the
         # app. Two leagues covers a slate + its DvP tables; a third
         # league simply re-fetches (free DB read, no odds credits).
-        while len(_DVP_ROWS) > 2:
+        while len(_DVP_ROWS) > 1:
             _DVP_ROWS.pop(next(iter(_DVP_ROWS)))
     return rows
 
 
-@cache(21600, max_entries=24)
+@cache(21600, max_entries=16, max_bytes=4*1024*1024)
 def _dvp_table(espn_path, kind, grp, market):
     league = DVP_LEAGUE.get(espn_path)
     if not league or not core.SB_ON:
@@ -923,7 +923,7 @@ def _dvp_table(espn_path, kind, grp, market):
     return dvp_from_logs(rows, kind, grp, market, pos_map=pos_map)
 
 
-@cache(21600, max_entries=512)
+@cache(21600, max_entries=256, max_bytes=4*1024*1024)
 def defense_factor(espn_path, kind, opp_id, grp, market):
     if opp_id:
         tbl = _dvp_table(espn_path, kind, grp, market)
@@ -967,7 +967,7 @@ def _game_allowed(espn_path, kind, eid, grp, market):
     return {a: bv, b: av}
 
 
-@cache(21600, max_entries=24)
+@cache(21600, max_entries=16, max_bytes=4*1024*1024)
 def league_allowed(espn_path, kind, grp, market):
     """{team id: how much that defense allows to this position group vs the league average},
     from the same recent league games the defense check reads. A team seen in one or two games
@@ -1010,7 +1010,7 @@ def _defense_rank(espn_path, kind, opp_id, grp, market, league_ids):
 
 
 # ---------- role, starters, lineups ----------
-@cache(43200, max_entries=2)
+@cache(43200, max_entries=2, max_bytes=10*1024*1024)
 def nfl_snaps():
     now = datetime.now(timezone.utc)
     season = now.year if now.month >= 8 else now.year - 1
@@ -1142,7 +1142,7 @@ def starter_check(kind, espn_path, name, pos, market, opp_starter, my_starter, g
     return None
 
 
-@cache(300, max_entries=48)
+@cache(300, max_entries=32, max_bytes=4*1024*1024)
 def nba_starters(espn_path, eid):
     """{player key: starter?} once ESPN posts tonight's box score (about 30 min before tip)."""
     try:
@@ -1158,7 +1158,7 @@ def nba_starters(espn_path, eid):
 
 
 # ---------- usage data: NHL power play / lines, NFL target share ----------
-@cache(21600, max_entries=48)
+@cache(21600, max_entries=32, max_bytes=6*1024*1024)
 def nhl_usage(espn_path, team_id):
     """Each skater's average power-play and even-strength ice time over the team's last 5 games,
     with his rank on the team: {player key: {pp, es, pp_rank, es_rank, grp}}."""
@@ -1198,7 +1198,7 @@ def nhl_usage(espn_path, team_id):
     return out
 
 
-@cache(43200, max_entries=2)
+@cache(43200, max_entries=2, max_bytes=10*1024*1024)
 def nfl_usage():
     """nflverse weekly player stats: {player key: [(week, target share, air-yards share, targets,
     air yards)], newest first}."""
@@ -2091,7 +2091,7 @@ LEAGUE_SLUG = {"NBA": "nba", "NHL": "nhl", "NFL": "nfl", "MLB": "mlb",
                "NCAAB": "mens-college-basketball", "NCAAF": "college-football"}
 
 
-@cache(3600, max_entries=32)
+@cache(3600, max_entries=24, max_bytes=4*1024*1024)
 def search_players(sport, q):
     try:
         data, _ = get("https://site.web.api.espn.com/apis/common/v3/search", query=q, limit=40, type="player")
@@ -2109,7 +2109,7 @@ def search_players(sport, q):
     return out[:15]
 
 
-@cache(1800, max_entries=96)
+@cache(1800, max_entries=48, max_bytes=4*1024*1024)
 def profile(sport, pid):
     espn_path = core.SPORTS[sport][1]
     try:
@@ -2125,7 +2125,7 @@ def profile(sport, pid):
             "status_note": inj.get("shortComment", ""), "logo": (team.get("logos") or [{}])[0].get("href", "")}
 
 
-@cache(1800)
+@cache(1800, max_entries=48, max_bytes=4*1024*1024)
 def next_game(sport, team_id):
     espn_path = core.SPORTS[sport][1]
     try:
@@ -2150,7 +2150,7 @@ def next_game(sport, team_id):
     return None
 
 
-@cache(86400)
+@cache(86400, max_entries=12, max_bytes=6*1024*1024)
 def teams(sport):
     espn_path = core.SPORTS[sport][1]
     try:
