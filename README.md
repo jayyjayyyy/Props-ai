@@ -132,6 +132,11 @@ Its chance is shrunk halfway to the market's no-vig % to give the "true %" used 
   team totals and spreads agree with each other. Player stats rise and fall with their team's scoring,
   starters lose minutes in bigger-than-usual blowouts, and NFL teams that are well ahead run more and
   pass less. The sim's chance shows as 🎲 on each pick and counts 25% in the stats model's number for props.
+  The game script is the team model blended toward the books' main spread and total (Pinnacle and
+  the exchanges first, Kalshi's quote when attached; learned weight, prior 80% market). The model's
+  spread of results, home edge and half-life per league are fitted from three seasons of final scores
+  in the history warehouse (`game_cal.py`, refit weekly). Underdog's pick'em lines ride in the market
+  consensus as a low-weight line source (`underdog_feed.py`, `UD_LINES=0` to turn off).
   Same-game parlays are priced from the same runs (each leg keeps its own chance).
 - **Team props**: team totals plus 1st-half / 1st-quarter lines (NHL: 1st period), priced by the team
   model, graded from ESPN's period scores. Toggle **Include team props** in the sidebar. Scheduled

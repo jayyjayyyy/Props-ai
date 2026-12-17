@@ -373,6 +373,49 @@ def pick_blend(pairs, prior=0.8, min_n=MIN_BLEND, weights=None, groups=None):
                   "reason": "held-out Brier did not beat the prior by the adoption margin"}
 
 
+SHARP_PRIOR_W = 0.5   # anchor = (1-w) x full consensus + w x sharp consensus
+SHARP_W = {}          # sport -> learned tilt (fit_sharp_anchor)
+LAST_SHARP = {}
+
+
+def sharp_anchor_w(sport):
+    """Weight the market anchor puts on the sharp-book consensus for this sport."""
+    w = _prob(SHARP_W.get(_key(sport)))
+    return SHARP_PRIOR_W if w is None else w
+
+
+def fit_sharp_anchor(rows, min_n=MIN_BLEND):
+    """Pick the sharp tilt per sport on graded board rows that saved both the
+    full consensus and the sharp consensus (book_probs _meta_ keys), held out
+    like every other blend: chosen on the older 70%, kept only when the newest
+    30% beats the prior. Rows oldest first. Returns {sport: w}."""
+    by = {}
+    for r in rows or []:
+        bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+        c, s = _prob(bp.get("_meta_consensus_prob")), _prob(bp.get("_meta_sharp_prob"))
+        res = r.get("result")
+        if c is None or s is None or res not in ("win", "loss", "hit") or r.get("side") not in OU_SIDES:
+            continue
+        y = 1.0 if res in ("win", "hit") else 0.0
+        by.setdefault(_key(r.get("sport")), []).append(((c, s, y), r))
+    out, report = {}, {}
+    for sport, items in by.items():
+        triples = [t for t, _ in items]
+        gw = group_weights([r for _, r in items])
+        groups = [r.get("event_id") or None for _, r in items]
+        # pick_blend's "market" slot is the full consensus; its weight w is the
+        # consensus share, so the sharp tilt is 1 - w.
+        w, info = pick_blend(triples, prior=1 - SHARP_PRIOR_W, min_n=min_n, weights=gw, groups=groups)
+        report[sport] = info
+        if w is not None:
+            out[sport] = round(1 - w, 2)
+    SHARP_W.clear()
+    SHARP_W.update(out)
+    LAST_SHARP.clear()
+    LAST_SHARP.update(report)
+    return out
+
+
 def pick_blend_close(rows, prior=0.8, min_n=60, weights=None, groups=None):
     """Like pick_blend, but scored against the closing line instead of win/loss.
 

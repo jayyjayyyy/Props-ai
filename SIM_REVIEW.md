@@ -252,3 +252,72 @@ NHL points went through the normal curve for smooth stats (with a 1-point floor 
 - **Book weights** compare each book with the other books on the same bets (3+ books priced it), shrink toward 1 under about 300 shared bets, need 150 shared bets per book, and are kept only when the weighted consensus beats equal weights on the newest 30% of bets. Before, each book's Brier was compared on whatever bets it happened to price, in-sample.
 - **Stats model vs market mix** is picked per sport on older bets and kept only when the newest 30% agree (`learn.pick_blend`, starting from market only). Before, one mix for every sport was picked on all bets at once. It uses the saved market chance when there is one, not the already-mixed chance.
 - **Saved with each pick**: the market chance, the game simulation's chance and its run count, so the sim's own record can be scored on your picks too, not only on whole boards. An older database without those columns still saves the rest.
+
+## Round: market-anchored game script, warehouse-fitted spreads, sharp anchor, Underdog (Dec 17 2026)
+
+### The game script leans on the books (sim.py, adopted)
+
+`sim.game_params` played every game from the pure team-rating margin and total. The full-roster
+sim already blended its total 0.8 toward the posted line; the light sim, which prices every
+team prop, every NCAAB / NCAAF / MLB prop, the blowout and elasticity effects on NBA / NHL / NFL
+props and every same-game parlay, did not. It now reads the market's implied margin and total
+off the main lines (line + spread-of-results × z of the no-vig chance, so a -4.5 priced at 60%
+counts as more than 4.5) and blends the model toward them with `bsim.engine.market_weight`
+(the learned per-sport BLEND from `learn.pick_blend`, prior 0.8). The anchor prefers the sharp
+consensus (`prob_sharp`: Pinnacle, the other sharp books, the exchanges) when one priced the
+line, then Kalshi's de-vigged quote when it is attached, then the full consensus. SDs are not
+changed by the anchor. `sim_game` carries `model_margin`, `mkt_margin`, `w_margin` and the
+same for the total, so a saved board shows what moved it.
+
+### Spread of results from three seasons of final scores (game_cal.py, adopted)
+
+`teams.SPORT` carried prior values for the home edge, the margin and total SD and the recency
+half-life. `game_cal.py` replays the rating formula over `props_game_results` (2023-24 to the
+current season, regular season, NHL shootout goals removed), each game predicted from earlier
+games only, and fits per league. The half-life is picked on the older seasons and kept only when
+the newest full season agrees; a total level term is adopted only when every season leaned the
+same way. Fits are shrunk n / (n + 300) toward the priors. Walk-forward residuals, Dec 17 2026:
+
+| League | Games | hca prior → fit | Margin SD prior → fit (after ratings' se) | Total SD prior → fit | Half-life | Total level |
+|---|---|---|---|---|---|---|
+| NBA | 3,616 | 2.3 → 1.93 | 12.5 → 13.84 | 19.0 → 18.89 | 20 | 0 (seasons disagree) |
+| NCAAB | 15,056 | 3.0 → 3.34 | 11.0 → 11.18 | 17.0 → 17.26 | 15 → 45 | −1.25 (high in all three) |
+| NFL | 570 | 1.5 → 2.12 | 13.5 → 12.35 | 13.5 → 13.64 | 6 | 0 |
+| NCAAF | 1,394 | 2.5 → 3.27 | 16.0 → 14.70 | 16.0 → 16.05 | 5 → 16 | −0.22 |
+| NHL | 3,857 | 0.2 → 0.24 | 2.4 → 2.53 | 2.3 → 2.30 | 25 | 0 |
+| MLB | 5,885 | 0.15 → 0.08 | 4.2 → 4.43 | 4.4 → 4.48 | 20 → 45 | 0 |
+
+The shipped fit is applied at import; `core.learn` refits from the warehouse weekly
+(`props_settings` key `game_cal_v1`) and falls back to the stored or shipped fit. The NBA margin
+SD was the biggest miss: the ratings' misses are 14.3 points raw, 13.9 after their own standard
+error, not 12.5, which had every alt spread and derived moneyline too confident. With the market
+anchor on, the level terms matter mostly for `teams.evaluate`'s own number; they are small.
+
+### Sharp anchor (core.py / learn.py, adopted at the prior, learnable)
+
+`analyze` now stamps `prob_sharp` and `sharp_books` (Pinnacle, betonline, lowvig, the exchanges;
+Justin's rows leave Kalshi out, same rule as the anchor) next to the full consensus, kept as
+`prob_consensus`. The market anchor the calibration shrinks toward is now half the consensus and
+half the sharp number when a sharp book priced the line (`learn.SHARP_PRIOR_W`). For Standard
+profile rows with no exchange in the odds feed, Kalshi's own de-vigged quote
+(`kalshi_client.fair_prob`, yes ask over yes + no asks) joins the sharp side. Both numbers are
+saved with every graded board bet (`_meta_consensus_prob`, `_meta_sharp_prob`,
+`_meta_kalshi_fair`), and `learn.fit_sharp_anchor` picks the tilt per sport with the same
+held-out rule as every other blend (80 training groups, newest 30% must beat the prior). As of
+this round no graded row has both numbers yet, so the prior is what ships.
+
+### Underdog lines (underdog_feed.py, adopted at weight 0.5)
+
+Underdog's pick'em lines enter `analyze` as a synthetic bookmaker: both sides priced from the
+payout multipliers (1×/1× is a coin flip at that line, a 0.8× Higher says Over). It moves the
+market projection and the consensus at `BOOK_WEIGHT` 0.5 and is graded by the learned book
+weights like any book. It is never the best price, never counts toward the three real books a
+market needs, and only players the real books already list on that event are matched. `UD_LINES=0`
+turns it off.
+
+### Not changed
+
+The sim's SDs are not tightened for the market blend. Blending two estimates should narrow the
+residual a little; without boards that store both the model and the market numbers next to a
+final score, the size of that is a guess, so the warehouse-fitted model SDs stay. Boards now save
+both numbers, so a later round can fit it.

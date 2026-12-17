@@ -9,6 +9,7 @@ import math
 import json
 import os
 import re
+import sys
 import threading
 import time
 from collections import defaultdict
@@ -475,6 +476,11 @@ BOOK_WEIGHT = {"pinnacle": 3.0, "betonlineag": 1.5, "lowvig": 1.5,
 # Exchanges charge fees on top of the price, so they feed the fair odds but aren't
 # shown as the "best price".
 EXCHANGES = {"kalshi", "novig", "prophetx", "betopenly", "limitless", "polymarket"}
+# Line sources: feed the consensus and the market projection, but are not a
+# sportsbook you can bet at this price (never "best odds", never one of the
+# MIN_BOOKS real books a market needs). Underdog pick'em lines (underdog_feed).
+LINE_SOURCES = {"underdog"}
+BOOK_WEIGHT["underdog"] = 0.5
 LEARNED_WEIGHT = {}  # filled from the track record once enough picks are graded
 SIM_W = 0.25  # how much the game simulation moves the stats model's chance on a prop
 RSIM_SPORTS = {"NFL", "NBA", "NHL"}  # props priced by the full-roster simulator (bsim)
@@ -542,6 +548,16 @@ def prob_meta(r):
         "_meta_quote_at": r.get("_quote_at") or r.get("quote_at"),
         "_meta_best_quote_at": r.get("best_quote_at"),
         "_meta_second_gap_pp": _num(r.get("second_gap_pp")),
+        # Market anchor pieces: the full no-vig consensus before the sharp tilt,
+        # the sharp-book consensus, how many sharp books priced it, and Kalshi's
+        # de-vigged quote. learn.fit_sharp_anchor picks the tilt from these.
+        "_meta_consensus_prob": _finite_prob(r.get("prob_consensus")),
+        "_meta_sharp_prob": _finite_prob(r.get("prob_sharp")),
+        "_meta_sharp_books": int(r["sharp_books"]) if isinstance(r.get("sharp_books"), (int, float))
+        and r.get("sharp_books") else None,
+        "_meta_kalshi_fair": _finite_prob((r.get("kalshi") or {}).get("fair"))
+        if isinstance(r.get("kalshi"), dict) else None,
+        "_meta_sharp_anchor_w": _num(r.get("sharp_anchor_w")),
         "_meta_steam": True if signals_mod.steam_flag(r) else None,
         "_meta_stale": True if signals_mod.stale_flag(r) else None,
         # Officials crew (assignment only; no tendency claim). Recorded so
@@ -1223,8 +1239,9 @@ def analyze(event, sport, stale_min):
                     continue
                 if q["book"] not in per_book or dist < per_book[q["book"]][2]:
                     per_book[q["book"]] = (est, wt, dist, q)
-            exact = [q for q in qs if q["point"] == P and q["book"] not in EXCHANGES]
-            if len(per_book) < MIN_BOOKS or not exact:
+            exact = [q for q in qs if q["point"] == P and q["book"] not in EXCHANGES
+                     and q["book"] not in LINE_SOURCES]
+            if sum(1 for b in per_book if b not in LINE_SOURCES) < MIN_BOOKS or not exact:
                 continue
             wavg = lambda d: sum(v[0] * v[1] for v in d.values()) / sum(v[1] for v in d.values())
             fair_all = wavg(per_book)
@@ -1236,6 +1253,13 @@ def analyze(event, sport, stale_min):
                 justin = False
             no_kalshi = {b: v for b, v in per_book.items() if b != "kalshi"}
             fair = wavg(no_kalshi) if justin and len(no_kalshi) >= 2 else fair_all
+            # Sharp consensus: Pinnacle, the other sharp books and the exchanges
+            # only (Justin: still no Kalshi, same rule as the anchor). The full
+            # consensus already weights them; this is the number without the
+            # soft books in it, for the anchor tilt and the game script.
+            sharp_bk = {b: v for b, v in per_book.items()
+                        if (BOOK_WEIGHT.get(b, 1) > 1 or b in EXCHANGES) and not (justin and b == "kalshi")}
+            prob_sharp = wavg(sharp_bk) if sharp_bk else None
             quote_at = max((v[3].get("stamp") for v in per_book.values() if v[3].get("stamp")), default=None)
             best = max(exact, key=lambda q: q["price"])
             # Second-best exact price at a DIFFERENT book: how much of the
@@ -1260,6 +1284,9 @@ def analyze(event, sport, stale_min):
                 "prob": round(fair * 100, 1),
                 "prob_market": round(fair * 100, 1),
                 "market_prob": round(fair * 100, 1),
+                "prob_consensus": round(fair * 100, 1),
+                "prob_sharp": round(prob_sharp * 100, 1) if prob_sharp is not None else None,
+                "sharp_books": len(sharp_bk),
                 "_quote_at": quote_at.isoformat() if quote_at else None,
                 "best_quote_at": best["stamp"].isoformat() if best.get("stamp") else None,
                 "second_price": _second["price"] if _second else None,
@@ -3278,6 +3305,35 @@ def _present(triple):
     return triple if triple and triple[2] else None
 
 
+def sharp_anchor_prob(r):
+    """The sharp number for this row (0-1) or None: the sharp-book consensus from
+    analyze (Pinnacle, sharp books, exchanges) plus, when no exchange priced the
+    line through the odds feed, Kalshi's own de-vigged quote attached to the row
+    (kalshi_client.attach). Justin's rows leave Kalshi out, as the anchor does."""
+    if not isinstance(r, dict):
+        return None
+    try:
+        justin = active_profile().get("id") == "justin"
+    except Exception:
+        justin = False
+    parts = []
+    sp = _finite_prob(r.get("prob_sharp"))
+    try:
+        n_sharp = int(r.get("sharp_books") or 0)
+    except (TypeError, ValueError):
+        n_sharp = 0
+    if sp is not None and n_sharp >= 1:
+        parts.append((sp, float(n_sharp)))
+    kq = r.get("kalshi") if isinstance(r.get("kalshi"), dict) else None
+    kf = _finite_prob((kq or {}).get("fair")) if kq else None
+    bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+    if kf is not None and not justin and "kalshi" not in bp:
+        parts.append((kf, 1.0))
+    if not parts:
+        return None
+    return sum(p * w for p, w in parts) / sum(w for _p, w in parts)
+
+
 def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team, avg_usage):
     """Numbers Justin's checks read. Stored on the row so a saved board can be re-judged."""
     r["_l5"] = _present(form.get("l5"))
@@ -3325,11 +3381,22 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
     raw = _finite_prob((r.get("model") or {}).get("prob"))
     # Pure market anchor: prob_market is set before any model blend and, for
     # Justin rows, excludes Kalshi. Never anchor to blended r["prob"].
-    anchor_p = _finite_prob(r.get("prob_market"))
+    anchor_p = _finite_prob(r.get("prob_consensus"))
+    if anchor_p is None:
+        anchor_p = _finite_prob(r.get("prob_market"))
     if anchor_p is None:
         anchor_p = _finite_prob(r.get("market_prob"))
     if anchor_p is None:
         anchor_p = _finite_prob(r.get("prob"))
+    r["prob_consensus"] = round(anchor_p * 100, 1) if anchor_p is not None else r.get("prob_consensus")
+    # Sharp tilt: when Pinnacle / the sharp books / the exchanges priced this
+    # line, the anchor moves toward their number (learn.sharp_anchor_w: prior
+    # half, learned per sport on graded rows that saved both numbers).
+    sharp_p = sharp_anchor_prob(r)
+    if anchor_p is not None and sharp_p is not None:
+        sw = learn_mod.sharp_anchor_w(sport)
+        anchor_p = (1 - sw) * anchor_p + sw * sharp_p
+        r["sharp_anchor_w"] = sw
     anchor = round(anchor_p * 100, 1) if anchor_p is not None else r.get("prob")
     r["prob_market"] = anchor
     r["market_prob"] = anchor
@@ -4843,6 +4910,21 @@ def _learn_impl():
         _l, LEARN_REPORT["sim_lean"] = learn_mod.fit_sim_lean(oldest)
     except Exception as _exc:
         log_fail("sim lean", _exc)
+    # Sharp tilt of the market anchor (Pinnacle / exchanges vs the full consensus).
+    try:
+        LEARN_REPORT["sharp_anchor"] = {"w": learn_mod.fit_sharp_anchor(oldest),
+                                        "info": dict(learn_mod.LAST_SHARP)}
+    except Exception as _exc:
+        log_fail("sharp anchor", _exc)
+    # Game-script spread of results, home edge, half-life and total level from
+    # three seasons of final scores in the warehouse (weekly refit, else the
+    # stored or shipped fit). Feeds teams.SPORT and sim.SPORT.
+    try:
+        import game_cal
+        _how, _specs = game_cal.maybe_refit(sys.modules[__name__])
+        LEARN_REPORT["game_cal"] = {"how": _how, "applied": dict(game_cal.APPLIED)}
+    except Exception as _exc:
+        log_fail("game cal", _exc)
     # Line history: the closing line for each graded bet, and how early moves carried on.
     starts = {}
     for p in oldest:
@@ -5367,6 +5449,11 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
     g = dict(g, _start=ts(g["commence_time"]))
     if isinstance(ev, dict) and not ev.get("commence_time"):
         ev = {**ev, "commence_time": g["commence_time"]}
+    try:  # Underdog's lines ride along as a low-weight line source (underdog_feed)
+        import underdog_feed
+        ev = underdog_feed.inject(ev, sport)
+    except Exception as _exc:
+        log_fail("underdog lines", _exc, optional=True)
     got, stale = analyze(ev, sport, stale_min)
     base = {"game": f"{g['away_team']} @ {g['home_team']}",
             "time": g["_start"].astimezone(LOCAL_TZ).strftime("%a %-I:%M %p"),
