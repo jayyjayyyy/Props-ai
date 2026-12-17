@@ -371,3 +371,84 @@ def test_training_report_mentions_this_season():
     lines = dict(core.training_report(
         get_setting=lambda k: json.dumps(status) if k == st.STATUS_KEY else None))
     assert "NHL 550" in lines["Test model"]
+
+
+def _nhl_rows(key, pid, name, n, pts, start="2026-10-10"):
+    d0 = datetime.fromisoformat(start)
+    return [{"player_key": key, "player_id": pid, "player_name": name, "played": True,
+             "game_date": (d0 + timedelta(days=i)).date().isoformat(),
+             "stats": {"goals": 0, "assists": pts, "points": pts, "shotsOnGoal": 2,
+                       "blockedShots": 1, "timeOnIceMinutes": 15}}
+            for i in range(n)]
+
+
+def test_fit_player_model_leaves_out_key_shared_by_two_ids():
+    rows = (_nhl_rows("s aho", "1", "S. Aho", 20, 1)
+            + _nhl_rows("s aho", "2", "S. Aho", 20, 0)
+            + _nhl_rows("c mcdavid", "3", "C. McDavid", 20, 2))
+    fit = st.fit_player_model("NHL", rows, min_games=5)
+    for market in fit.values():
+        assert "s aho" not in market["players"]
+        assert market["ambiguous"] == ["saho"]
+    assert "c mcdavid" in fit["Points"]["players"]
+
+
+def test_fit_player_model_key_goes_to_player_with_nearly_all_games():
+    rows = (_nhl_rows("s aho", "1", "S. Aho", 40, 1)
+            + _nhl_rows("s aho", "2", "S. Aho", 2, 0)
+            + _nhl_rows("c mcdavid", "3", "C. McDavid", 20, 2))
+    fit = st.fit_player_model("NHL", rows, min_games=5)
+    p = fit["Points"]["players"]["s aho"]
+    assert p["games"] == 40 and "ambiguous" not in fit["Points"]
+
+
+def test_fit_player_model_one_id_is_not_ambiguous():
+    rows = _nhl_rows("s aho", "1", "S. Aho", 30, 1) + _nhl_rows("c mcdavid", "3", "C. McDavid", 30, 2)
+    fit = st.fit_player_model("NHL", rows, min_games=5)
+    assert "s aho" in fit["Points"]["players"] and "ambiguous" not in fit["Points"]
+
+
+def test_merge_player_drops_history_for_ambiguous_name():
+    hist = {"Points": _pm({"saho": {"name": "S. Aho", "mean": 1.0, "sd": 1.0,
+                                    "games": 80, "eff_games": 80}})}
+    cur = {"Points": {"prior_rate": 0.1, "ref_date": "2026-12-16", "ambiguous": ["saho"],
+                      "players": {"c mcdavid": {"name": "C. McDavid", "mean": 1.2,
+                                                "sd": 1.0, "games": 25}}}}
+    players = st.merge_player("NHL", hist, cur, "2026-06-01")["Points"]["players"]
+    assert "saho" not in players
+    assert st.player_proj({"players": players}, "Sebastian Aho") is None
+
+
+def test_bounded_returns_fallback_when_slow():
+    import time as _t
+    fb = {"error": "slow"}
+    assert st._bounded(lambda: {"ok": 1}, 5, fb) == {"ok": 1}
+    t0 = _t.monotonic()
+    assert st._bounded(lambda: _t.sleep(3) or {"ok": 1}, 1, fb) is fb
+    assert _t.monotonic() - t0 < 2.5
+
+
+def test_bounded_turns_exception_into_error():
+    def boom():
+        raise RuntimeError("bad file")
+    out = st._bounded(boom, 5, {"tried_at": "x", "error": "slow"})
+    assert out["tried_at"] == "x" and "bad file" in out["error"]
+
+
+def test_current_download_uses_short_timeout():
+    seen = {}
+    orig_load, orig_fetch = st.hw.load_unit, st.hw.fetch_text
+
+    def fake_fetch(url, timeout=120):
+        seen["timeout"] = timeout
+        return ""
+
+    def fake_load(unit, fetch_text_fn=None):
+        fetch_text_fn("https://example.invalid/x.csv")
+        return [], [], []
+    try:
+        st.hw.fetch_text, st.hw.load_unit = fake_fetch, fake_load
+        st._load_current("NHL:2026")
+    finally:
+        st.hw.load_unit, st.hw.fetch_text = orig_load, orig_fetch
+    assert seen["timeout"] == st.CURRENT_FETCH_TIMEOUT_S

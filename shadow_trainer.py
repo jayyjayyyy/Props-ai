@@ -538,7 +538,31 @@ def fit_player_model(league, player_rows, ref_date=None,
     for market, (stat_keys, opp_key) in markets.items():
         per_player = defaultdict(list)
         league_num = league_den = 0.0
+        # Dec 17 2026: names can be shared ("S. Aho" in the NHL files, two
+        # Michael Carters in the NFL). With player ids we can see it: in
+        # each market the key goes to the player with nearly all its games
+        # (the receiver, not the linebacker with no targets); when no one
+        # player does, the key is left out rather than mixing two players.
+        counts = defaultdict(lambda: defaultdict(int))
         for r in rows:
+            if r.get("player_id"):
+                o = 1.0 if opp_key is None else _num(r["stats"].get(opp_key))
+                if o is not None and o > 0:
+                    counts[r["player_key"]][str(r["player_id"])] += 1
+        owner, ambiguous = {}, set()
+        for k, by_id in counts.items():
+            if len(by_id) < 2:
+                continue
+            top_id, top_n = max(by_id.items(), key=lambda kv: kv[1])
+            if top_n >= 0.9 * sum(by_id.values()):
+                owner[k] = top_id
+            else:
+                ambiguous.add(k)
+        for r in rows:
+            pk = r["player_key"]
+            if pk in ambiguous or (pk in owner and r.get("player_id")
+                                   and str(r["player_id"]) != owner[pk]):
+                continue
             stats = r["stats"]
             opp = 1.0 if opp_key is None else _num(stats.get(opp_key))
             if opp is None or opp <= 0:
@@ -591,6 +615,10 @@ def fit_player_model(league, player_rows, ref_date=None,
             top = sorted(projections.items(), key=rank)[:keep]
             out[market] = {"prior_rate": round(prior_rate, 5),
                            "players": dict(top), "ref_date": ref}
+            if ambiguous:
+                names_ = {_name_norm(r.get("player_name") or r["player_key"])
+                          for r in rows if r["player_key"] in ambiguous}
+                out[market]["ambiguous"] = sorted(names_)
     return out or None
 
 
@@ -1160,6 +1188,13 @@ def merge_player(league, hist, cur, today, hist_ref=None):
         cap = HIST_PLAYER_GAMES.get(league, 20)
         hist_players = h.get("players") or {}
         players = dict(hist_players)
+        # Names this season's ids show are two players: history under that
+        # name can't say whose it is.
+        amb = set(c.get("ambiguous") or [])
+        for k, p in hist_players.items():
+            if _name_norm((p or {}).get("name") or k) in amb:
+                players.pop(k, None)
+        hist_players = dict(players)
         by_norm = defaultdict(list)
         for k, p in hist_players.items():
             by_norm[_name_norm((p or {}).get("name") or k)].append(k)
@@ -1258,10 +1293,35 @@ def current_due(state, now):
     return [lg for _, lg in sorted(due)]
 
 
+CURRENT_FETCH_TIMEOUT_S = 45
+
+
+def _bounded(fn, seconds, on_timeout):
+    """fn() in a worker thread, or on_timeout once `seconds` pass, so a
+    slow download can't hold up the odds pull. A late result is dropped."""
+    import threading
+    box = {}
+
+    def run():
+        try:
+            box["v"] = fn()
+        except Exception as e:  # fit_current already catches; belt and braces
+            box["v"] = dict(on_timeout, error=str(e)[:200])
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(max(1.0, float(seconds)))
+    return box.get("v", on_timeout)
+
+
+def _load_current(unit):
+    return hw.load_unit(unit, fetch_text_fn=lambda u: hw.fetch_text(
+        u, timeout=CURRENT_FETCH_TIMEOUT_S))
+
+
 def fit_current(league, now, load_unit=None, log=print):
     """Download and fit this season for one league. Returns the entry
     saved under state["current"][league]."""
-    load_unit = load_unit or hw.load_unit
+    load_unit = load_unit or _load_current
     season = season_of_date(league, now.date().isoformat())
     stamp = now.isoformat()
     try:
@@ -1347,7 +1407,11 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
             due = current_due(state, now)
             if due:
                 league = due[0]
-                entry = fit_current(league, now, log=log)
+                entry = _bounded(lambda: fit_current(league, now, log=log),
+                                 deadline - clock() - CURRENT_MIN_BUDGET_S / 2,
+                                 {"tried_at": now.isoformat(),
+                                  "season": season_of_date(league, now.date().isoformat()),
+                                  "error": "this season's download took too long"})
                 old = state["current"].get(league) or {}
                 if entry.get("error") and (old.get("team") or old.get("player")) \
                         and old.get("season") == entry.get("season"):
