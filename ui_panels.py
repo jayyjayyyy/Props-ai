@@ -112,7 +112,9 @@ def vs_books_html(r):
     if p is not None:
         d = p - b
         gap = (" · same as the app" if abs(d) < 0.5
-               else f' · app <b style="color:{"#2BD47D" if d > 0 else "#FF5A5F"}">{d:+.0f} pts</b>')
+               else f' · app <b style="color:{"#2BD47D" if d > 0 else "#FF5A5F"}">{d:+.0f} pts</b> over the books')
+        if d <= -0.5:
+            gap = gap.replace(" over the books", " under the books")
     return f'<div class="vb">Books say <b>{b:.0f}%</b>{sharp_note(r, b)}{gap}</div>'
 
 
@@ -296,7 +298,7 @@ def edge_html(r, label=True):
         return bar
     bits = []
     if edge is not None:
-        bits.append(f"Edge <b>{edge:+.1f} pts</b>")
+        bits.append(f"Edge vs price <b>{edge:+.1f} pts</b>")
     if evu is not None:
         bits.append(f"EV <b>{evu:+.2f}u</b>")
     elif ev is not None:

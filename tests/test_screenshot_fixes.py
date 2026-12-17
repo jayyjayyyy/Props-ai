@@ -91,7 +91,7 @@ print("parlay nav jump ok")
 # Edge number on the card, red at negative EV; bar-only where the read
 # strip already prints it (full density).
 _e = ui_panels.edge_html({"edge_pp": 4.2, "ev_units": 0.08, "ev": 8.0})
-assert "Edge <b>+4.2 pts</b> · EV <b>+0.08u</b>" in _e and "neg" not in _e, _e
+assert "Edge vs price <b>+4.2 pts</b> · EV <b>+0.08u</b>" in _e and "neg" not in _e, _e
 _e = ui_panels.edge_html({"edge_pp": -1.3, "ev_units": -0.05, "ev": -5.0})
 assert 'class="edge-l neg"' in _e and 'class="edge neg"' in _e, _e
 _e = ui_panels.edge_html({"edge_pp": 4.2, "ev_units": 0.08}, label=False)
