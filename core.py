@@ -2427,7 +2427,7 @@ def grade_boards(max_games=20):
             except Exception as _exc:
                 log_fail("core", _exc)
                 continue  # try this board again on a later run
-            b["rows"] = (got[0] or {}).get("rows") if got and isinstance(got, list) \
+            b["rows"] = unpack_board_rows((got[0] or {}).get("rows")) if got and isinstance(got, list) \
                 and isinstance(got[0], dict) else []
         loaded += 1  # count only once rows are actually in hand
         boxes, out, seen = {}, [], set()
@@ -5080,6 +5080,198 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
     return gv
 
 
+# ---------- board payload compaction (stored rows v2) ----------
+# A saved NBA board is ~1-1.6 MB of row JSON: every row repeats the
+# game's identity fields, every book_lines entry repeats its six keys,
+# and prices/book_probs repeat book names as dict keys. save_board now
+# stores a compact v2 envelope in the same jsonb column:
+#   {"v": 2, "c": {per-board constants}, "r": [compact rows]}
+# Constants are hoisted only when EVERY row carries the identical
+# value; book_lines/prices/book_probs/profile+model checks become
+# positional arrays; fields that exactly duplicate a derivable value
+# (player/team == selection, best odds == fmt(price), prob mirrors,
+# prices/book_probs fully derivable from book_lines) are dropped and
+# recorded in a one-char-per-field "_d" code so rehydration is exact,
+# never guessed. unpack_board_rows() restores the exact row dicts
+# every consumer (cards, grading, alerts, learning) already expects,
+# and passes old-format list boards through untouched, so boards saved
+# before this change load and grade exactly as before. The live gv
+# rows are never mutated: packing works on the JSON round-tripped copy.
+_BOARD_CONST_KEYS = ("game", "time", "sport", "event_id", "home", "away",
+                     "commence", "_board_pulled_at", "_injury_at")
+_BOOK_LINE_KEYS = ("book", "line", "price", "fair", "converted", "sharp")
+_PROFILE_CHECK_KEYS = ("status", "label", "detail")
+_MODEL_CHECK_KEYS = ("key", "label", "prob", "n", "detail")
+
+
+def _derived_prices(book_lines, point):
+    """prices dict exactly as analyze() built it, from exact book_lines."""
+    out = {}
+    for b in book_lines or []:
+        if not isinstance(b, dict) or b.get("converted"):
+            continue
+        if b.get("line") != point:
+            continue
+        book = b.get("book")
+        if not isinstance(book, str) or book.lower() in EXCHANGES:
+            continue
+        out[book] = b.get("price")
+    return out
+
+
+def _derived_book_probs(book_lines):
+    out = {}
+    for b in book_lines or []:
+        if isinstance(b, dict) and isinstance(b.get("book"), str) \
+                and isinstance(b.get("fair"), (int, float)):
+            out[b["book"].lower()] = round(b["fair"] / 100, 4)
+    return out
+
+
+def pack_board_rows(rows):
+    """Compact JSON-safe board rows for storage. Input must already be
+    JSON round-tripped (save_board does that); returns the v2 envelope,
+    or the rows unchanged when they are not a list of dicts."""
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        return rows
+    const = {}
+    if rows:
+        for k in _BOARD_CONST_KEYS:
+            if all(k in r for r in rows) \
+                    and all(r[k] == rows[0][k] for r in rows):
+                const[k] = rows[0][k]
+    packed = []
+    for r in rows:
+        out = {k: v for k, v in r.items() if k not in const}
+        dropped = ""
+        bl = out.get("book_lines")
+        if isinstance(bl, list) and bl and all(
+                isinstance(b, dict) and set(b) == set(_BOOK_LINE_KEYS)
+                for b in bl):
+            # prices/book_probs are dropped only when they are EXACTLY
+            # what book_lines re-derives; otherwise they ride as arrays.
+            if isinstance(out.get("prices"), dict) \
+                    and out["prices"] == _derived_prices(bl, out.get("point")):
+                del out["prices"]
+                dropped += "P"
+            if isinstance(out.get("book_probs"), dict) and out["book_probs"] \
+                    and out["book_probs"] == _derived_book_probs(bl):
+                del out["book_probs"]
+                dropped += "B"
+            out["book_lines"] = [[b["book"], b["line"], b["price"], b["fair"],
+                                  (1 if b["converted"] else 0)
+                                  + (2 if b["sharp"] else 0)] for b in bl]
+        if isinstance(out.get("prices"), dict):
+            out["prices"] = [[k, v] for k, v in out["prices"].items()]
+        if isinstance(out.get("book_probs"), dict):
+            out["book_probs"] = [[k, v] for k, v in out["book_probs"].items()]
+        pc = out.get("profile_checks")
+        if isinstance(pc, list) and pc and all(
+                isinstance(c, dict) and set(c) == set(_PROFILE_CHECK_KEYS)
+                for c in pc):
+            out["profile_checks"] = [[c[k] for k in _PROFILE_CHECK_KEYS]
+                                     for c in pc]
+        model = out.get("model")
+        if isinstance(model, dict):
+            checks = model.get("checks")
+            if isinstance(checks, list) and checks and all(
+                    isinstance(c, dict) and set(c) == set(_MODEL_CHECK_KEYS)
+                    for c in checks):
+                out["model"] = {**model, "checks": [
+                    [c[k] for k in _MODEL_CHECK_KEYS] for c in checks]}
+        if out.get("player/team") is not None \
+                and out.get("player/team") == out.get("selection"):
+            del out["player/team"]
+            dropped += "p"
+        if isinstance(out.get("price"), (int, float)) \
+                and out.get("best odds") == fmt_odds(out["price"]):
+            del out["best odds"]
+            dropped += "b"
+        if "prob_market" in out and out.get("prob_market") == out.get("market_prob") \
+                and "market_prob" in out:
+            del out["prob_market"]
+            dropped += "m"
+        if "true_prob" in out and out.get("true_prob") == out.get("prob") \
+                and "prob" in out:
+            del out["true_prob"]
+            dropped += "t"
+        if "prob_canonical" in out \
+                and out.get("prob_canonical") == out.get("prob") \
+                and "prob" in out:
+            del out["prob_canonical"]
+            dropped += "c"
+        if dropped:
+            out["_d"] = dropped
+        packed.append(out)
+    return {"v": 2, "c": const, "r": packed}
+
+
+def unpack_board_rows(stored):
+    """Exact inverse of pack_board_rows. Old-format boards (a plain
+    list of row dicts) pass through untouched; malformed payloads
+    degrade to an empty board instead of crashing a load or a grade."""
+    if isinstance(stored, list):
+        return stored
+    if not isinstance(stored, dict) or stored.get("v") != 2 \
+            or not isinstance(stored.get("r"), list):
+        return []
+    const = stored.get("c") if isinstance(stored.get("c"), dict) else {}
+    rows = []
+    for packed in stored["r"]:
+        if not isinstance(packed, dict):
+            continue
+        r = {**const, **packed}
+        dropped = r.pop("_d", "") or ""
+        bl = r.get("book_lines")
+        if isinstance(bl, list) and bl and all(
+                isinstance(b, list) and len(b) == 5 for b in bl):
+            r["book_lines"] = [
+                {"book": b[0], "line": b[1], "price": b[2], "fair": b[3],
+                 "converted": bool(b[4] & 1) if isinstance(b[4], int) else False,
+                 "sharp": bool(b[4] & 2) if isinstance(b[4], int) else False}
+                for b in bl]
+        if isinstance(r.get("prices"), list):
+            r["prices"] = {k: v for k, v in r["prices"]
+                           if isinstance(k, str)} \
+                if all(isinstance(p, list) and len(p) == 2
+                       for p in r["prices"]) else {}
+        if isinstance(r.get("book_probs"), list):
+            r["book_probs"] = {k: v for k, v in r["book_probs"]
+                               if isinstance(k, str)} \
+                if all(isinstance(p, list) and len(p) == 2
+                       for p in r["book_probs"]) else {}
+        pc = r.get("profile_checks")
+        if isinstance(pc, list) and pc and all(
+                isinstance(c, list) and len(c) == len(_PROFILE_CHECK_KEYS)
+                for c in pc):
+            r["profile_checks"] = [dict(zip(_PROFILE_CHECK_KEYS, c))
+                                   for c in pc]
+        model = r.get("model")
+        if isinstance(model, dict):
+            checks = model.get("checks")
+            if isinstance(checks, list) and checks and all(
+                    isinstance(c, list) and len(c) == len(_MODEL_CHECK_KEYS)
+                    for c in checks):
+                r["model"] = {**model, "checks": [
+                    dict(zip(_MODEL_CHECK_KEYS, c)) for c in checks]}
+        if "P" in dropped:
+            r["prices"] = _derived_prices(r.get("book_lines"), r.get("point"))
+        if "B" in dropped:
+            r["book_probs"] = _derived_book_probs(r.get("book_lines"))
+        if "p" in dropped:
+            r["player/team"] = r.get("selection")
+        if "b" in dropped:
+            r["best odds"] = fmt_odds(r.get("price"))
+        if "m" in dropped:
+            r["prob_market"] = r.get("market_prob")
+        if "t" in dropped:
+            r["true_prob"] = r.get("prob")
+        if "c" in dropped:
+            r["prob_canonical"] = r.get("prob")
+        rows.append(r)
+    return rows
+
+
 def save_board(gv):
     """Persist the board; True when saved (or when the post-tip guard
     deliberately keeps the last pre-game board), False on failure --
@@ -5113,7 +5305,7 @@ def save_board(gv):
     row = {"event_id": gv["id"], "sport": gv["sport"], "game": f"{g['away_team']} @ {g['home_team']}",
            "home_team": g["home_team"], "away_team": g["away_team"],
            "commence_time": g["commence_time"], "pulled_at": gv["pulled"],
-           "rows": json.loads(json.dumps(gv["rows"], default=str)),
+           "rows": pack_board_rows(json.loads(json.dumps(gv["rows"], default=str))),
            "ctx": json.loads(json.dumps({"ctx": gv["ctx"], "inj": gv["inj"],
                                          "markets": list(gv["markets"])}, default=str))}
     for extra in ([{"raw": gv["raw"]}] if gv.get("raw") else []) + [{}]:  # without raw if that fails
@@ -5218,7 +5410,7 @@ def load_boards(sport, event_ids=None, strict=False, limit=None):
     for b in data:
         extra = b.get("ctx") or {}
         out[b["event_id"]] = {
-            "id": b["event_id"], "sport": b["sport"], "rows": b["rows"] or [],
+            "id": b["event_id"], "sport": b["sport"], "rows": unpack_board_rows(b["rows"]),
             "ctx": extra.get("ctx", {}), "inj": extra.get("inj", []), "credits": None, "stale": 0,
             "pulled": b["pulled_at"], "markets": tuple(extra.get("markets", [])), "min_prob": None,
             "game": {"id": b["event_id"], "home_team": b["home_team"], "away_team": b["away_team"],
