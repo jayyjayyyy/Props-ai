@@ -240,15 +240,18 @@ st.markdown("<style>" + FONTS + """
      chip is scrolled into view by the browser. */
   @media (max-width: 640px) {
     .st-key-section_nav div[data-testid="stButtonGroup"] > div,
-    .st-key-sport_nav div[data-testid="stButtonGroup"] > div {
+    .st-key-sport_nav div[data-testid="stButtonGroup"] > div,
+    [class*="st-key-nav_"] div[data-testid="stButtonGroup"] > div {
       display: flex; flex-wrap: nowrap !important; overflow-x: auto; overflow-y: hidden; gap: 6px;
       padding: 2px 2px 6px; scrollbar-width: none; -webkit-overflow-scrolling: touch;
       scroll-snap-type: x proximity; mask-image: linear-gradient(90deg, #000 93%, transparent);
       -webkit-mask-image: linear-gradient(90deg, #000 93%, transparent);}
     .st-key-section_nav div[data-testid="stButtonGroup"] > div::-webkit-scrollbar,
-    .st-key-sport_nav div[data-testid="stButtonGroup"] > div::-webkit-scrollbar {display: none;}
+    .st-key-sport_nav div[data-testid="stButtonGroup"] > div::-webkit-scrollbar,
+    [class*="st-key-nav_"] div[data-testid="stButtonGroup"] > div::-webkit-scrollbar {display: none;}
     .st-key-section_nav div[data-testid="stButtonGroup"] button,
-    .st-key-sport_nav div[data-testid="stButtonGroup"] button {flex: 0 0 auto; scroll-snap-align: start;}
+    .st-key-sport_nav div[data-testid="stButtonGroup"] button,
+    [class*="st-key-nav_"] div[data-testid="stButtonGroup"] button {flex: 0 0 auto; scroll-snap-align: start;}
   }
   .st-key-section_nav button p {font-family: var(--display) !important; font-weight: 800; font-size: 1.02rem;}
 
@@ -4069,8 +4072,9 @@ def game_view(gv, min_prob):
     present += sorted(present_set - set(present))
     pills_key = f"pills_{gv.get('id') or 'game'}"
     ui_guard.repair_choices_state(st.session_state, pills_key, present)
-    picked = st.pills("Markets", present, selection_mode="multi", key=pills_key,
-                      label_visibility="collapsed") or []
+    with st.container(key="nav_markets"):  # market chips: one swipeable row on phones
+        picked = st.pills("Markets", present, selection_mode="multi", key=pills_key,
+                          label_visibility="collapsed") or []
     search = st.text_input("Find a player", placeholder="🔎 Find a player", label_visibility="collapsed")
     keep = lambda r: (not picked or r["market"] in picked) and \
         (view != "🔥 + ✅" or r.get("verdict") in ("PLAY", "HIGH")) and (view != "✅ only" or r.get("verdict") == "PLAY")
@@ -8098,7 +8102,8 @@ def sim_tab(sport):
     if st.session_state.get(key) not in labels:
         st.session_state[key] = st.session_state.get(f"sim_last_{sport}") \
             if st.session_state.get(f"sim_last_{sport}") in labels else labels[0]
-    part = st.segmented_control("Sim part", labels, key=key, label_visibility="collapsed")
+    with st.container(key="nav_sim_part"):  # one swipeable row on phones
+        part = st.segmented_control("Sim part", labels, key=key, label_visibility="collapsed")
     if part not in labels:  # tapping the open part again un-picks it; keep showing it
         last = st.session_state.get(f"sim_last_{sport}")
         part = last if last in labels else labels[0]
