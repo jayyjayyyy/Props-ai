@@ -85,6 +85,12 @@ def choices(value, options, cap=50):
     return [o for o in opts if o in wanted][:cap]
 
 
+def _repair(state, key, fixed):
+    if state.get(key) != fixed:
+        state[key] = fixed
+    return fixed
+
+
 def repair_choice_state(state, key, options, default=None):
     """Fix a widget's session value before the widget is created.
 
@@ -96,17 +102,13 @@ def repair_choice_state(state, key, options, default=None):
         state.pop(key, None)
         return None
     fixed = choice(state.get(key), opts, default)
-    if state.get(key) != fixed:
-        state[key] = fixed
-    return fixed
+    return _repair(state, key, fixed)
 
 
 def repair_choices_state(state, key, options, cap=50, default=None):
     raw = state.get(key, default)
     fixed = choices(raw, options, cap=cap)
-    if state.get(key) != fixed:
-        state[key] = fixed
-    return fixed
+    return _repair(state, key, fixed)
 
 
 def repair_slider_state(state, key, lo, hi, default, step=None,
@@ -118,16 +120,12 @@ def repair_slider_state(state, key, lo, hi, default, step=None,
     else:
         fixed = slider_value(state.get(key, default), lo, hi, default,
                              step)
-    if state.get(key) != fixed:
-        state[key] = fixed
-    return fixed
+    return _repair(state, key, fixed)
 
 
 def repair_number_state(state, key, lo, hi, default):
     fixed = clamp(state.get(key, default), lo, hi, default)
-    if state.get(key) != fixed:
-        state[key] = fixed
-    return fixed
+    return _repair(state, key, fixed)
 
 
 def repair_bool_state(state, key, default=False):
@@ -140,17 +138,13 @@ def repair_bool_state(state, key, default=False):
         fixed = False
     else:
         fixed = bool(default)
-    if state.get(key) != fixed:
-        state[key] = fixed
-    return fixed
+    return _repair(state, key, fixed)
 
 
 def repair_text_state(state, key, default="", cap=20000):
     raw = state.get(key, default)
     fixed = raw[:cap] if isinstance(raw, str) else text(default, cap)
-    if state.get(key) != fixed:
-        state[key] = fixed
-    return fixed
+    return _repair(state, key, fixed)
 
 
 def repair_index_state(state, key, count):
@@ -161,9 +155,7 @@ def repair_index_state(state, key, count):
         return None
     cur = finite(state.get(key), 0)
     fixed = int(max(0, min(n - 1, int(cur))))
-    if state.get(key) != fixed:
-        state[key] = fixed
-    return fixed
+    return _repair(state, key, fixed)
 
 
 
