@@ -54,10 +54,19 @@ PASS_GAME = {"Pass Yds", "Pass TDs", "Completions", "Rec Yds", "Receptions"}
 RUSH_GAME = {"Rush Yds"}
 CHECK_W = {}  # learned multipliers per check (core.learn fills this from graded picks)
 CHECK_W_SPORT = {}  # sport -> {check: multiplier}, learned per sport when it has enough graded picks
+CHECK_W_MKT = {}    # (sport, market) -> {check: multiplier}: a market's own set when its held-out slice adopts one
 
 
-def check_w(sport=None):
-    """Learned check multipliers for this sport (its own when adopted, else the pooled set)."""
+def check_w(sport=None, market=None):
+    """Learned check multipliers: the market's own set when adopted, else
+    the sport's, else the pooled set. Per market because the checks mean
+    different things by stat: on NBA points the per-minute trial, defense
+    and last-10 carry the signal; on Pts+Reb+Ast only the sim does and
+    last-5 / luck point the wrong way; on rebounds everything works."""
+    if sport and market:
+        own = CHECK_W_MKT.get((sport, market))
+        if isinstance(own, dict) and own:
+            return own
     own = CHECK_W_SPORT.get(sport) if sport else None
     return own if isinstance(own, dict) and own else CHECK_W
 # New checks start as trials: they are worked out and saved with each pick, but they don't move
@@ -1517,7 +1526,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             minutes_cv = min(0.35, (var_u ** 0.5) / mean_u) if mean_u else 0.0
     mp_kw = {"weights": rec_w[:20], "minutes_cv": minutes_cv}
     checks, blend, notes = [], [], []
-    _cw = check_w(sport)
+    _cw = check_w(sport, market)
     W = lambda key, w: w * _cw.get(key, 1.0) * core.USER_W.get(key, 1.0)
 
     def add(key, label, sub, base_w, shrink, detail):

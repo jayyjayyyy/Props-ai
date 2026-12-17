@@ -3120,7 +3120,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                                        f"{sm['runs']:,} simulated games: median {sm['median']:g}, "
                                        f"hits in {sm['prob']:.0f}% of runs, {adj_pct:.0f}% used") + lean_note
                                       + script_note(r.get("sim_game"))})
-        w = SIM_W * model.check_w(sport).get("sim", 1.0) * USER_W.get("sim", 1.0)
+        w = SIM_W * model.check_w(sport, r.get("market")).get("sim", 1.0) * USER_W.get("sim", 1.0)
         m["prob_pre_sim"] = m["prob"]
         m["prob"] = round((1 - w) * m["prob"] + w * adj_pct, 1)
 
@@ -5662,6 +5662,25 @@ def _learn_impl():
         LEARN_REPORT["check_w_sport"][_sp] = {k: _rep.get(k) for k in ("n", "adopted", "reason", "holdout_brier", "base_brier")}
         if _w:
             model.CHECK_W_SPORT[_sp] = dict(_w)
+    # Per market too (sport and pooled sets stay the fallbacks): a market's
+    # own set only when its own held-out slice adopts one. See model.check_w.
+    model.CHECK_W_MKT.clear()
+    LEARN_REPORT["check_w_mkt"] = {}
+    _by_mkt = {}
+    for r in oldest:
+        if r.get("sport") and r.get("market"):
+            _by_mkt.setdefault((str(r["sport"]), str(r["market"])), []).append(r)
+    for _key, _rows in sorted(_by_mkt.items()):
+        if len(_rows) < learn_mod.MIN_TRAIN:
+            continue
+        try:
+            _w, _rep = learn_mod.walk_forward(_rows, model.BASE_W)
+        except Exception as _exc:
+            log_fail("walk_forward " + " ".join(_key), _exc)
+            continue
+        LEARN_REPORT["check_w_mkt"][" ".join(_key)] = {k: _rep.get(k) for k in ("n", "adopted", "reason", "holdout_brier", "base_brier")}
+        if _w and _rep.get("adopted"):
+            model.CHECK_W_MKT[_key] = dict(_w)
     learn_mod.LAST_WF = _pooled_wf
     # Curve shape and the trial checks: each turns on only when graded picks say it helps.
     model.SKEW_ON.clear()

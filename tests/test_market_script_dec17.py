@@ -777,6 +777,26 @@ def test_anchor_cal_learned_per_market_and_applied_in_over_space():
     assert 'r["market_prob"] = anchor' in src   # the raw books' number is what is saved and shown
 
 
+def test_check_weights_fall_back_market_to_sport_to_pooled():
+    import model
+    old = dict(model.CHECK_W), dict(model.CHECK_W_SPORT), dict(model.CHECK_W_MKT)
+    try:
+        model.CHECK_W.clear(); model.CHECK_W.update({"sim": 1.1})
+        model.CHECK_W_SPORT.clear(); model.CHECK_W_SPORT.update({"NBA": {"sim": 1.5}})
+        model.CHECK_W_MKT.clear(); model.CHECK_W_MKT.update({("NBA", "Pts+Reb+Ast"): {"sim": 2.0, "l5": 0.4}})
+        assert model.check_w("NBA", "Pts+Reb+Ast")["sim"] == 2.0
+        assert model.check_w("NBA", "Points")["sim"] == 1.5          # no market set: the sport's
+        assert model.check_w("NHL", "Points")["sim"] == 1.1          # no sport set: pooled
+        assert model.check_w()["sim"] == 1.1
+        src = open(os.path.join(os.path.dirname(__file__), "..", "core.py")).read()
+        assert 'model.check_w(sport, r.get("market")).get("sim", 1.0)' in src
+        assert "model.CHECK_W_MKT[_key] = dict(_w)" in src
+    finally:
+        model.CHECK_W.clear(); model.CHECK_W.update(old[0])
+        model.CHECK_W_SPORT.clear(); model.CHECK_W_SPORT.update(old[1])
+        model.CHECK_W_MKT.clear(); model.CHECK_W_MKT.update(old[2])
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

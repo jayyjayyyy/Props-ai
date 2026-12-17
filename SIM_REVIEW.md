@@ -731,3 +731,25 @@ now asks the right question and opens on its own.
 Pipeline check: on Dec 17 every NBA (13/13) and NHL (4/4) game had a board inside 3 h of tip, so
 the play window is being met by the pre-game pull; Dec 15 missed it (1 of 11), a night with no
 plays by design.
+
+## Round 16 (Dec 17): check weights per market (adopted)
+
+The slope of (result - books) on (check - books), 45 days of graded NBA props, per market:
+
+| check | Points (n~3,900) | Pts+Reb+Ast (n~2,900) | Rebounds (n~1,850) |
+|---|---|---|---|
+| sim | +0.26 (t 3.5) | **+0.46 (t 5.1)** | **+0.49 (t 4.0)** |
+| per-minute trial | **+0.46 (t 4.7)** | +0.16 | -0.09 |
+| defense | +0.27 (t 4.2) | +0.07 | +0.29 (t 3.1) |
+| last 10 | +0.22 (t 3.9) | -0.13 (t -2.0) | +0.20 |
+| last 5 | +0.06 | **-0.32 (t -5.1)** | +0.03 |
+| luck | +0.01 | **-0.44 (t -3.9)** | -- |
+| projection | +0.13 | -0.21 (t -2.4) | +0.36 (t 3.2) |
+
+The checks mean different things by stat, and the per-sport walk-forward averaged Points' signal
+with PRA's noise. `learn.walk_forward` now also runs per (sport, market) with 80+ rows
+(`model.CHECK_W_MKT`, read through `model.check_w(sport, market)`; sport and pooled sets stay the
+fallbacks), adopted only when that market's own held-out slice improves. Live rows: Pts+Reb+Ast
+adopts (sim x2.0, projection x0.4, last-5 x0.4, last-10 x0.6; held-out Brier 0.2478 vs 0.2536),
+Points adopts (last-10 x1.44, season x1.32, sim x1.53, head-to-head x0.4; 0.2424 vs 0.2446),
+Assists adopts (projection x1.5, last-10 x1.4, sim x1.7); Rebounds and 3PM keep the sport's set.
