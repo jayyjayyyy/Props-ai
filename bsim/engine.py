@@ -3,7 +3,7 @@ Odds API response, win chances blended with the market, and the full-roster chec
 import numpy as np
 
 from . import data, dfs, matchup, nba, nfl, nhl
-from .common import GAME_RUNS, DEEP_BAND, DEEP_RUNS, FIRST_RUNS, am_to_prob, close_call, game_seed, norm, over_prob, median
+from .common import GAME_RUNS, DEEP_RUNS, FIRST_RUNS, am_to_prob, close_call, game_seed, norm, over_prob, median
 
 SPORTS = ("NFL", "NBA", "NHL")
 # Prior: how far a total leans on the posted line when one is there. A walk-forward

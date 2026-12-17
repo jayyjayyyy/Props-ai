@@ -531,12 +531,7 @@ def _parse_dt(v):
         return None
 
 
-def _stored_score(v):
-    try:
-        f = float(v)
-    except (TypeError, ValueError):
-        return None
-    return int(f) if math.isfinite(f) and f >= 0 else None
+_stored_score = _score_int  # same rule for stored rows
 
 
 def recap_from_stored(row):

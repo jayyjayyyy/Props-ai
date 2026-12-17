@@ -306,11 +306,6 @@ def _partition(xs):
     return [xs[i] for i in tr_i], [xs[i] for i in ho_i]
 
 
-def _event_split(xs):
-    """Legacy contiguous split index (kept for callers/tests)."""
-    train, _hold = _partition(xs)
-    return len(train)
-
 
 def _gate_direct(xs, current):
     """Direct-fit gate for one bucket. xs: [(raw_over, y_over, w, event)].

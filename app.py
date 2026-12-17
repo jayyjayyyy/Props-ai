@@ -82,9 +82,9 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "quickadd", "appearance", "usage_feeds"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
-from core import (pk, conflict, parlay_math, american, list_events, tonight_games,  # noqa: E402
+from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
                   grade_bets, closing_line_value)
 
@@ -883,26 +883,6 @@ st.markdown("<style>" + FONTS + """
                     45% {box-shadow: 0 0 22px rgba(255,140,40,.95), 0 -3px 12px rgba(255,210,120,.65);}
                     70% {box-shadow: 0 0 14px rgba(255,90,40,.7);}}
 
-  /* tonight's top plays strip */
-  .tps {margin: 4px 0 14px;}
-  .tps-h {font-family: var(--display); font-weight: 900; font-size: 1.05rem; letter-spacing: .04em;
-      text-transform: uppercase; margin-bottom: 6px;
-      background: linear-gradient(90deg, #FFD27A, #FF6A3D, #FFD27A); background-size: 200% 100%;
-      -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 4s linear infinite;}
-  .tps-row {display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x mandatory; padding: 4px 2px 8px;
-      -webkit-overflow-scrolling: touch;}
-  .tp {flex: 0 0 132px; scroll-snap-align: start; text-align: center; padding: 8px 8px 10px; border-radius: 14px;
-      background: linear-gradient(160deg, rgba(36,60,92,.92), rgba(14,26,42,.96));
-      box-shadow: inset 0 1px 0 rgba(255,255,255,.12), inset 0 0 0 1px rgba(160,195,240,.16);
-      animation: rise .5s both;}
-  .tp.tc {background: radial-gradient(80% 55% at 50% 30%, var(--tcg), transparent 75%),
-      linear-gradient(160deg, rgba(36,60,92,.92), rgba(14,26,42,.96));}
-  .tp.v-play {box-shadow: inset 0 0 0 1.5px rgba(43,212,125,.75), 0 0 18px rgba(43,212,125,.28);}
-  .tp.v-high {box-shadow: inset 0 0 0 1.5px rgba(255,140,40,.75), 0 0 18px rgba(255,120,40,.25);}
-  .tp-r {display: flex; justify-content: center;}
-  .tp-n {font-weight: 800; font-size: .86rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;}
-  .tp-p {font-size: .76rem; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
-  .tp-o {font-family: var(--display); font-weight: 900; font-size: 1rem; color: #F5C14A; margin-top: 2px;}
 
   /* record: profit line, streak badge, win burst */
   .pch {margin: 6px 0 12px; padding: 10px 12px 6px; border-radius: 14px;
@@ -1797,25 +1777,6 @@ def team_vars(r):
     return f"--tc:rgb({r_},{g_},{b_});--tcg:rgba({r_},{g_},{b_},.38);"
 
 
-def top_plays_html(best, n=5):
-    """A swipeable strip of tonight's best few picks, each with its own animated gauge."""
-    items = []
-    for i, r in enumerate(ui_guard.render_rows(best)[:n]):
-        player = r["market"] not in TEAM_MARKETS
-        name = r["player/team"] if player else r["market"]
-        pick = r["pick"][len(r["player/team"]):].strip() if r["pick"].startswith(r["player/team"]) else r["pick"]
-        mk = f"{r['market']} " if player else ""
-        tv = team_vars(r)
-        v = (ui_panels.effective_verdict(r) or "no").lower()
-        items.append(f'<div class="tp v-{v}{" tc" if tv else ""}" style="{tv}animation-delay:{i * 90}ms">'
-                     f'<div class="tp-r">{ring(r["prob"], size=76)}</div>'
-                     f'<div class="tp-n">{_esc(name)}</div><div class="tp-p">{_esc(mk + pick)}</div>'
-                     f'<div class="tp-o">{_esc(str(r.get("best odds") or ""))}</div></div>')
-    if not items:
-        return ""
-    return H(f'<div class="tps"><div class="tps-h">🔥 Tonight\'s top plays</div>'
-             f'<div class="tps-row">{"".join(items)}</div></div>')
-
 
 def _esc(x):
     return str(x).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
@@ -2240,11 +2201,6 @@ def plain_db_error(e, what=None):
         what = "watchlist"
     return classify_db_error(e, what=what, table=table, key_kind=core.key_kind())
 
-
-def watch_button(r, key):
-    """⭐ on the bet card: pre-filled price-target popover."""
-    with st.popover("⭐ Watch", width="stretch"):
-        _watch_form(r, key)
 
 
 def _watch_form(r, key):

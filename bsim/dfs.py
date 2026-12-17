@@ -173,25 +173,6 @@ def parse_underdog(j, sport="NFL"):
 
 
 # ---- Kalshi: public market data, no login
-KALSHI = "https://api.elections.kalshi.com/trade-api/v2"
-
-
-def kalshi_series(j, sport):
-    out = []
-    for s in j.get("series") or []:
-        title = s.get("title") or ""
-        t = title + " " + (s.get("ticker") or "")
-        if re.search(r"college|ncaa|wnba", t, re.I):
-            continue
-        if sport == "NBA":
-            ok = re.search(r"nba|pro basketball", t, re.I) and re.search(r"(points|rebound|assist|three|3-point|steal|block)", title, re.I)
-        elif sport == "NHL":
-            ok = re.search(r"nhl|hockey", t, re.I) and re.search(r"(goal|shot|point|assist|save)", title, re.I)
-        else:
-            ok = re.search(r"nfl|pro football", t, re.I) and re.search(r"(pass|rush|receiv|reception|touchdown|\btds?\b)", title, re.I)
-        if ok:
-            out.append({"ticker": s.get("ticker"), "title": title})
-    return out
 
 
 def _dollars(d, c):
@@ -236,20 +217,6 @@ def over_point(m, k, text):
         return 0.5
     return None
 
-
-def parse_kalshi(markets, series_title, sport):
-    TXT = TEXT_FOR[sport]
-    out = []
-    for m in markets or []:
-        raw = " ".join(x for x in (m.get("title"), m.get("subtitle"), m.get("yes_sub_title")) if x)
-        k = TXT(raw) or TXT(series_title)
-        if not k:
-            continue
-        p, o = kalshi_price(m), over_point(m, k, raw.lower())
-        if p is None or o is None:
-            continue
-        out.append({"t": norm(raw), "k": k, "o": o, "p": p, "id": m.get("ticker")})
-    return out
 
 
 def _ladder(ks, name, k):

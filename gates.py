@@ -454,6 +454,3 @@ def _combo_ok(legs):
     return combo_allows(legs)
 
 
-def blocks_fail(checks):
-    return [c for c in (checks or []) if isinstance(c, dict)
-            and c.get("blocks") and c.get("status") == "fail"]

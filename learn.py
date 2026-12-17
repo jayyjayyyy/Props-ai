@@ -321,15 +321,6 @@ def _event_groups(rows):
     return [(r.get("event_id") or None) if isinstance(r, dict) else None for r in rows]
 
 
-def _share_weights(groups):
-    """1/group-size per row: one game counts once, however many rows it made."""
-    size = defaultdict(int)
-    keys = [_key(g) if g not in (None, "") else ("__row__", i)
-            for i, g in enumerate(groups or [])]
-    for k in keys:
-        size[k] += 1
-    return [1.0 / size[k] for k in keys]
-
 
 def pick_blend(pairs, prior=0.8, min_n=MIN_BLEND, weights=None, groups=None):
     """Weight on the market in `w * p_market + (1-w) * p_model`.
@@ -648,9 +639,6 @@ def _consensus_scores(rows, weights, row_weights=None):
         tot += gw
     return (err / tot, ll / tot) if tot else (None, None)
 
-
-def _consensus_brier(rows, weights, row_weights=None):
-    return _consensus_scores(rows, weights, row_weights)[0]
 
 
 def book_weights(rows):

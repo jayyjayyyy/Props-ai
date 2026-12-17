@@ -266,9 +266,3 @@ def contracts_for_stake(stake_dollars, ask):
     return max(1.0, stake / ask)
 
 
-def american_from_prob(p):
-    """Fair American odds for a probability. Empty string when p is 0 or 1."""
-    p = _finite(p)
-    if p is None or not 0 < p < 1:
-        return ""
-    return f"{round(-100 * p / (1 - p))}" if p >= 0.5 else f"+{round(100 * (1 - p) / p)}"

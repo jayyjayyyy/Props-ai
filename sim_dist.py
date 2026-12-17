@@ -119,24 +119,6 @@ def fitted_phi(vals, phi0=0.0, weights=None, k=K_SHRINK):
             "weight": round(w, 3), "source": source}
 
 
-def continuous_moments(vals, weights=None):
-    """(mu, sd, cv, skew) for a smooth stat; skew is the weighted third moment."""
-    vals, w = _clean(vals, weights)
-    mu, var, n, _ = moments(vals, weights)
-    sd = math.sqrt(var)
-    if not vals or sd <= 0:
-        return mu, sd, 0.0, 0.0
-    tot = sum(w)
-    skew = sum(a * ((v - mu) / sd) ** 3 for a, v in zip(w, vals)) / tot
-    return mu, sd, (sd / mu if mu > 0 else 0.0), skew
-
-
-def shrink_cv(cv, cv0, n, k=K_SHRINK):
-    """Same shrinkage shape as shrink_phi, for a continuous stat's CV."""
-    n = max(float(n or 0.0), 0.0)
-    w = n / (n + k) if n > 0 else 0.0
-    return min(max(w * float(cv or 0.0) + (1 - w) * float(cv0 or 0.0), 0.0), 2.0)
-
 
 def fitted_usage_cv(vals, weights=None, prior=0.18, k=8.0, cap=0.35):
     """Minutes/usage CV fitted from his recent usage log, shrunk to a prior.
