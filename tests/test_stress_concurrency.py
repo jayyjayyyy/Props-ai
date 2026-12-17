@@ -8,6 +8,10 @@ import core
 import feeds
 
 NOW = datetime(2026, 12, 16, 20, 0, tzinfo=timezone.utc)
+# Code under test compares against the real clock (frozen at tip, live
+# stale cap), so "game hasn't started" must stay in the future: a fixed
+# Dec 17 start made these tests fail from 00:00 UTC Dec 17 on.
+FUTURE_START = (datetime.now(timezone.utc) + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _leg(i=0, **kw):
@@ -27,17 +31,17 @@ def test_save_picks_stamp_compares_instants_not_strings(monkeypatch=None):
     orig_sb, orig_existing = core.sb, core._existing_picks
     try:
         core.sb = lambda *a, **k: saved.append(k.get("json")) or []
-        row = {"pick_key": "k", "commence_time": "2026-12-17T00:00:00Z",
+        row = {"pick_key": "k", "commence_time": FUTURE_START,
                "verdict": "PLAY", "board_pulled_at": "2026-12-16T20:00:00+00:00"}
         core._existing_picks = lambda keys: {"k": {
             "result": None, "verdict": "PLAY",
-            "commence_time": "2026-12-17T00:00:00Z",
+            "commence_time": FUTURE_START,
             "board_pulled_at": "2026-12-16T15:30:00-05:00"}}  # 20:30Z, newer
         core._save_picks([dict(row)])
         assert saved == []
         core._existing_picks = lambda keys: {"k": {
             "result": None, "verdict": "PLAY",
-            "commence_time": "2026-12-17T00:00:00Z",
+            "commence_time": FUTURE_START,
             "board_pulled_at": "2026-12-16T19:30:00+00:00"}}
         core._save_picks([{**row, "board_pulled_at": "2026-12-16T15:00:00-05:00"}])
         assert len(saved) == 1  # 20:00Z read wins
@@ -86,7 +90,7 @@ def test_malformed_odds_and_espn_payloads():
     assert core.analyze(None, "NBA", 30) == ([], 0)
     assert core.analyze({"bookmakers": "junk"}, "NBA", 30) == ([], 0)
     assert core.analyze({"bookmakers": [{"key": "fd"}]}, "NBA", 30) == ([], 0)
-    rows, stale = core.analyze({"commence_time": "2026-12-17T00:00:00Z",
+    rows, stale = core.analyze({"commence_time": FUTURE_START,
         "bookmakers": [{"key": "fd", "title": "FD", "markets": [
             {"key": "h2h", "last_update": "junk", "outcomes": [
                 {"name": "H", "price": -110}, {"name": "A", "price": -110}]}]}]},

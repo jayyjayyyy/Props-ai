@@ -84,8 +84,16 @@ def test_startup_import_memory_regression():
         "heavy=[m for m in ('pandas','numpy','bsim','streamlit')"
         " if m in sys.modules];"
         "print('heavy', heavy); print('rss', core.rss_mb())" % ROOT)
+    # The jobs run with their secrets in the environment. Without them,
+    # core.secret() falls back to st.secrets and imports streamlit, which
+    # is the app's normal path (app.py imports streamlit first anyway) but
+    # not what this check measures.
+    env = dict(os.environ)
+    for name in ("ODDS_API_KEY", "GEMINI_API_KEY", "SUPABASE_URL",
+                 "SUPABASE_KEY", "NTFY_TOPIC"):
+        env.setdefault(name, "test-placeholder")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True,
-                         text=True, timeout=120)
+                         text=True, timeout=120, env=env)
     assert out.returncode == 0, out.stderr
     assert "heavy []" in out.stdout, out.stdout
     rss = float(out.stdout.split("rss")[1].strip())
