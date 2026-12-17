@@ -5639,6 +5639,21 @@ def read_leg(leg, sports):
                   and v[0] in ("fail", "pending")]
         if ui_guard.clamp(r.get("move_pp"), -100, 100, 0) <= -3:
             risks.insert(0, f"📉 Line moving against it ({r.get('move') or 'sharp money the other way'})")
+        # The sim's own number and this season against the line, up front:
+        # the two reads a pasted slip can't see anywhere else.
+        _imp0 = implied(r["price"]) or 0.5
+        _sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+        _sp = ui_guard.finite(_sm.get("prob"), None)
+        if _sp is not None:
+            _line = (f"🎲 Sim: {_sp:.0f}% over {int(ui_guard.clamp(_sm.get('runs'), 1, 10**7, 10000)):,} runs"
+                     + (" with tonight's lineups" if _sm.get("src") == "full rosters" else ""))
+            (factors_ if _sp / 100 >= _imp0 else risks).append(_line)
+        _form = r.get("form") if isinstance(r.get("form"), dict) else {}
+        _sea = _form.get("season")
+        if isinstance(_sea, (list, tuple)) and len(_sea) == 3 and _sea[0] is not None and _sea[2]:
+            _line = (f"📅 This season: {int(_sea[1])} of {int(_sea[2])} {ui_guard.text(r.get('side'), 10)} "
+                     f"{ui_guard.text(r.get('point'), 10)} ({_sea[0]:.0%})")
+            (factors_ if _sea[0] >= _imp0 else risks).append(_line)
         m = r.get("model") if isinstance(r.get("model"), dict) else None
         if m:
             imp = implied(r["price"]) or 0.5
