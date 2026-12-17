@@ -707,7 +707,16 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
                                           clock)
             team = fit_team_model(league, games)
             player = fit_player_model(league, players)
-            if team or player:
+            # Never trade a trained model for an empty fit: after the
+            # Dec 17 2026 cleanup the raw history rows are archived
+            # outside the database, so a refit can see far less data
+            # than the saved params were trained on. Keep what was
+            # learned for any part the new fit couldn't produce.
+            old = state["params"].get(league) or {}
+            team = team or old.get("team")
+            player = player or old.get("player")
+            if (team or player) and (team, player) != (old.get("team"),
+                                                       old.get("player")):
                 state["params"][league] = {"team": team, "player": player}
                 state["seasons"][league] = seasons
                 state["fingerprints"][league] = fingerprint(league, seasons)

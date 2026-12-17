@@ -748,7 +748,9 @@ def main():
     # 7. Historical stats warehouse (history_warehouse.py): free
     # multi-season reference data, bounded budget, zero odds credits,
     # never fatal. Reference/training data only -- live probabilities
-    # do not read it until the walk-forward gate passes.
+    # do not read it until the walk-forward gate passes. Off unless the
+    # HISTORY_WAREHOUSE variable is "on": its rows filled the free
+    # database on Dec 17 2026.
     try:
         import history_warehouse
         history_warehouse.run_from_pull(core)

@@ -37,6 +37,7 @@ jobs:
           PULL_EXCHANGES: ${{ vars.PULL_EXCHANGES }}
           PULL_ALTS: ${{ vars.PULL_ALTS }}
           PULL_WATCH_ONLY: ${{ vars.PULL_WATCH_ONLY }}
+          HISTORY_WAREHOUSE: ${{ vars.HISTORY_WAREHOUSE }}
       - name: Alert if the pull failed
         if: failure()
         run: python -c "import core; core.notify('Scheduled pull failed', 'The GitHub Action did not finish. Check the run log.', tags='warning')"
