@@ -3663,7 +3663,7 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         # one). The number before it is saved so the fit never sees its output.
         _sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
         _sim_p = _pct_prob(_sm.get("prob")) if _sm.get("src") == "full rosters" else None
-        _ws = learn_mod.sim_share(sport)
+        _ws = learn_mod.sim_share(sport, r.get("market"))
         r["p_pre_sim_share"] = r["p_cal"]
         if _sim_p is not None and _ws > 0:
             r["p_cal"] = round((1 - _ws) * r["p_cal"] + _ws * _sim_p, 4)
@@ -5794,10 +5794,13 @@ def learn_summary():
                     "graded bets pick one."))
     # Full-roster sim share of the shipped chance.
     ss = dict(learn_mod.SIM_SHARE or {})
-    if ss:
-        out.append(("Sim share", "; ".join(f"{k}: {round(v * 100)}% of the shipped chance is the full-roster sim"
-                                          for k, v in sorted(ss.items()))
-                    + ". Chosen on older graded props, kept because the newest ones agreed."))
+    ssm = dict(learn_mod.SIM_SHARE_MKT or {})
+    if ss or ssm:
+        bits = [f"{k}: {round(v * 100)}%" for k, v in sorted(ss.items())]
+        bits += [f"{k[0]} {k[1]}: {round(v * 100)}%" for k, v in sorted(ssm.items())]
+        out.append(("Sim share", "Share of the shipped chance that is the full-roster sim — "
+                    + "; ".join(bits) + ". Chosen on older graded props, kept because the newest ones agreed; "
+                    "a market with its own share overrides its sport's."))
     else:
         out.append(("Sim share", "The full-roster sim feeds the stats model as one check; a learned share of the "
                     "shipped chance per sport turns on once graded props show the sim beats it held out."))

@@ -620,3 +620,10 @@ and the shipped number is read from `_meta_p_pre_sim_share` so the fit never tra
 output. Applied in `_stamp_profile` after the guard and fade, full-roster sim only:
 `p = (1 - w) p + w sim`. On the live rows NBA adopts **w = 0.40** (holdout Brier 0.2324 vs 0.2378,
 log-loss 0.657 vs 0.668); NHL does not (its sim is a shade worse than the books there). Cap 0.6.
+
+Per market (same rows, same gate), because the sim's edge is not even: Rebounds 0.2209 vs the
+books' 0.2301, Pts+Reb+Ast 0.2392 vs 0.2476, Points level (0.2371 vs 0.2363), Assists and 3PM
+nothing. `fit_sim_share` now also fits (sport, market): a market with enough of its own rows uses
+its own share -- adopted or an explicit 0 when the sim added nothing -- and only thin markets
+inherit the sport's. Live rows: Rebounds 60%, Pts+Reb+Ast 60%, Points 10%, Assists 0, 3PM 0,
+other NBA markets the sport's 40%.

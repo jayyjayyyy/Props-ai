@@ -687,6 +687,13 @@ def test_sim_share_learned_and_applied():
                      "book_probs": {"_meta_cal_bucket": "pts"}})
     out = learn.fit_sim_share(rows)
     assert out.get("NBA", 0) >= 0.3 and learn.sim_share("NBA") == out["NBA"] and learn.sim_share("NHL") == 0.0
+    # every row is Points: the market picks its own share; a thin market inherits the sport's
+    assert ("NBA", "Points") in learn.SIM_SHARE_MKT and learn.sim_share("NBA", "Points") >= 0.3
+    assert learn.sim_share("NBA", "Steals") == out["NBA"]
+    # a market with enough rows where the sim adds nothing stays at 0, not the sport's share
+    flat = [{**r, "market": "Assists", "sim_prob": 0.5} for r in rows]
+    learn.fit_sim_share(rows + flat)
+    assert learn.sim_share("NBA", "Assists") == 0.0 and learn.sim_share("NBA", "Points") > 0
     for r in rows:
         r["book_probs"] = {}
     learn.SIM_SHARE.clear()

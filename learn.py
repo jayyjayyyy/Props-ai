@@ -476,12 +476,18 @@ def fit_sharp_anchor(rows, min_n=MIN_BLEND):
 
 
 SIM_SHARE = {}        # sport -> share of the shipped chance taken by the full-roster sim
+SIM_SHARE_MKT = {}    # (sport, market) -> share, when that market picked its own
 SIM_SHARE_MAX = 0.6
 LAST_SIM_SHARE = {}
 
 
-def sim_share(sport):
-    """Share of the shipped chance the full-roster sim gets for this sport (0 = off)."""
+def sim_share(sport, market=None):
+    """Share of the shipped chance the full-roster sim gets: the market's own
+    learned share when it has one, else the sport's (0 = off)."""
+    if market is not None:
+        w = _prob(SIM_SHARE_MKT.get((_key(sport), _key(market))))
+        if w is not None:
+            return w
     w = _prob(SIM_SHARE.get(_key(sport)))
     return 0.0 if w is None else w
 
@@ -496,7 +502,7 @@ def fit_sim_share(rows, min_n=MIN_BLEND):
     (_meta_cal_bucket) count, and the shipped number is read before any
     earlier sim share (_meta_p_pre_sim_share) so the fit never trains on
     its own output. Rows oldest first. Returns {sport: share}."""
-    by = {}
+    by, by_mkt = {}, {}
     for r in rows or []:
         bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
         if not bp.get("_meta_cal_bucket"):
@@ -509,20 +515,41 @@ def fit_sim_share(rows, min_n=MIN_BLEND):
         if s is None or p is None or res not in ("win", "loss", "hit") or r.get("side") not in OU_SIDES:
             continue
         y = 1.0 if res in ("win", "hit") else 0.0
-        by.setdefault(_key(r.get("sport")), []).append(((p, s, y), r))
-    out, report = {}, {}
-    for sport, items in by.items():
+        sk = _key(r.get("sport"))
+        by.setdefault(sk, []).append(((p, s, y), r))
+        by_mkt.setdefault((sk, _key(r.get("market"))), []).append(((p, s, y), r))
+
+    def _pick(items):
         triples = [t for t, _ in items]
         gw = group_weights([r for _, r in items])
         groups = [r.get("event_id") or None for _, r in items]
         w, info = pick_blend(triples, prior=1.0, min_n=min_n, weights=gw, groups=groups)
+        share = round(min(SIM_SHARE_MAX, 1 - w), 2) if w is not None else None
+        return (share if share else None), info
+
+    out, out_mkt, report = {}, {}, {}
+    for sport, items in by.items():
+        share, info = _pick(items)
         report[sport] = info
-        if w is not None:
-            share = round(min(SIM_SHARE_MAX, 1 - w), 2)
-            if share > 0:
-                out[sport] = share
+        if share:
+            out[sport] = share
+    # A market with enough of its own graded rows picks its own share (the
+    # sim's edge sits in rebounds and combos, not points): held out the same
+    # way, and only when it beats the shipped number on its own rows.
+    for (sport, market), items in by_mkt.items():
+        share, info = _pick(items)
+        report[f"{sport}|{market}"] = info
+        if info.get("adopted"):
+            out_mkt[(sport, market)] = share or 0.0
+        elif info.get("n_train", 0) >= min_n and info.get("n_holdout", 0) >= 25:
+            # Enough of its own rows to test and the sim did not help: this
+            # market stays on the shipped number instead of inheriting the
+            # sport's share. Only thin markets inherit.
+            out_mkt[(sport, market)] = 0.0
     SIM_SHARE.clear()
     SIM_SHARE.update(out)
+    SIM_SHARE_MKT.clear()
+    SIM_SHARE_MKT.update(out_mkt)
     LAST_SIM_SHARE.clear()
     LAST_SIM_SHARE.update(report)
     return out
