@@ -516,6 +516,10 @@ def prob_meta(r):
         "_meta_p_cal": _finite_prob(r.get("p_cal")),
         # Before the market guard (learn.guard): what fit_guard learns from.
         "_meta_p_pre_guard": _finite_prob(r.get("p_pre_guard")),
+        # Before the big-gap fade (learn.fade): what fit_fade learns from.
+        "_meta_p_pre_fade": _finite_prob(r.get("p_pre_fade")),
+        # The test model's pre-game chance (shadow_trainer.board_shadow_prob).
+        "_meta_shadow_prob": _finite_prob(r.get("shadow_prob")),
         # Post-CAL sim prob (the refit learns a residual on this; see sim_cal.py).
         "_meta_raw_sim_prob": round(sim_p, 4) if sim_p is not None else None,
         # True pre-CAL raw + dfs bucket (stamped by bsim.engine.prop_checks;
@@ -3297,6 +3301,20 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         # learned on it, never on its own output.
         r["p_pre_guard"] = r["p_cal"]
         r["p_cal"] = learn_mod.guard(r["p_cal"], anchor_p, sport)
+        # Big-gap fade: when the stats model is far from the books it is
+        # usually missing news, so past a learned gap the number goes back
+        # toward the books. Learned on the number before the fade.
+        r["p_pre_fade"] = r["p_cal"]
+        r["p_cal"] = learn_mod.fade(r["p_cal"], anchor_p, raw, sport, r["market"])
+    # Test model (shadow_trainer.py): its pre-game chance rides along in the
+    # saved metadata so every graded board bet grades it too. Display and
+    # grading only; nothing here reads it back into the live chance.
+    try:
+        import shadow_trainer
+        r["shadow_prob"] = shadow_trainer.board_shadow_prob(sport, r, setting)
+    except Exception as _exc:
+        r["shadow_prob"] = None
+        log_fail("shadow board price", _exc, optional=True)
     stamp_canonical(r)
     _refresh_price_risk(r)
     kq = r.get("kalshi")
@@ -4441,14 +4459,112 @@ def attach_closes(rows):
         return 0
 
 
+CLOSE_SOURCES = {"same line": 0, "other side": 0, "moved line": 0, "none": 0}
+_OPPOSITE = {"Over": "Under", "Under": "Over", "Yes": "No", "No": "Yes"}
+MOVED_PAIR_MIN = 45  # two lines' looks this close in time share one market state
+
+
+def _moved_tolerance(point):
+    pt = abs(_num(point) or 0.0)
+    return max(1.0, 0.15 * pt)
+
+
+def _close_from_neighbors(p, hist, commence, index=None):
+    """(closing fair chance, age, source) when the pick's own line has no close.
+
+    Dec 17 2026: NBA plays had a closing look at their game 129 of 204 times
+    but at their own line only 43, because the line had moved. Two honest
+    stand-ins, tried in order:
+      other side  -- the same line's other side closed: fair chances are
+                     no-vig, so this side's close is 1 minus that one.
+      moved line  -- a nearby line of the same bet closed. Earlier, both
+                     lines were priced in looks within MOVED_PAIR_MIN of each
+                     other; the gap between them then is added to the
+                     nearby line's close.
+    Over/Under and Yes/No only (a team side's other side is another team)."""
+    eid, mk, sel, side, pt = _hist_key(p)
+    if not eid or side not in _OPPOSITE:
+        return None, None, None
+    other = hist.get((eid, mk, sel, _OPPOSITE[side], pt))
+    v, age = _close_info(other, commence)
+    if v is not None:
+        return round(1.0 - v, 4), age, "other side"
+    if pt is None:
+        return None, None, None
+    own = [(x[0], _num(x[1])) for x in _collapse_snaps(hist.get(_hist_key(p)))
+           if isinstance(x, (tuple, list)) and len(x) >= 2]
+    own = [(t, v_) for t, v_ in own if v_ is not None and 0 < v_ < 1]
+    if not own:
+        return None, None, None
+    tol = _moved_tolerance(pt)
+    best = None
+    if index is None:
+        index = _neighbor_index(hist)
+    for key, h in index.get((eid, mk, sel, side), ()):
+        if key[4] is None or key[4] == pt:
+            continue
+        if abs(key[4] - pt) > tol:
+            continue
+        cv, cage = _close_info(h, commence)
+        if cv is None:
+            continue
+        # Same-moment spread between the two lines, from looks taken together.
+        shift = None
+        for t_o, v_o in own:
+            for x in _collapse_snaps(h):
+                if not (isinstance(x, (tuple, list)) and len(x) >= 2):
+                    continue
+                v_n = _num(x[1])
+                if v_n is None or not 0 < v_n < 1:
+                    continue
+                try:
+                    gap_min = abs((ts(t_o) - ts(x[0])).total_seconds()) / 60.0
+                except Exception:
+                    continue
+                if gap_min <= MOVED_PAIR_MIN and (shift is None or gap_min < shift[1]):
+                    shift = (v_o - v_n, gap_min)
+        if shift is None:
+            continue
+        dist = abs(key[4] - pt)
+        if best is None or dist < best[0]:
+            best = (dist, min(0.99, max(0.01, cv + shift[0])), cage)
+    if best is None:
+        return None, None, None
+    return round(best[1], 4), best[2], "moved line"
+
+
+def _neighbor_index(hist):
+    """{(event, market, selection, side): [(key, history), ...]}"""
+    idx = defaultdict(list)
+    for key, h in (hist or {}).items():
+        if isinstance(key, tuple) and len(key) == 5:
+            idx[key[:4]].append((key, h))
+    return idx
+
+
 def closing_info(rows, hist):
-    """{pick_key: (closing fair chance, age_min)} — age feeds CLV buckets."""
+    """{pick_key: (closing fair chance, age_min)} — age feeds CLV buckets.
+    When the pick's own line never closed, the other side or a nearby moved
+    line stands in (_close_from_neighbors); CLOSE_SOURCES counts which."""
     out = {}
     hist = hist if isinstance(hist, dict) else {}
+    for k in CLOSE_SOURCES:
+        CLOSE_SOURCES[k] = 0
+    index = None
     for p in rows or []:
         if not isinstance(p, dict):
             continue
         v, age = _close_info(hist.get(_hist_key(p)), p.get("commence_time"))
+        src = "same line" if v is not None else None
+        if v is None:
+            try:
+                if index is None:
+                    index = _neighbor_index(hist)
+                v, age, src = _close_from_neighbors(p, hist, p.get("commence_time"), index)
+            except Exception as _exc:
+                log_fail("close stand-in", _exc, optional=True)
+                v, age, src = None, None, None
+        CLOSE_SOURCES[src or "none"] += 1
         if v is not None and p.get("pick_key"):
             out[p["pick_key"]] = (v, age)
     return out
@@ -4657,6 +4773,11 @@ def _learn_impl():
     except Exception as _exc:
         log_fail("market guard", _exc)
     try:
+        _f, LEARN_REPORT["fade"] = learn_mod.fit_fade(oldest)
+        LEARN_REPORT["kinds"] = learn_mod.kind_scores(oldest[-KIND_SCORE_ROWS:])
+    except Exception as _exc:
+        log_fail("big-gap fade", _exc)
+    try:
         _l, LEARN_REPORT["sim_lean"] = learn_mod.fit_sim_lean(oldest)
     except Exception as _exc:
         log_fail("sim lean", _exc)
@@ -4751,6 +4872,76 @@ def _learn_impl():
     weights, _binfo = learn_mod.book_weights(oldest)
     LEARNED_WEIGHT.update(weights)
     return len(done)
+
+
+KIND_SCORE_ROWS = 8000  # newest graded rows scored for the training report
+
+
+def training_report(get_setting=None):
+    """Plain lines for the Record tab's training report. Call after learn().
+    [(title, text)]: player and team props scored against the books, what
+    learning has switched on, Sim calibration progress and the test model's
+    progress toward its 200-game check."""
+    get_setting = get_setting or setting
+    out = []
+    names = {"player": "Player props", "team": "Team props"}
+    kinds = LEARN_REPORT.get("kinds") or {}
+    for kind in ("player", "team"):
+        k = kinds.get(kind)
+        if not isinstance(k, dict) or not k.get("n"):
+            out.append((names[kind], "No graded bets with the books' number yet."))
+            continue
+        diff = k["final"] - k["market"]
+        verdict = ("The app's number beat the books." if diff < -0.0005 else
+                   "The books are still sharper than the app's number." if diff > 0.0005 else
+                   "The app's number and the books scored the same.")
+        out.append((names[kind], f"{verdict} Score (lower is better) on {k['n']:,} graded bets: "
+                    f"app {k['final']:.4f}, books {k['market']:.4f}, stats model alone {k['model']:.4f}."))
+    fades = {key: v for key, v in (learn_mod.STATE.get("fade") or {}).items()
+             if isinstance(v, dict) and not v.get("off")}
+    if fades:
+        out.append(("Big-gap pull back", "; ".join(
+            f"{key.replace('|', ' ')}: when the stats model is {v['gap'] * 100:g}+ pts from the books, "
+            f"keep {round(v['keep'] * 100)}% of the gap"
+            for key, v in sorted(fades.items())) + ". The newest graded games showed it helps."))
+    else:
+        rep = LEARN_REPORT.get("fade") or {}
+        waits = [f"{key.replace('|', ' ')} ({v.get('n_train', 0)} of {learn_mod.MIN_FADE_N} graded groups)"
+                 for key, v in sorted(rep.items()) if "need" in (v.get("reason") or "")]
+        out.append(("Big-gap pull back", "Off: on the newest graded games it didn't help yet."
+                    + (" Waiting on more games for " + "; ".join(waits[:4]) + "." if waits else "")))
+    try:
+        import sim_cal as sim_cal_mod
+        rep = sim_cal_mod.load_from_setting(get_setting) or {}
+        on = rep.get("adopted_buckets") or []
+        bs = rep.get("buckets") if isinstance(rep.get("buckets"), dict) else {}
+        need = max(sim_cal_mod.MIN_TRAIN_EFF / 0.7, sim_cal_mod.MIN_HOLDOUT_EFF / 0.3)
+        prog = []
+        for b, info in sorted(bs.items(), key=lambda kv: str(kv[0])):
+            info = info if isinstance(info, dict) else {}
+            have = (learn_mod._finite(info.get("train_eff")) or 0) + (learn_mod._finite(info.get("holdout_eff")) or 0)
+            prog.append(f"{b} {min(100, round(100 * have / need))}%")
+        out.append(("Sim calibration", ("In use for " + ", ".join(on) + ". " if on else "Not in use yet. ")
+                    + ("Progress to its first check: " + ", ".join(prog[:6]) + "." if prog
+                       else "No graded Sim results with the raw Sim number yet.")))
+    except Exception as _exc:
+        log_fail("training report sim", _exc, optional=True)
+    try:
+        import shadow_trainer
+        st_ = json.loads(get_setting(shadow_trainer.STATUS_KEY) or "{}")
+        per = st_.get("per_league") if isinstance(st_.get("per_league"), dict) else {}
+        bits = []
+        for lg, v in sorted(per.items()):
+            if not isinstance(v, dict):
+                continue
+            games = int(_num(v.get("graded_shadow_games")) or 0)
+            bits.append(f"{lg} {games} of 200 games")
+        out.append(("Test model", ("Graded on every board bet. " + ", ".join(bits) + ". It joins picks only "
+                                   "after it beats the current model over 200+ games and you OK it.")
+                    if bits else "No graded test-model bets yet."))
+    except Exception as _exc:
+        log_fail("training report test model", _exc, optional=True)
+    return out
 
 
 def learn_summary():
@@ -6437,12 +6628,14 @@ def closing_line_value(done):
         if isinstance(s_, dict):
             hist[(s_.get("event_id"), s_.get("market"), s_.get("selection"),
                   s_.get("side"), _num(s_.get("point")))].append(s_)
-    vals, eligible = [], 0
+    vals, eligible, stand_in = [], 0, 0
+    thist, index = None, None
     for p in done:
         if p.get("price") is None or not p.get("commence_time") \
                 or not pricing.valid_american(p["price"]):
             continue
         eligible += 1
+        n_before = len(vals)
         h = hist.get((p.get("event_id"), p.get("market"), p.get("selection"),
                       p.get("side"), _num(p.get("point"))), [])
         before = _snap_before(h, p["commence_time"])
@@ -6458,11 +6651,27 @@ def closing_line_value(done):
             if fair is not None and 0 < fair < 1:
                 vals.append((fair - implied(p["price"])) * 100)
                 break
+        if len(vals) == n_before:
+            # No close at this exact line: the other side or a nearby moved
+            # line stands in (see _close_from_neighbors).
+            if thist is None:
+                thist = {k: [(s_.get("taken_at"), s_.get("fair_prob")) for s_ in v
+                             if isinstance(s_, dict)] for k, v in hist.items()}
+                index = _neighbor_index(thist)
+            try:
+                fair, _age, _src = _close_from_neighbors(p, thist, p["commence_time"], index)
+            except Exception as _exc:
+                log_fail("close stand-in", _exc, optional=True)
+                fair = None
+            if fair is not None:
+                vals.append((fair - implied(p["price"])) * 100)
+                stand_in += 1
     if not vals:
         return {"avg": None, "beat": None, "n": 0, "eligible": eligible,
-                "coverage": 0.0 if eligible else None}
+                "coverage": 0.0 if eligible else None, "stand_in": 0}
     return {"avg": sum(vals) / len(vals), "beat": sum(v > 0 for v in vals) / len(vals),
-            "n": len(vals), "eligible": eligible, "coverage": len(vals) / eligible if eligible else None}
+            "n": len(vals), "eligible": eligible, "coverage": len(vals) / eligible if eligible else None,
+            "stand_in": stand_in}
 
 
 def execution_clv(bets):

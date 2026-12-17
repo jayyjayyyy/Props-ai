@@ -1605,6 +1605,150 @@ def fit_guard(rows, min_n=MIN_GUARD_N):
     return out, report
 
 
+# ---------- fade big disagreements with the books ----------
+# Graded boards Dec 12-16 2026 (7,170 bets with both numbers): when the stats
+# model sat 10+ points from the no-vig market, the model's side won LESS often
+# than the market said (player props 44-47% against a 46-47% market, team
+# props 31% against 50%). Those rows were most of the PLAY picks, which went
+# 18 for 53 while rating about 55%. A big gap usually means the model is
+# missing news (injury, role, lineup), so past a learned gap the shipped number
+# is pulled back toward the books. Learned per prop kind (and per sport where
+# there is enough), adopted only when the newest games agree; off otherwise.
+FADE_GAPS = (0.08, 0.10, 0.12, 0.15, 0.20)
+FADE_KEEPS = (0.0, 0.25, 0.5)
+MIN_FADE_N = 60          # effective (game, player, stat) groups in the training slice
+STATE.setdefault("fade", {})
+LAST_FADE = {}
+_TEAM_WORDS = ("moneyline", "spread", "total", "puck line", "run line")
+
+
+def prop_kind(market):
+    """'team' for game/team markets, 'player' for player props."""
+    m = str(market or "").lower()
+    return "team" if any(w in m for w in _TEAM_WORDS) else "player"
+
+
+def _fade_raw(p, m, raw, gap, keep):
+    """When the stats model (raw) is gap or more from the books (m), keep only
+    `keep` of the shipped number's distance from the books. Never moves a
+    number away from the books or across them."""
+    if p is None:
+        return None
+    if m is not None and raw is not None and gap is not None and abs(raw - m) >= gap - 1e-9:
+        p = m + keep * (p - m)
+    return min(0.99, max(0.01, p))
+
+
+def fade_spec(sport, market):
+    """(gap, keep, source) in use for this sport and market; gap None = off."""
+    f = STATE.get("fade") if isinstance(STATE.get("fade"), dict) else {}
+    kind = prop_kind(market)
+    for key in (f"{_key(sport)}|{kind}", kind):
+        spec = f.get(key)
+        if isinstance(spec, dict) and spec.get("off"):
+            return None, 1.0, key
+        if isinstance(spec, dict):
+            gap, keep = _finite(spec.get("gap")), _finite(spec.get("keep"))
+            if gap is not None and keep is not None and 0 < gap <= 0.5 and 0 <= keep <= 1:
+                return gap, keep, key
+    return None, 1.0, "off"
+
+
+def fade(p, market_p, raw_p, sport, market):
+    """The shipped chance after the big-gap fade. None in, None out."""
+    p = _prob(p)
+    if p is None:
+        return None
+    gap, keep, _src = fade_spec(sport, market)
+    return round(_fade_raw(p, _prob(market_p), _prob(raw_p), gap, keep), 4)
+
+
+def _pre_fade(r):
+    """The number before the fade: saved since the fade shipped, else the
+    saved prob (older rows had no fade)."""
+    bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+    p = _prob(bp.get("_meta_p_pre_fade"))
+    return p if p is not None else _prob(r.get("prob_db", r.get("prob")))
+
+
+def _pick_fade(xs, ws, groups, min_n):
+    tr, ho = blocked_split(groups)
+    n_tr, n_ho = n_eff([ws[i] for i in tr]), n_eff([ws[i] for i in ho])
+    n_big = sum(1 for x in xs if abs(x[2] - x[1]) >= min(FADE_GAPS))
+    info = {"n": round(n_eff(ws)), "n_train": round(n_tr), "n_holdout": round(n_ho), "n_big_gap": n_big}
+    if n_tr < min_n or n_ho < 20:
+        return None, {**info, "adopted": False, "reason": f"need {min_n} in the training slice"}
+
+    def score(gap, keep, idx, fn=_wbrier):
+        return fn([xs[i] for i in idx], lambda x: _fade_raw(x[0], x[1], x[2], gap, keep),
+                  [ws[i] for i in idx])
+
+    best = min(((g, k) for g in FADE_GAPS for k in FADE_KEEPS), key=lambda gk: score(*gk, tr))
+    off, new = score(None, 1.0, ho), score(*best, ho)
+    off_ll, new_ll = score(None, 1.0, ho, _wlogloss), score(*best, ho, _wlogloss)
+    info.update(gap=best[0], keep=best[1], holdout=round(new, 5), off=round(off, 5))
+    if new < off - ADOPT_MARGIN_BRIER and new_ll <= off_ll + LOGLOSS_GUARD:
+        return {"gap": best[0], "keep": best[1]}, {**info, "adopted": True}
+    return None, {**info, "adopted": False, "reason": "no fade did better on the newest games"}
+
+
+def fit_fade(rows, min_n=MIN_FADE_N):
+    """Learn the big-gap fade per prop kind, and per sport and kind where there
+    are enough games, from graded rows oldest first. Needs the shipped number
+    before the fade, the books' number, the stats model's number and the result."""
+    min_n = _finite(min_n)
+    min_n = max(0.0, min_n) if min_n is not None else MIN_FADE_N
+    rows = [r for r in rows or [] if isinstance(r, dict)
+            and r.get("result") in ("win", "loss", "hit")
+            and _pre_fade(r) is not None and _prob(r.get("market_prob")) is not None
+            and _prob(r.get("model_prob")) is not None]
+    by = defaultdict(list)
+    for r, gw in zip(rows, group_weights(rows)):
+        x = (_pre_fade(r), _prob(r.get("market_prob")), _prob(r.get("model_prob")),
+             1.0 if r["result"] in ("win", "hit") else 0.0)
+        g = r.get("event_id") or None
+        kind = prop_kind(r.get("market"))
+        by[kind].append((x, gw, g))
+        by[f"{_key(r.get('sport'))}|{kind}"].append((x, gw, g))
+    out, report = {}, {}
+    for key, items in by.items():
+        spec, info = _pick_fade([i[0] for i in items], [i[1] for i in items],
+                                [i[2] for i in items], min_n)
+        report[key] = info
+        if spec:
+            out[key] = spec
+        elif "|" in key and "need" not in (info.get("reason") or ""):
+            # Enough games here and no fade helped: stay off rather than
+            # borrow the pooled fade.
+            out[key] = {"off": True}
+    STATE["fade"] = out
+    LAST_FADE.clear()
+    LAST_FADE.update(report)
+    return out, report
+
+
+def kind_scores(rows):
+    """Brier score of the shipped number, the books and the stats model, for
+    player props and team props, on graded rows that carry all three. Lower
+    is better. {kind: {"n", "final", "market", "model"}}"""
+    acc = {}
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("result") not in ("win", "loss", "hit"):
+            continue
+        p = _prob(r.get("prob_db", r.get("prob")))
+        m, raw = _prob(r.get("market_prob")), _prob(r.get("model_prob"))
+        if p is None or m is None or raw is None:
+            continue
+        y = 1.0 if r["result"] in ("win", "hit") else 0.0
+        a = acc.setdefault(prop_kind(r.get("market")), [0, 0.0, 0.0, 0.0])
+        a[0] += 1
+        a[1] += (p - y) ** 2
+        a[2] += (m - y) ** 2
+        a[3] += (raw - y) ** 2
+    return {k: {"n": a[0], "final": round(a[1] / a[0], 4), "market": round(a[2] / a[0], 4),
+                "model": round(a[3] / a[0], 4)} for k, a in acc.items() if a[0]}
+
+
 # ---------- the sim's Over/Under lean ----------
 SIM_LEAN_K = 60          # shrink: a lean measured on n groups keeps n/(n+K) of itself
 SIM_LEAN_MAX = 0.08      # never move the sim more than 8 points
