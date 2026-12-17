@@ -139,6 +139,12 @@ st.markdown("<style>" + FONTS + """
   h1, h2, h3, [data-testid="stHeading"] * {font-family: var(--display) !important; letter-spacing: .01em;}
   h2, h3 {font-weight: 800 !important;}
   .block-container {padding-top: 2.2rem; padding-bottom: 6.5rem; max-width: 760px;}
+  /* slimmer header strip on phones: only the sidebar toggle lives there */
+  @media (max-width: 640px) {
+    [data-testid="stHeader"] {height: 2.6rem; min-height: 0;}
+    [data-testid="stHeader"] [data-testid="stToolbar"] {top: .2rem;}
+    .block-container {padding-top: 1.2rem !important;}
+  }
   html, body, [data-testid="stAppViewContainer"] {overflow-x: hidden;}
   /* pinned slip + Open Parlay button, clear of the phone home bar */
   .slip {bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;}
@@ -147,6 +153,19 @@ st.markdown("<style>" + FONTS + """
       width: min(560px, calc(100% - 24px));}
   .st-key-slip_open_parlay button {box-shadow: 0 12px 30px rgba(0,0,0,.5);}
   .block-container {padding-bottom: calc(11rem + env(safe-area-inset-bottom, 0px)) !important;}
+  /* card action row (Parlay / Placed / More): Streamlit stacks columns under
+     640px, which made three full-width rows under every card on a phone.
+     Inside a card the three stay side by side; nothing else is affected. */
+  @media (max-width: 640px) {
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) > div[data-testid="stLayoutWrapper"] > div[data-testid="stHorizontalBlock"],
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > div[data-testid="stElementContainer"] .tk) div[data-testid="stHorizontalBlock"] {
+      flex-direction: row !important; flex-wrap: nowrap !important; gap: 8px !important; align-items: stretch;}
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) > div[data-testid="stLayoutWrapper"] > div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) > div[data-testid="stLayoutWrapper"] > div[data-testid="stHorizontalBlock"] > div[data-testid="column"] {
+      min-width: 0 !important; flex: 1 1 0 !important; width: auto !important; max-width: none !important;}
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) div[data-testid="stHorizontalBlock"] button p {
+      font-size: .9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+  }
   /* truly compact cards: smaller ring column, tighter foot */
   .tk-compact .tk-body {grid-template-columns: 76px minmax(0, 1fr) !important; gap: 10px !important;}
   .tk-compact .sb.rg, .tk-compact .sb.rg .ring {width: 72px !important; height: 72px !important;}
