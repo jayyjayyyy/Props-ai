@@ -3832,8 +3832,13 @@ def game_view(gv, min_prob):
             unsafe_allow_html=True)
     missed = [r for r in cards if r.get("verdict") == "NO" and keep(r)]
     if missed:
-        st.subheader("Didn't clear a check")
-        st.caption("One of the checks failed, so this is not a play.")
+        # Nearest misses first: fewest failed checks, then the app's chance.
+        missed.sort(key=lambda r: (ui_panels.fails_short(r), -(ui_guard.finite(r.get("prob"), 0) or 0)))
+        st.subheader("Didn't clear a check" if hl else "Closest to a play")
+        n1 = sum(1 for r in missed if ui_panels.fails_short(r) == 1)
+        st.caption(("One of the checks failed, so this is not a play." if hl else
+                    "Nothing cleared every check tonight. These came closest, nearest first.")
+                   + (f" {n1} {'is' if n1 == 1 else 'are'} one check short." if n1 else "."))
         show(missed, "gate", "no", limit=4, compact=True)
     with st.expander("ℹ️ What the gates and numbers mean"):
         st.markdown(GATE_LEGEND + LEGEND)

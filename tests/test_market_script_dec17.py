@@ -557,3 +557,14 @@ def test_walk_forward_slope_candidate_can_win():
     assert rep["candidates"]["slope"]["sim"] > 1.3 and rep["candidates"]["slope"]["l10"] <= 1.05
     if w:
         assert w["sim"] > w["l10"]
+
+
+def test_fails_short_counts_distinct_blockers():
+    import ui_panels
+    r = {"gates": {"Lineup": ("pass", ""), "Price": ("fail", "x"), "Matchup": ("pending", "")},
+         "profile_checks": [{"label": "Price", "status": "fail", "blocks": True},
+                            {"label": "Books clear the price", "status": "fail", "blocks": True},
+                            {"label": "Head to head", "status": "na", "blocks": False}]}
+    assert ui_panels.fails_short(r) == 3          # Price (deduped), Matchup pending, Books
+    assert ui_panels.fails_short({"gates": {"Price": ("pass", "")}}) == 99
+    assert ui_panels.fails_short(None) == 99

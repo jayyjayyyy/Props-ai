@@ -17,6 +17,23 @@ def _esc(s):
             .replace('"', "&quot;"))
 
 
+def fails_short(r):
+    """How many checks stand between this bet and a play: failed or pending
+    gates plus failed blocking profile checks (deduplicated by label)."""
+    if not isinstance(r, dict):
+        return 99
+    bad = set()
+    gates = r.get("gates") if isinstance(r.get("gates"), dict) else {}
+    for g, v in gates.items():
+        st = v[0] if isinstance(v, (list, tuple)) and v else v
+        if st in ("fail", "pending"):
+            bad.add(str(g).lower())
+    for c in r.get("profile_checks") or []:
+        if isinstance(c, dict) and c.get("status") in ("fail", "pending") and c.get("blocks", True):
+            bad.add(str(c.get("label") or c.get("key") or "").lower())
+    return len(bad) if bad else 99
+
+
 def empty_html(title, detail):
     """A quiet board: no games, no prices, or nothing cleared a check."""
     return (f'<div class="empty"><b>{_esc(title)}</b><span>{_esc(detail)}</span></div>')
