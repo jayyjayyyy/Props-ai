@@ -378,3 +378,46 @@ if __name__ == "__main__":
         if name.startswith("test_") and callable(fn):
             fn()
             print("ok", name)
+
+
+def test_edge_realization_recovers_the_real_share_of_the_lean():
+    import validation
+    rng = random.Random(2)
+    rows = []
+    for i in range(20000):
+        m = rng.uniform(0.3, 0.7)
+        edge = rng.gauss(0, 0.05)
+        y = 1.0 if rng.random() < m + 0.5 * edge else 0.0
+        rows.append({"_p": min(0.99, max(0.01, m + edge)), "_y": y, "market_prob": m,
+                     "model_prob": m + 2 * edge, "sport": "NBA"})
+    e = validation.edge_realization(rows)
+    assert 0.3 < e["app"]["slope"] < 0.7 and e["app"]["ci95"][0] < 0.5 < e["app"]["ci95"][1]
+    assert 0.15 < e["model"]["slope"] < 0.35          # the model's lean is twice as wide, half as real
+    lines = validation.edge_lines({"edge": e, "edge_by_sport": {"NBA": e}})
+    assert any("Edge realized" in l and "about half" in l for l in lines)
+    assert validation.edge_realization(rows[:50])["app"]["slope"] is None
+
+
+def test_fit_sharp_anchor_rebuilds_older_rows_from_book_probs():
+    rng = random.Random(9)
+    rows = []
+    for i in range(800):
+        y = 1 if rng.random() < 0.5 else 0
+        sharp = min(0.95, max(0.05, 0.5 + (0.2 if y else -0.2) + rng.gauss(0, 0.08)))
+        cons = min(0.95, max(0.05, 0.5 + rng.gauss(0, 0.10)))
+        rows.append({"sport": "NHL", "side": "Over", "result": "win" if y else "loss", "event_id": f"g{i // 2}",
+                     "market_prob": round(cons * 100, 1),
+                     "book_probs": {"pinnacle": sharp, "draftkings": cons, "fanduel": cons}})
+    out = learn.fit_sharp_anchor(rows)
+    assert out.get("NHL", 0) >= 0.7, (out, learn.LAST_SHARP)
+    learn.SHARP_W.clear()
+    assert learn.sharp_from_books({"pinnacle": 0.6, "kalshi": 0.5, "fanduel": 0.9}) == (0.6 * 3 + 0.5 * 2) / 5
+    assert learn.sharp_from_books({"fanduel": 0.9}) is None
+
+
+def test_pull_defaults_exchanges_on():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pulljob", os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "jobs", "pull.py"))
+    src = open(spec.origin).read()
+    assert 'env("PULL_EXCHANGES", "1")' in src

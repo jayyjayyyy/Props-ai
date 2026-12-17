@@ -62,7 +62,10 @@ MIN_CREDITS = _env_int("MIN_CREDITS", 1500, 0, 10**9)
 MIN_PROB = _env_int("MIN_PROB", 60, 0, 100)
 ALERT_HIGH = env("ALERT_HIGH", "1") == "1"
 SHARP = env("PULL_SHARP", "1") == "1"
-EXCH = env("PULL_EXCHANGES", "0") == "1"
+# Exchanges (Kalshi, Novig, ProphetX...) are on by default since Dec 17 2026: they feed
+# the sharp anchor and the market-anchored game script. PULL_EXCHANGES=0 turns them off.
+# Cost: one more region per odds call (core.region_count), under the same credit floor.
+EXCH = env("PULL_EXCHANGES", "1") == "1"
 ALTS = env("PULL_ALTS", "0") == "1"
 TEAM_PROPS = env("PULL_TEAM_PROPS", "1") == "1"
 APP_URL = env("APP_URL", "https://props-ai-justin.streamlit.app")

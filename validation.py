@@ -135,11 +135,58 @@ def metrics(pairs):
                            if (c := _ci([(p - y) ** 2 for p, y in pairs])) else None)}
 
 
+def edge_realization(rows, min_n=100):
+    """How much of the app's lean away from the books shows up in results.
+
+    Least-squares slope of (result - market) on (final p - market) over rows
+    that saved a market chance: 1.0 means the app's edges are fully real,
+    0 means they carry no information, negative means they point the
+    wrong way. Also the raw stats model's slope, since the calibration's
+    model share is what turns one into the other. Reported with a 95% CI
+    (rows from one game are correlated, so the width is a floor)."""
+    xs, ys, mx = [], [], []
+    for r in rows or []:
+        m = _finite_prob(r.get("market_prob"))
+        if m is None:
+            m = _finite_prob(r.get("prob_market"))
+        if m is None:
+            m = _finite_prob((r.get("book_probs") or {}).get("_meta_consensus_prob")) \
+                if isinstance(r.get("book_probs"), dict) else None
+        if m is None or "_p" not in r or "_y" not in r:
+            continue
+        xs.append(r["_p"] - m)
+        ys.append(r["_y"] - m)
+        md = _finite_prob(r.get("model_prob"))
+        mx.append(None if md is None else md - m)
+
+    def slope(x, y):
+        pairs = [(a, b) for a, b in zip(x, y) if a is not None]
+        n = len(pairs)
+        if n < min_n:
+            return {"n": n, "slope": None, "ci95": None, "mean_dev": None}
+        sxx = sum(a * a for a, _ in pairs)
+        if sxx <= 0:
+            return {"n": n, "slope": None, "ci95": None, "mean_dev": 0.0}
+        b = sum(a * c for a, c in pairs) / sxx
+        resid = [c - b * a for a, c in pairs]
+        se = math.sqrt(sum(e * e for e in resid) / max(n - 1, 1) / sxx)
+        return {"n": n, "slope": round(b, 3), "ci95": [round(b - 1.96 * se, 3), round(b + 1.96 * se, 3)],
+                "mean_dev": round(sum(abs(a) for a, _ in pairs) / n, 4)}
+    return {"app": slope(xs, ys), "model": slope(mx, ys)}
+
+
 def _group_metrics(rows, key_fn):
     groups = defaultdict(list)
     for r in rows:
         groups[key_fn(r)].append((r["_p"], r["_y"]))
     return {str(k): metrics(v) for k, v in sorted(groups.items(), key=lambda kv: str(kv[0]))}
+
+
+def _by(rows, key_fn):
+    groups = defaultdict(list)
+    for r in rows:
+        groups[key_fn(r)].append(r)
+    return dict(sorted(groups.items(), key=lambda kv: str(kv[0])))
 
 
 def price_bucket(p):
@@ -275,6 +322,8 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
         "by_market": _group_metrics(scored, lambda r: r.get("market") or "?"),
         "by_price_bucket": _group_metrics(scored, lambda r: price_bucket(r["_p"])),
         "recalibrated_rows": recalibrated,
+        "edge": edge_realization(scored),
+        "edge_by_sport": {k: edge_realization(v) for k, v in _by(scored, lambda r: r.get("sport") or "?").items()},
         # Steam/stale slices on the whole graded record (display only;
         # signals.signal_slices never feeds a verdict or probability).
         "signals": signals_mod.signal_slices(data),
@@ -307,6 +356,7 @@ def report_lines(report):
                 f"{m['actual']:.0%} (95% CI {ci[0]:.0%}-{ci[1]:.0%}) · "
                 f"ECE {m['ece']} · Brier {m['brier']}")
     lines.extend(signals_mod.signal_report_lines(report.get("signals") or {}))
+    lines.extend(edge_lines(report))
     worst = sorted(
         ((k, v) for k, v in report["by_market"].items() if v["n"] >= 20 and v["ece"] is not None),
         key=lambda kv: -kv[1]["ece"])[:3]
@@ -314,3 +364,42 @@ def report_lines(report):
         lines.append("Worst-calibrated markets (n>=20): " +
                      "; ".join(f"{k} ECE {v['ece']} (n={v['n']})" for k, v in worst))
     return lines
+
+
+def _edge_word(b):
+    if b is None:
+        return ""
+    if b >= 0.8:
+        return "the app's leans away from the books are about fully real"
+    if b >= 0.4:
+        return "about half of the app's lean away from the books is real"
+    if b > 0.1:
+        return "only a small part of the app's lean away from the books is real"
+    if b > -0.1:
+        return "the app's lean away from the books carries no information"
+    return "the app's leans away from the books point the wrong way"
+
+
+def edge_lines(report):
+    """'Edge realized: 0.18 of the app's lean vs the books is real (95% CI ...)' lines."""
+    out = []
+    e = report.get("edge") if isinstance(report, dict) else None
+    if not isinstance(e, dict):
+        return out
+    app, mdl = e.get("app") or {}, e.get("model") or {}
+    if app.get("slope") is not None:
+        ci = app.get("ci95") or [None, None]
+        out.append(f"Edge realized (app vs books, n={app['n']}): slope {app['slope']:.2f} "
+                   f"(95% CI {ci[0]:.2f} to {ci[1]:.2f}) -- {_edge_word(app['slope'])}; "
+                   f"average lean {app['mean_dev']:.1%}")
+    if mdl.get("slope") is not None:
+        out.append(f"Stats model alone (n={mdl['n']}): slope {mdl['slope']:.2f}, average lean {mdl['mean_dev']:.1%}"
+                   " -- the calibration's model share should sit near this slope")
+    worst = []
+    for sp, es in (report.get("edge_by_sport") or {}).items():
+        a = (es or {}).get("app") or {}
+        if a.get("slope") is not None:
+            worst.append((sp, a["slope"], a["n"]))
+    if worst:
+        out.append("By sport: " + "; ".join(f"{sp} {b:+.2f} (n={n})" for sp, b, n in sorted(worst)))
+    return out

@@ -343,3 +343,22 @@ The sim's SDs are not tightened for the market blend. Blending two estimates sho
 residual a little; without boards that store both the model and the market numbers next to a
 final score, the size of that is a guess, so the warehouse-fitted model SDs stay. Boards now save
 both numbers, so a later round can fit it.
+
+### What the graded record says so far (Dec 12-17 2026, props_outcomes)
+
+Same-row comparison on 4,944 NBA prop rows that saved every stage: market 0.2397, shipped
+number 0.2393, before the market guard 0.2388, raw stats model 0.2405 (Brier). The blend beats
+the books by a hair; the guard costs a hair; the learner tunes the guard on exactly these rows.
+Pinnacle alone vs the full consensus: a tie on NBA props (0.2369 vs 0.2370), Pinnacle better on
+NCAAB / NHL / NFL team markets, worse on NBA team markets -- the half-and-half sharp anchor prior
+stays. Where it matters for PLAYs, the app was over-confident: NBA props the app put at 70%+ (n=150)
+were 68% at the books and hit 64%; NFL 60-69% hit 53%. Over all 10,308 NBA prop rows the slope of
+(result - books) on (app - books) was -0.08, and -0.24 where the app strayed 3+ points, while the raw
+stats model's lean carried about 0.18 of real signal -- which is the 20% model share the
+calibration starts from. `validation.edge_realization` now reports that slope (with a CI, by sport)
+on the Record screen, so a drift back toward over-confidence shows up as a number, not a hunch.
+`learn.fit_sharp_anchor` rebuilds the sharp number from saved per-book probabilities on rows graded
+before the tilt existed, so it is learning from this record already.
+
+The exchange pull (`PULL_EXCHANGES`) now defaults on in `jobs/pull.py`, so Kalshi and the other
+exchanges enter the consensus, the sharp anchor and the game script on every scheduled board.

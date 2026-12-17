@@ -53,7 +53,7 @@ GitHub → Settings → Secrets and variables → Actions → **Secrets**:
 Alerts: install the free **ntfy** app and subscribe to the same topic name.
 Optional **Variables**: `PULL_SPORTS` (default `NBA,NHL,NFL,NCAAB,NCAAF`), `PROPS_EVERY_MIN` (240),
 `PREGAME_MIN` (75), `MIN_CREDITS` (1500 – stops pulling below this), `MIN_PROB` (60),
-`ALERT_HIGH` (1), `PULL_SHARP` (1), `PULL_EXCHANGES` (0), `PULL_ALTS` (0).
+`ALERT_HIGH` (1), `PULL_SHARP` (1), `PULL_EXCHANGES` (1 since Dec 17 2026; set 0 to save credits), `PULL_ALTS` (0).
 
 ## How the probabilities are built
 - **Odds** – The Odds API: US books, plus Pinnacle (toggle) and exchanges like Kalshi/Novig (toggle).

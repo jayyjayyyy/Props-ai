@@ -378,6 +378,24 @@ SHARP_W = {}          # sport -> learned tilt (fit_sharp_anchor)
 LAST_SHARP = {}
 
 
+# Mirrors core.BOOK_WEIGHT / EXCHANGES for the sharp set (learn cannot import core).
+SHARP_BOOKS = {"pinnacle": 3.0, "betonlineag": 1.5, "lowvig": 1.5, "kalshi": 2.0, "novig": 2.0,
+               "prophetx": 2.0, "betopenly": 1.5, "limitless": 1.5, "polymarket": 1.0}
+
+
+def sharp_from_books(book_probs):
+    """Weighted sharp-book consensus rebuilt from a saved book_probs dict, or None."""
+    if not isinstance(book_probs, dict):
+        return None
+    num = den = 0.0
+    for b, w in SHARP_BOOKS.items():
+        p = _prob(book_probs.get(b))
+        if p is not None:
+            num += p * w
+            den += w
+    return num / den if den else None
+
+
 def sharp_anchor_w(sport):
     """Weight the market anchor puts on the sharp-book consensus for this sport."""
     w = _prob(SHARP_W.get(_key(sport)))
@@ -393,6 +411,13 @@ def fit_sharp_anchor(rows, min_n=MIN_BLEND):
     for r in rows or []:
         bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
         c, s = _prob(bp.get("_meta_consensus_prob")), _prob(bp.get("_meta_sharp_prob"))
+        if c is None and bp.get("_meta_sharp_anchor_w") is None:
+            # Rows graded before the sharp tilt existed: market_prob was the
+            # pure consensus, and the sharp number can be rebuilt from the
+            # per-book probabilities the row saved.
+            c = _prob(r.get("market_prob"))
+            if s is None:
+                s = sharp_from_books(bp)
         res = r.get("result")
         if c is None or s is None or res not in ("win", "loss", "hit") or r.get("side") not in OU_SIDES:
             continue
