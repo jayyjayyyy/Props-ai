@@ -55,6 +55,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -62,6 +63,7 @@ from statistics import NormalDist
 
 import history_backtest
 import history_warehouse as hw
+from names import player_key as _player_key, team_name_key as _team_name_key
 
 STATE_KEY = "shadow_trainer_v1"
 STATUS_KEY = "shadow_trainer"
@@ -148,6 +150,48 @@ SHRINK_GAMES = 12.0        # prior strength, in games, for player rates
 MAX_SHADOW_PICKS = 400     # stored live shadow rows (graded ones pruned)
 MAX_PLAYERS_STORED = 300   # per league, by recent opportunity
 
+# ---------- this season's games (Dec 17 2026) ----------
+# The history warehouse loads completed seasons only and is off since the
+# Dec 17 cleanup, so the test model knew nothing after June 2026. Once a
+# day per league the current season's box scores are read from the same
+# free files (sportsdataverse / nflverse), fitted in memory, and blended
+# with the history-trained model. Raw rows are never written to the
+# database; only the compact fit is kept.
+CURRENT_LEAGUES = ("NBA", "NHL", "NCAAB", "NFL", "NCAAF")
+CURRENT_EVERY_H = 20          # refresh each league about once a day
+CURRENT_RETRY_H = 3           # after a failed download
+CURRENT_MIN_BUDGET_S = 120    # skip the download when less time is left
+CURRENT_MIN_PLAYER_GAMES = 5  # this season's games before a projection
+CURRENT_MAX_PLAYERS = 450     # per market, by playing time
+# How many games of this season the history model counts as, per team
+# (team ratings) and per player (projections), before time decay. A team
+# with 20 NBA games this season is weighed equally with its history.
+HIST_TEAM_GAMES = {"NBA": 20, "NHL": 20, "NCAAB": 10, "NFL": 6,
+                   "NCAAF": 5, "MLB": 30}
+HIST_PLAYER_GAMES = {"NBA": 25, "NHL": 25, "NCAAB": 10, "NFL": 6,
+                     "NCAAF": 5, "MLB": 40}
+MIN_TEAM_GAMES = 5            # drops exhibition teams (All-Star "Team Shaq")
+
+# Share of a full game's scoring in a period, for 1H/1Q/1P lines priced
+# from the full-game model (means scale by the share, spreads of scores
+# by its square root). Rough league-wide splits; grading shows how well
+# they hold per market.
+PERIOD_SHARE = {
+    "NBA": {"1H": 0.50, "2H": 0.50, "1Q": 0.25, "2Q": 0.25, "3Q": 0.25,
+            "4Q": 0.25},
+    "NCAAB": {"1H": 0.48, "2H": 0.52},
+    "NFL": {"1H": 0.49, "2H": 0.51, "1Q": 0.20, "2Q": 0.29, "3Q": 0.21,
+            "4Q": 0.30},
+    "NCAAF": {"1H": 0.51, "2H": 0.49, "1Q": 0.24, "2Q": 0.27, "3Q": 0.24,
+              "4Q": 0.25},
+    "NHL": {"1P": 0.31, "2P": 0.35, "3P": 0.34},
+}
+_PERIOD_BASE = {"Total": "Game Total", "Game Total": "Game Total",
+                "Spread": "Spread", "Moneyline": "Moneyline",
+                "Team Total": "Team Total"}
+# Renamed teams whose old names the history model learned under.
+TEAM_ALIASES = {"utah mammoth": ("utah", "utah hockey club")}
+
 
 def _num(v):
     try:
@@ -222,6 +266,103 @@ def _weight(league, game_date, ref_date):
     return 0.5 ** (max(0, days) / HALF_LIFE_DAYS.get(league, 540))
 
 
+def _collapse(key):
+    """'ny rangers rangers' -> 'ny rangers' (a doubled nickname in some
+    source files)."""
+    words = key.split()
+    return " ".join(w for i, w in enumerate(words) if i == 0 or w != words[i - 1])
+
+
+def _team_variants(name):
+    k = _collapse(_team_name_key(name or ""))
+    out = {k}
+    if k.startswith("new york "):
+        out.add("ny " + k[9:])
+    elif k.startswith("ny "):
+        out.add("new york " + k[3:])
+    return out
+
+
+_TEAM_IDX = {}
+
+
+def _team_index(att):
+    hit = _TEAM_IDX.get(id(att))
+    if hit and hit[0] is att:
+        return hit[1]
+    idx = defaultdict(list)
+    for stored in att:
+        for v in _team_variants(stored):
+            idx[v].append(stored)
+    if len(_TEAM_IDX) > 64:
+        _TEAM_IDX.clear()
+    _TEAM_IDX[id(att)] = (att, idx)
+    return idx
+
+
+def team_names(params, name):
+    """Every stored rating name for one team.
+
+    Dec 17 2026: boards spell teams the Odds API way ("St Louis Blues",
+    "Utah Mammoth") and history files spelled them several ways across
+    seasons ("St. Louis Blues", "Boston" and "Boston Bruins", "NY Rangers
+    Rangers"), so a third of NHL games got no test-model number and some
+    teams' ratings were split in two. This finds the exact name, spelling
+    variants, renames, and the city-only entry when no other stored team
+    shares that city."""
+    att = (params or {}).get("att") or {}
+    if not name or not att:
+        return []
+    idx = _team_index(att)
+    found = [name] if name in att else []
+    for v in _team_variants(name):
+        found += idx.get(v, [])
+    base = _collapse(_team_name_key(name))
+    for alias in TEAM_ALIASES.get(base, ()):
+        found += idx.get(alias, [])
+    words = base.split()
+    for cut in range(len(words) - 1, 0, -1):
+        city = " ".join(words[:cut])
+        if city in idx:
+            nick = words[-1]
+            others = [k for k in idx if k.startswith(city + " ")
+                      and k.split()[-1] != nick]
+            if not others:
+                found += idx[city]
+            break
+    return list(dict.fromkeys(found))
+
+
+def team_rating(params, name):
+    """(attack, defense) for a team, combining every stored entry for it
+    (geometric mean), or None when the model doesn't know the team."""
+    names_ = team_names(params, name)
+    if not names_:
+        return None
+    att, dfn = params["att"], params["def"]
+    la = [math.log(max(1e-6, float(att[n]))) for n in names_]
+    ld = [math.log(max(1e-6, float(dfn.get(n, 1.0)))) for n in names_]
+    return math.exp(sum(la) / len(la)), math.exp(sum(ld) / len(ld))
+
+
+def _unify_team_names(names_):
+    """{raw name: one name} so a team spelled two ways in one fit
+    ("Boston" and "Boston Bruins") gets one rating."""
+    keys = {n: _collapse(_team_name_key(n)) for n in names_}
+    by_key = defaultdict(list)
+    for n, k in keys.items():
+        by_key[k].append(n)
+    canon = {}
+    for k, group in by_key.items():
+        longer = sorted({kk for kk in by_key if kk.startswith(k + " ")})
+        nicks = {kk.split()[-1] for kk in longer}
+        target_key = longer[0] if len(nicks) == 1 else k
+        target = sorted(by_key[target_key], key=len)[-1]
+        for n in group:
+            canon[n] = target
+    return canon
+
+
 def fit_team_model(league, games, ref_date=None):
     """Attack/defense ratings by iterative proportional fitting on
     recency-weighted final scores. games: warehouse game rows (dicts
@@ -231,6 +372,16 @@ def fit_team_model(league, games, ref_date=None):
             if _num(g.get("home_score")) is not None
             and _num(g.get("away_score")) is not None
             and g.get("home_team") and g.get("away_team")]
+    canon = _unify_team_names({g["home_team"] for g in rows}
+                              | {g["away_team"] for g in rows})
+    rows = [dict(g, home_team=canon[g["home_team"]],
+                 away_team=canon[g["away_team"]]) for g in rows]
+    counts = defaultdict(int)
+    for g in rows:
+        counts[g["home_team"]] += 1
+        counts[g["away_team"]] += 1
+    rows = [g for g in rows if counts[g["home_team"]] >= MIN_TEAM_GAMES
+            and counts[g["away_team"]] >= MIN_TEAM_GAMES]
     if len(rows) < 40:
         return None
     ref = ref_date or max(str(g["game_date"])[:10] for g in rows)
@@ -318,22 +469,24 @@ def fit_team_model(league, games, ref_date=None):
         "total_sd": round(max(total_sd, 1.0), 3),
         "margin_total_corr": round(min(0.9, max(-0.9, corr)), 3),
         "games": len(rows), "ref_date": ref,
+        "team_games": {t: counts[t] for t in teams},
     }
 
 
 def expected_scores(params, home, away, neutral=False):
     edge = 1.0 if neutral else params["home_edge"]
-    eh = params["league_avg"] * edge \
-        * params["att"].get(home, 1.0) * params["def"].get(away, 1.0)
-    ea = params["league_avg"] / edge \
-        * params["att"].get(away, 1.0) * params["def"].get(home, 1.0)
+    ah, dh = team_rating(params, home) or (1.0, 1.0)
+    aa, da = team_rating(params, away) or (1.0, 1.0)
+    eh = params["league_avg"] * edge * ah * da
+    ea = params["league_avg"] / edge * aa * dh
     return eh, ea
 
 
 def team_prob(params, home, away, market, side, point=None, neutral=False):
     """Challenger probability for a team market, or None if the teams
     are unknown to the model (never guess a rating)."""
-    if not params or home not in params["att"] or away not in params["att"]:
+    if not params or team_rating(params, home) is None \
+            or team_rating(params, away) is None:
         return None
     eh, ea = expected_scores(params, home, away, neutral)
     margin_mu, total_mu = eh - ea, eh + ea
@@ -363,7 +516,9 @@ def team_prob(params, home, away, market, side, point=None, neutral=False):
 
 # ---------- player model ----------
 
-def fit_player_model(league, player_rows, ref_date=None):
+def fit_player_model(league, player_rows, ref_date=None,
+                     min_games=MIN_PLAYER_GAMES, keep=MAX_PLAYERS_STORED,
+                     by_opportunity=False):
     """Per-player opportunity + shrunk per-opportunity rate + dispersion
     for each main market. player_rows: warehouse player rows with a
     stats dict. Returns {market: {player_key: projection}} plus league
@@ -395,7 +550,7 @@ def fit_player_model(league, player_rows, ref_date=None):
         prior_rate = league_num / league_den
         projections = {}
         for key, games in per_player.items():
-            if len(games) < MIN_PLAYER_GAMES:
+            if len(games) < min_games:
                 continue
             wsum = sum(w for w, _, _, _ in games)
             opp_mu = sum(w * o for w, o, _, _ in games) / wsum
@@ -424,19 +579,90 @@ def fit_player_model(league, player_rows, ref_date=None):
         if projections:
             # Keep the most relevant players (largest projections) so
             # the settings blob stays compact.
-            top = sorted(projections.items(),
-                         key=lambda kv: -kv[1]["mean"])[:MAX_PLAYERS_STORED]
+            # by_opportunity (this season's fit): keep who plays the most,
+            # so role players with props (low means) are not cut.
+            rank = (lambda kv: (-kv[1]["opp_mu"], -kv[1]["mean"])) \
+                if by_opportunity and opp_key is not None \
+                else (lambda kv: -kv[1]["mean"])
+            top = sorted(projections.items(), key=rank)[:keep]
             out[market] = {"prior_rate": round(prior_rate, 5),
-                           "players": dict(top)}
+                           "players": dict(top), "ref_date": ref}
     return out or None
+
+
+_ABBREV = re.compile(r"^[A-Za-z]\.\s*[A-Za-z]")
+_PIDX = {}
+
+
+def _initials_index(players):
+    hit = _PIDX.get(id(players))
+    if hit and hit[0] is players:
+        return hit[1]
+    idx = defaultdict(list)
+    for key, proj in players.items():
+        name = str((proj or {}).get("name") or "").strip()
+        if not _ABBREV.match(name):
+            continue
+        # From the name, not the key: player_key joins a "D." initial to
+        # the last name ("D. Strome" -> "dstrome").
+        rest = _player_key(name.split(".", 1)[1]).split()
+        if rest:
+            idx[(name[0].lower(), rest[-1])].append(key)
+    if len(_PIDX) > 256:
+        _PIDX.clear()
+    _PIDX[id(players)] = (players, idx)
+    return idx
+
+
+def _merge_proj(projs):
+    g = [max(float(p.get("games") or 1), 1.0) for p in projs]
+    tot = sum(g)
+    mean = sum(w * float(p["mean"]) for w, p in zip(g, projs)) / tot
+    ex2 = sum(w * (float(p["sd"]) ** 2 + float(p["mean"]) ** 2)
+              for w, p in zip(g, projs)) / tot
+    out = dict(projs[0])
+    out.update(mean=mean, sd=math.sqrt(max(ex2 - mean * mean, 1e-6)),
+               games=int(tot),
+               eff_games=sum(float(p.get("eff_games") or p.get("games") or 0)
+                             for p in projs))
+    return out
+
+
+def player_proj(market_model, player_key):
+    """One player's projection in a market, or None.
+
+    Dec 17 2026: the NHL box-score files name players "A. Fox", so none of
+    the NHL player props on the boards ("Adam Fox") matched. When the full
+    name has no entry, entries stored under an initial and the same last
+    name are used (combined by games when a source spelled them twice)."""
+    players = (market_model or {}).get("players") or {}
+    proj = players.get(player_key)
+    if proj:
+        return proj
+    words = str(player_key or "").split()
+    if len(words) < 2 or not players:
+        return None
+    keys = _initials_index(players).get((words[0][0], words[-1])) or []
+    projs = [players[k] for k in keys if players.get(k)]
+    if not projs:
+        return None
+    return projs[0] if len(projs) == 1 else _merge_proj(projs)
+
+
+def anytime_prob(player_model, market, player_key, side):
+    """P(at least one) from a per-game rate (Anytime TD), Poisson."""
+    proj = player_proj((player_model or {}).get(market), player_key)
+    if not proj:
+        return None
+    p = 1 - math.exp(-max(0.0, float(proj["mean"])))
+    return _clip(p if side in ("yes", "over") else 1 - p)
 
 
 def player_prob(player_model, market, player_key, side, point):
     """P(over/under point) from the fitted distribution, or None."""
     if not player_model or point is None:
         return None
-    proj = (player_model.get(market) or {}).get("players", {}) \
-        .get(player_key)
+    proj = player_proj(player_model.get(market), player_key)
     if not proj:
         return None
     p_over = 1 - _N.cdf((float(point) - proj["mean"]) / proj["sd"])
@@ -541,20 +767,71 @@ def walk_forward_history(league, games, player_rows, seasons):
 
 # ---------- live shadow picks ----------
 
+def period_params(team, league, period):
+    """The full-game team model scaled to one period (1H, 1Q, 1P...), or
+    None when the league has no share for it."""
+    share = (PERIOD_SHARE.get(league) or {}).get(period)
+    if not team or not share:
+        return None
+    root = math.sqrt(share)
+    return dict(team, league_avg=team["league_avg"] * share,
+                margin_sd=max(team["margin_sd"] * root, 0.5),
+                total_sd=max(team["total_sd"] * root, 0.5))
+
+
+POISSON_PERIOD = ("NHL",)
+
+
+def poisson_over(lam, point, side):
+    """P(total over/under point) for a Poisson count; pushes (whole-number
+    lines) are left out, as books refund them."""
+    lam = max(1e-6, float(lam))
+    k = math.floor(float(point))
+    term, cdf = math.exp(-lam), 0.0
+    for i in range(k + 1):
+        if i:
+            term *= lam / i
+        cdf += term
+    p_push = term if float(point) == k else 0.0
+    p_over = 1.0 - cdf
+    p_under = cdf - p_push
+    tot = p_over + p_under
+    if tot <= 0:
+        return None
+    p = (p_over if side == "over" else p_under) / tot
+    return _clip(p)
+
+
+def _split_market(market):
+    """'1H Total' -> ('1H', 'Game Total'); 'Spread' -> (None, 'Spread')."""
+    m = re.match(r"^([1-4][HQP])\s+(.+)$", market or "")
+    if not m:
+        return None, market
+    return m.group(1), _PERIOD_BASE.get(m.group(2))
+
+
 def shadow_prob_for_pick(league_params, pick):
     """Challenger probability for one upcoming highlighted pick row
     (props_picks shape), or None when the challenger cannot price it.
     Side conventions match core: team markets side home/away or
-    over/under; props side over/under with selection = player name."""
+    over/under; props side over/under (yes/no for Anytime TD) with
+    selection = player name. Period lines (1H/1Q/1P) use the full-game
+    model scaled by PERIOD_SHARE."""
     if not league_params:
         return None
     market = pick.get("market") or ""
     side = str(pick.get("side") or "").lower()
     point = _num(pick.get("point"))
     team = league_params.get("team")
+    period, base = _split_market(market)
+    if period:
+        team = period_params(team, pick.get("sport"), period)
+        market = base or ""
     if market in TEAM_MARKETS and team:
         home, away = pick.get("home_team"), pick.get("away_team")
         sel = str(pick.get("selection") or "")
+        if not sel and side not in ("over", "under", "home", "away"):
+            sel = str(pick.get("side") or "")  # board rows: side = team
         if market in ("Moneyline", "Spread"):
             tside = "home" if sel == home else "away" if sel == away \
                 else side if not sel and side in ("home", "away") else None
@@ -562,9 +839,16 @@ def shadow_prob_for_pick(league_params, pick):
                 return None
             return team_prob(team, home, away, market, tside, point=point)
         if market == "Game Total":
-            return team_prob(team, home, away, market,
-                             "over" if side == "over" else "under",
-                             point=point)
+            if side not in ("over", "under"):
+                return None
+            if period and pick.get("sport") in POISSON_PERIOD and point is not None:
+                # One hockey period averages about two goals: a normal
+                # curve overrates "over 1.5" there, so count goals.
+                if team_rating(team, home) is None or team_rating(team, away) is None:
+                    return None
+                eh, ea = expected_scores(team, home, away)
+                return poisson_over(eh + ea, point, side)
+            return team_prob(team, home, away, market, side, point=point)
         if market == "Team Total":
             tside = "home" if sel == home else "away" if sel == away \
                 else None
@@ -574,11 +858,14 @@ def shadow_prob_for_pick(league_params, pick):
             if p_over is None:
                 return None
             return p_over if side == "over" else _clip(1 - p_over)
+    if period:
+        return None
     player = league_params.get("player")
     if player and market in (PLAYER_MARKETS.get(pick.get("sport")) or {}):
-        from names import player_key
-        return player_prob(player, market,
-                           player_key(pick.get("selection") or ""),
+        key = _player_key(pick.get("selection") or "")
+        if market == "Anytime TD":
+            return anytime_prob(player, market, key, side)
+        return player_prob(player, market, key,
                            "over" if side == "over" else "under", point)
     return None
 
@@ -604,7 +891,7 @@ def live_params(get_setting, clock=time.monotonic):
     if _LIVE["params"] is not None and t is not None and clock() - t < LIVE_TTL:
         return _LIVE["params"]
     try:
-        params = _parse_state(get_setting(STATE_KEY)).get("params") or {}
+        params = effective_params(_parse_state(get_setting(STATE_KEY)))
     except Exception:
         params = {}
     _LIVE.update(t=clock(), params=params if isinstance(params, dict) else {})
@@ -757,6 +1044,7 @@ def _parse_state(raw):
         "history_metrics": s.get("history_metrics") or {},
         "shadow_picks": s.get("shadow_picks") or [],
         "failures": s.get("failures") or {},
+        "current": s.get("current") if isinstance(s.get("current"), dict) else {},
     }
 
 
@@ -774,6 +1062,182 @@ def learned_seasons(league, grade, state):
     seasons |= set((state["history_metrics"].get(league) or {})
                    .get("seasons") or [])
     return sorted(s for s in seasons if isinstance(s, int))
+
+
+def _decay(league, from_iso, to_iso):
+    return _weight(league, from_iso or to_iso, to_iso)
+
+
+def _hist_ref(hist):
+    team = (hist or {}).get("team") or {}
+    if team.get("ref_date"):
+        return str(team["ref_date"])[:10]
+    for mk in ((hist or {}).get("player") or {}).values():
+        if isinstance(mk, dict) and mk.get("ref_date"):
+            return str(mk["ref_date"])[:10]
+    return None
+
+
+def merge_team(league, hist, cur, today):
+    """History ratings blended with this season's, per team by games."""
+    if not cur:
+        return hist
+    if not hist:
+        return cur
+    w_team = HIST_TEAM_GAMES.get(league, 15) * _decay(
+        league, hist.get("ref_date"), today)
+    counts = cur.get("team_games") or {}
+    att, dfn = dict(hist["att"]), dict(hist["def"])
+    for t in cur["att"]:
+        n = float(counts.get(t) or 0)
+        old = team_rating(hist, t)
+        for absorbed in team_names(hist, t):
+            att.pop(absorbed, None)
+            dfn.pop(absorbed, None)
+        if old is None or n <= 0:
+            att[t], dfn[t] = cur["att"][t], cur["def"][t]
+            continue
+        w = w_team + n
+        att[t] = round(math.exp((w_team * math.log(old[0])
+                                 + n * math.log(cur["att"][t])) / w), 4)
+        dfn[t] = round(math.exp((w_team * math.log(old[1])
+                                 + n * math.log(cur["def"][t])) / w), 4)
+    n_games = float(cur.get("games") or 0)
+    w_games = w_team * max(1, len(cur["att"])) / 2
+
+    def mix(k):
+        return (w_games * float(hist[k]) + n_games * float(cur[k])) \
+            / max(w_games + n_games, 1e-9)
+    out = dict(hist, att=att, **{"def": dfn})
+    for k in ("league_avg", "home_edge", "margin_sd", "total_sd",
+              "margin_total_corr"):
+        if k in hist and k in cur:
+            out[k] = round(mix(k), 4)
+    out["ref_date"] = cur.get("ref_date") or hist.get("ref_date")
+    out["games"] = int(hist.get("games") or 0) + int(n_games)
+    return out
+
+
+def merge_player(league, hist, cur, today, hist_ref=None):
+    """History projections blended with this season's, per player."""
+    if not cur:
+        return hist
+    if not hist:
+        return cur
+    out = {}
+    for market in set(hist) | set(cur):
+        h, c = hist.get(market), cur.get(market)
+        if not c:
+            out[market] = h
+            continue
+        if not h:
+            out[market] = c
+            continue
+        w0 = _decay(league, h.get("ref_date") or hist_ref, today)
+        cap = HIST_PLAYER_GAMES.get(league, 20)
+        players = dict(h.get("players") or {})
+        for key, cp in (c.get("players") or {}).items():
+            hp = player_proj(h, key)
+            words = key.split()
+            if hp is not None and key not in players and len(words) >= 2:
+                # Matched by initial: the stored initial entries are
+                # replaced by the blended one under this season's key.
+                for k2 in _initials_index(h.get("players") or {}).get(
+                        (words[0][0], words[-1]), []):
+                    players.pop(k2, None)
+            if hp is None:
+                players[key] = cp
+                continue
+            wh = min(float(hp.get("eff_games") or hp.get("games") or 0), cap) * w0
+            wc = float(cp.get("games") or 0)
+            if wh + wc <= 0:
+                players[key] = cp
+                continue
+            mean = (wh * hp["mean"] + wc * cp["mean"]) / (wh + wc)
+            ex2 = (wh * (hp["sd"] ** 2 + hp["mean"] ** 2)
+                   + wc * (cp["sd"] ** 2 + cp["mean"] ** 2)) / (wh + wc)
+            players[key] = dict(cp, mean=round(mean, 3),
+                                sd=round(math.sqrt(max(ex2 - mean * mean,
+                                                       0.05)), 3))
+        out[market] = dict(c, players=players)
+    return out
+
+
+def effective_params(state, today=None):
+    """{league: {"team", "player"}}: the history-trained model blended with
+    this season's fit where one exists. Computed when read; the saved state
+    keeps the two apart so a refresh never counts a season twice."""
+    today = today or datetime.now(timezone.utc).date().isoformat()
+    out = {}
+    current = state.get("current") or {}
+    for league in set(state.get("params") or {}) | set(current):
+        hist = (state.get("params") or {}).get(league) or {}
+        cur = current.get(league) or {}
+        # Once the history fit itself covers this season, blending it in
+        # again would count those games twice.
+        if cur.get("season") in ((state.get("seasons") or {}).get(league) or []):
+            cur = {}
+        if not (cur.get("team") or cur.get("player")):
+            out[league] = hist
+            continue
+        try:
+            out[league] = {
+                "team": merge_team(league, hist.get("team"), cur.get("team"),
+                                   today),
+                "player": merge_player(league, hist.get("player"),
+                                       cur.get("player"), today,
+                                       _hist_ref(hist)),
+            }
+        except Exception:
+            out[league] = hist
+    return out
+
+
+def current_due(state, now):
+    """Leagues whose this-season fit is due, oldest first."""
+    due = []
+    for league in CURRENT_LEAGUES:
+        c = (state.get("current") or {}).get(league) or {}
+        try:
+            last = datetime.fromisoformat(str(
+                (c.get("tried_at") if c.get("error") else None)
+                or c.get("at") or c.get("tried_at")))
+            if last.tzinfo is None:
+                last = last.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            last = None
+        wait = CURRENT_EVERY_H if c.get("at") and not c.get("error") \
+            else CURRENT_RETRY_H
+        if last is None or (now - last).total_seconds() >= wait * 3600:
+            due.append((last or datetime.min.replace(tzinfo=timezone.utc),
+                        league))
+    return [lg for _, lg in sorted(due)]
+
+
+def fit_current(league, now, load_unit=None, log=print):
+    """Download and fit this season for one league. Returns the entry
+    saved under state["current"][league]."""
+    load_unit = load_unit or hw.load_unit
+    season = season_of_date(league, now.date().isoformat())
+    stamp = now.isoformat()
+    try:
+        games, players, _notes = load_unit(f"{league}:{season}")
+    except Exception as e:
+        return {"tried_at": stamp, "season": season, "error": str(e)[:200]}
+    today = now.date().isoformat()
+    games = [g for g in games or [] if str(g.get("game_date") or "")[:10] < today
+             and _num(g.get("home_score")) is not None
+             and _num(g.get("away_score")) is not None]
+    players = [r for r in players or [] if r.get("played")
+               and str(r.get("game_date") or "")[:10] < today]
+    team = fit_team_model(league, games)
+    player = fit_player_model(league, players,
+                              min_games=CURRENT_MIN_PLAYER_GAMES,
+                              keep=CURRENT_MAX_PLAYERS, by_opportunity=True)
+    log(f"shadow trainer: this season {league} {season}: {len(games)} games, "
+        f"{len(players)} player rows")
+    return {"at": stamp, "season": season, "games": len(games),
+            "player_rows": len(players), "team": team, "player": player}
 
 
 def maybe_run(get_setting, save_setting, sb, budget_s=240,
@@ -833,9 +1297,27 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
                     f"{len(players)} player rows")
             else:
                 log(f"shadow trainer: {league} history too thin to fit yet")
+        # 1b. This season's games: one league per pull, about once a day.
+        summary["this_season"] = None
+        if clock() < deadline - CURRENT_MIN_BUDGET_S:
+            due = current_due(state, now)
+            if due:
+                league = due[0]
+                entry = fit_current(league, now, log=log)
+                old = state["current"].get(league) or {}
+                if entry.get("error") and (old.get("team") or old.get("player")) \
+                        and old.get("season") == entry.get("season"):
+                    # A failed download keeps the last good fit.
+                    entry = dict(old, tried_at=entry["tried_at"],
+                                 error=entry["error"])
+                elif not entry.get("error"):
+                    entry.pop("error", None)
+                state["current"][league] = entry
+                summary["this_season"] = league
+        eff = effective_params(state, now.date().isoformat())
         # 2. Shadow-price upcoming highlighted picks (never replacing
         #    the live probability; stored separately in settings).
-        if state["params"] and clock() < deadline:
+        if eff and clock() < deadline:
             horizon = (now + timedelta(hours=36)).isoformat()
             picks = sb("GET", "props_picks", params={
                 "select": "pick_key,sport,event_id,home_team,away_team,"
@@ -852,8 +1334,7 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
                     continue
                 if pick.get("pick_key") in have:
                     continue
-                p = shadow_prob_for_pick(
-                    state["params"].get(pick.get("sport")), pick)
+                p = shadow_prob_for_pick(eff.get(pick.get("sport")), pick)
                 if p is None:
                     continue
                 state["shadow_picks"].append({
@@ -897,10 +1378,11 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
         summary["board_graded"] = len(board_rows)
         status = build_status(state, grade, board_rows)
         if summary["retrained"] or summary["shadow_made"] \
-                or summary["shadow_graded"]:
+                or summary["shadow_graded"] or summary["this_season"]:
             save_setting(STATE_KEY, json.dumps(state))
         if summary["retrained"] or summary["shadow_made"] \
                 or summary["shadow_graded"] or board_rows \
+                or summary["this_season"] \
                 or not get_setting(STATUS_KEY):
             save_setting(STATUS_KEY, json.dumps(status))
         summary["status"] = status
@@ -946,6 +1428,12 @@ def build_status(state, grade, board_rows=None):
             "history_test_rows": (state.get("history_metrics", {})
                                   .get(league) or {}).get("test_rows", 0),
         }
+        cur = (state.get("current") or {}).get(league) or {}
+        if cur:
+            entry["this_season_games"] = int(cur.get("games") or 0)
+            entry["this_season_at"] = cur.get("at") or cur.get("tried_at")
+            if cur.get("error"):
+                entry["this_season_error"] = cur["error"]
         if graded:
             rep = history_backtest.walk_forward(graded)
             entry["gate_passed"] = rep["promotion_gate"]["passed"]

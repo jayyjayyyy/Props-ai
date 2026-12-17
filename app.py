@@ -3336,6 +3336,37 @@ def track_record():
                        "It refreshes each time the app learns.")
             st.markdown(learned_card_html(_train_lines, "📊 Newest graded bets"),
                         unsafe_allow_html=True)
+        with st.expander("🧪 Test model's likeliest bets (not picks)"):
+            st.caption("What the test model rates most likely on the saved boards, near-even "
+                       "book lines only. It is still being graded, so these are not picks and "
+                       "never feed Tonight, Parlay or Place bet.")
+            try:
+                _sh_rows = []
+                for _sp in SPORTS:
+                    for _gv in (boards_cached(_sp, limit=20) or {}).values():
+                        if not isinstance(_gv, dict):
+                            continue
+                        _g = _gv.get("game") if isinstance(_gv.get("game"), dict) else {}
+                        _label = (f"{_g.get('away_team', '')} @ {_g.get('home_team', '')}"
+                                  if _g.get("home_team") else "")
+                        for _r in ui_guard.dict_rows(_gv.get("rows")):
+                            _sh_rows.append({**_r, "sport": _r.get("sport") or _gv.get("sport") or _sp,
+                                             "game": _r.get("game") or _label})
+                _top = core.shadow_likeliest(_sh_rows)
+            except Exception as e:
+                _top = []
+                st.caption(f"Test model list unavailable: {redact(e)}")
+            if _top:
+                st.dataframe([{
+                    "Sport": d["sport"], "Game": d["game"], "Market": d["market"],
+                    "Bet": " ".join(dict.fromkeys(str(x) for x in (d["selection"], d["side"], d["point"])
+                                                  if x not in (None, ""))),
+                    "Test model %": d["test"],
+                    "Live model %": "" if d["live"] is None else d["live"],
+                    "Books %": d["book"],
+                } for d in _top], hide_index=True, width="stretch")
+            else:
+                st.caption("No test-model chances on the saved boards yet. They show after the next pull.")
         wf = core.learn_mod.LAST_WF
         if n < 150:
             st.caption(f"{n} graded picks so far. Book weights wait for 150. "
