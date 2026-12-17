@@ -6214,6 +6214,100 @@ def notify(title, body, tags="dart", click=""):
 HIST = "https://api.the-odds-api.com/v4/historical/sports"
 NAME_TO_KEY = {v: k for k, v in MARKET_NAMES.items() if k.startswith(("player_", "batter_", "pitcher_"))}
 
+# Historical odds are a paid-plan feature. A 401/403 from this endpoint
+# while live odds work means the plan does not include it (Dec 16
+# screenshot: Rangers-Flyers opener button showed the raw URL error).
+# Remember that -- in memory and in props_settings -- so the app stops
+# offering/retrying historical pulls (and stops spending the attempt)
+# instead of erroring on every game. The record is tied to a fingerprint
+# of the current key and expires after 30 days, so upgrading the plan
+# or swapping the key retries automatically; live odds are untouched.
+HIST_UNAVAILABLE_SETTING = "historical_odds_unavailable_v1"
+HIST_UNAVAILABLE_DAYS = 30
+_HIST_UNAVAILABLE = {}
+
+
+class HistoricalOddsUnavailable(Exception):
+    """Plain-English plan limitation; never carries a URL or key."""
+
+    def __init__(self, status=None):
+        self.status = status
+        super().__init__(
+            "Opening-line history isn't included in your Odds API plan, "
+            "so the app can't pull true historical openers. Live odds "
+            "are unaffected.")
+
+
+def _hist_key_fingerprint():
+    import hashlib
+    return hashlib.sha256(str(odds_key() or "").encode()).hexdigest()[:16]
+
+
+def historical_unavailable():
+    """The remembered plan-limitation record, or None if historical
+    pulls may be tried (never failed, key changed, or record expired)."""
+    rec = _HIST_UNAVAILABLE.get("rec")
+    if not isinstance(rec, dict) and SB_ON:
+        try:
+            rec = setting(HIST_UNAVAILABLE_SETTING)
+        except Exception:
+            rec = None
+    if not isinstance(rec, dict) or not rec.get("unavailable"):
+        return None
+    if rec.get("key_fp") != _hist_key_fingerprint():
+        return None
+    try:
+        at = ts(rec.get("at"))
+    except Exception:
+        return None
+    if datetime.now(timezone.utc) - at > timedelta(days=HIST_UNAVAILABLE_DAYS):
+        return None
+    _HIST_UNAVAILABLE["rec"] = rec
+    return rec
+
+
+def _remember_historical_unavailable(status):
+    rec = {"unavailable": True, "status": status,
+           "key_fp": _hist_key_fingerprint(),
+           "at": datetime.now(timezone.utc).isoformat()}
+    _HIST_UNAVAILABLE["rec"] = rec
+    if SB_ON:
+        try:
+            save_setting(HIST_UNAVAILABLE_SETTING, rec)
+        except Exception as _exc:
+            log_fail("remember historical plan", _exc, optional=True)
+    return rec
+
+
+def _forget_historical_unavailable():
+    _HIST_UNAVAILABLE.pop("rec", None)
+    if SB_ON:
+        try:
+            if setting(HIST_UNAVAILABLE_SETTING):
+                clear_setting(HIST_UNAVAILABLE_SETTING)
+        except Exception as _exc:
+            log_fail("clear historical plan", _exc, optional=True)
+
+
+def saved_opening_snapshot(event_id):
+    """Earliest snapshot the app itself saved for this game, as
+    {"taken_at": ..., "rows": n}, or None. This is the fallback opener
+    when historical odds are not on the plan: line movement already
+    measures from the first saved snapshot."""
+    if not SB_ON or not event_id:
+        return None
+    try:
+        rows = sb("GET", "props_snapshots", params={
+            "select": "taken_at", "event_id": f"eq.{event_id}",
+            "order": "taken_at.asc", "limit": "1"}) or []
+    except Exception as _exc:
+        log_fail("saved opening snapshot", _exc, optional=True)
+        return None
+    if isinstance(rows, list) and rows and isinstance(rows[0], dict) \
+            and rows[0].get("taken_at"):
+        return {"taken_at": rows[0]["taken_at"]}
+    return None
+
 
 def iso(dt):
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -6221,11 +6315,20 @@ def iso(dt):
 
 @cache(86400, max_entries=16, max_bytes=8*1024*1024)
 def hist_get(path, **params):
+    rec = historical_unavailable()
+    if rec:
+        # Known plan limitation: no network call, no credits, no raw error.
+        raise HistoricalOddsUnavailable(rec.get("status"))
     try:
         r = requests.get(f"{HIST}/{path}", params={"apiKey": odds_key(), **params}, timeout=40)
         r.raise_for_status()
     except requests.RequestException as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status in (401, 403):
+            _remember_historical_unavailable(status)
+            raise HistoricalOddsUnavailable(status) from None
         raise _safe_request_error(e) from None
+    _forget_historical_unavailable()
     import sys as _sys
     text = getattr(r, "text", None)
     data = (json.loads(text, object_hook=lambda d: {
