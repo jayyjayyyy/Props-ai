@@ -611,6 +611,19 @@ def test_button_row_keeps_ratios_on_phones():
     assert 'button_row("scan_go")' in src
 
 
+def test_slate_strip_says_unavailable_when_every_feed_failed():
+    import ui_panels
+    counts = {"NBA": (0, None), "NHL": (0, None)}
+    assert "Schedule unavailable" in ui_panels.slate_html(counts, {"NBA", "NHL"})
+    # one sport known-empty, one unknown: still a count, not "unavailable"
+    assert "0 games" in ui_panels.slate_html(counts, {"NBA"})
+    assert "3 games" in ui_panels.slate_html({"NBA": (3, None), "NHL": (0, None)}, {"NHL"})
+    assert "0 games" in ui_panels.slate_html(counts)  # old call signature
+    src = open(os.path.join(os.path.dirname(__file__), "..", "app.py")).read()
+    assert "return None, None  # schedule unknown" in src
+    assert "'—' if sp in unknown_sports else 'off'" in src
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

@@ -7870,9 +7870,9 @@ def games_tonight(sp):
     try:
         result = tonight_games(list_events(sp))
     except Exception:
-        return 0, None
+        return None, None  # schedule unknown (feed down / no key), not "no games"
     if not isinstance(result, (list, tuple)) or len(result) < 2:
-        return 0, None
+        return None, None
     day, gs = result[0], result[1]
     return len(gs) if isinstance(gs, (list, tuple)) else 0, day
 
@@ -7913,14 +7913,16 @@ if DEMO:
     st.stop()
 
 counts = {}
+unknown_sports = set()  # schedule feed failed: chip shows "—", not "off"
 for _sp in SPORTS:
     _count = games_tonight(_sp)
-    if isinstance(_count, (list, tuple)) and len(_count) >= 2:
+    if isinstance(_count, (list, tuple)) and len(_count) >= 2 and _count[0] is not None:
         counts[_sp] = (int(ui_guard.clamp(_count[0], 0, 10000, 0)),
                        _count[1])
     else:
         counts[_sp] = (0, None)
-st.markdown(ui_panels.slate_html(counts), unsafe_allow_html=True)
+        unknown_sports.add(_sp)
+st.markdown(ui_panels.slate_html(counts, unknown_sports), unsafe_allow_html=True)
 today = datetime.now(LOCAL_TZ).date()
 _pending_view = st.session_state.pop("pending_view", None)
 if isinstance(_pending_view, str) and _pending_view:
@@ -7959,7 +7961,9 @@ def sport_chip(sp):
     n, day = counts.get(sp, (0, None))
     label = SPORT_LABEL.get(sp, sp)
     if not n:
-        return f"{label} · off"
+        # "off" = schedule known and empty (out of season / no slate);
+        # "—"  = schedule could not be read, so don't claim the sport is off.
+        return f"{label} · {'—' if sp in unknown_sports else 'off'}"
     day_text = ""
     if day != today:
         try:

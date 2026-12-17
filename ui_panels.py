@@ -362,7 +362,7 @@ def copy_text(r):
     return f"{kq.get('ticker')} {kq.get('action') or 'YES'} @ {kq['ask_cents']}c"
 
 
-def slate_html(counts):
+def slate_html(counts, unknown=()):
     """Games on the board, before a matchup is opened: one slim strip.
 
     Was a full hero block repeating the per-sport counts the sport pills
@@ -378,6 +378,14 @@ def slate_html(counts):
     cells = " · ".join(f"{_esc(sp)} {n}" for sp, n in clean.items())
     total = sum(clean.values())
     dim = f' <span class="ss-dim">{cells}</span>' if cells else ""
+    try:
+        unknown = {u for u in unknown if isinstance(u, str)}
+    except TypeError:
+        unknown = set()
+    if not clean and unknown and isinstance(counts, dict) and unknown >= set(counts):
+        # every schedule feed failed: say so rather than claiming an empty slate
+        return ('<div class="status-strip"><span>🏟️ <b>Schedule unavailable</b> '
+                '— the odds feed did not answer</span></div>')
     return (f'<div class="status-strip"><span>🏟️ <b>{total} games</b> '
             f'on the board</span>{dim}</div>')
 
