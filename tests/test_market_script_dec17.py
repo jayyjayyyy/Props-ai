@@ -671,6 +671,43 @@ def test_a_longshot_board_prob_is_not_read_as_a_fraction():
     assert abs(core.prob_meta(r)["_meta_consensus_prob"] - 0.007) < 1e-9
 
 
+def test_sim_share_learned_and_applied():
+    import learn
+    rng = random.Random(7)
+    rows = []
+    # The shipped number is noise around 0.5; the full-roster sim knows the
+    # truth. A sim share must be adopted held-out, only on stamped rows.
+    for i in range(900):
+        truth = rng.choice([0.35, 0.5, 0.65])
+        y = 1.0 if rng.random() < truth else 0.0
+        rows.append({"sport": "NBA", "side": "Over", "event_id": f"e{i // 3}", "selection": f"p{i}",
+                     "market": "Points", "result": "win" if y else "loss",
+                     "commence_time": f"2026-11-{1 + i // 40:02d}T00:00:00Z",
+                     "prob": min(0.9, max(0.1, 0.5 + rng.gauss(0, 0.08))), "sim_prob": truth,
+                     "book_probs": {"_meta_cal_bucket": "pts"}})
+    out = learn.fit_sim_share(rows)
+    assert out.get("NBA", 0) >= 0.3 and learn.sim_share("NBA") == out["NBA"] and learn.sim_share("NHL") == 0.0
+    for r in rows:
+        r["book_probs"] = {}
+    learn.SIM_SHARE.clear()
+    assert learn.fit_sim_share(rows) == {}   # unstamped rows (the old sim) never train it
+    # Application: p_cal moves toward the full-roster sim by the share, and
+    # the number before it is stamped for the learner.
+    learn.SIM_SHARE["NBA"] = 0.4
+    try:
+        r = {"p_cal": 0.60, "sim": {"prob": 70.0, "src": "full rosters"}}
+        ws = learn.sim_share("NBA")
+        pre = r["p_cal"]
+        r["p_pre_sim_share"] = pre
+        r["p_cal"] = round((1 - ws) * pre + ws * 0.70, 4)
+        assert abs(r["p_cal"] - 0.64) < 1e-9
+        src = open(os.path.join(os.path.dirname(__file__), "..", "core.py")).read()
+        assert 'if _sm.get("src") == "full rosters" else None' in src   # light sim never gets the share
+        assert '"_meta_p_pre_sim_share"' in src and '"_meta_sim_share_w"' in src
+    finally:
+        learn.SIM_SHARE.clear()
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

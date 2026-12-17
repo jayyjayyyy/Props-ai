@@ -475,6 +475,59 @@ def fit_sharp_anchor(rows, min_n=MIN_BLEND):
     return out
 
 
+SIM_SHARE = {}        # sport -> share of the shipped chance taken by the full-roster sim
+SIM_SHARE_MAX = 0.6
+LAST_SIM_SHARE = {}
+
+
+def sim_share(sport):
+    """Share of the shipped chance the full-roster sim gets for this sport (0 = off)."""
+    w = _prob(SIM_SHARE.get(_key(sport)))
+    return 0.0 if w is None else w
+
+
+def fit_sim_share(rows, min_n=MIN_BLEND):
+    """How much of the shipped chance the full-roster sim should take, per
+    sport, chosen held-out like every other blend (pick_blend, prior = all
+    on the shipped number): on 2,662 NBA props since the Dec 14 sim stamp
+    the sim alone scored a 0.2298 Brier on the newest 30% against the
+    shipped number's 0.2405 and the books' 0.2411, and a 50/50 mix beat
+    the shipped number on both slices. Only rows the current sim priced
+    (_meta_cal_bucket) count, and the shipped number is read before any
+    earlier sim share (_meta_p_pre_sim_share) so the fit never trains on
+    its own output. Rows oldest first. Returns {sport: share}."""
+    by = {}
+    for r in rows or []:
+        bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+        if not bp.get("_meta_cal_bucket"):
+            continue
+        s = _prob(r.get("sim_prob"))
+        p = _prob(bp.get("_meta_p_pre_sim_share"))
+        if p is None:
+            p = _prob(r.get("prob"))
+        res = r.get("result")
+        if s is None or p is None or res not in ("win", "loss", "hit") or r.get("side") not in OU_SIDES:
+            continue
+        y = 1.0 if res in ("win", "hit") else 0.0
+        by.setdefault(_key(r.get("sport")), []).append(((p, s, y), r))
+    out, report = {}, {}
+    for sport, items in by.items():
+        triples = [t for t, _ in items]
+        gw = group_weights([r for _, r in items])
+        groups = [r.get("event_id") or None for _, r in items]
+        w, info = pick_blend(triples, prior=1.0, min_n=min_n, weights=gw, groups=groups)
+        report[sport] = info
+        if w is not None:
+            share = round(min(SIM_SHARE_MAX, 1 - w), 2)
+            if share > 0:
+                out[sport] = share
+    SIM_SHARE.clear()
+    SIM_SHARE.update(out)
+    LAST_SIM_SHARE.clear()
+    LAST_SIM_SHARE.update(report)
+    return out
+
+
 STACK_PRIOR_OFF = {"luck", "rest", "pace"}
 STACK_MEMBER_MIN = 1000      # rows a context check needs before its slope can switch it
 LAST_STACK = {}

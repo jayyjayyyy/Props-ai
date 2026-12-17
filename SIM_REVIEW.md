@@ -583,3 +583,40 @@ PLAYs first, HIGHs next, then the strongest reads; the top 14 legs give 2,002 fi
 priced push-correct at one book that offers every leg; ranked by fewest read-only legs, then EV,
 then chance. Shown at the top of Parlay with "Load into slip". Both have demo previews
 (`?demo=1` for the parlay, `?demo=forced` for the forced pick).
+
+## Round 14 (Dec 17): the sim earns a share of the shipped chance
+
+### Sim CAL residual fit was blind to a one-way lean (fixed)
+
+`sim_cal.samples()` fed the residual fit each row's own side (Over rows p_over, Under rows
+p_under). Both sides of every prop are graded, so an Over bias and its Under mirror cancelled and
+alpha came out exactly 0.0 every run (the stored report shows `alpha: 0.0`): the fit could only
+learn a slope, never a lean. CAL itself is Over-space, so the samples are now Over-space too (an
+Under row's probability and result are flipped). Rows with no Over/Under side are skipped.
+
+### The current sim is calibrated and beats the books on NBA props
+
+By whether the row carries the Dec 14 engine stamp (`_meta_cal_bucket`, i.e. the current
+full-roster sim), NBA Over/Under rows, last 45 days:
+
+| rows | n | sim said | market | hit | Brier sim | Brier market |
+|---|---|---|---|---|---|---|
+| old sim (unstamped) | 2,711 x 2 | 45.1 / 54.9 | 49.8 | 50.6 / 49.4 | 0.2552 | 0.2431 |
+| current sim (stamped) | 2,662 x 2 | 45.4 / 54.6 | 49.7 | 46.5 / 53.5 | **0.2357** | 0.2395 |
+
+The old sim leaned ~5 points to the Under and was worse than the books; the current one is
+calibrated and better than the books. Event-blocked split, oldest 70% / newest 30%, same rows:
+
+| | shipped number | market | model | sim | 50/50 shipped+sim |
+|---|---|---|---|---|---|
+| train (3,726) | 0.2382 | 0.2388 | 0.2415 | 0.2382 | 0.2363 |
+| holdout (1,598) | 0.2405 | 0.2411 | 0.2362 | 0.2298 | 0.2331 |
+
+### Sim share (adopted, learned)
+
+`learn.fit_sim_share`: per sport, `pick_blend` over (shipped number, sim, result) with the prior
+all on the shipped number, held out like every other blend; only rows the current sim priced count,
+and the shipped number is read from `_meta_p_pre_sim_share` so the fit never trains on its own
+output. Applied in `_stamp_profile` after the guard and fade, full-roster sim only:
+`p = (1 - w) p + w sim`. On the live rows NBA adopts **w = 0.40** (holdout Brier 0.2324 vs 0.2378,
+log-loss 0.657 vs 0.668); NHL does not (its sim is a shade worse than the books there). Cap 0.6.

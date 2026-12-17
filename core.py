@@ -584,6 +584,8 @@ def prob_meta(r):
         "_meta_p_pre_guard": _finite_prob(r.get("p_pre_guard")),
         # Before the big-gap fade (learn.fade): what fit_fade learns from.
         "_meta_p_pre_fade": _finite_prob(r.get("p_pre_fade")),
+        "_meta_p_pre_sim_share": _finite_prob(r.get("p_pre_sim_share")),
+        "_meta_sim_share_w": _num(r.get("sim_share_w")),
         # The test model's pre-game chance (shadow_trainer.board_shadow_prob).
         "_meta_shadow_prob": _finite_prob(r.get("shadow_prob")),
         # Post-CAL sim prob (the refit learns a residual on this; see sim_cal.py).
@@ -3656,6 +3658,16 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         # toward the books. Learned on the number before the fade.
         r["p_pre_fade"] = r["p_cal"]
         r["p_cal"] = learn_mod.fade(r["p_cal"], anchor_p, raw, sport, r["market"])
+        # Full-roster sim share: a learned slice of the shipped chance goes to
+        # the sim's own number (learn.fit_sim_share; 0 until graded rows pick
+        # one). The number before it is saved so the fit never sees its output.
+        _sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+        _sim_p = _pct_prob(_sm.get("prob")) if _sm.get("src") == "full rosters" else None
+        _ws = learn_mod.sim_share(sport)
+        r["p_pre_sim_share"] = r["p_cal"]
+        if _sim_p is not None and _ws > 0:
+            r["p_cal"] = round((1 - _ws) * r["p_cal"] + _ws * _sim_p, 4)
+            r["sim_share_w"] = _ws
     # Test model (shadow_trainer.py): its pre-game chance rides along in the
     # saved metadata so every graded board bet grades it too. Display and
     # grading only; nothing here reads it back into the live chance.
@@ -5412,6 +5424,12 @@ def _learn_impl():
                                         "info": dict(learn_mod.LAST_SHARP)}
     except Exception as _exc:
         log_fail("sharp anchor", _exc)
+    # Share of the shipped chance the full-roster sim takes (learn.fit_sim_share).
+    try:
+        LEARN_REPORT["sim_share"] = {"w": learn_mod.fit_sim_share(oldest),
+                                     "info": dict(learn_mod.LAST_SIM_SHARE)}
+    except Exception as _exc:
+        log_fail("sim share", _exc)
     # Which context nudges stay in the projection (learn.fit_stack_members).
     try:
         LEARN_REPORT["stack_members"] = {"off": sorted(learn_mod.fit_stack_members(oldest)),
@@ -5774,6 +5792,15 @@ def learn_summary():
         out.append(("Sharp books", f"The market anchor is {round(learn_mod.SHARP_PRIOR_W * 100)}% the sharp books "
                     "(Pinnacle, exchanges) when they price the line; a learned share per sport turns on once "
                     "graded bets pick one."))
+    # Full-roster sim share of the shipped chance.
+    ss = dict(learn_mod.SIM_SHARE or {})
+    if ss:
+        out.append(("Sim share", "; ".join(f"{k}: {round(v * 100)}% of the shipped chance is the full-roster sim"
+                                          for k, v in sorted(ss.items()))
+                    + ". Chosen on older graded props, kept because the newest ones agreed."))
+    else:
+        out.append(("Sim share", "The full-roster sim feeds the stats model as one check; a learned share of the "
+                    "shipped chance per sport turns on once graded props show the sim beats it held out."))
     # Game script: the team model's spread of results and priors from the warehouse.
     gc = LEARN_REPORT.get("game_cal") or {}
     try:

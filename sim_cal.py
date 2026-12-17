@@ -163,14 +163,28 @@ def bucket_of(row):
 
 
 def samples(rows):
-    """[(bucket, sport, p_post_cal_side, y, commence_time, group_weight)]
-    oldest first. Only rows whose board was pulled before tip (when the
-    timestamp is saved) count -- post-tip rows would leak the result."""
+    """[(bucket, sport, p_post_cal_OVER, y_over, commence_time, group_weight,
+    event_id)] oldest first. OVER-space, like CAL itself: an Under row's
+    probability and result are flipped. The residual fit used to take each
+    row's own side (Over rows p_over, Under rows p_under); since both sides
+    of every prop are graded, an Over bias and its Under mirror cancelled
+    and alpha was pinned at 0 -- the fit could only ever learn a slope,
+    never the one-directional lean (NBA sim Overs 45% said, 49% hit on
+    5,000 rows). Rows with no Over/Under side are skipped. Only rows whose
+    board was pulled before tip count -- post-tip rows would leak the
+    result."""
     rows = [r for r in rows or [] if isinstance(r, dict)
             and r.get("result") in ("win", "loss", "hit")]
     out = []
     for r, gw in zip(rows, learn_mod.group_weights(rows)):
         bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+        side = r.get("side")
+        if side in ("Over", "Yes"):
+            over_side = True
+        elif side in ("Under", "No"):
+            over_side = False
+        else:
+            continue
         p = _prob(bp.get("_meta_raw_sim_prob"))
         if p is None:
             p = _prob(r.get("raw_sim_prob"))
@@ -182,8 +196,9 @@ def samples(rows):
         start = r.get("commence_time")
         if post_tip(r.get("board_pulled_at"), start):
             continue  # leakage guard
-        out.append((b, str(r.get("sport") or ""), p,
-                    1.0 if r["result"] in ("win", "hit") else 0.0,
+        y = 1.0 if r["result"] in ("win", "hit") else 0.0
+        out.append((b, str(r.get("sport") or ""), p if over_side else 1.0 - p,
+                    y if over_side else 1.0 - y,
                     str(start or ""), gw, str(r.get("event_id") or "")))
     out.sort(key=lambda s: time_key(s[4]))
     return out
