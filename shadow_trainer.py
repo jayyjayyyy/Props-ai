@@ -1370,8 +1370,15 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
             _, league, seasons = stale[0]
             games, players = _load_league(sb, league, seasons, deadline,
                                           clock)
-            team = fit_team_model(league, games)
-            player = fit_player_model(league, players)
+            if clock() >= deadline:
+                # Loading ate the budget; defer the refit to the next
+                # pull (fingerprint unchanged, so it retries) rather
+                # than letting unbounded fit CPU overrun the pull.
+                log(f"shadow trainer: {league} load used the budget; "
+                    "refit deferred to next pull")
+                games = players = None
+            team = fit_team_model(league, games) if games else None
+            player = fit_player_model(league, players) if players else None
             # Never trade a trained model for an empty fit: after the
             # Dec 17 2026 cleanup the raw history rows are archived
             # outside the database, so a refit can see far less data
@@ -1385,8 +1392,9 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
                 state["params"][league] = {"team": team, "player": player}
                 state["seasons"][league] = seasons
                 state["fingerprints"][league] = fingerprint(league, seasons)
-                hist_rows = walk_forward_history(league, games, players,
-                                                 seasons)
+                hist_rows = (walk_forward_history(league, games, players,
+                                                  seasons)
+                             if clock() < deadline else [])
                 if hist_rows:
                     rep = history_backtest.walk_forward(hist_rows)
                     state["history_metrics"][league] = {

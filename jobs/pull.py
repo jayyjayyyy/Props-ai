@@ -26,6 +26,7 @@ Settings (GitHub repo -> Settings -> Secrets and variables -> Actions):
 """
 import os
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -403,6 +404,7 @@ def main_lines_due(mins_list, now, all_boards_due=False, last_at=None):
 
 
 def main():
+    _pull_started = time.monotonic()
     if not (core.odds_key() and core.SB_ON):
         print("Missing ODDS_API_KEY / SUPABASE_URL / SUPABASE_KEY secrets — nothing to do.")
         core.notify("Odds pull did not run", "Missing ODDS_API_KEY or Supabase secrets.", tags="warning")
@@ -767,22 +769,36 @@ def main():
     # do not read it until the walk-forward gate passes. Off unless the
     # HISTORY_WAREHOUSE variable is "on": its rows filled the free
     # database on Dec 17 2026.
-    try:
-        if not db_space.get("paused"):
-            import history_warehouse
-            history_warehouse.run_from_pull(core)
-    except Exception as e:
-        print("history warehouse failed (will retry next pull):", redact(e))
+    # Elapsed guard: warehouse (5m) + shadow (4m) budgets stack on
+    # top of board work inside a 20-minute workflow timeout. If the
+    # odds work already ran long, skip the training steps this pull
+    # so the heartbeat below always saves and the next scheduled
+    # pull is not queued behind a killed run. Boards/alerts/grading
+    # above are already saved either way.
+    if time.monotonic() - _pull_started > 600:
+        print("history warehouse skipped this pull "
+              "(odds work already took over 10 minutes; resumes next pull)")
+    else:
+        try:
+            if not db_space.get("paused"):
+                import history_warehouse
+                history_warehouse.run_from_pull(core)
+        except Exception as e:
+            print("history warehouse failed (will retry next pull):", redact(e))
     # 8. Shadow trainer (shadow_trainer.py): refits history-trained
     # challengers as warehouse chunks land, shadow-scores upcoming
     # picks, grades them when finals land. Bounded budget, zero odds
     # credits, never fatal, and live probabilities never read it --
     # promotion needs the walk-forward gate plus Justin's approval.
-    try:
-        import shadow_trainer
-        shadow_trainer.run_from_pull(core)
-    except Exception as e:
-        print("shadow trainer failed (will retry next pull):", redact(e))
+    if time.monotonic() - _pull_started > 840:
+        print("shadow trainer skipped this pull (over 14 minutes "
+              "elapsed; resumes next pull)")
+    else:
+        try:
+            import shadow_trainer
+            shadow_trainer.run_from_pull(core)
+        except Exception as e:
+            print("shadow trainer failed (will retry next pull):", redact(e))
     if not failures:
         try:
             core.save_setting("pull_ok_at", datetime.now(timezone.utc).isoformat())
