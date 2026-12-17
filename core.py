@@ -768,12 +768,14 @@ STAT_KEYS = {
     "Blocks": ["blocks"], "Steals": ["steals"], "Turnovers": ["turnovers"],
     "Shots on Goal": ["shotsTotal", "shotsOnGoal", "shots"], "Goals": ["goals"], "Saves": ["saves"],
     "Blocked Shots": ["blockedShots"], "PP Points": ["powerPlayGoals+powerPlayAssists"],
-    "Pass Yds": ["passingYards"], "Rush Yds": ["rushingYards"], "Rec Yds": ["receivingYards"],
-    "Receptions": ["receptions"], "Pass TDs": ["passingTouchdowns"],
+    "Pass Yds": ["passingYards", "passing_yards"], "Rush Yds": ["rushingYards", "rushing_yards"],
+    "Rec Yds": ["receivingYards", "receiving_yards"],
+    "Receptions": ["receptions"], "Pass TDs": ["passingTouchdowns", "passing_tds"],
     "Completions": ["completions"],
-    "Rush+Rec Yds": ["rushingYards+receivingYards", "receivingYards", "rushingYards"],
-    "Anytime TD": ["rushingTouchdowns+receivingTouchdowns", "receivingTouchdowns",
-                   "rushingTouchdowns"],
+    "Rush+Rec Yds": ["rushingYards+receivingYards", "rushing_yards+receiving_yards",
+                     "receivingYards", "rushingYards"],
+    "Anytime TD": ["rushingTouchdowns+receivingTouchdowns", "rushing_tds+receiving_tds",
+                   "receivingTouchdowns", "rushingTouchdowns"],
     "Hits": ["hits"], "Strikeouts": ["p_strikeouts"], "Total Bases": ["totalBases"],
 }
 
@@ -4995,6 +4997,11 @@ def learn(force=False):
         return n
 
 
+def in_scheduled_job():
+    """True inside jobs/pull.py or jobs/grade.py (GitHub Actions or PROPS_JOB=1), not the app."""
+    return bool(os.environ.get("GITHUB_ACTIONS")) or str(os.environ.get("PROPS_JOB") or "") == "1"
+
+
 def _learn_impl():
     """Re-weight books by how accurate their own prices have been, and fit per-market calibration.
 
@@ -5041,12 +5048,20 @@ def _learn_impl():
                                         "info": dict(learn_mod.LAST_SHARP)}
     except Exception as _exc:
         log_fail("sharp anchor", _exc)
+    # How much of the app's lean away from the books has been real (validation.edge_realization).
+    try:
+        import validation as _val
+        LEARN_REPORT["edge"] = _val.edge_realization(_val.usable(oldest))
+    except Exception as _exc:
+        log_fail("edge realization", _exc)
     # Game-script spread of results, home edge, half-life and total level from
     # three seasons of final scores in the warehouse (weekly refit, else the
     # stored or shipped fit). Feeds teams.SPORT and sim.SPORT.
     try:
         import game_cal
-        _how, _specs = game_cal.maybe_refit(sys.modules[__name__])
+        # The 40k-row warehouse read belongs in the scheduled jobs, not in a
+        # phone session: the app applies the stored fit and never refits.
+        _how, _specs = game_cal.maybe_refit(sys.modules[__name__], allow_refit=in_scheduled_job())
         LEARN_REPORT["game_cal"] = {"how": _how, "applied": dict(game_cal.APPLIED)}
     except Exception as _exc:
         log_fail("game cal", _exc)
@@ -5364,6 +5379,38 @@ def learn_summary():
             f"{s} {m if m != '*' else 'all stats'}"
             f"{' (full-roster sim)' if src == 'full' else ''}: Overs moved {d * 100:+.1f} pts"
             for (s, m, src), d in sorted(lean.items())) + ". The sim had been off by that much."))
+    # Sharp anchor: Pinnacle / exchanges vs the full consensus.
+    sw = dict(learn_mod.SHARP_W or {})
+    if sw:
+        out.append(("Sharp books", "; ".join(f"{k}: anchor {round(v * 100)}% Pinnacle/exchanges"
+                                            for k, v in sorted(sw.items())) + ". Learned on your graded bets."))
+    else:
+        out.append(("Sharp books", f"The market anchor is {round(learn_mod.SHARP_PRIOR_W * 100)}% the sharp books "
+                    "(Pinnacle, exchanges) when they price the line; a learned share per sport turns on once "
+                    "graded bets pick one."))
+    # Game script: the team model's spread of results and priors from the warehouse.
+    gc = LEARN_REPORT.get("game_cal") or {}
+    try:
+        import game_cal as _gc
+        pri = {lg: len(v) for lg, v in _gc.TEAM_PRIORS.items() if v}
+    except Exception:
+        pri = {}
+    if gc.get("how"):
+        how = {"refit": "refit this week from", "stored": "from this week's fit of",
+               "shipped": "from the shipped fit of"}.get(gc["how"], gc["how"])
+        out.append(("Game script", f"Spread of results, home edge and half-life per league {how} three seasons of "
+                    f"final scores" + (f"; last-season ratings seed {', '.join(f'{k} ({n} teams)' for k, n in sorted(pri.items()))}"
+                                      if pri else "") + ". The sim's game leans on the books' spread and total "
+                    f"({round(__import__('sim').MARKET_PRIOR_W * 100)}% market unless a learned weight says otherwise)."))
+    # Edge realization: how much of the app's lean away from the books has been real.
+    er = (LEARN_REPORT.get("edge") or {}).get("app") or {}
+    if er.get("slope") is not None:
+        ci = er.get("ci95") or [None, None]
+        out.append(("Edge realized", f"{er['slope']:.2f} of the app's lean away from the books has shown up in results "
+                    f"(95% CI {ci[0]:.2f} to {ci[1]:.2f}, n={er['n']}). 1.0 = fully real, 0 = none."))
+    out.append(("Books must clear the price", "A PLAY needs the books' own no-vig chance at or above what the price "
+                "needs (Kalshi after fees, or the best book's implied odds). Picks the books did not back hit 46% "
+                "against a 52% break-even; the ones they backed hit 55% vs 54%."))
     return out
 
 

@@ -446,9 +446,10 @@ def load_rows(core, limit=60000):
         "completed": "is.true", "order": "game_date.asc"}, cap=limit) or []
 
 
-def maybe_refit(core, force=False, now=None):
+def maybe_refit(core, force=False, now=None, allow_refit=True):
     """Refit from the warehouse at most every REFIT_DAYS; otherwise apply the
-    stored fit. Never raises. Returns ('refit'|'stored'|'shipped'|'off', specs)."""
+    stored fit. allow_refit=False (the app) only applies what is stored or
+    shipped. Never raises. Returns ('refit'|'stored'|'shipped', specs)."""
     now = now or datetime.now(timezone.utc)
     stored = None
     try:
@@ -466,6 +467,13 @@ def maybe_refit(core, force=False, now=None):
     if fresh and not force:
         apply(stored.get("specs") or {})
         return "stored", stored.get("specs") or {}
+    if not allow_refit and not force:
+        specs = (stored or {}).get("specs") if isinstance(stored, dict) else None
+        if isinstance(specs, dict) and specs:
+            apply(specs)
+            return "stored", specs
+        apply(fit_defaults())
+        return "shipped", fit_defaults()
     if not getattr(core, "SB_ON", False):
         apply(fit_defaults())
         return "shipped", fit_defaults()

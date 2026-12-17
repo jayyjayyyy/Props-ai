@@ -28,7 +28,10 @@ MARKETS = {"NBA": ("Points", "Rebounds", "Assists", "3PM", "Pts+Reb+Ast"),
            "NHL": ("Shots on Goal", "Points", "Assists", "Goals"),
            "NFL": ("Rec Yds", "Receptions", "Rush Yds", "Pass Yds")}
 MIN_PRIOR = 10
+MIN_PRIOR_SPORT = {"NFL": 5}
 MIN_USAGE = {"NBA": ("minutes", 12.0), "NHL": ("timeOnIce", 8.0)}
+MIN_MU = {"Rec Yds": 20.0, "Rush Yds": 20.0, "Pass Yds": 120.0, "Receptions": 2.0, "Shots on Goal": 1.5,
+          "Goals": 0.15, "Assists": 0.25, "Points": 0.4, "3PM": 0.8, "Rebounds": 2.0}
 OFFSETS = {"Points": (-3, -1.5, 0, 1.5, 3), "Rebounds": (-2, -1, 0, 1, 2), "Assists": (-2, -1, 0, 1, 2),
            "3PM": (-1, 0, 1, 2), "Pts+Reb+Ast": (-4, -2, 0, 2, 4), "Shots on Goal": (-1, 0, 1, 2),
            "Goals": (0, 1), "Rec Yds": (-15, 0, 15), "Receptions": (-1, 0, 1), "Rush Yds": (-15, 0, 15),
@@ -79,8 +82,9 @@ def load(path, sport, max_rows=None):
 def samples(by, sport):
     """(season, market, vals newest-first, dates newest-first, line, y, as_of) rows."""
     out = []
+    min_prior = MIN_PRIOR_SPORT.get(sport, MIN_PRIOR)
     for (season, _pk), games in by.items():
-        for i in range(MIN_PRIOR, len(games)):
+        for i in range(min_prior, len(games)):
             prior = games[:i][::-1]
             date, st = games[i]
             for mk in MARKETS[sport]:
@@ -93,10 +97,12 @@ def samples(by, sport):
                     if v is not None:
                         vals.append(v)
                         dates.append(d)
-                if len(vals) < MIN_PRIOR:
+                if len(vals) < min_prior:
                     continue
                 w = model.date_weights(dates, 45, as_of=date)
                 mu = sum(a * b for a, b in zip(w, vals)) / sum(w)
+                if mu < MIN_MU.get(mk, 0.0) or (sport == "NBA" and mk == "Points" and mu < 6):
+                    continue
                 base = math.floor(mu) + 0.5
                 for off in OFFSETS[mk]:
                     line = base + off
@@ -191,7 +197,7 @@ def main(argv=None):
     print(f"{len(rows)} priced lines", flush=True)
     seasons = sorted({r[0] for r in rows})
     base_hl = model.RECENCY_HALF_LIFE.get(model.KIND.get(a.sport, "nba"), 45)
-    for hl in sorted({20, base_hl, 120}):
+    for hl in sorted({20, base_hl, 120} if a.sport != "NFL" else {45, 120, 365}):
         for disp in (0.85, 1.0, 1.2):
             res = score(rows, a.sport, hl, disp)
             line = f"half={hl:>4} disp={disp:<4}"

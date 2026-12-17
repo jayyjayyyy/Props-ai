@@ -443,3 +443,15 @@ At the Massachusetts books, prices above the no-vig fair line are rare (218 NBA 
 points, none at 2+) and ran about break-even; the US consensus is efficient. The realistic edges
 left are Kalshi asks under the sharp fair (now pulled every board) and information the stats model
 has before the books move, which is what the calibration's model share is for.
+
+NFL, 37,065 priced lines (players with a real role: 20+ receiving / rushing yards a game, 120+
+passing, 2+ receptions; 5+ earlier games): half-life 120 holds (365 was a tie); the yards curves
+were a shade narrow (1.2x beat 1.0x by 0.0002-0.0004 Brier in each season, peaking there and
+worse by 1.4x), receptions flat. Inside season-to-season noise, so nothing was changed. The
+nflverse stat names in the archive (`receiving_yards`, `rushing_yards`, `passing_yards`,
+`passing_tds`, `rushing_tds`, `receiving_tds`) are now read next to ESPN's.
+
+The weekly warehouse refit of the game script runs only in the scheduled jobs (`PROPS_JOB=1`,
+GitHub Actions); the app applies the stored or shipped fit. The "What it learned" card now shows
+the sharp-anchor share, the game-script fit and its priors, the edge-realized slope and the
+books-must-clear rule.

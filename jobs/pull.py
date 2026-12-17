@@ -25,6 +25,7 @@ Settings (GitHub repo -> Settings -> Secrets and variables -> Actions):
              PULL_WATCH_ONLY (default NCAAB,NCAAF: only watchlisted games; "none" = all)
 """
 import os
+os.environ.setdefault("PROPS_JOB", "1")  # scheduled job: learners may do their heavy refits here
 import sys
 from datetime import datetime, timedelta, timezone
 

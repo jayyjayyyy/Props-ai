@@ -9,6 +9,7 @@ when GitHub skips scheduled pulls. Boards graded over a week ago then have their
 Needs the same repo secrets as the odds pull: SUPABASE_URL, SUPABASE_KEY.
 """
 import os
+os.environ.setdefault("PROPS_JOB", "1")  # scheduled job: learners may do their heavy refits here
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
