@@ -567,3 +567,19 @@ NCAAB moneylines went into the graded record as "a 50-80% chance that lost". Boa
 (`prob`, `prob_market`, `market_prob`, `prob_consensus`, `prob_sharp`, `model.prob`) now go
 through `_pct_prob`, which always divides by 100. `graded_rows` drops the seven old rows from the
 learning sample (every book under 2% while the shipped chance is 10x the best book).
+
+### Pick of the night and the best 5-leg parlay (new, Dec 17)
+
+`core.pick_of_the_night(rows)`: always one answer. A PLAY is the pick when there is one; otherwise
+every headline card the sim and the stats model both looked at (model on >= 5 of this season's
+games, sim prob present) is scored on this season's record -- lean over the market (capped at 6
+pts), model and sim against the price break-even, season and last-10 hit rate against the live
+line, checks short -- and the best is shown as a forced pick (badge "PICK · not a play") with its
+reasons and the checks it missed. Game view when nothing is a PLAY; Scan across every game.
+
+`core.best_parlay_of_night(rows, n=5)`: the best five-leg slips across every league's saved boards
+tonight. One leg per game and per player (independent legs, so the book pays legs multiplied),
+PLAYs first, HIGHs next, then the strongest reads; the top 14 legs give 2,002 five-leg slips, each
+priced push-correct at one book that offers every leg; ranked by fewest read-only legs, then EV,
+then chance. Shown at the top of Parlay with "Load into slip". Both have demo previews
+(`?demo=1` for the parlay, `?demo=forced` for the forced pick).

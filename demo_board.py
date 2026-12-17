@@ -219,3 +219,33 @@ def game(mode="board"):
         "openers": when,
         "inj": [],
     }
+
+
+def night_rows():
+    """A multi-league slate for the 5-leg parlay demo: eight games, one or two
+    legs each, priced at the same three books so one book carries every leg."""
+    books = {"FanDuel": -118, "DraftKings": -115, "BetMGM": -120}
+    spec = [("NBA", "demo-bos-nyk", "Jayson Tatum", "Points", "Over 27.5", 27.5, 71, "PLAY", 6.2),
+            ("NBA", "demo-lal-den", "Nikola Jokic", "Rebounds", "Over 11.5", 11.5, 66, "HIGH", 3.1),
+            ("NHL", "demo-bos-tor", "Auston Matthews", "Shots on Goal", "Over 3.5", 3.5, 64, "HIGH", 2.8),
+            ("NHL", "demo-edm-cgy", "Connor McDavid", "Points", "Over 0.5", 0.5, 69, "PLAY", 4.0),
+            ("NFL", "demo-kc-buf", "Travis Kelce", "Receptions", "Over 5.5", 5.5, 62, "HIGH", 2.6),
+            ("NCAAB", "demo-duke-unc", "Cooper Flagg", "Points", "Over 18.5", 18.5, 63, "NO", 1.9),
+            ("NBA", "demo-mil-phi", "Giannis Antetokounmpo", "Pts+Reb+Ast", "Over 44.5", 44.5, 61, "HIGH", 2.2),
+            ("NHL", "demo-nyr-pit", "Igor Shesterkin", "Saves", "Over 28.5", 28.5, 60, "NO", 1.4)]
+    out = []
+    for sp, eid, who, mk, pick, pt, prob, verdict, ev in spec:
+        r = _row()
+        r.update({"sport": sp, "event_id": eid, "selection": who, "player/team": who, "market": mk,
+                  "pick": pick, "point": pt, "side": "Over", "prob": prob, "p_cal": prob / 100,
+                  "prob_market": prob - 5, "market_prob": prob - 5, "true_prob": prob, "ev": ev,
+                  "price": -118, "best odds": "-118", "book": "FanDuel", "prices": dict(books),
+                  "verdict": verdict, "kalshi": None, "alerts": "",
+                  "model": {"prob": prob + 2, "n": 24, "kind": "player", "checks": []},
+                  "sim": {"prob": prob + 1, "runs": 10000},
+                  "form": {"season": (0.64, 16, 25), "l10": (0.6, 6, 10)},
+                  "gates": {k: ("pass", "ok") for k in ("Lineup", "Price", "Matchup", "Situation", "Risk")}})
+        if verdict != "PLAY":
+            r["gates"]["Price"] = ("fail", "short of +2.5% EV")
+        out.append(r)
+    return out

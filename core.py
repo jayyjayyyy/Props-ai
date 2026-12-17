@@ -4199,6 +4199,100 @@ def pick_of_the_night(rows, n=3):
     return picked
 
 
+PARLAY_NIGHT_LEGS = 5
+PARLAY_NIGHT_POOL = 14   # legs the combo search draws from (C(14,5) = 2,002 slips)
+
+
+def _night_leg_tier(r):
+    """0 PLAY, 1 HIGH, 2 a strong read (pick_of_the_night evidence), else None."""
+    from signals import effective_verdict
+    if not isinstance(r, dict) or r.get("alerts"):
+        return None
+    v = effective_verdict(r)
+    if v in ("OUT", "PENDING"):
+        return None
+    lg = (r.get("gates") or {}).get("Lineup") if isinstance(r.get("gates"), dict) else None
+    if isinstance(lg, (list, tuple)) and lg and lg[0] != "pass":
+        return None
+    if r.get("sport") == "NHL" and r.get("market") == "Team Total":
+        return None
+    if r.get("price") is None or r.get("book_bettable") is False:
+        return None
+    p = canonical_prob(r)
+    if p is None or p < 0.5:
+        return None
+    if v == "PLAY":
+        return 0
+    if v == "HIGH":
+        return 1
+    ev = _pick_evidence(r)
+    return 2 if ev is not None and ev[0] > 0 else None
+
+
+def best_parlay_of_night(rows, n=PARLAY_NIGHT_LEGS, top_k=3, pool_n=PARLAY_NIGHT_POOL):
+    """The best n-leg parlays across every league tonight, best first.
+
+    Legs: one headline card per player/team + market + side, one leg per
+    game and per player (legs stay independent, so the chance is the
+    product and the book pays legs multiplied). PLAYs first, HIGHs next,
+    then the strongest reads (_pick_evidence); the pool is the top pool_n
+    by (tier, EV, chance). Every n-combination is priced push-correct at
+    one book that offers every leg (parlay_detail); ranked by fewest
+    read-only legs, then EV at that price, then chance. Returns [{"legs", "detail", "tiers", "ev", "prob"}]
+    (at most top_k) or [] when fewer than n games have a usable leg."""
+    import itertools
+    cards = combine_cards(rows or [])
+    scored = []
+    for r in cards:
+        tier = _night_leg_tier(r)
+        if tier is None:
+            continue
+        ev = _num(r.get("ev")) or 0.0
+        p = canonical_prob(r) or 0.0
+        scored.append(((tier, -ev, -p), r))
+    scored.sort(key=lambda x: x[0])
+    # one leg per game and per player in the pool itself, so the top
+    # pool_n are n distinct games whenever n distinct games exist
+    pool, games, who = [], set(), set()
+    for _s, r in scored:
+        eid = r.get("event_id")
+        wk = (eid, pkey(r.get("selection") or r.get("side") or ""))
+        if eid in games or wk in who:
+            continue
+        pool.append(r)
+        games.add(eid)
+        who.add(wk)
+        if len(pool) >= pool_n:
+            break
+    if len(pool) < n:
+        return []
+    best = []
+    for combo in itertools.combinations(pool, n):
+        try:
+            d = parlay_detail(list(combo), sims=0)
+        except Exception:
+            continue
+        if not d or not d.get("book") or not d.get("dec"):
+            continue
+        ev = d.get("ev")
+        if ev is None:
+            ev = d["prob"] * d["dec"] - 1
+        reads = sum(1 for r in combo if _night_leg_tier(r) == 2)
+        best.append((-reads, ev, d["prob"], combo, d))
+    if not best:
+        return []
+    # Vetted legs first (fewest reads that cleared no check), then EV, then chance.
+    best.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+    out = []
+    for _reads, ev, prob, combo, d in best[:top_k]:
+        tiers = {"PLAY": 0, "HIGH": 0, "READ": 0}
+        for r in combo:
+            tiers[("PLAY", "HIGH", "READ")[_night_leg_tier(r)]] += 1
+        out.append({"legs": list(combo), "detail": d, "tiers": tiers,
+                    "ev": ev, "prob": prob})
+    return out
+
+
 def _pav(xs):
     """The closest non-decreasing sequence to xs (pool adjacent values that are out of order)."""
     blocks = []

@@ -1029,6 +1029,20 @@ st.markdown("<style>" + FONTS + """
   /* 3. contrast: no-bet pill, Pass lean, Kalshi NO badge, slip payout */
   .tk.v-no .vd-no {background: #334155 !important; color: var(--chalk) !important;}
   .tk .vd-pick {background: #0ea5e9 !important; color: #06111c !important;}
+  /* best 5-leg parlay of the night */
+  .night {border: 1px solid rgba(250,204,21,.45); border-radius: 14px; padding: 10px 12px; margin: 6px 0 8px;
+          background: linear-gradient(180deg, rgba(250,204,21,.07), rgba(0,0,0,0));}
+  .night-h {display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: .82rem;
+            color: var(--fog); margin-bottom: 6px;}
+  .night-h b {color: var(--chalk); font-family: var(--display); font-size: 1rem;}
+  .nl {display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; align-items: center;
+       padding: 5px 0; border-top: 1px solid rgba(255,255,255,.06); font-size: .88rem;}
+  .nl-s {font-size: .72rem; color: var(--fog); white-space: nowrap;}
+  .nl-w {min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+  .nl-w i {color: var(--fog); font-style: normal; font-size: .78rem;}
+  .nl-p {font-variant-numeric: tabular-nums; color: var(--chalk);}
+  .nl-c {font-variant-numeric: tabular-nums; color: var(--hit); font-weight: 700;}
+  .night-f {margin-top: 6px; font-size: .82rem; color: var(--fog);} .night-f b {color: var(--chalk);}
   .vr-l.lean-pass {color: #A9BCCF !important;}
   .kx-badge.no {background: #C92A3A;}
   .slip .pay b {color: #067A3F;}
@@ -2509,7 +2523,98 @@ def links_html(legs, prob, indep):
                 unsafe_allow_html=True)
 
 
+def night_pool(min_prob):
+    """Every league's saved boards for tonight, judged, one flat row list.
+    Free (saved pulls only). Session-memoized for 5 minutes."""
+    if DEMO:
+        return demo_board.night_rows()
+    key = "night_pool"
+    at = st.session_state.get(key + "_at")
+    if isinstance(at, datetime) and (datetime.now(timezone.utc) - at).total_seconds() < 300 \
+            and isinstance(st.session_state.get(key), list):
+        return st.session_state[key]
+    out = []
+    for sp in SPORTS:
+        try:
+            boards = boards_cached(sp, limit=20)
+        except Exception as e:
+            core.log_fail("app", e)
+            continue
+        if not isinstance(boards, dict):
+            continue
+        for gv in list(boards.values())[:20]:
+            if not isinstance(gv, dict):
+                continue
+            try:
+                judged = rejudge(gv, min_prob)
+            except Exception as e:
+                core.log_fail("app", e)
+                continue
+            for r in ui_guard.render_rows(judged.get("rows") if isinstance(judged, dict) else []):
+                r.setdefault("sport", sp)
+                out.append(r)
+                if len(out) >= 6000:
+                    break
+    st.session_state[key], st.session_state[key + "_at"] = out, datetime.now(timezone.utc)
+    return out
+
+
+def _load_slip(legs):
+    st.session_state.parlay = {pk(r): r for r in legs}
+    st.session_state.parlay_tier_label = "Best 5-leg of the night"
+
+
+def best_parlay_section(min_prob):
+    """🏆 The best 5-leg parlays tonight across every league, from the saved
+    boards. One leg per game and per player; PLAYs first, HIGHs next, then
+    the strongest reads; priced push-correct at one book that has every leg."""
+    st.subheader("🏆 Best 5-leg parlay of the night")
+    st.caption("Every league, one leg per game, priced at one book that offers all five. "
+               "PLAY legs first, HIGH next, then the strongest reads from this season's games.")
+    rows = night_pool(min_prob)
+    try:
+        slips = core.best_parlay_of_night(rows, n=5, top_k=3)
+    except Exception as e:
+        core.log_fail("app", e)
+        slips = []
+    if not slips:
+        n_games = len({r.get("event_id") for r in rows if r.get("event_id")})
+        st.markdown(ui_panels.empty_html(
+            "Not enough for five legs yet",
+            f"{n_games} game{'s' if n_games != 1 else ''} saved tonight with a usable leg. "
+            "Pull more games (Tonight or Scan) and this fills in."), unsafe_allow_html=True)
+        return
+    for i, sl in enumerate(slips):
+        d, legs = sl["detail"], sl["legs"]
+        prob, dec, book = sl["prob"], d.get("dec"), d.get("book")
+        t = sl["tiers"]
+        mix = " · ".join(f"{v} {k}" for k, v in t.items() if v)
+        head = "Best of the best" if i == 0 else f"Option {i + 1}"
+        leg_rows = "".join(
+            f'<div class="nl"><span class="nl-s">{_esc(SPORT_LABEL.get(l.get("sport"), l.get("sport") or ""))}</span>'
+            f'<span class="nl-w"><b>{_esc(ui_guard.text(l.get("player/team") or l.get("selection"), 40))}</b> '
+            f'{_esc(ui_guard.text(l.get("pick"), 30))} <i>{_esc(ui_guard.text(l.get("market"), 20))}</i></span>'
+            f'<span class="nl-p">{_esc(l.get("best odds") or "")}</span>'
+            f'<span class="nl-c">{(core.canonical_prob(l) or 0):.0%}</span></div>'
+            for l in legs)
+        ev_s = f"{sl['ev']:+.0%}" if sl.get("ev") is not None else "—"
+        st.markdown(H(
+            f'<div class="night"><div class="night-h"><span>{head} · {mix}</span>'
+            f'<span><b>{prob:.1%}</b> to hit · {american(dec) if dec and dec > 1 else "—"}'
+            f'{" at " + _esc(book) if book else ""} · edge <b>{ev_s}</b></span></div>{leg_rows}'
+            f'<div class="night-f">&#36;10 pays <b>&#36;{10 * dec:,.2f}</b></div></div>' if dec else
+            f'<div class="night"><div class="night-h"><span>{head} · {mix}</span>'
+            f'<span><b>{prob:.1%}</b> to hit</span></div>{leg_rows}</div>'),
+            unsafe_allow_html=True)
+        st.button("🎰 Load into slip" if i == 0 else f"Load option {i + 1}", key=f"night_load_{i}",
+                  on_click=_load_slip, args=(legs,), width="stretch")
+        if i == 0 and len(slips) > 1:
+            st.caption("Two more 5-leg options below.")
+
+
 def parlay_tab(rows, n_games):
+    best_parlay_section(st.session_state.get("f_min_prob", 60))
+    st.divider()
     st.caption("Add picks with ➕ on any card, or let the app build one. Same-game legs are "
                "simulated together, because their results are linked (a QB's yards and his WR's "
                "yards rise together). The payout is priced at one book that offers every leg.")
@@ -7947,6 +8052,7 @@ def render_demo():
                "Leave DEMO unset and drop ?demo=1 to use the real board.")
     st.markdown(ui_panels.slate_html(demo_board.slate()), unsafe_allow_html=True)
     game_view(demo_board.game(DEMO_MODE), 60)
+    best_parlay_section(60)
     st.subheader("Sport and market ROI")
     st.markdown(ui_panels.roi_bars(demo_board.roi_rows()), unsafe_allow_html=True)
     st.subheader("Calibration")
