@@ -39,7 +39,7 @@ def phi(x):
     return 0.5 * (1 + math.erf(x / math.sqrt(2)))
 
 
-@cache(10800)
+@cache(10800, max_entries=64, max_bytes=4*1024*1024)
 def season(espn_path, team_id):
     """Every finished game this season, newest first: home?, points for / against, opponent id."""
     try:
@@ -76,7 +76,7 @@ def _num(v):
         return None
 
 
-@cache(43200)
+@cache(43200, max_entries=256, max_bytes=2*1024*1024)
 def game_poss(espn_path, event_id):
     """Possessions in one finished game (average of both teams) from the ESPN box score:
     FGA - offensive rebounds + turnovers + 0.44 x FTA."""
@@ -97,7 +97,7 @@ def game_poss(espn_path, event_id):
     return sum(vals) / len(vals) if vals else None
 
 
-@cache(10800)
+@cache(10800, max_entries=64, max_bytes=2*1024*1024)
 def pace(sport, team_id, n=10):
     """Basketball: possessions per game and points per 100 possessions (for / against), last n games."""
     if sport not in POSS_BASE:
@@ -132,7 +132,7 @@ def raw(games, cfg):
             "env": sum(wi * (g["for"] + g["against"]) for wi, g in zip(w, games)) / sw}
 
 
-@cache(10800)
+@cache(10800, max_entries=64, max_bytes=2*1024*1024)
 def rating(sport, team_id):
     """Margin adjusted for schedule strength: own margin + average raw margin of opponents."""
     cfg, espn = SPORT[sport], core.SPORTS[sport][1]
@@ -355,7 +355,7 @@ def _innings(v):
         return 0.0
 
 
-@cache(10800)
+@cache(10800, max_entries=32, max_bytes=1024*1024)
 def nhl_goalie_shift(team_name, goalie_name):
     """Extra goals the team allows tonight with this goalie in net, vs its usual mix of goalies:
     (the team's season save % - his, both pulled toward league average) x shots it allows."""
@@ -377,7 +377,7 @@ def nhl_goalie_shift(team_name, goalie_name):
     return {"shift": round((team_svp - me["svp"]) * shots, 3), "svp": me["svp"], "team_svp": round(team_svp, 4)}
 
 
-@cache(10800)
+@cache(10800, max_entries=32, max_bytes=1024*1024)
 def mlb_pitcher_shift(pitcher_id):
     """Extra runs the team allows tonight with this starter, vs a league-average one, over the
     innings he usually lasts. ERA pulled toward league average by ERA_PRIOR_IP innings."""
