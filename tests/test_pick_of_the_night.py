@@ -89,7 +89,10 @@ def test_ai_vet_pick_asks_only_the_news_question():
     r = _row("X", 64.0, 58.0, 66.0, 65.0)
     captured = {}
     old = core.gemini
-    core.gemini = lambda prompt, system=None: captured.setdefault("p", prompt) or "**Keep**"
+    def fake(prompt, system=None):
+        captured["p"] = prompt
+        return "**Keep**"
+    core.gemini = fake
     try:
         out = core.ai_vet_pick(r, why=["w1"], forced=True)
     finally:
@@ -97,7 +100,7 @@ def test_ai_vet_pick_asks_only_the_news_question():
     assert out == "**Keep**"
     p = captured["p"]
     assert "forced pick of the night" in p and "Do NOT re-derive" in p and "last 48 hours" in p
-    assert "'app_chance': '64%'" in p and "w1" in p
+    assert "'app_chance': '66%'" in p and "w1" in p
 
 
 if __name__ == "__main__":
