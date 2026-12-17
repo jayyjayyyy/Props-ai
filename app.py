@@ -6107,12 +6107,53 @@ def settings_tab():
             st.error(f"Couldn't save: {redact(e)}")
     ui_auth.account_section()
 
+BOOK_CHOICES = [  # Odds API key -> label (US books the feed carries, plus the sharp/offshore ones)
+    ("draftkings", "DraftKings"), ("fanduel", "FanDuel"), ("betmgm", "BetMGM"),
+    ("williamhill_us", "Caesars"), ("betrivers", "BetRivers"), ("fanatics", "Fanatics"),
+    ("espnbet", "ESPN BET"), ("ballybet", "Bally Bet"), ("hardrockbet", "Hard Rock Bet"),
+    ("bovada", "Bovada (offshore)"), ("betonlineag", "BetOnline (offshore)"), ("lowvig", "LowVig (offshore)"),
+    ("mybookieag", "MyBookie (offshore)"), ("pinnacle", "Pinnacle"), ("circasports", "Circa Sports"),
+    ("coolbet", "Coolbet"), ("unibet_us", "Unibet"), ("betparx", "betPARX"), ("fliff", "Fliff"),
+]
+
+
+def my_books_section():
+    """Which books may headline a price. Every book still feeds the consensus."""
+    st.subheader("🏦 Books you can bet at")
+    st.caption("Only these books can be the 'best price' a pick is judged at; every book still counts "
+               "toward the fair line. Graded picks show offshore outlier prices (Bovada was the best "
+               "price on most rows) running worse than the books you can actually use. Empty = any book.")
+    keys = [k for k, _ in BOOK_CHOICES]
+    labels = dict(BOOK_CHOICES)
+    current = sorted(core.my_books())
+    default = [k for k in current if k in keys]
+    picked = st.multiselect("Books", keys, default=default, format_func=lambda k: labels.get(k, k),
+                            key="my_books_pick")
+    a, b = st.columns(2)
+    if a.button("Save books", type="primary", width="stretch", disabled=not core.SB_ON):
+        try:
+            core.save_setting("my_books", json.dumps(sorted(picked)))
+            core._MY_BOOKS_MEMO["v"] = None
+            st.success("Saved. New pulls use these books for the best price.")
+        except Exception as e:
+            st.error(f"Couldn't save: {redact(e)}")
+    if b.button("Profile default", width="stretch", disabled=not core.SB_ON):
+        try:
+            core.clear_setting("my_books")
+            core._MY_BOOKS_MEMO["v"] = None
+            st.session_state.pop("my_books_pick", None)
+            st.rerun()
+        except Exception as e:
+            st.error(f"Couldn't reset: {redact(e)}")
+
+
 def weights_section():
     """Rithmm-style model builder: your own weight per check, tested on graded picks."""
     st.subheader("🎛️ Model weights")
     st.caption("How much each check counts in the stats model. 1× is the default, 0 ignores it, 2× doubles "
                "it. The learning still adjusts on top of these. The test below re-scores your graded picks "
                "with these weights, so you can see what would have happened before you save them.")
+    my_books_section()
     core.load_user_weights()
     saved = dict(core.USER_W) if isinstance(
         getattr(core, "USER_W", None), dict) else {}

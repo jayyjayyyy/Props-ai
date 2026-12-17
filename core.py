@@ -487,6 +487,45 @@ EXCHANGES = {"kalshi", "novig", "prophetx", "betopenly", "limitless", "polymarke
 # MIN_BOOKS real books a market needs). Underdog pick'em lines (underdog_feed).
 LINE_SOURCES = {"underdog"}
 BOOK_WEIGHT["underdog"] = 0.5
+# Books you can actually bet at. Every book still feeds the consensus; only
+# these may be the headline "best price" (and so the price the Price gate,
+# EV and Kelly use). Graded props Dec 12-17 2026: Bovada was the best price
+# on 7,000 of 12,000 rows and its books-clear picks ran -4.5%, while FanDuel
+# / BetRivers / Coolbet / Circa books-clear picks ran +9% to +13% -- an
+# offshore outlier price you cannot take is noise in the headline. Setting
+# "my_books" (Settings -> Books you can bet at) overrides; empty = all.
+MY_BOOKS_DEFAULT = {  # Odds API keys; Justin bets from Massachusetts
+    "justin": ("draftkings", "fanduel", "betmgm", "williamhill_us", "betrivers",
+               "fanatics", "espnbet", "ballybet", "hardrockbet"),
+    "standard": (),
+}
+_MY_BOOKS_MEMO = {"t": 0.0, "v": None}
+
+
+def my_books(profile_id=None):
+    """Set of Odds API book keys allowed to headline a price, or an empty set for 'any'."""
+    now = time.time()
+    if _MY_BOOKS_MEMO["v"] is None or now - _MY_BOOKS_MEMO["t"] > 300:
+        raw = None
+        try:
+            raw = setting("my_books")
+        except Exception:
+            raw = None
+        try:
+            v = json.loads(raw) if isinstance(raw, str) else raw
+        except (TypeError, ValueError):
+            v = None
+        _MY_BOOKS_MEMO.update(t=now, v=v if isinstance(v, list) else None)
+    v = _MY_BOOKS_MEMO["v"]
+    if isinstance(v, list):
+        return {str(b).strip().lower() for b in v if str(b).strip()}
+    pid = profile_id
+    if pid is None:
+        try:
+            pid = active_profile().get("id")
+        except Exception:
+            pid = "standard"
+    return set(MY_BOOKS_DEFAULT.get(pid, ()))
 LEARNED_WEIGHT = {}  # filled from the track record once enough picks are graded
 SIM_W = 0.25  # how much the game simulation moves the stats model's chance on a prop
 RSIM_SPORTS = {"NFL", "NBA", "NHL"}  # props priced by the full-roster simulator (bsim)
@@ -1269,7 +1308,12 @@ def analyze(event, sport, stale_min):
                         if (BOOK_WEIGHT.get(b, 1) > 1 or b in EXCHANGES) and not (justin and b == "kalshi")}
             prob_sharp = wavg(sharp_bk) if sharp_bk else None
             quote_at = max((v[3].get("stamp") for v in per_book.values() if v[3].get("stamp")), default=None)
-            best = max(exact, key=lambda q: q["price"])
+            # Headline price: the best at a book you can bet at; the best anywhere
+            # only when none of yours prices the line (flagged on the row).
+            mine = my_books()
+            bettable = [q for q in exact if q["book"] in mine] if mine else exact
+            best = max(bettable or exact, key=lambda q: q["price"])
+            book_bettable = bool(bettable) or not mine
             # Second-best exact price at a DIFFERENT book: how much of the
             # "edge" is one outlier book vs the next price you could get.
             _second = max((q for q in exact if q["book"] != best["book"]),
@@ -1302,6 +1346,7 @@ def analyze(event, sport, stale_min):
                 "second_gap_pp": second_gap_pp,
                 "best odds": fmt_odds(best["price"]),
                 "book": best["title"],
+                "book_bettable": book_bettable,
                 "ev": round((1 - (push_prob({"market": market, "point": P,
                                             "sport": sport,
                                             "proj": proj.get((mk, desc))
@@ -3104,6 +3149,9 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             gates["Price"] = ("fail", "EV is unreadable at this price")
         elif _ev >= ev_min and (one_ := one_book_edge(r, p, ev_min)):
             gates["Price"] = ("fail", one_)
+        elif _ev >= ev_min and r.get("book_bettable") is False:
+            gates["Price"] = ("fail", f"Best price is at {r.get('book')}, not a book you can bet at "
+                                      "(Settings → Books you can bet at)")
         elif _ev >= ev_min and (bc_ := books_clear_price(r)) and not bc_[0]:
             gates["Price"] = ("fail", bc_[1])
         elif _ev >= ev_min:

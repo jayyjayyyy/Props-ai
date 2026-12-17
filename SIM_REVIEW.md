@@ -390,3 +390,29 @@ shipped ones for rebounds (11.1 vs 11.5) and lower for threes / steals / blocks,
 players are under-dispersed on 10-game samples and the estimator runs low at that length. The
 shapes fitted on full past seasons (`model.NB_SHAPE`, `bsim.nba.DEFAULTS`) stay; `sim_cal` refits
 the full-roster sim's curve once its buckets reach 250 effective rows (ast is at 156 as of Dec 17).
+
+### Training the stats model's curve on this season's props (scripts/prop_curve_fit.py)
+
+5,423 graded NBA Over props (Dec 12-17) scored with `model.model_prob` fed only the player's
+earlier games this season (the warehouse logs). The bare projection curve scored 0.251 Brier
+against the books' 0.220 at the same lines, and every market kept improving as the curve was
+widened (1.0x 0.2485 -> 2.5x 0.2438 on a Dec 15+ holdout), i.e. on its own the projection has
+little skill at the market's line -- which is what the 20% model share and the per-market Platt
+layer in `learn.fit` already assume. Half-life 30 vs 45 days was a wash. Nothing was changed from
+this; the script stays so the check can be rerun as the warehouse fills with past seasons.
+
+### Books you can bet at (core.my_books, adopted)
+
+Bovada was the headline "best price" on 7,000 of ~12,000 graded prop rows; its books-clear picks
+ran -4.5% while FanDuel / BetRivers / Coolbet / Circa books-clear picks ran +9% to +13%, and the
+losing PLAY list was mostly Bovada plus-money Unders. Offshore outliers you cannot take are
+noise in the headline, so only books on your list (Settings -> Books you can bet at; Justin's
+default is the Massachusetts books) can headline a price. Every book still feeds the consensus.
+A row whose line none of your books price shows the best anywhere with `book_bettable` False,
+and the Standard Price gate fails it.
+
+### Checked, not adopted
+
+Book disagreement ("Books disagree" alert) does not predict losses on the whole board: app-+EV
+picks lose at every agreement level, and the books-clear rule is what brings them to break-even.
+Not made a gate.

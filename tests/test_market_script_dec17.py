@@ -449,3 +449,27 @@ def test_books_clear_price_rule():
                              "prob_market": 52.0, "price": -110, "p_cal": 0.6}, {**profiles.STANDARD, "books_clear_price": False})
     assert next(c for c in checks if c["key"] == "books")["status"] == "na"
     assert profiles.JUSTIN["books_clear_price"] and profiles.STANDARD["books_clear_price"]
+
+
+def test_my_books_headline_price():
+    saved = dict(core._MY_BOOKS_MEMO)
+    try:
+        core._MY_BOOKS_MEMO.update(t=1e18, v=["draftkings", "fanduel"])
+        ev = _event({"draftkings": [(27.5, -110, -110)], "fanduel": [(27.5, -105, -115)],
+                     "betmgm": [(27.5, -110, -110)], "bovada": [(27.5, +140, -180)]})
+        rows, _ = core.analyze(ev, "NBA", 100000)
+        over = next(r for r in rows if r["side"] == "Over")
+        assert over["book"] == "Fanduel" and over["book_bettable"] is True   # Bovada +140 is not yours
+        assert "bovada" in over["book_probs"]                                # ...but still in the consensus
+        core._MY_BOOKS_MEMO.update(t=1e18, v=["betrivers"])
+        rows, _ = core.analyze(ev, "NBA", 100000)
+        over = next(r for r in rows if r["side"] == "Over")
+        assert over["book"] == "Bovada" and over["book_bettable"] is False  # none of yours: best anywhere, flagged
+        core._MY_BOOKS_MEMO.update(t=1e18, v=[])
+        rows, _ = core.analyze(ev, "NBA", 100000)
+        assert next(r for r in rows if r["side"] == "Over")["book_bettable"] is True
+    finally:
+        core._MY_BOOKS_MEMO.clear()
+        core._MY_BOOKS_MEMO.update(saved)
+    assert "bovada" not in core.my_books("justin") and "fanduel" in core.my_books("justin")
+    assert core.my_books("standard") == set()
