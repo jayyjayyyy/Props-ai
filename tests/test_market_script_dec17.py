@@ -473,3 +473,10 @@ def test_my_books_headline_price():
         core._MY_BOOKS_MEMO.update(saved)
     assert "bovada" not in core.my_books("justin") and "fanduel" in core.my_books("justin")
     assert core.my_books("standard") == set()
+
+
+def test_nhl_half_life_and_sog_key():
+    import model as _m
+    assert _m.RECENCY_HALF_LIFE["nhl"] == 120 and _m.RECENCY_HALF_LIFE["nba"] == 45
+    assert core.stat_value({"shotsOnGoal": "4"}, "Shots on Goal") == 4
+    assert core.stat_value({"shotsTotal": "3"}, "Shots on Goal") == 3

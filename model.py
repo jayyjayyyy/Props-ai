@@ -64,7 +64,11 @@ TRIAL_KEYS = ("permin", "oppadj", "fresh", "stack")
 STACK_KEYS = {"blowout", "rest", "return", "mateback", "luck", "nhlrole", "targets", "defout",
               "defense", "mates", "role", "weather", "starter", "env", "pace"}
 # Date recency half-life (days) by kind; index weights remain a fallback.
-RECENCY_HALF_LIFE = {"nba": 45, "nhl": 60, "nfl": 120, "mlb": 60}
+# Calendar half-life of a player's past games. NBA 45 and NHL 120 were checked on
+# three archived seasons (scripts/archive_fit.py, Dec 2026): NBA 20 vs 45 was a
+# wash and 120 worse in every season; NHL improved from 60 to 120 in every
+# season and was flat past it (skater points / assists / goals).
+RECENCY_HALF_LIFE = {"nba": 45, "nhl": 120, "nfl": 120, "mlb": 60}
 # Fresh-form trial: older-season games and games for another team count this much as much as
 # this season's games with his current team.
 OLD_GAME_W = 0.5

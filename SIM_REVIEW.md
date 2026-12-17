@@ -416,3 +416,30 @@ and the Standard Price gate fails it.
 Book disagreement ("Books disagree" alert) does not predict losses on the whole board: app-+EV
 picks lose at every agreement level, and the books-clear rule is what brings them to break-even.
 Not made a gate.
+
+### Three archived seasons, player props (scripts/archive_fit.py, Dec 17 2026)
+
+The history archive release (`history-archive-2026-12-17`: the old-season rows the free database
+could not hold) has 2023-24 to 2025-26 player box scores. `archive_fit.py` prices lines at each
+player's recency-weighted average, two below and two or three above, from his earlier games that
+season (10+), with `model.model_prob` fed exactly as the app feeds it, and scores every season.
+
+NBA, 69,226 player-games (12+ minutes), 150,000 priced lines: half-life 20 vs 45 days was a wash
+(45 better in 2024-25, 20 better by 0.0004 in the others) and 120 worse in every season; curve
+width 1.0 vs 1.2 was a tie and 0.85 worse. The stats model's curve is calibrated as shipped once
+a player has a real history; the "widen it" reading from five weeks of this season's logs was thin
+histories, not the curve. Full-season method-of-moments shapes came out higher (narrower) than
+`model.NB_SHAPE` (rebounds 17.6 vs 11.5, assists 14.3 vs 11.6, threes 14.0 vs 8.6) but narrowing
+the curve scored worse at the lines, so the per-player fit plus prior stays.
+
+NHL, 159,765 skater-games, points / assists / goals: half-life 60 -> 120 improved Brier and log
+loss in all three seasons (2025-26: 0.0747 -> 0.0737 Brier, 0.249 -> 0.2435 log loss) and was flat
+from 120 to 365. `model.RECENCY_HALF_LIFE["nhl"]` is 120. Width was flat. The archive's
+`shotsOnGoal` key is now read as Shots on Goal next to the live feed's `shotsTotal`.
+
+### Line shopping at the books you can use (checked, nothing to add)
+
+At the Massachusetts books, prices above the no-vig fair line are rare (218 NBA prop rows at 0-2
+points, none at 2+) and ran about break-even; the US consensus is efficient. The realistic edges
+left are Kalshi asks under the sharp fair (now pulled every board) and information the stats model
+has before the books move, which is what the calibration's model share is for.

@@ -766,7 +766,7 @@ STAT_KEYS = {
     "Pts+Reb": [f"points+{r}" for r in _REB], "Pts+Ast": ["points+assists"],
     "Reb+Ast": [f"{r}+assists" for r in _REB],
     "Blocks": ["blocks"], "Steals": ["steals"], "Turnovers": ["turnovers"],
-    "Shots on Goal": ["shotsTotal", "shots"], "Goals": ["goals"], "Saves": ["saves"],
+    "Shots on Goal": ["shotsTotal", "shotsOnGoal", "shots"], "Goals": ["goals"], "Saves": ["saves"],
     "Blocked Shots": ["blockedShots"], "PP Points": ["powerPlayGoals+powerPlayAssists"],
     "Pass Yds": ["passingYards"], "Rush Yds": ["rushingYards"], "Rec Yds": ["receivingYards"],
     "Receptions": ["receptions"], "Pass TDs": ["passingTouchdowns"],
