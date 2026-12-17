@@ -124,15 +124,42 @@ def _sigmoid(z):
     return 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, z))))
 
 
+# Boards pulled from this day on save _meta_raw_sim_prob for full-roster
+# sims only (light-sim rows carry sim_prob but no raw; the graded data shows
+# the split from Dec 14 2026). Their bucket was not stamped until Dec 16,
+# so for these rows it is read from the market (MARKET_KEY), which is how
+# the engine picks it. Older rows stay out: there the raw stamp may hold a
+# light-sim number.
+FULL_RAW_SINCE = "2026-12-14T00:00:00+00:00"
+
+
+def _full_raw_row(row, bp):
+    if _prob(bp.get("_meta_raw_sim_prob")) is None:
+        return False
+    pulled = row.get("board_pulled_at")
+    if not pulled:
+        return False
+    try:
+        return time_key(pulled) >= time_key(FULL_RAW_SINCE)
+    except Exception:
+        return False
+
+
 def bucket_of(row):
     """dfs CAL bucket for a graded row, or None if the sim doesn't price it."""
     if not isinstance(row, dict):
         return None
     bp = row.get("book_probs") if isinstance(row.get("book_probs"), dict) else {}
     b = bp.get("_meta_cal_bucket") or row.get("cal_bucket")
-    # Require the saved bucket: inferring from market would let light-sim
-    # rows (no bucket, different simulator) train the bsim curve.
-    return str(b) if b else None
+    if b:
+        return str(b)
+    # No saved bucket: infer it from the market only for rows known to hold
+    # the full-roster sim's number (see FULL_RAW_SINCE). Light-sim rows are a
+    # different simulator and must never train the bsim curve.
+    if _full_raw_row(row, bp):
+        b = (MARKET_KEY.get(str(row.get("sport") or "")) or {}).get(str(row.get("market") or ""))
+        return str(b) if b else None
+    return None
 
 
 def samples(rows):
