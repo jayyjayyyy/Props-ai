@@ -279,6 +279,33 @@ def evaluate(r, profile):
     else:
         _add(checks, "books", "Books clear the price", "na", "Off in this profile", blocks=False)
 
+    # Edge over the market: the shipped chance must beat the no-vig market
+    # anchor by min_lean_pp. On 60 days of graded boards, bets whose EV
+    # came from the price alone (lean under 2.5 points) hit 47% for -10%
+    # ROI across 349 rows; 2.5-6 points of lean hit 60% for +21% (99 rows).
+    # A soft book's number is not an edge; the model disagreeing with the
+    # market is.
+    _min_lean = _f(p.get("min_lean_pp"))
+    if _min_lean is None:
+        _min_lean = 2.5
+    _mkt = _f(r.get("prob_market") if r.get("prob_market") is not None else r.get("market_prob"))
+    if _mkt is not None and _mkt > 1:
+        _mkt = _mkt / 100.0  # board rows carry the market chance as a percent
+    _mkt = _prob(_mkt)
+    if _min_lean <= 0:
+        _add(checks, "lean", "Edge over the market", "na", "Off in this profile", blocks=False)
+    elif model_p is None or _mkt is None:
+        _add(checks, "lean", "Edge over the market", "na", "No market chance to compare", blocks=False)
+    else:
+        _lean = (model_p - _mkt) * 100
+        if _lean >= _min_lean:
+            _add(checks, "lean", "Edge over the market", "pass",
+                 f"Model {model_p:.0%} vs market {_mkt:.0%} ({_lean:+.1f} pts)")
+        else:
+            _add(checks, "lean", "Edge over the market", "fail",
+                 f"Only {_lean:+.1f} pts over the market (needs +{_min_lean:g}) — "
+                 "the value here is the price, not the read")
+
     # 70% is a player-prop floor. Team sides, totals, and moneylines are not held to it.
     if not team:
         floor = _threshold(p.get("player_min_prob"), 0.0)

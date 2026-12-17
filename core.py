@@ -3178,6 +3178,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                                       "(Settings → Books you can bet at)")
         elif _ev >= ev_min and (bc_ := books_clear_price(r)) and not bc_[0]:
             gates["Price"] = ("fail", bc_[1])
+        elif _ev >= ev_min and (ln_ := lean_short(r)):
+            gates["Price"] = ("fail", ln_)
         elif _ev >= ev_min:
             gates["Price"] = ("pass", f"{_ev:+.1f}% EV at {r.get('best odds')} ({r.get('book')})" + bar)
         else:
@@ -3420,6 +3422,46 @@ def early_board_note(r, window_h=None):
 # no-vig consensus) at or above what the price needs: the Kalshi cost after
 # fees when the bet is a Kalshi contract, else the best price's implied chance.
 BOOKS_CLEAR_SLACK = 0.0
+
+
+MIN_LEAN_PP = 2.5  # profiles.min_lean_pp mirrors this; 0 turns the rule off
+
+
+def lean_short(r, min_lean=None):
+    """'' when the shipped chance beats the market anchor by MIN_LEAN_PP
+    points, else the reason it does not. On 60 days of graded boards,
+    EV-positive bets with under 2.5 points of lean hit 47% (-10% ROI, 349
+    rows) while 2.5-6 points hit 60% (+21%, 99 rows): a soft book's price
+    is not an edge, the model disagreeing with the market is. Unknown
+    market or chance: '' (nothing to compare; the other gates still run)."""
+    if not isinstance(r, dict):
+        return ""
+    need = _num(min_lean)
+    if need is None:
+        try:
+            need = _num((active_profile() or {}).get("min_lean_pp"))
+        except Exception:
+            need = None
+    if need is None:
+        need = MIN_LEAN_PP
+    if need <= 0:
+        return ""
+    p = _finite_prob(r.get("p_cal"))
+    if p is None:
+        p = _num(r.get("prob"))
+        p = p / 100.0 if p is not None and p > 1 else p
+    m = _num(r.get("prob_market"))
+    if m is None:
+        m = _num(r.get("market_prob"))
+    if m is not None and m > 1:
+        m = m / 100.0
+    if p is None or m is None or not (0 < m < 1) or not (0 < p < 1):
+        return ""
+    lean = (p - m) * 100
+    if lean >= need:
+        return ""
+    return (f"Only {lean:+.1f} pts over the market (needs +{need:g}) — "
+            "the value here is the price, not the read")
 
 
 def books_clear_price(r):

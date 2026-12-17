@@ -624,6 +624,39 @@ def test_slate_strip_says_unavailable_when_every_feed_failed():
     assert "'—' if sp in unknown_sports else 'off'" in src
 
 
+def test_lean_check_needs_the_model_over_the_market():
+    import gates
+    import profiles
+    base = {"sport": "NBA", "market": "Points", "side": "Over", "point": 25.5, "price": -110,
+            "commence": "2026-12-20T00:00:00Z", "_board_pulled_at": "2026-12-19T22:30:00Z"}
+    # price EV only: model 1.5 pts over the market -> blocked
+    ch = {c["key"]: c for c in gates.evaluate({**base, "p_cal": 0.575, "prob_market": 56.0}, profiles.JUSTIN)}
+    assert ch["lean"]["status"] == "fail" and ch["lean"]["blocks"] and "+1.5" in ch["lean"]["detail"]
+    # 4 pts over the market -> pass, on both profiles
+    for prof in (profiles.JUSTIN, profiles.STANDARD):
+        ch = {c["key"]: c for c in gates.evaluate({**base, "p_cal": 0.60, "prob_market": 56.0}, prof)}
+        assert ch["lean"]["status"] == "pass", prof["name"]
+    # no market number: not a blocker
+    ch = {c["key"]: c for c in gates.evaluate({**base, "p_cal": 0.60}, profiles.JUSTIN)}
+    assert ch["lean"]["status"] == "na" and not ch["lean"]["blocks"]
+    # off when the profile sets 0
+    ch = {c["key"]: c for c in gates.evaluate({**base, "p_cal": 0.575, "prob_market": 56.0},
+                                              {**profiles.JUSTIN, "min_lean_pp": 0})}
+    assert ch["lean"]["status"] == "na"
+    assert profiles.JUSTIN["min_lean_pp"] == 2.5 == profiles.STANDARD["min_lean_pp"]
+
+
+def test_core_price_gate_needs_the_lean_too():
+    # Standard-profile PLAY comes from the core Price gate, not gates.evaluate.
+    assert core.lean_short({"p_cal": 0.575, "prob_market": 56.0}) and \
+        "+1.5" in core.lean_short({"p_cal": 0.575, "prob_market": 56.0})
+    assert core.lean_short({"p_cal": 0.60, "prob_market": 56.0}) == ""
+    assert core.lean_short({"prob": 60.0, "market_prob": 0.56}) == ""   # percent/fraction mix
+    assert core.lean_short({"p_cal": 0.60}) == ""                        # nothing to compare
+    assert core.lean_short({"p_cal": 0.575, "prob_market": 56.0}, min_lean=0) == ""
+    assert core.lean_short({"p_cal": 0.575, "prob_market": 56.0}, min_lean=1.0) == ""
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

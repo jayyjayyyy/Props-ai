@@ -515,3 +515,45 @@ A board pulled more than `PLAY_WINDOW_H` (3 h; `play_window_hours` in both profi
 now cannot make a PLAY: the Lineup gate reads pending with the wait message and Justin's checks
 carry a "Close to tip" wait. The scheduled pre-game pull (75 minutes out) is inside the window, so
 alerts fire then, with settled lineups and prices.
+
+## Round 13 (Dec 17): the record counts one bet per ladder; price alone is not an edge
+
+### Graded record: one PLAY/HIGH per ladder (adopted)
+
+`grade_boards` wrote every board row's raw verdict, so a player's adjacent alt lines (Over 24.5 and
+Over 25.5, both HIGH) sat in `props_outcomes` as two plays. The board and `props_picks` already
+headline one line per player/market/side (`combine_cards`); grading now matches: a PLAY/HIGH on a
+non-headline line is stored as NO. 23 historical rows (all time) were affected; new grades are
+clean. The 23 old rows still carry the duplicate verdict (a one-line UPDATE, listed in the PR).
+
+### Learning keeps rows that saved the books but not the anchor (adopted)
+
+One Dec 12 build shipped the raw model as canonical with no market number (~1,200 graded rows,
+42 of them HIGH; those claimed 77% and hit 63%). Every learner needs a market number and skipped
+them. `graded_rows` now rebuilds `market_prob` from the saved per-book chances
+(`learn.consensus_from_books`: >= 3 real books, Pinnacle x3, Underdog x0.5, meta keys skipped)
+and flags the row `market_prob_rebuilt`.
+
+### Edge over the market: a new PLAY rule (adopted)
+
+60 days of graded boards, every row with EV >= 2.5% at the shipped price, bucketed by how far the
+shipped chance sat over the no-vig market:
+
+| lean over market | rows | hit | ROI |
+|---|---|---|---|
+| under 1 pt | 233 | 48.5% | -11% |
+| 1 to 2.5 | 116 | 44.8% | -6% |
+| 2.5 to 4 | 50 | 66.0% | +26% |
+| 4 to 6 | 49 | 55.1% | +16% |
+| 6 to 9 | 21 | 33.3% | -27% |
+| 9+ | 13 | 53.8% | -9% |
+
+Same shape inside NBA and NHL alone. EV that comes only from a soft book's price (Bovada, Coolbet,
+1xBet off-market numbers with the app's chance sitting on the market) loses; EV that comes from
+the model disagreeing with the market by 2.5-6 points pays. The 6+ bucket is the big-gap fade's
+territory and stays with it. Of the recent PLAYs, 14 of 33 had under 2.5 points of lean and hit 21%.
+
+A PLAY now needs the shipped chance >= 2.5 points over the market anchor: `core.lean_short` in the
+core Price gate (Standard PLAY) and the "Edge over the market" check in `gates.evaluate` (Justin).
+`min_lean_pp` in both profiles; 0 turns it off. HIGH is untouched on purpose: it is a hit-chance
+label, not an edge claim, and the low-lean HIGH rows hit 81% (heavy favourites at -200).

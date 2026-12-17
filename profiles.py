@@ -38,6 +38,7 @@ JUSTIN = {
     "ev_margin": 0.02,
     "books_clear_price": True,   # the books' own no-vig chance must clear the price (core.books_clear_price)
     "play_window_hours": 3.0,    # a board pulled earlier than this before tip waits (core.early_board_note)
+    "min_lean_pp": 2.5,          # shipped chance must beat the market anchor by this many points (gates "lean")
     "max_ask_age_min": 45,
     "max_board_age_min": 60,
     "max_quote_age_min": 60,
@@ -77,6 +78,7 @@ STANDARD = {
     "ev_margin": 0.0,
     "books_clear_price": True,
     "play_window_hours": 3.0,
+    "min_lean_pp": 2.5,
     "max_ask_age_min": None,
     "max_board_age_min": None,
     "max_quote_age_min": None,

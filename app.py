@@ -8010,7 +8010,8 @@ with st.sidebar:
                                       "55% means he has beaten them more often than not. "
                                       "The old bar was 34%, which a 1-for-3 clears.")
         st.caption("Justin: model must beat the Kalshi ask after fees, the books' own number must clear "
-                   "the price too, the board must be pulled inside 3h of tip, 70% floor on player props, "
+                   "the price too, the model must sit 2.5+ points over the market (price alone is not an "
+                   "edge), the board must be pulled inside 3h of tip, 70% floor on player props, "
                    "strong L5 and L10 vs the live line, no NBA threes, no 0.5 lines, "
                    "NHL player props off, NHL moneylines need starting goalies. Only books you can bet at "
                    "(Settings) can be the headline price.")
