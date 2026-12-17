@@ -25,11 +25,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import model  # noqa: E402
 
 MARKETS = {"NBA": ("Points", "Rebounds", "Assists", "3PM", "Pts+Reb+Ast"),
+           "NCAAB": ("Points", "Rebounds", "Assists", "3PM"),
            "NHL": ("Shots on Goal", "Points", "Assists", "Goals"),
            "NFL": ("Rec Yds", "Receptions", "Rush Yds", "Pass Yds")}
 MIN_PRIOR = 10
 MIN_PRIOR_SPORT = {"NFL": 5}
-MIN_USAGE = {"NBA": ("minutes", 12.0), "NHL": ("timeOnIce", 8.0)}
+MIN_USAGE = {"NBA": ("minutes", 12.0), "NCAAB": ("minutes", 12.0), "NHL": ("timeOnIce", 8.0)}
 MIN_MU = {"Rec Yds": 20.0, "Rush Yds": 20.0, "Pass Yds": 120.0, "Receptions": 2.0, "Shots on Goal": 1.5,
           "Goals": 0.15, "Assists": 0.25, "Points": 0.4, "3PM": 0.8, "Rebounds": 2.0}
 OFFSETS = {"Points": (-3, -1.5, 0, 1.5, 3), "Rebounds": (-2, -1, 0, 1, 2), "Assists": (-2, -1, 0, 1, 2),
@@ -101,7 +102,7 @@ def samples(by, sport):
                     continue
                 w = model.date_weights(dates, 45, as_of=date)
                 mu = sum(a * b for a, b in zip(w, vals)) / sum(w)
-                if mu < MIN_MU.get(mk, 0.0) or (sport == "NBA" and mk == "Points" and mu < 6):
+                if mu < MIN_MU.get(mk, 0.0) or (sport in ("NBA", "NCAAB") and mk == "Points" and mu < 6):
                     continue
                 base = math.floor(mu) + 0.5
                 for off in OFFSETS[mk]:

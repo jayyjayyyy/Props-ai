@@ -455,3 +455,6 @@ The weekly warehouse refit of the game script runs only in the scheduled jobs (`
 GitHub Actions); the app applies the stored or shipped fit. The "What it learned" card now shows
 the sharp-anchor share, the game-script fit and its priors, the edge-realized slope and the
 books-must-clear rule.
+
+NCAAB, 250,000 player-games (12+ minutes), 120,000 priced lines: 45-day half-life beat 20 and
+120 in every season; width 1.0 vs 1.2 a tie. The NBA settings the college model uses hold.
