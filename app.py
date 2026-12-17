@@ -4005,20 +4005,27 @@ def game_view(gv, min_prob):
     # most likely to hit); Every player / Game lines below keep the full
     # alt-line ladders from the ungrouped rows.
     cards = core.combine_cards(rows)
-    st.markdown(ui_panels.hero_html(cards, gv.get("game", {}).get("home_team") and
-                                 f"{gv['game'].get('away_team', '')} @ {gv['game'].get('home_team', '')}"
-                                 or "Tonight's plays"), unsafe_allow_html=True)
+    # One strip, not a hero block plus a strip saying the same numbers: the
+    # matchup is the game header right here, and the counts live in the tiles.
     st.markdown(game_header(gv, score=scores_for_games(
         gv.get("sport"), [{**gv["game"], "id": gv["id"]}]).get(gv["id"])),
         unsafe_allow_html=True)
     openers_button(gv, min_prob)
     count = lambda v: sum(r.get("verdict") == v for r in cards)
-    tiles = [("Bets priced", len(cards), ""), ("✅ Pass every check", count("PLAY"), "#4ade80"),
+    _plays = [r for r in cards if r.get("verdict") == "PLAY"]
+    _evs = [v for r in _plays if (v := ui_guard.finite(r.get("ev"), None)) is not None]
+    _best = f"{max(_evs):+.1f}%" if _evs else "—"
+    tiles = [("✅ Pass every check", count("PLAY"), "#4ade80"),
              (f"🔥 {min_prob}%+ to hit", count("HIGH"), "#fbbf24"),
-             ("⏳ Pending news", count("PENDING"), "#c4b5fd")]
+             ("⏳ Pending news", count("PENDING"), "#c4b5fd"),
+             ("Best play edge", _best, "#4ade80" if _evs else "")]
     st.markdown(H('<div class="tiles">' + "".join(
         f'<div class="tile"><div class="tl">{a}</div><div class="tv" style="color:{col or "#f8fafc"}">{b}</div></div>'
         for a, b, col in tiles) + "</div>"), unsafe_allow_html=True)
+    _thin = sum(1 for r in _plays if (ui_panels.kalshi_quote(r) or {}).get("thin"))
+    if _thin:
+        st.caption(f"⚠️ {_thin} play{'s' if _thin != 1 else ''} on a thin Kalshi book — size down "
+                   f"({len(cards)} bets priced on this board).")
     if gv.get("sport") in ("NCAAB", "NCAAF") and not any(r.get("model") for r in rows):
         st.caption("🎓 College games have no stats model yet, so these chances match the books. "
                    "The schedule pulls a college game only when it's on your watchlist.")
