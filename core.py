@@ -3646,6 +3646,18 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         mkt = anchor_p
         r["p_cal"] = round(mkt + (r["p_cal"] - mkt) * thin_factor((r.get("model") or {}).get("n")), 4)
     if r["p_cal"] is not None:
+        # Full-roster sim share: a learned slice of the chance goes to the
+        # sim's own number (learn.fit_sim_share; 0 until graded rows pick
+        # one). Before the guard, so the shipped number still stays within
+        # the learned distance of the books. The number before it is saved
+        # so the fit never sees its own output.
+        _sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+        _sim_p = _pct_prob(_sm.get("prob")) if _sm.get("src") == "full rosters" else None
+        _ws = learn_mod.sim_share(sport, r.get("market"))
+        r["p_pre_sim_share"] = r["p_cal"]
+        if _sim_p is not None and _ws > 0:
+            r["p_cal"] = round((1 - _ws) * r["p_cal"] + _ws * _sim_p, 4)
+            r["sim_share_w"] = _ws
         # Market guard: graded boards lose when the number strays far from the
         # books, so it is held within the learned (default 5-point) distance
         # of the no-vig market and pulled toward it when results say so. The
@@ -3658,16 +3670,6 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         # toward the books. Learned on the number before the fade.
         r["p_pre_fade"] = r["p_cal"]
         r["p_cal"] = learn_mod.fade(r["p_cal"], anchor_p, raw, sport, r["market"])
-        # Full-roster sim share: a learned slice of the shipped chance goes to
-        # the sim's own number (learn.fit_sim_share; 0 until graded rows pick
-        # one). The number before it is saved so the fit never sees its output.
-        _sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
-        _sim_p = _pct_prob(_sm.get("prob")) if _sm.get("src") == "full rosters" else None
-        _ws = learn_mod.sim_share(sport, r.get("market"))
-        r["p_pre_sim_share"] = r["p_cal"]
-        if _sim_p is not None and _ws > 0:
-            r["p_cal"] = round((1 - _ws) * r["p_cal"] + _ws * _sim_p, 4)
-            r["sim_share_w"] = _ws
     # Test model (shadow_trainer.py): its pre-game chance rides along in the
     # saved metadata so every graded board bet grades it too. Display and
     # grading only; nothing here reads it back into the live chance.
