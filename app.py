@@ -2124,6 +2124,15 @@ def _session_memo(key, ttl, fetch):
             return hit[1]
     value = fetch()
     memo[key] = (now, value)
+    # Total-entry cap: distinct memo keys (per sport/scope/fingerprint)
+    # otherwise accumulate for the life of the session. Oldest first.
+    if len(memo) > 24:
+        def _at(k):
+            v = memo.get(k)
+            return ui_guard.finite(v[0], 0) if isinstance(v, (list, tuple)) and v else 0
+        for k in sorted(memo, key=_at)[:len(memo) - 24]:
+            if k != key:
+                memo.pop(k, None)
     # Memory cap (Streamlit Cloud OOM, Dec 16): boards are the biggest
     # objects in the session. Keep the two most recent sports' boards
     # and only the latest CLV/ticket fingerprint; expired entries for
@@ -6222,6 +6231,13 @@ def weights_section():
 
 def train_section(sport):
     st.subheader("🧠 Train on past games")
+    if core.historical_preflight():
+        # Known plan limitation: don't offer sliders/button that can
+        # only fail with a 401 (Dec 16 screenshot class of error).
+        st.caption("Historical closing lines aren't in your Odds API plan, so "
+                   "training on past games can't pull them. Live odds and "
+                   "grading are unaffected, and this won't be retried.")
+        return
     st.caption("Pulls the closing lines from recent finished games, grades them against box scores and "
                "feeds them to the learning: which books are most accurate, and how far the probabilities "
                "drift. These don't count toward your record.")
@@ -7761,7 +7777,11 @@ def games_tonight(sp):
 st.markdown(H(f"""<div class="mast"><div class="wm">Better Bets <i>AI</i></div>
 <div class="dt"><b>{datetime.now(LOCAL_TZ):%A night}</b>{datetime.now(LOCAL_TZ):%b %-d}</div></div>"""),
             unsafe_allow_html=True)
+_mem = core.memory_guard_check()
 ui_panels.health_banner()
+if isinstance(_mem, dict) and _mem.get("action") == "evict":
+    st.caption("🧹 Memory was running high, so cached data was cleared to "
+               "keep the app up — boards may take a moment to reload.")
 
 
 def render_demo():

@@ -62,6 +62,136 @@ def _stored_size(val):
         return 4096
 
 
+# ---------- memory guard (Streamlit Cloud OOM prevention) ----------
+# Dec 16: the app hit Streamlit Cloud's resource limit twice. Cache
+# byte budgets (PR #102) bound what caches retain, but nothing watched
+# total process RSS or shed load before the platform killed the app.
+# The guard below is that missing circuit breaker: every core cache
+# registers itself, RSS is sampled (throttled) on cache inserts and
+# board loads, expired entries purge at the warn line, and the largest
+# caches are evicted at the evict line -- re-fetching free data later
+# is always cheaper than an OOM page. Thresholds are deliberately
+# below Streamlit Cloud's ~1GB-class limit and env-tunable.
+_CACHE_REGISTRY = []
+_MEMORY_GUARD = {"last_check": 0.0, "last_evict": 0.0, "evictions": 0}
+
+
+def _env_mb(name, default):
+    try:
+        v = float(os.environ.get(name) or default)
+    except (TypeError, ValueError):
+        return float(default)
+    return v if 100 <= v <= 8192 else float(default)
+
+
+def memory_thresholds():
+    warn = _env_mb("PROPS_MEMORY_WARN_MB", 650)
+    evict = _env_mb("PROPS_MEMORY_EVICT_MB", 800)
+    if evict <= warn:
+        evict = warn + 100
+    return warn, evict
+
+
+def rss_mb():
+    """Current resident set size in MB, or None when unavailable.
+    /proc VmRSS is the live number; ru_maxrss is only a peak, so it
+    is a last resort (it never goes down after a transient)."""
+    try:
+        with open("/proc/self/status") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024.0
+    except Exception:
+        pass
+    try:
+        import resource as _resource
+        kb = _resource.getrusage(_resource.RUSAGE_SELF).ru_maxrss
+        # Linux reports KB, macOS bytes.
+        return kb / 1024.0 if kb < 10_000_000 else kb / (1024.0 * 1024.0)
+    except Exception:
+        return None
+
+
+def cache_stats():
+    """Registered caches: count, summed byte budgets, bytes stored."""
+    stored = 0
+    for w in _CACHE_REGISTRY:
+        try:
+            stored += w._stored_bytes()
+        except Exception:
+            pass
+    return {"caches": len(_CACHE_REGISTRY),
+            "budget_mb": round(sum(getattr(w, "_budget", 0)
+                                   for w in _CACHE_REGISTRY) / 1048576, 1),
+            "stored_mb": round(stored / 1048576, 1)}
+
+
+def evict_caches(reason="memory guard", keep=None):
+    """Clear registered caches largest-first until stored bytes halve
+    (or all are clear). Returns how many caches were cleared."""
+    ranked = []
+    for w in _CACHE_REGISTRY:
+        if keep is not None and w is keep:
+            continue
+        try:
+            ranked.append((w._stored_bytes(), w))
+        except Exception:
+            pass
+    ranked.sort(key=lambda t: t[0], reverse=True)
+    total = sum(n for n, _w in ranked)
+    cleared, freed = 0, 0
+    for n, w in ranked:
+        if total and freed >= total / 2 and cleared:
+            break
+        try:
+            w.clear()
+            cleared += 1
+            freed += n
+        except Exception:
+            pass
+    if cleared:
+        _MEMORY_GUARD["evictions"] += 1
+        _MEMORY_GUARD["last_evict"] = time.time()
+        trim_memory()
+        log_fail("memory guard",
+                 Exception(f"evicted {cleared} caches ({reason})"),
+                 optional=True)
+    return cleared
+
+
+def memory_guard_check(force=False, rss=None, keep=None):
+    """Sample RSS (throttled to once per 15s unless forced) and shed
+    cache load before the platform does it for us. Returns a status
+    dict; never raises, never trips the data banner."""
+    now = time.time()
+    if not force and now - _MEMORY_GUARD["last_check"] < 15:
+        return {"checked": False}
+    _MEMORY_GUARD["last_check"] = now
+    cur = rss_mb() if rss is None else rss
+    warn, evict = memory_thresholds()
+    status = {"checked": True, "rss_mb": None if cur is None else round(cur),
+              "warn_mb": warn, "evict_mb": evict, "action": "none",
+              **cache_stats()}
+    if cur is None:
+        return status
+    try:
+        if cur >= evict:
+            status["action"] = "evict"
+            status["cleared"] = evict_caches(
+                f"RSS {cur:.0f}MB >= {evict:.0f}MB", keep=keep)
+        elif cur >= warn:
+            status["action"] = "purge-expired"
+            for w in _CACHE_REGISTRY:
+                try:
+                    w._purge_expired()
+                except Exception:
+                    pass
+            trim_memory()
+    except Exception as _exc:
+        log_fail("memory guard", _exc, optional=True)
+    return status
+
+
 def trim_memory():
     """Return freed arenas to the OS after a big transient (board load,
     slate pull). Python/glibc otherwise hold the peak RSS forever, so
@@ -143,6 +273,14 @@ def cache(ttl, max_entries=128, max_bytes=8 * 1024 * 1024):
                                      or total > budget):
                         _k, _v = store.popitem(last=False)
                         total -= _v[2]
+            # Circuit breaker: if total RSS is nearing the platform
+            # limit, shed other caches now instead of OOMing later.
+            # Throttled inside; keep=this cache so the value just
+            # computed (often the board being rendered) survives.
+            try:
+                memory_guard_check(keep=wrapper)
+            except Exception:
+                pass
             return val
 
         def clear_matching(pred):
@@ -153,11 +291,26 @@ def cache(ttl, max_entries=128, max_bytes=8 * 1024 * 1024):
         def clear():
             with lock:
                 store.clear()
+
+        def _stored_bytes():
+            with lock:
+                return sum(v[2] for v in store.values())
+
+        def _purge_expired():
+            cutoff = time.time() - ttl
+            with lock:
+                for k in [k for k, v in store.items() if v[0] <= cutoff]:
+                    store.pop(k, None)
         wrapper.clear = clear
         wrapper.clear_matching = clear_matching
         wrapper._store = store  # tests / memory audits
         wrapper._budget = budget
+        wrapper._max_entries = max(1, int(max_entries))
+        wrapper._stored_bytes = _stored_bytes
+        wrapper._purge_expired = _purge_expired
         wrapper.__wrapped__ = fn
+        wrapper.__name__ = getattr(fn, "__name__", "cached")
+        _CACHE_REGISTRY.append(wrapper)
         return wrapper
     return deco
 
@@ -1304,7 +1457,7 @@ def live_scores(sport, games, now=None):
     return out
 
 
-@cache(1800, max_entries=96)
+@cache(1800, max_entries=96, max_bytes=2*1024*1024)
 def weather(city, start_iso):
     """Kickoff-hour forecast from Open-Meteo (free, no key)."""
     try:
@@ -1327,7 +1480,7 @@ def weather(city, start_iso):
         log_fail("core", _exc)
         return None
 
-@cache(1800, max_entries=96)
+@cache(1800, max_entries=96, max_bytes=2*1024*1024)
 def weather_at(lat, lon, start_iso):
     """Kickoff-hour Open-Meteo forecast at exact stadium coords (free, no key)."""
     try:
@@ -5002,6 +5155,14 @@ def load_boards(sport, event_ids=None, strict=False, limit=None):
     odds pull skips the sport instead of re-buying boards it already has."""
     if not SB_ON:
         return {}
+    # Hard caps (OOM prevention): an unscoped call used to load every
+    # upcoming board for the sport. Nearest-20 by default; an explicit
+    # id list (Tonight's slate) is capped at 60 games.
+    if event_ids:
+        event_ids = list(dict.fromkeys(str(i) for i in event_ids if i))[:60]
+    elif not limit:
+        limit = 20
+    memory_guard_check()
     base = {"sport": f"eq.{sport}", "commence_time": f"gt.{datetime.now(timezone.utc).isoformat()}"}
     if event_ids:
         base["event_id"] = f"in.({','.join(event_ids)})"
@@ -5050,8 +5211,13 @@ def load_boards(sport, event_ids=None, strict=False, limit=None):
         return rows, failed
 
     data, failed = [], None
-    if len(chunks) > 1:
-        with ThreadPoolExecutor(min(3, len(chunks))) as ex:
+    # Under memory pressure, read chunks one at a time: 3 concurrent
+    # multi-MB board payloads are exactly the transient peak that
+    # tipped the app over the limit.
+    _rss = rss_mb()
+    _workers = 1 if (_rss is not None and _rss >= memory_thresholds()[0]) else 3
+    if len(chunks) > 1 and _workers > 1:
+        with ThreadPoolExecutor(min(_workers, len(chunks))) as ex:
             results = list(ex.map(read_chunk, chunks))
     else:
         results = [read_chunk(c) for c in chunks]
@@ -6287,6 +6453,17 @@ def _forget_historical_unavailable():
                 clear_setting(HIST_UNAVAILABLE_SETTING)
         except Exception as _exc:
             log_fail("clear historical plan", _exc, optional=True)
+
+
+def historical_preflight():
+    """Gate every historical-odds caller checks BEFORE offering a
+    button or spending credits: returns the remembered plan-limitation
+    record, or None when historical pulls may be tried. hist_get()
+    enforces the same check internally, so no caller -- opening
+    lines, closing-line history, train-on-past-games, or a future
+    one -- can retry a plan-excluded endpoint or surface its raw
+    401/URL error."""
+    return historical_unavailable()
 
 
 def saved_opening_snapshot(event_id):
