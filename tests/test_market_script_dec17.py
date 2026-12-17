@@ -373,13 +373,6 @@ def test_fit_sharp_anchor_learns_only_out_of_sample():
     assert learn.fit_sharp_anchor(rows[:40]) == {} and learn.sharp_anchor_w("NBA") == learn.SHARP_PRIOR_W
 
 
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("ok", name)
-
-
 def test_edge_realization_recovers_the_real_share_of_the_lean():
     import validation
     rng = random.Random(2)
@@ -604,3 +597,22 @@ def test_early_board_waits_until_the_play_window():
                                               profiles.JUSTIN)}
     assert ch["timing"]["status"] == "pass"
     assert profiles.JUSTIN["play_window_hours"] == 3.0 == profiles.STANDARD["play_window_hours"]
+
+
+def test_button_row_keeps_ratios_on_phones():
+    """button_row(spec=...) must emit per-column flex-grow for phones, since
+    Streamlit gives every column flex 1 1 100% under 640px."""
+    import re
+    src = open(os.path.join(os.path.dirname(__file__), "..", "app.py")).read()
+    body = src[src.index("def button_row"):src.index("def _model")]
+    assert "nth-child" in body and "flex-grow" in body
+    assert "</style>" not in body  # the tests split app.py on the main style block
+    assert re.search(r'button_row\("recap_nav", spec=\[', src)
+    assert 'button_row("scan_go")' in src
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+            print("ok", name)

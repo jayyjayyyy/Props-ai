@@ -54,6 +54,16 @@ def button_row(name, n=2, spec=None):
     """st.columns that stay side by side on a phone (Streamlit stacks columns
     under 640px). For rows of buttons only; keyed row_<name> so the CSS can
     find it. Returns the columns."""
+    if spec:
+        # Streamlit drops the column ratios under 640px (every column gets
+        # flex 1 1 100%); put the ratio back as flex-grow per column.
+        rules = "".join(
+            f'[class*="st-key-row_{name}"] div[data-testid="stHorizontalBlock"]'
+            f' > div[data-testid="stColumn"]:nth-child({i + 1}){{flex-grow:{w} !important;}}'
+            for i, w in enumerate(spec))
+        tag = "style"  # built, not literal: tests split app.py on the main style block
+        st.markdown(f"<{tag}>@media (max-width: 640px){{{rules}}}</{tag}>",
+                    unsafe_allow_html=True)
     with st.container(key=f"row_{name}"):
         return st.columns(spec or n)
 
@@ -170,7 +180,7 @@ st.markdown("<style>" + FONTS + """
       flex-direction: row !important; flex-wrap: nowrap !important; gap: 8px !important; align-items: stretch;}
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) > div[data-testid="stLayoutWrapper"] > div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) > div[data-testid="stLayoutWrapper"] > div[data-testid="stHorizontalBlock"] > div[data-testid="column"] {
-      min-width: 0 !important; flex: 1 1 0 !important; width: auto !important; max-width: none !important;}
+      min-width: 0 !important; flex-basis: 0 !important; flex-shrink: 1 !important; width: auto !important; max-width: none !important;}
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) div[data-testid="stHorizontalBlock"] button p {
       font-size: .9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
   }
@@ -3049,16 +3059,16 @@ def recap_tab():
                "finished games also read from your stored game memory.")
     today = feeds.recap_sports_date(datetime.now(timezone.utc))
     day = ui_guard.safe_date(st.session_state.get("recap_day"), today)
-    c1, c2, c3, c4 = st.columns([1, 1.4, 1, 1])
-    if c1.button("← Prev night", width="stretch"):
+    c1, c2, c3, c4 = button_row("recap_nav", spec=[0.7, 2.2, 0.7, 0.7])
+    if c1.button("←", width="stretch", help="Previous night"):
         day = day - timedelta(days=1)
-    if c3.button("Next night →", width="stretch", disabled=day >= today):
+    if c3.button("→", width="stretch", disabled=day >= today, help="Next night"):
         day = day + timedelta(days=1)
     picked = c2.date_input("Night", value=day, max_value=today,
                            label_visibility="collapsed")
     if picked != day:
         day = picked
-    if c4.button("🔄 Refresh", width="stretch"):
+    if c4.button("🔄", width="stretch", help="Refresh scores"):
         _recap_fetch.clear()
     st.session_state.recap_day = day
     st.markdown(f"**{day:%A, %B %-d}**" + (" — tonight" if day == today else ""))
@@ -4842,7 +4852,7 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
                "across all of them. Uses more API credits than opening one game.")
     st.caption("Games you've already pulled today are reused from your saved pulls (no credits); "
                "only games without one get pulled.")
-    a_, b_ = st.columns(2)
+    a_, b_ = button_row("scan_go")
     go = a_.button("🔍 Scan games", type="primary", width="stretch")
     force = b_.button("🔄 Re-pull all", width="stretch", help="Ignore saved pulls and spend credits on fresh odds")
     if go or force:
