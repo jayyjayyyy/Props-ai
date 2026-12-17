@@ -7329,7 +7329,7 @@ def sim_totals(sport, D):
             sides = R.get("sides") if isinstance(R.get("sides"), (list, tuple)) else []
             def _mean(values):
                 try:
-                    return ui_guard.clamp((sum(values) / len(values) if values else 0.0), -10000, 10000, 0)
+                    return ui_guard.clamp(ui_guard.arr_mean(values), -10000, 10000, 0)
                 except Exception:
                     return 0.0
             hs = _mean(sides[0].get("score")) if len(sides) > 0 and isinstance(sides[0], dict) else 0
@@ -7487,7 +7487,7 @@ def sim_game(sport, D):
         if len(sides) <= index or not isinstance(sides[index], dict):
             return 0.0
         try:
-            return ui_guard.clamp((lambda _v: sum(_v) / len(_v) if _v else 0.0)(list(sides[index].get("score") or [])),
+            return ui_guard.clamp(ui_guard.arr_mean(sides[index].get("score")),
                                   -10000, 10000, 0)
         except Exception:
             return 0.0
@@ -7545,12 +7545,12 @@ def sim_game(sport, D):
                     r[lab] = None
                 elif k == "td":
                     try:
-                        r[lab] = f"{ui_guard.clamp((sum(1 for _x in a if _x > 0.5) / len(a) if len(a) else 0.0), 0, 1, 0):.0%}"
+                        r[lab] = f"{ui_guard.clamp(ui_guard.arr_mean(a, over=0.5), 0, 1, 0):.0%}"
                     except Exception:
                         r[lab] = None
                 else:
                     try:
-                        r[lab] = round(ui_guard.clamp((float(sum(a)) / len(a) if len(a) else 0.0), -10000, 10000, 0), 1)
+                        r[lab] = round(ui_guard.clamp(ui_guard.arr_mean(a), -10000, 10000, 0), 1)
                     except Exception:
                         r[lab] = None
             tab.append(r)
@@ -7568,7 +7568,7 @@ def sim_game(sport, D):
         if sport == "NHL" and goalie_obj:
             gstats = s_.get("gStats") if isinstance(s_.get("gStats"), dict) else {}
             try:
-                saves = ui_guard.clamp((lambda _v: float(sum(_v)) / len(_v) if _v else 0.0)(list(gstats.get("hsv") or [])), 0, 1000, 0)
+                saves = ui_guard.clamp(ui_guard.arr_mean(gstats.get("hsv")), 0, 1000, 0)
             except Exception:
                 saves = 0
             svp = ui_guard.clamp(goalie_obj.get("svp"), 0, 1, 0)

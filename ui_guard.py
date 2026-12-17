@@ -34,6 +34,27 @@ def finite(value, default=None):
     return out if math.isfinite(out) else default
 
 
+def arr_mean(values, default=0.0, over=None):
+    """Mean of a Sim result (a numpy array or a list), or the share of
+    results above `over`; default when empty or unreadable.
+
+    The Sim's arrays are numpy, often small integers. Python's sum() on
+    them wraps around past 127, and `array or []` raises, so on Dec 17
+    2026 the Game sim showed 0.0 scores and near-zero player stats. numpy
+    is already loaded whenever the Sim has results."""
+    if values is None:
+        return default
+    try:
+        import numpy as _np
+        a = _np.asarray(values, dtype=float)
+        if a.size == 0:
+            return default
+        m = float((a > over).mean()) if over is not None else float(a.mean())
+    except Exception:
+        return default
+    return m if math.isfinite(m) else default
+
+
 def clamp(value, lo, hi, default):
     out = finite(value, None)
     if out is None:
