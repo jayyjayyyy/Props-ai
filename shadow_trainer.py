@@ -384,6 +384,10 @@ def fit_team_model(league, games, ref_date=None):
             and counts[g["away_team"]] >= MIN_TEAM_GAMES]
     if len(rows) < 40:
         return None
+    counts = defaultdict(int)  # recount: filtered games carry no weight
+    for g in rows:
+        counts[g["home_team"]] += 1
+        counts[g["away_team"]] += 1
     ref = ref_date or max(str(g["game_date"])[:10] for g in rows)
     teams = sorted({g["home_team"] for g in rows}
                    | {g["away_team"] for g in rows})
@@ -591,6 +595,11 @@ def fit_player_model(league, player_rows, ref_date=None,
 
 
 _ABBREV = re.compile(r"^[A-Za-z]\.\s*[A-Za-z]")
+
+
+def _name_norm(name):
+    """Letters only: "C. McDavid", "C.McDavid" and "c mcdavid" agree."""
+    return re.sub(r"[^a-z]", "", str(name or "").lower())
 _PIDX = {}
 
 
@@ -615,6 +624,9 @@ def _initials_index(players):
 
 
 def _merge_proj(projs):
+    """One projection from several entries for the same player, by games."""
+    if len(projs) == 1:
+        return projs[0]
     g = [max(float(p.get("games") or 1), 1.0) for p in projs]
     tot = sum(g)
     mean = sum(w * float(p["mean"]) for w, p in zip(g, projs)) / tot
@@ -644,7 +656,10 @@ def player_proj(market_model, player_key):
         return None
     keys = _initials_index(players).get((words[0][0], words[-1])) or []
     projs = [players[k] for k in keys if players.get(k)]
-    if not projs:
+    # Entries under one name ("C. McDavid" stored as "cmcdavid" and
+    # "c mcdavid" by different seasons) are one player; entries under
+    # different names ("A. Fox", "A.Foxx") are not guessed between.
+    if not projs or len({_name_norm(p.get("name")) for p in projs}) != 1:
         return None
     return projs[0] if len(projs) == 1 else _merge_proj(projs)
 
@@ -1088,7 +1103,13 @@ def merge_team(league, hist, cur, today):
         league, hist.get("ref_date"), today)
     counts = cur.get("team_games") or {}
     att, dfn = dict(hist["att"]), dict(hist["def"])
+    # NFL fits store each team under its abbreviation and a copy under
+    # the full name: blend the abbreviation once, then copy it again.
+    copies = {full: abbr for abbr, full in NFL_TEAM_NAMES.items()
+              if abbr in cur["att"] and full in cur["att"]}
     for t in cur["att"]:
+        if t in copies:
+            continue
         n = float(counts.get(t) or 0)
         old = team_rating(hist, t)
         for absorbed in team_names(hist, t):
@@ -1102,8 +1123,10 @@ def merge_team(league, hist, cur, today):
                                  + n * math.log(cur["att"][t])) / w), 4)
         dfn[t] = round(math.exp((w_team * math.log(old[1])
                                  + n * math.log(cur["def"][t])) / w), 4)
+    for full, abbr in copies.items():
+        att[full], dfn[full] = att[abbr], dfn[abbr]
     n_games = float(cur.get("games") or 0)
-    w_games = w_team * max(1, len(cur["att"])) / 2
+    w_games = w_team * max(1, len(cur["att"]) - len(copies)) / 2
 
     def mix(k):
         return (w_games * float(hist[k]) + n_games * float(cur[k])) \
@@ -1135,19 +1158,40 @@ def merge_player(league, hist, cur, today, hist_ref=None):
             continue
         w0 = _decay(league, h.get("ref_date") or hist_ref, today)
         cap = HIST_PLAYER_GAMES.get(league, 20)
-        players = dict(h.get("players") or {})
+        hist_players = h.get("players") or {}
+        players = dict(hist_players)
+        by_norm = defaultdict(list)
+        for k, p in hist_players.items():
+            by_norm[_name_norm((p or {}).get("name") or k)].append(k)
+        initials = _initials_index(hist_players)
+        buckets = defaultdict(int)
+        for key in (c.get("players") or {}):
+            w_ = key.split()
+            if len(w_) >= 2:
+                buckets[(w_[0][0], w_[-1])] += 1
         for key, cp in (c.get("players") or {}).items():
-            hp = player_proj(h, key)
             words = key.split()
-            if hp is not None and key not in players and len(words) >= 2:
-                # Matched by initial: the stored initial entries are
-                # replaced by the blended one under this season's key.
-                for k2 in _initials_index(h.get("players") or {}).get(
-                        (words[0][0], words[-1]), []):
-                    players.pop(k2, None)
-            if hp is None:
+            same = by_norm.get(_name_norm((cp or {}).get("name") or key)) or []
+            if key in hist_players or same:
+                # The same name under every key spelling seasons used
+                # ("cmcdavid" and "c mcdavid") is one player.
+                match = list(dict.fromkeys(
+                    ([key] if key in hist_players else []) + same))
+            elif len(words) >= 2 and buckets[(words[0][0], words[-1])] == 1:
+                # Full name to one stored initial entry ("Adam Fox" to
+                # "A. Fox"); two current players sharing an initial and
+                # last name can't say whose it is.
+                bucket = initials.get((words[0][0], words[-1])) or []
+                match = bucket if len(bucket) == 1 else []
+            else:
+                match = []
+            if not match:
                 players[key] = cp
                 continue
+            hp = _merge_proj([hist_players[k2] for k2 in match])
+            for k2 in match:
+                if k2 != key:
+                    players.pop(k2, None)
             wh = min(float(hp.get("eff_games") or hp.get("games") or 0), cap) * w0
             wc = float(cp.get("games") or 0)
             if wh + wc <= 0:
@@ -1310,8 +1354,18 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
                     # A failed download keeps the last good fit.
                     entry = dict(old, tried_at=entry["tried_at"],
                                  error=entry["error"])
-                elif not entry.get("error"):
-                    entry.pop("error", None)
+                elif old.get("season") == entry.get("season"):
+                    # Keep any part this refresh couldn't fit (a short or
+                    # empty file) and retry sooner.
+                    missing = [k for k in ("team", "player")
+                               if not entry.get(k) and old.get(k)]
+                    for k in missing:
+                        entry[k] = old[k]
+                    if missing:
+                        entry.update(tried_at=entry.get("at"),
+                                     error="incomplete refresh: kept last "
+                                     + " and ".join(missing) + " fit")
+                        entry["at"] = old.get("at") or entry.get("at")
                 state["current"][league] = entry
                 summary["this_season"] = league
         eff = effective_params(state, now.date().isoformat())

@@ -65,7 +65,7 @@ def test_fit_drops_exhibition_teams():
              "away_score": 140, "game_date": "2026-10-20"}]
     fit = st.fit_team_model("NHL", _games(teams, 3, extra=star))
     assert fit and "Team Shaq" not in fit["att"]
-    assert fit["team_games"]["A Aces"] >= 5
+    assert fit["team_games"]["A Aces"] == 24  # the exhibition game isn't counted
 
 
 # ---------- players ----------
@@ -88,10 +88,17 @@ def test_full_stored_names_do_not_match_by_initial():
     assert st.player_proj(m, "adam fox")["mean"] == 0.8
 
 
-def test_player_initials_two_spellings_combine():
+def test_player_initials_same_name_two_keys_combine():
     m = _pm({"afox": {"name": "A. Fox", "mean": 1.0, "sd": 1.0, "games": 30},
              "a fox": {"name": "A.Fox", "mean": 2.0, "sd": 1.0, "games": 10}})
     assert abs(st.player_proj(m, "adam fox")["mean"] - 1.25) < 1e-9
+
+
+def test_player_initials_different_names_are_not_guessed():
+    m = _pm({"afox": {"name": "A. Fox", "mean": 1.0, "sd": 1.0, "games": 30},
+             "afoxx": {"name": "A. Foxx", "mean": 2.0, "sd": 1.0, "games": 10},
+             "a fox jr": {"name": "A. Fox Jr", "mean": 2.0, "sd": 1.0, "games": 10}})
+    assert st.player_proj(m, "adam fox") is None
 
 
 def test_anytime_td():
@@ -177,6 +184,36 @@ def test_merge_team_absorbs_old_spellings():
     out = st.merge_team("NHL", hist, cur, "2026-12-01")
     assert "Boston" not in out["att"] and "St. Louis Blues" not in out["att"]
     assert abs(out["att"]["Boston Bruins"] - 1.2) < 1e-3
+
+
+def test_merge_team_nfl_full_name_gets_the_blend():
+    hist = _team({"KC": 1.2, "Kansas City Chiefs": 1.2, "BUF": 1.0, "Buffalo Bills": 1.0})
+    hist["ref_date"] = "2026-12-01"
+    cur = _team({"KC": 0.8, "Kansas City Chiefs": 0.8, "BUF": 1.0, "Buffalo Bills": 1.0})
+    cur.update(team_games={"KC": 6, "BUF": 6}, games=6)
+    out = st.merge_team("NFL", hist, cur, "2026-12-01")
+    assert 0.8 < out["att"]["KC"] < 1.2
+    assert out["att"]["Kansas City Chiefs"] == out["att"]["KC"]
+
+
+def test_merge_player_shared_initials_skip_history():
+    hist = {"Points": _pm({"saho": {"name": "S. Aho", "mean": 1.0, "sd": 1.0,
+                                    "games": 80, "eff_games": 80}})}
+    cur = {"Points": {"prior_rate": 0.1, "ref_date": "2026-12-16", "players": {
+        "sebastian aho": {"name": "Sebastian Aho", "mean": 0.9, "sd": 0.9, "games": 25},
+        "sam aho": {"name": "Sam Aho", "mean": 0.2, "sd": 0.4, "games": 25}}}}
+    players = st.merge_player("NHL", hist, cur, "2026-06-01")["Points"]["players"]
+    assert players["sebastian aho"]["mean"] == 0.9 and players["sam aho"]["mean"] == 0.2
+
+
+def test_merge_player_joins_key_spellings():
+    hist = {"Points": _pm({"cmcdavid": {"name": "C. McDavid", "mean": 1.5, "sd": 1.0, "games": 50},
+                           "c mcdavid": {"name": "C. McDavid", "mean": 1.5, "sd": 1.0, "games": 50}})}
+    cur = {"Points": {"prior_rate": 0.1, "ref_date": "2026-12-16", "players": {
+        "c mcdavid": {"name": "C. McDavid", "mean": 1.0, "sd": 1.0, "games": 30}}}}
+    players = st.merge_player("NHL", hist, cur, "2026-06-01")["Points"]["players"]
+    assert "cmcdavid" not in players and 1.0 < players["c mcdavid"]["mean"] < 1.5
+    assert st.player_proj({"players": players}, "connor mcdavid") is players["c mcdavid"]
 
 
 def test_merge_player_blends_and_replaces_initial_entry():
@@ -294,6 +331,13 @@ def test_maybe_run_saves_this_season_and_keeps_good_fit_on_error():
     saved = _run(state, ok, now)
     cur = json.loads(saved[st.STATE_KEY])["current"]["NHL"]
     assert cur["games"] == 12 and "error" not in cur
+
+    def thin(league, now_, log=print):
+        return {"at": now_.isoformat(), "season": 2027, "games": 0,
+                "team": None, "player": None}
+    saved = _run(state, thin, now)
+    cur = json.loads(saved[st.STATE_KEY])["current"]["NHL"]
+    assert cur["team"] and cur["at"] == stamp and cur["error"].startswith("incomplete")
 
 
 # ---------- the likeliest-bets list ----------
