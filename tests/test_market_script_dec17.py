@@ -585,3 +585,22 @@ def test_app_never_uses_a_bare_model_module_name():
                 and isinstance(node.args[0], ast.Name) and node.args[0].id == "model":
             bad.append(node.lineno)
     assert not bad, bad
+
+
+def test_early_board_waits_until_the_play_window():
+    import gates
+    import profiles
+    early = {"commence": "2026-12-20T00:00:00Z", "_board_pulled_at": "2026-12-19T14:00:00Z"}
+    late = {"commence": "2026-12-20T00:00:00Z", "_board_pulled_at": "2026-12-19T22:30:00Z"}
+    assert abs(core.hours_to_tip(early) - 10.0) < 1e-9 and core.early_board_note(early)
+    assert core.early_board_note(late) == "" and core.early_board_note({}) == ""
+    assert core.early_board_note(early, window_h=12) == ""
+    ch = {c["key"]: c for c in gates.evaluate({**early, "sport": "NBA", "market": "Points", "side": "Over",
+                                               "point": 25.5, "p_cal": 0.6, "prob_market": 56.0, "price": -110},
+                                              profiles.JUSTIN)}
+    assert ch["timing"]["status"] == "pending" and ch["timing"]["blocks"]
+    ch = {c["key"]: c for c in gates.evaluate({**late, "sport": "NBA", "market": "Points", "side": "Over",
+                                               "point": 25.5, "p_cal": 0.6, "prob_market": 56.0, "price": -110},
+                                              profiles.JUSTIN)}
+    assert ch["timing"]["status"] == "pass"
+    assert profiles.JUSTIN["play_window_hours"] == 3.0 == profiles.STANDARD["play_window_hours"]

@@ -503,3 +503,15 @@ slice improves; the pooled set stays the fallback.
 weighted 1 + 3 x the slope of (result - books) on (check - books) on the training slice, clipped
 to 0.4-2.0. The candidate that scores better on the training slice goes to the held-out test;
 adoption rules are unchanged.
+
+### Plays wait for the game to get close (core.early_board_note, adopted)
+
+Graded NBA props by how long before tip the board was pulled: inside an hour the app's lean away
+from the books was real (slope +0.40; app 0.2404 vs books 0.2402 Brier) and the books-clear picks
+hit 64% (n=44); 1-3 hours out the app beat the books (0.2381 vs 0.2388, slope positive); 6-12 hours
+out the lean pointed the wrong way (slope -0.41; app 0.2479 vs books 0.2435) and the same picks hit
+49% (n=61); 12+ hours out worse again. An early edge is mostly news the market has not priced yet.
+A board pulled more than `PLAY_WINDOW_H` (3 h; `play_window_hours` in both profiles) before tip
+now cannot make a PLAY: the Lineup gate reads pending with the wait message and Justin's checks
+carry a "Close to tip" wait. The scheduled pre-game pull (75 minutes out) is inside the window, so
+alerts fire then, with settled lineups and prices.

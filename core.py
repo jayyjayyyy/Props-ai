@@ -3136,6 +3136,13 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             else:
                 gates["Lineup"] = ("pass", "Not on the injury report" if not s_ else f"Listed {s_['status']}")
 
+        # Early board: a lean the app has hours before tip has not been real
+        # (early_board_note), so a passing Lineup gate waits instead.
+        _early = early_board_note(r)
+        if _early and gates.get("Lineup", ("pass",))[0] == "pass":
+            gates["Lineup"] = ("pending", _early)
+        r["early_board"] = bool(_early)
+
         # 2. Price
         p = r["prob"] / 100
         bump, bar = _ev_bar(r)
@@ -3349,6 +3356,41 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
 
 
 THIN_FULL, THIN_K = 20, 5  # 20+ games = full trust in the stats model's edge
+
+
+# Plays wait for the game to get close. Graded NBA props (Dec 12-17 2026) by
+# how long before tip the board was pulled: inside an hour the app's lean away
+# from the books was real (slope +0.40, app 0.2404 vs books 0.2402 Brier) and
+# the books-clear picks hit 64% (n=44); 1-3 hours out the app beat the books
+# (0.2381 vs 0.2388); 6-12 hours out the lean pointed the wrong way (slope
+# -0.41, app 0.2479 vs books 0.2435) and the same picks hit 49% (n=61); 12+
+# hours out worse still. An early edge is mostly news the market has not
+# priced yet, and it does. So a board pulled more than PLAY_WINDOW_H before
+# tip cannot make a PLAY: the Lineup gate reads pending ("wait") until a
+# later pull, and Justin's checks carry the same wait.
+PLAY_WINDOW_H = 3.0
+
+
+def hours_to_tip(r):
+    """Hours from the board's pull to tip, or None when either stamp is missing."""
+    if not isinstance(r, dict):
+        return None
+    pulled = pricing.instant(r.get("_board_pulled_at") or r.get("board_pulled_at"))
+    start = pricing.instant(r.get("commence") or r.get("commence_time"))
+    if pulled is None or start is None:
+        return None
+    return (start - pulled).total_seconds() / 3600.0
+
+
+def early_board_note(r, window_h=None):
+    """The wait message for a board pulled too early, or '' when it is close enough
+    to tip (or the stamps are missing)."""
+    h = hours_to_tip(r)
+    w = PLAY_WINDOW_H if window_h is None else window_h
+    if h is None or h <= w:
+        return ""
+    return (f"Early board: pulled {h:.0f}h before tip. Plays are judged inside {w:g}h, when "
+            "lineups and prices have settled (early leans have not held up)")
 
 
 # Books must clear the price too. Graded boards Dec 12-17 2026 (props with a

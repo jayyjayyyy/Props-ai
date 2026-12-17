@@ -249,6 +249,20 @@ def evaluate(r, profile):
         else:
             _add(checks, "staleness", "Data freshness", "na", "No timestamps on this saved row", blocks=False)
 
+    # Early board: wait for a pull inside the play window (core.early_board_note).
+    try:
+        import core as _core
+        _early = _core.early_board_note(r, p.get("play_window_hours"))
+        _h = _core.hours_to_tip(r)
+    except Exception:
+        _early, _h = "", None
+    if _early:
+        _add(checks, "timing", "Close to tip", "pending", _early)
+    elif _h is not None:
+        _add(checks, "timing", "Close to tip", "pass", f"Board pulled {_h:.1f}h before tip")
+    else:
+        _add(checks, "timing", "Close to tip", "na", "No pull or tip time on this row", blocks=False)
+
     # Books must clear the price: the no-vig market chance (sharp-tilted,
     # Justin: without Kalshi) at or above what the price needs. See
     # core.books_clear_price for the graded record behind it.
