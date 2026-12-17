@@ -184,6 +184,11 @@ st.markdown("<style>" + FONTS + """
     [class*="st-key-row_"] div[data-testid="stHorizontalBlock"] button p {
       font-size: .9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
   }
+  /* the "?" help icon inside a pills/segmented label is a <button>: keep the
+     pill styling (border, 44px tap height) off it */
+  [data-testid="stTooltipIcon"] button, [data-testid="stTooltipHoverTarget"] button {
+    min-height: 0 !important; height: auto !important; border: 0 !important; background: transparent !important;
+    padding: 0 2px !important; box-shadow: none !important; border-radius: 0 !important;}
   /* truly compact cards: smaller ring column, tighter foot */
   .tk-compact .tk-body {grid-template-columns: 76px minmax(0, 1fr) !important; gap: 10px !important;}
   .tk-compact .sb.rg, .tk-compact .sb.rg .ring {width: 72px !important; height: 72px !important;}
@@ -528,7 +533,7 @@ st.markdown("<style>" + FONTS + """
       box-shadow: 0 0 12px rgba(255,140,60,.25);}
 
   /* chips, segmented controls, buttons */
-  [data-testid="stButtonGroup"] button {background: rgba(27,47,72,.6); backdrop-filter: blur(8px);
+  [data-testid="stButtonGroup"] button:not(:where([data-testid="stTooltipIcon"] button)) {background: rgba(27,47,72,.6); backdrop-filter: blur(8px);
       border: 1px solid rgba(160,195,240,.18); transition: box-shadow .2s, border-color .2s;}
   [data-testid="stButtonGroup"] button[kind*="Active"], [data-testid="stButtonGroup"] button[aria-checked="true"],
   [data-testid="stButtonGroup"] button[aria-pressed="true"] {
@@ -772,7 +777,7 @@ st.markdown("<style>" + FONTS + """
   [data-baseweb="select"] > div, [data-baseweb="input"], .stTextInput input, .stNumberInput input {
       background: rgba(7,13,20,.85) !important; border: 1.5px solid rgba(245,193,74,.45) !important;
       border-radius: 12px !important; min-height: 44px;}
-  [data-testid="stButtonGroup"] button {background: rgba(16,28,44,.85) !important;
+  [data-testid="stButtonGroup"] button:not(:where([data-testid="stTooltipIcon"] button)) {background: rgba(16,28,44,.85) !important;
       border: 1.5px solid rgba(245,193,74,.4) !important; border-radius: 999px !important; min-height: 44px;}
   [data-testid="stButtonGroup"] button[kind*="Active"], [data-testid="stButtonGroup"] button[aria-checked="true"],
   [data-testid="stButtonGroup"] button[aria-pressed="true"] {
@@ -3829,7 +3834,8 @@ def game_view(gv, min_prob):
         return
 
     ui_guard.repair_choice_state(st.session_state, "view", VIEW_OPTS, "All")
-    view = st.segmented_control("Show", VIEW_OPTS, default="All", key="view", label_visibility="collapsed") or "All"
+    view = st.segmented_control("Show", VIEW_OPTS, key="view", label_visibility="collapsed",
+                                **({} if "view" in st.session_state else {"default": "All"})) or "All"
     present_set = {r["market"] for r in rows}
     present = [m for m in MARKET_NAMES.values() if m in present_set]
     present += sorted(present_set - set(present))
@@ -7957,7 +7963,8 @@ ui_guard.repair_choice_state(st.session_state, "sport_pills",
                              list(SPORTS), st.session_state.sport)
 with st.container(key="sport_nav"):
     picked = st.pills("Sport", list(SPORTS), format_func=sport_chip, key="sport_pills",
-                      default=st.session_state.sport, label_visibility="collapsed")
+                      label_visibility="collapsed",
+                      **({} if "sport_pills" in st.session_state else {"default": st.session_state.sport}))
 if picked in SPORTS and picked != st.session_state.sport:
     st.session_state.sport = picked
     save_ui_prefs(sport=picked)
@@ -7988,9 +7995,11 @@ with st.sidebar:
                                  help="Hit rate vs this opponent, once there are 2+ games. "
                                       "55% means he has beaten them more often than not. "
                                       "The old bar was 34%, which a 1-for-3 clears.")
-        st.caption("Justin: model must beat the Kalshi ask after fees, 70% floor on player props, "
+        st.caption("Justin: model must beat the Kalshi ask after fees, the books' own number must clear "
+                   "the price too, the board must be pulled inside 3h of tip, 70% floor on player props, "
                    "strong L5 and L10 vs the live line, no NBA threes, no 0.5 lines, "
-                   "NHL player props off, NHL moneylines need starting goalies.")
+                   "NHL player props off, NHL moneylines need starting goalies. Only books you can bet at "
+                   "(Settings) can be the headline price.")
     else:
         core.H2H_MIN = None
     _min_prob_default = ui_guard.int_slider(
@@ -8037,10 +8046,13 @@ with st.sidebar:
         st.session_state, "f_sharp", _prefs.get("sharp", True) is not False)
     sharp = st.toggle("Include Pinnacle (sharpest odds)", value=_prefs.get("sharp", True) is not False, key="f_sharp",
                       help="Most accurate line in the market. +1x credits per pull.")
-    ui_guard.repair_bool_state(st.session_state, "f_exchanges",
-                               bool(_prefs.get("exchanges")))
-    exchanges = st.toggle("Include exchanges (Kalshi, Novig…)", value=bool(_prefs.get("exchanges")), key="f_exchanges",
-                          help="Exchanges are sharp and add accuracy. +1x credits per pull.")
+    # On by default since Dec 17 2026, like the scheduled pull: the exchanges feed
+    # the sharp anchor and the game script. A saved preference still wins.
+    _exch_default = _prefs.get("exchanges", True) is not False
+    ui_guard.repair_bool_state(st.session_state, "f_exchanges", _exch_default)
+    exchanges = st.toggle("Include exchanges (Kalshi, Novig…)", value=_exch_default, key="f_exchanges",
+                          help="Exchanges are sharp: they feed the sharp anchor and the sim's game script. "
+                               "+1x credits per pull.")
     tp_saved = bool(core.team_props_on())
     ui_guard.repair_bool_state(st.session_state, "team_props", tp_saved)
     team_props = st.toggle("Include team props", value=tp_saved, key="team_props",

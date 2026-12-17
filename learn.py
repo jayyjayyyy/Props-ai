@@ -825,17 +825,18 @@ def blend_line():
     """One line for the sidebar. The 0.8 prior stays until a held-out slice beats it."""
     b = LAST_BLEND
     if not b.get("ran"):
-        return ("Line blend is 0.80 on the market. It switches on by itself once a sport and market "
-                "has 80 graded bets and a held-out slice beats that 0.80.")
+        return ("Game script leans 0.80 on the books' spread and total (Pinnacle and the exchanges first). "
+                "A learned weight switches on by itself once a sport and market has 80 graded bets and a "
+                "held-out slice beats that 0.80.")
     bits = []
     for sport, market, w, n in b.get("adopted") or []:
         bits.append(f"{sport} {market} is {w:.2f} on the market ({n} graded)")
     waiting = b.get("waiting") or []
     kept = b.get("kept") or []
     if bits:
-        head = "Line blend is on: " + "; ".join(bits) + "."
+        head = "Game-script blend learned: " + "; ".join(bits) + "."
     else:
-        head = "Line blend is still 0.80 on the market."
+        head = "Game script leans 0.80 on the books' spread and total (Pinnacle and the exchanges first)."
     if waiting:
         head += f" {len(waiting)} bucket{'s' if len(waiting) != 1 else ''} still under 80 graded bets."
     if kept:
