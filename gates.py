@@ -288,10 +288,10 @@ def evaluate(r, profile):
     _min_lean = _f(p.get("min_lean_pp"))
     if _min_lean is None:
         _min_lean = 2.5
+    # Board rows carry the market chance as a PERCENT (0.7 means 0.7%, a
+    # +9900 longshot): always divide, never guess by magnitude.
     _mkt = _f(r.get("prob_market") if r.get("prob_market") is not None else r.get("market_prob"))
-    if _mkt is not None and _mkt > 1:
-        _mkt = _mkt / 100.0  # board rows carry the market chance as a percent
-    _mkt = _prob(_mkt)
+    _mkt = _prob(_mkt / 100.0) if _mkt is not None else None
     if _min_lean <= 0:
         _add(checks, "lean", "Edge over the market", "na", "Off in this profile", blocks=False)
     elif model_p is None or _mkt is None:

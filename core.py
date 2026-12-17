@@ -3461,16 +3461,13 @@ def lean_short(r, min_lean=None):
         need = MIN_LEAN_PP
     if need <= 0:
         return ""
-    p = _finite_prob(r.get("p_cal"))
+    p = _finite_prob(r.get("p_cal"))          # a fraction by name
     if p is None:
-        p = _num(r.get("prob"))
-        p = p / 100.0 if p is not None and p > 1 else p
-    m = _num(r.get("prob_market"))
+        p = _pct_prob(r.get("prob"))           # board percent
+    m = _pct_prob(r.get("prob_market"))        # board percents
     if m is None:
-        m = _num(r.get("market_prob"))
-    if m is not None and m > 1:
-        m = m / 100.0
-    if p is None or m is None or not (0 < m < 1) or not (0 < p < 1):
+        m = _pct_prob(r.get("market_prob"))
+    if p is None or m is None:
         return ""
     lean = (p - m) * 100
     if lean >= need:

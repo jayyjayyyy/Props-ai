@@ -651,7 +651,7 @@ def test_core_price_gate_needs_the_lean_too():
     assert core.lean_short({"p_cal": 0.575, "prob_market": 56.0}) and \
         "+1.5" in core.lean_short({"p_cal": 0.575, "prob_market": 56.0})
     assert core.lean_short({"p_cal": 0.60, "prob_market": 56.0}) == ""
-    assert core.lean_short({"prob": 60.0, "market_prob": 0.56}) == ""   # percent/fraction mix
+    assert core.lean_short({"prob": 60.0, "market_prob": 56.0}) == ""   # board percents
     assert core.lean_short({"p_cal": 0.60}) == ""                        # nothing to compare
     assert core.lean_short({"p_cal": 0.575, "prob_market": 56.0}, min_lean=0) == ""
     assert core.lean_short({"p_cal": 0.575, "prob_market": 56.0}, min_lean=1.0) == ""
