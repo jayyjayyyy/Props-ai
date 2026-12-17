@@ -645,3 +645,25 @@ fallbacks (`guard_spec(sport, market)`), and the cap grid reaches 15 points. Rep
 rows with the sim share in place, the held-out gate kept the 5-point default on every NBA market:
 the shared number inside 5 points scores as well as a wider cap. NHL tightens to 2 points, NHL
 assists temper 0.4. The wider cap turns on by itself if the newest games ever say so.
+
+### Sim CAL refit: why it has not moved yet, and why that is right
+
+With `samples()` in Over-space the fit can see a lean. On the live stamped rows the unweighted
+logistic fit says the shipped CAL over-shrinks by about 1.5x (post-CAL residual beta 1.52; points
+1.70, rebounds 1.61, combos 1.53: a 36% sim call hits 28%, a 64% call hits 72%). But the stamp
+covers only two board nights so far -- 14 games, 10 in the training slice and 4 held out -- and
+the slices fit beta 0.94 and 1.93: one blowout flips every Under on a slate. The event-blocked gate
+is right to wait. Nothing was forced. The sim share adopted above rests on the same 14 games; it
+passed its own held-out gate and is re-learned on every learn() run, so it self-corrects as nights
+accrue. Worth re-reading in a week.
+
+### AI breakdown gets the app's whole read (adopted)
+
+Gemini used to see only the market side of a pick (consensus %, EV, flags). `core.ai_pick_brief`
+now hands it the chance the app ships vs the books, the stats model and how many of this season's
+games it rests on, the full-roster sim, this season's and the last-10 hit rate against the live line,
+the opponent's defensive rank for the stat, the teammates the app already counts out, and the checks
+the pick failed -- plus the pick of the night and the best 5-leg parlay's legs. The prompt tells it
+not to re-derive the numbers and to search the last 48 hours for what the sim cannot know, saying
+explicitly when a report contradicts the app's lineup assumptions (that is what breaks the sim), to
+name the one bet it would take, and which parlay leg it would swap.

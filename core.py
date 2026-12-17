@@ -4609,28 +4609,91 @@ def filtered(rows, min_ev, min_prob, hide_flagged):
     return value, likely
 
 
-def ai_breakdown(sport, value, likely, inj, ctx_text, headlines):
-    keys = ("game", "market", "player/team", "pick", "prob", "best odds", "ev", "agreement",
-            "alerts", "move", "recent")
-    slim = lambda rs: [{k: r.get(k, "") for k in keys} for r in rs[:20]]
+def ai_pick_brief(r):
+    """One pick as the AI sees it: the app's whole read, not just the market.
+    The chance it ships, the books' chance, the stats model and how many of
+    this season's games it rests on, the full-roster sim, this season's and
+    the last 10 games' hit rate against the live line, the opponent's
+    defensive rank for the stat, teammates out, and which checks it failed.
+    Everything the AI cannot look up; its job is the news on top of it."""
+    if not isinstance(r, dict):
+        return {}
+    m = r.get("model") if isinstance(r.get("model"), dict) else {}
+    sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+    form = r.get("form") if isinstance(r.get("form"), dict) else {}
+
+    def _rate(key):
+        v = form.get(key)
+        if isinstance(v, (list, tuple)) and len(v) == 3 and v[0] is not None and v[2]:
+            return f"{int(v[1])}/{int(v[2])}"
+        return ""
+    p = canonical_prob(r)
+    mkt = _pct_prob(r.get("prob_market"))
+    if mkt is None:
+        mkt = _pct_prob(r.get("market_prob"))
+    mates = [x.get("name") for x in (r.get("_mates") or []) if isinstance(x, dict) and x.get("name")]
+    out = {
+        "game": r.get("game", ""), "tip": r.get("time", ""), "market": r.get("market", ""),
+        "player": r.get("player/team") or r.get("selection", ""), "pick": r.get("pick", ""),
+        "verdict": r.get("verdict", ""),
+        "app_chance": f"{p:.0%}" if p is not None else "",
+        "books_chance": f"{mkt:.0%}" if mkt is not None else "",
+        "best_price": f"{r.get('best odds', '')} ({r.get('book', '')})".strip(),
+        "ev": r.get("ev", ""),
+        "model": (f"{_pct_prob(m.get('prob')):.0%} on {int(_num(m.get('n')) or 0)} games this season"
+                  if _pct_prob(m.get("prob")) is not None else ""),
+        "sim": (f"{_pct_prob(sm.get('prob')):.0%} ({sm.get('runs') or 10000:,} runs, {sm.get('src') or 'game script'})"
+                if _pct_prob(sm.get("prob")) is not None else ""),
+        "season_vs_line": _rate("season"), "last10_vs_line": _rate("l10"),
+        "opp_defense_rank": (f"{r['_def_rank']} of {r.get('_def_rank_of') or 30} vs this stat"
+                             if r.get("_def_rank") else ""),
+        "teammates_out": mates[:5],
+        "checks_failed": _checks_short(r),
+        "alerts": r.get("alerts", ""), "line_move": r.get("move", ""),
+    }
+    return {k: v for k, v in out.items() if v not in ("", [], None)}
+
+
+def ai_breakdown(sport, value, likely, inj, ctx_text, headlines, pick=None, parlay=None):
+    """Gemini vets the app's picks with live news. It gets the app's full read
+    (ai_pick_brief) so it does not re-derive stats; its job is what the
+    model and sim cannot know: who is in, minutes and roles tonight,
+    beat-reporter news, line moves after news. pick: pick_of_the_night's
+    top entry; parlay: the best 5-leg slip's legs."""
+    slim = lambda rs: [ai_pick_brief(r) for r in rs[:16]]
+    pick_txt = ""
+    if isinstance(pick, dict) and isinstance(pick.get("row"), dict):
+        pick_txt = (f"APP PICK OF THE NIGHT ({'a full PLAY' if not pick.get('forced') else 'forced: nothing cleared every check'}): "
+                    f"{ai_pick_brief(pick['row'])}\nWhy the app picked it: {pick.get('why') or []}\n\n")
+    parlay_txt = ""
+    if isinstance(parlay, (list, tuple)) and parlay:
+        parlay_txt = f"APP BEST 5-LEG PARLAY LEGS: {[ai_pick_brief(l) for l in parlay[:6]]}\n\n"
     prompt = (
         f"You are a careful {sport} betting analyst. Today is {datetime.now(LOCAL_TZ):%B %d, %Y}.\n"
-        "Below are picks from sportsbook data. 'prob' is the no-vig fair probability (%) from a "
-        "sharp-weighted consensus of books and exchanges; 'ev' is expected value (%) at the best "
-        "available price; 'alerts' are automatic flags (injury, weather, back-to-back, market "
-        "moving against); 'move' is line movement since we first saw it; 'recent' is the "
-        "player's hit rate vs this line over recent games.\n"
-        "Use Google Search to check everything that could move each bet RIGHT NOW: latest injury "
-        "and practice reports, confirmed starting lineups / starting pitchers / starting goalies, "
-        "beat-reporter news, line movement and sharp vs public money, recent form (last 5-10 "
-        "games), matchup vs this opponent's defense, pace, minutes/usage changes, rest and travel, "
-        "weather, and referee/umpire tendencies. Prefer sources from the last 48 hours. "
-        "Do not invent stats - if you can't verify something, say so.\n"
-        "For each pick give a one-line verdict (Keep / Caution / Drop) and the reason. Drop picks "
-        "that news makes unreliable, and point out any line that looks stale because news broke "
-        "after books set it. End with your top 3. Be clear these are estimates, not guarantees. "
-        "Keep it concise and use markdown.\n\n"
-        f"VALUE PICKS: {slim(value)}\n\nMOST LIKELY PICKS: {slim(likely)}\n\n"
+        "Below are picks from a betting app with the app's full read on each: 'app_chance' is the "
+        "chance it ships (a stats model built on this season's game logs, a 10,000-run full-roster "
+        "game simulation with tonight's lineups, and the no-vig market, blended and calibrated on "
+        "graded results); 'books_chance' is the sharp-weighted no-vig consensus of the books; "
+        "'model' and 'sim' are those two pieces alone; 'season_vs_line' and 'last10_vs_line' are the "
+        "player's hit rate against tonight's line this season and over the last 10 games; "
+        "'opp_defense_rank' is the opponent's rank allowing this stat (1 = toughest); "
+        "'teammates_out' is who the app already knows is out; 'checks_failed' are the app's own "
+        "checks the pick did not clear (a PLAY cleared every one); 'alerts' and 'line_move' are "
+        "automatic flags.\n"
+        "Do NOT re-derive or second-guess the stats, the model or the sim: they are already in the "
+        "numbers. Your job is what they cannot know. Use Google Search for the last 48 hours: "
+        "injury and practice reports, confirmed starting lineups / goalies / pitchers, minutes or "
+        "role changes, beat-reporter news, lines that moved after news broke, rest and travel, "
+        "weather. Say explicitly when a report contradicts what the app assumed (a starter it "
+        "counts as in who is out or questionable, a teammate back that it still lists as out, a "
+        "goalie change) because that is exactly what breaks the sim's lineup. If you cannot "
+        "verify something, say so; never invent a stat or a report.\n"
+        "For each pick: one line, 'Keep' / 'Caution' / 'Drop', then the reason in one sentence, "
+        "news first. Then: (1) the ONE bet you would take tonight and why, (2) for the parlay "
+        "legs, which single leg you would swap out if any and for what, (3) any line that looks "
+        "stale after news. Estimates, not guarantees. Concise markdown.\n\n"
+        + pick_txt + parlay_txt
+        + f"VALUE PICKS: {slim(value)}\n\nMOST LIKELY PICKS: {slim(likely)}\n\n"
         f"GAME CONTEXT: {ctx_text}\n\nINJURIES: {inj[:80]}\n\n"
         f"RECENT HEADLINES: {[h['headline'] + ' - ' + h['summary'] for h in headlines[:15]]}"
     )

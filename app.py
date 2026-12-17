@@ -5089,17 +5089,29 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
             st.info("Nothing cleared the probability threshold.")
         show(likely, "prob", "l")
     with t3:
-        st.caption("Gemini searches the web for the latest lineups, injury reports, line movement, "
-                   "form and matchups for each pick.")
+        st.caption("Gemini gets the app's full read on each pick (chance vs the books, model, sim, "
+                   "this season vs the line, checks failed) plus the pick of the night and the best "
+                   "5-leg parlay, then searches the last 48 hours for the news the sim can't know: "
+                   "lineups, minutes, roles, goalies, lines that moved after news.")
         if st.button("Run AI breakdown", disabled=not (value or likely)):
             ctx_text = {f"{g['away_team']} @ {g['home_team']}": describe(ctx.get(g["id"], {}))
                         for g in games}
             with st.spinner("Researching picks…"):
                 try:
+                    _all_rows = ui_guard.render_rows(res.get("rows"))
+                    try:
+                        _pick = (core.pick_of_the_night(_all_rows) or [None])[0]
+                    except Exception:
+                        _pick = None
+                    try:
+                        _slips = core.best_parlay_of_night(night_pool(min_prob), n=5, top_k=1)
+                        _legs = _slips[0]["legs"] if _slips else None
+                    except Exception:
+                        _legs = None
                     st.session_state.ai = ai_breakdown(
                         res.get("sport"), value, likely,
                         ui_guard.dict_rows(res.get("inj")), ctx_text,
-                        res.get("news") or [])
+                        res.get("news") or [], pick=_pick, parlay=_legs)
                 except Exception as e:
                     st.error(f"Gemini error: {redact(e)}")
         if isinstance(st.session_state.get("ai"), str):

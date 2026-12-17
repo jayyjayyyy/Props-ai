@@ -61,9 +61,34 @@ def test_empty_and_unlooked_boards_give_no_pick():
     assert core.pick_of_the_night([{"prob": 60.0}]) == []
 
 
+def test_ai_brief_carries_the_apps_whole_read():
+    r = _row("X", 64.0, 58.0, 66.0, 65.0, n=22, season=(0.7, 14, 20))
+    r["p_cal"] = 0.64
+    r["_def_rank"], r["_def_rank_of"], r["_mates"] = 4, 30, [{"name": "Y"}]
+    b = core.ai_pick_brief(r)
+    assert b["app_chance"] == "64%" and b["books_chance"] == "58%"
+    assert "22 games this season" in b["model"] and b["sim"].startswith("65%")
+    assert b["season_vs_line"] == "14/20" and b["last10_vs_line"] == "6/10"
+    assert b["opp_defense_rank"] == "4 of 30 vs this stat" and b["teammates_out"] == ["Y"]
+    assert b["checks_failed"] == ["Price"]
+    assert core.ai_pick_brief(None) == {} and "alerts" not in core.ai_pick_brief({"game": "g"})
+    # the prompt tells the AI not to re-derive the numbers and asks for the lineup contradictions
+    captured = {}
+    old = core.gemini
+    core.gemini = lambda prompt, system=None: captured.setdefault("p", prompt) or "ok"
+    try:
+        core.ai_breakdown("NBA", [r], [], [], {}, [], pick={"row": r, "forced": True, "why": ["w1"]}, parlay=[r])
+    finally:
+        core.gemini = old
+    p = captured["p"]
+    assert "APP PICK OF THE NIGHT (forced" in p and "APP BEST 5-LEG PARLAY LEGS" in p
+    assert "Do NOT re-derive" in p and "contradicts what the app assumed" in p
+
+
 if __name__ == "__main__":
     test_forced_pick_prefers_the_best_this_season_evidence()
     test_a_play_is_the_pick_when_there_is_one()
     test_alt_lines_collapse_to_one_pick_per_player()
     test_empty_and_unlooked_boards_give_no_pick()
+    test_ai_brief_carries_the_apps_whole_read()
     print("pick of the night ok")
