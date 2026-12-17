@@ -1028,8 +1028,25 @@ def _save(get_setting, save_setting, marker, log):
             "and will re-run next pull")
 
 
+def warehouse_enabled(env=None):
+    """True only when HISTORY_WAREHOUSE is explicitly switched on."""
+    env = os.environ if env is None else env
+    flag = str(env.get("HISTORY_WAREHOUSE") or "").strip().lower()
+    return flag in ("on", "1", "true", "yes")
+
+
 def run_from_pull(core, log=print):
-    """Wire maybe_run to the pull's Supabase secrets. Zero odds credits."""
+    """Wire maybe_run to the pull's Supabase secrets. Zero odds credits.
+
+    Off unless HISTORY_WAREHOUSE=on: on Dec 17 2026 the old-season rows
+    filled the free 500 MB database and Supabase made it read-only, which
+    stopped every pull. The rows were archived to a GitHub release
+    (scripts/history_archive.py) and deleted, so loading more seasons
+    is now an explicit choice."""
+    if not warehouse_enabled():
+        log("history warehouse: off (set HISTORY_WAREHOUSE=on to load "
+            "more seasons); skipped")
+        return []
     import backfill_5wk
     try:
         budget = float(os.environ.get("HISTORY_BUDGET_MIN") or 5) * 60

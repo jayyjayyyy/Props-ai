@@ -1,0 +1,54 @@
+name: History archive
+
+# One-off, run by hand: copies every old-season history row out of
+# Supabase into a GitHub release (gzipped JSONL + season averages +
+# manifest), then downloads the release back and checks every file.
+# Read-only against Supabase. Zero odds credits.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag for the archive"
+        required: true
+        default: "history-archive-2026-12-17"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: history-archive
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Export history rows and season averages
+        run: python scripts/history_archive.py export out
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      - name: Show manifest
+        run: cat out/manifest.json
+      - name: Upload to a release
+        run: |
+          gh release create "$TAG" out/* \
+            --target "$GITHUB_SHA" --latest=false \
+            --title "History archive $TAG" \
+            --notes "Full raw copy of the old-season history rows removed from Supabase on Dec 17 2026, plus per-player and per-team season averages. manifest.json lists row counts and sha256 for every file."
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+      - name: Download the release back and verify it
+        run: |
+          gh release download "$TAG" -D dl
+          python scripts/history_archive.py verify out dl
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
