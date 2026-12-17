@@ -263,7 +263,7 @@ def test_season_log_falls_back_to_stored_player_lines():
              "opponent_id": "18", "opponent_abbr": "NY", "home_away": "home",
              "team_id": "2",
              "stats": {"minutes": "34", "points": "28", "totalRebounds": "9"}}]
-    old_get, old_sb, old_on = model.get, core.SB_ON, core.sb
+    old_get, old_on, old_sb = model.get, core.SB_ON, core.sb
     model.get = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("espn down"))
     core.SB_ON = True
     core.sb = lambda *a, **k: rows
