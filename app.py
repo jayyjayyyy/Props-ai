@@ -3682,6 +3682,32 @@ def openers_button(gv, min_prob):
     if gv.get("openers"):
         st.caption(f"📜 Opening lines loaded (from {local_time(gv['openers'])}). Movement is measured from them.")
         return
+
+    def use_saved_snapshot():
+        """Fallback opener: earliest snapshot the app saved itself."""
+        _fk = f"hist_fallback_{gv.get('id')}"
+        if _fk in st.session_state:
+            return bool(st.session_state[_fk])
+        saved = core.saved_opening_snapshot(gv.get("id"))
+        st.session_state[_fk] = bool(saved)
+        if not saved:
+            return False
+        core.refresh_moves(gv, min_prob)
+        gv["openers"] = saved["taken_at"]
+        st.session_state.gv = gv
+        return True
+
+    if core.historical_unavailable():
+        # Known plan limitation: don't offer a button that can only fail.
+        if use_saved_snapshot():
+            st.caption("📜 Opening-line history isn't in your Odds API plan, so movement is "
+                       f"measured from the earliest saved snapshot ({local_time(gv['openers'])}). "
+                       "Live odds are unaffected.")
+        else:
+            st.caption("📜 Opening-line history isn't in your Odds API plan, so true openers "
+                       "can't be pulled. Movement is measured from the first saved pull "
+                       "instead. Live odds are unaffected.")
+        return
     cost = core.opening_cost(markets, sharp, exchanges)
     if st.button(f"📜 Add opening lines (up to ~{cost} credits)", width="stretch", key=f"open_{gv['id']}",
                  help="Uses historical odds to see where every line opened, so line movement and "
@@ -3689,8 +3715,18 @@ def openers_button(gv, min_prob):
         with st.spinner("Pulling the opening market from historical odds…"):
             try:
                 res = core.opening_lines(gv["sport"], gv["game"], markets, sharp, exchanges)
+            except core.HistoricalOddsUnavailable:
+                if use_saved_snapshot():
+                    st.info("Opening-line history isn't in your Odds API plan, so movement is "
+                            f"measured from the earliest saved snapshot ({local_time(gv['openers'])}). "
+                            "Live odds are unaffected, and this won't be retried.")
+                    st.rerun()
+                st.info("Opening-line history isn't in your Odds API plan, so true openers "
+                        "can't be pulled. Movement is measured from the first saved pull "
+                        "instead. Live odds are unaffected, and this won't be retried.")
+                return
             except requests.HTTPError as e:
-                st.error(f"Historical odds error: {redact(e)}. Your plan may not include historical data.")
+                st.error(f"Couldn't pull opening lines right now. {redact(e)}")
                 return
             if not res["rows"]:
                 st.warning("No early odds found for this game.")
@@ -5764,6 +5800,10 @@ def line_history_block(sport, prof, pick, mk, games, line, side):
         return
     prof = prof if isinstance(prof, dict) else {}
     st.markdown("##### 📜 Against the books' closing lines")
+    if core.historical_unavailable() and f"lh_{sport}_{pick.get('id')}_{mk}" not in st.session_state:
+        st.caption("Closing-line history isn't in your Odds API plan, so this can't be "
+                   "pulled. Live odds are unaffected.")
+        return
     key = f"lh_{sport}_{pick.get('id')}_{mk}"
     if key not in st.session_state:
         ui_guard.repair_choice_state(
@@ -5779,8 +5819,13 @@ def line_history_block(sport, prof, pick, mk, games, line, side):
                         ui_guard.text(prof.get("name")) or ui_guard.text(pick.get("name")),
                         ui_guard.text(prof.get("team_name") or pick.get("team_name", "")),
                         mk, ui_guard.dict_rows(games), n=n)
+                except core.HistoricalOddsUnavailable:
+                    st.info("Closing-line history isn't in your Odds API plan, so this "
+                            "can't be pulled. Live odds are unaffected, and this "
+                            "won't be retried.")
+                    return
                 except requests.HTTPError as e:
-                    st.error(f"Historical odds error: {redact(e)}. Your plan may not include historical data.")
+                    st.error(f"Couldn't pull closing lines right now. {redact(e)}")
                     return
             st.session_state[key] = ui_guard.dict_rows(hist)[:30]
             used_n = int(ui_guard.clamp(used, 0, 100000, 0))
@@ -6218,14 +6263,23 @@ def train_section(sport):
                     and e["id"] not in done_ids
                     and ui_guard.text(e.get("away_team"))
                     and ui_guard.text(e.get("home_team"))][:per_day]
+            except core.HistoricalOddsUnavailable:
+                st.info("Historical closing lines aren't in your Odds API plan, so "
+                        "training on past games can't pull them. Live odds and "
+                        "grading are unaffected, and this won't be retried.")
+                return
             except requests.HTTPError as e:
-                st.error(f"Historical odds error: {redact(e)}. Your plan may not include historical data.")
+                st.error(f"Couldn't pull past games right now. {redact(e)}")
                 return
             for i, ev in enumerate(evs):
                 bar.progress(min(1.0, (d - 1 + (i + 1) / max(len(evs), 1)) / days),
                              f"{day:%b %-d}: {ui_guard.text(ev.get('away_team'))} @ {ui_guard.text(ev.get('home_team'))}")
                 try:
                     result = core.backfill_game(sport, ev, tmk, sharp, False)
+                except core.HistoricalOddsUnavailable:
+                    st.info("Historical closing lines aren't in your Odds API plan; "
+                            "stopping here. Live odds are unaffected.")
+                    return
                 except requests.HTTPError as e:
                     st.warning(f"Skipped a game: {redact(e)}")
                     continue
