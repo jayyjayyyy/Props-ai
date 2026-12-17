@@ -53,6 +53,39 @@ def test_alt_lines_of_a_highlighted_ladder_grade_as_no():
     assert sum(v in ("PLAY", "HIGH") for v in by.values()) == 2
 
 
+
+
+def test_consensus_from_books_rebuilds_a_missing_anchor():
+    import learn
+    bp = {"betmgm": 0.6392, "bovada": 0.6603, "fanduel": 0.675, "pinnacle": 0.6899,
+          "draftkings": 0.6872, "_meta_ev": 5.9, "_meta_p_canonical": 0.728,
+          "kalshi_ask_cents": 70, "underdog": 0.5}
+    c = learn.consensus_from_books(bp)
+    assert c is not None and abs(c - 0.6642) < 0.001  # Pinnacle x3, underdog x0.5, meta keys skipped
+    assert learn.consensus_from_books({"bovada": 0.6, "fanduel": 0.62}) is None  # < 3 books
+    assert learn.consensus_from_books({"underdog": 0.6, "bovada": 0.6, "fanduel": 0.62}) is None
+    assert learn.consensus_from_books(None) is None
+
+
+def test_graded_rows_fills_market_prob_from_books():
+    rows = [{"pick_key": "a", "market_prob": None, "commence_time": "2026-12-12T00:00:00Z",
+             "book_probs": {"betmgm": 0.64, "fanduel": 0.67, "draftkings": 0.69}, "result": "win"},
+            {"pick_key": "b", "market_prob": 0.55, "commence_time": "2026-12-12T00:00:00Z",
+             "book_probs": {"betmgm": 0.64, "fanduel": 0.67, "draftkings": 0.69}, "result": "win"}]
+    old = core._paged, core.SB_ON
+    core._paged = lambda table, params, **k: [dict(r) for r in rows] if table == "props_outcomes" else []
+    core.SB_ON = True
+    try:
+        out = core.graded_rows("market_prob,book_probs,result,commence_time")
+    finally:
+        core._paged, core.SB_ON = old
+    by = {r["pick_key"]: r for r in out}
+    assert abs(by["a"]["market_prob"] - 0.6667) < 0.001 and by["a"].get("market_prob_rebuilt")
+    assert by["b"]["market_prob"] == 0.55 and not by["b"].get("market_prob_rebuilt")
+
+
 if __name__ == "__main__":
     test_alt_lines_of_a_highlighted_ladder_grade_as_no()
+    test_consensus_from_books_rebuilds_a_missing_anchor()
+    test_graded_rows_fills_market_prob_from_books()
     print("graded record headline ok")

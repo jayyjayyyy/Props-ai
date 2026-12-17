@@ -396,6 +396,30 @@ def sharp_from_books(book_probs):
     return num / den if den else None
 
 
+def consensus_from_books(book_probs, min_books=3):
+    """Weighted all-book consensus rebuilt from a saved book_probs dict (the
+    per-book no-vig chances; _meta_* keys and kalshi helper keys skipped), or
+    None with fewer than min_books books. Mirrors core.BOOK_WEIGHT; every
+    other book weighs 1. Used to recover market_prob on graded rows that
+    saved the books but not the anchor (one Dec 12 build shipped the raw
+    model as canonical with no market number)."""
+    if not isinstance(book_probs, dict):
+        return None
+    num = den = 0.0
+    n = 0
+    for b, v in book_probs.items():
+        if not isinstance(b, str) or b.startswith("_meta") or b.startswith("kalshi_"):
+            continue
+        p = _prob(v)
+        if p is None:
+            continue
+        w = SHARP_BOOKS.get(b, 0.5 if b == "underdog" else 1.0)
+        num += p * w
+        den += w
+        n += 0 if b == "underdog" else 1
+    return num / den if den and n >= min_books else None
+
+
 def sharp_anchor_w(sport):
     """Weight the market anchor puts on the sharp-book consensus for this sport."""
     w = _prob(SHARP_W.get(_key(sport)))

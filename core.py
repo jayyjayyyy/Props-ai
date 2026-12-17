@@ -4541,6 +4541,16 @@ def graded_rows(select, extra=None, optional=()):
         mine = _paged("props_picks", {**params, "select": "pick_key," + select},
                       cap=50000)
     rows += [r for r in mine if r["pick_key"] not in have]
+    # Rows saved with the books but no market anchor (null market_prob):
+    # rebuild the anchor from book_probs so the learners, which all need a
+    # market number, keep them instead of skipping them.
+    if "market_prob" in full and "book_probs" in full:
+        for r in rows:
+            if isinstance(r, dict) and _finite_prob(r.get("market_prob")) is None:
+                c = learn_mod.consensus_from_books(r.get("book_probs"))
+                if c is not None:
+                    r["market_prob"] = round(c, 4)
+                    r["market_prob_rebuilt"] = True
     # Global time sort (newest first). Outcomes and picks were each sorted,
     # but interleaving them unsorted corrupted every oldest-first refit.
     def _when(r):
