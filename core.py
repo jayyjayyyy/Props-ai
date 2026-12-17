@@ -536,6 +536,21 @@ def book_weight(book):
     return BOOK_WEIGHT.get(book, 1.0) * LEARNED_WEIGHT.get(book, 1.0)
 
 
+def _pct_prob(v):
+    """A board-row PERCENT field (prob, prob_market, market_prob,
+    prob_consensus, model.prob) as a fraction, or None. Always divides by
+    100: _finite_prob guesses the scale by magnitude, which read a 0.7%
+    longshot (Alcorn St +9900) as 70% and shipped it as the market anchor."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v):
+        return None
+    v = v / 100.0
+    return v if 0 < v < 1 else None
+
+
 def _finite_prob(v):
     """Probability (0-1) or None; NaN (pandas NULL) falls through."""
     try:
@@ -596,7 +611,7 @@ def prob_meta(r):
         # Market anchor pieces: the full no-vig consensus before the sharp tilt,
         # the sharp-book consensus, how many sharp books priced it, and Kalshi's
         # de-vigged quote. learn.fit_sharp_anchor picks the tilt from these.
-        "_meta_consensus_prob": _finite_prob(r.get("prob_consensus")),
+        "_meta_consensus_prob": _pct_prob(r.get("prob_consensus")),
         "_meta_sharp_prob": _finite_prob(r.get("prob_sharp")),
         "_meta_sharp_books": int(r["sharp_books"]) if isinstance(r.get("sharp_books"), (int, float))
         and r.get("sharp_books") else None,
@@ -711,7 +726,7 @@ def stamp_canonical(r):
     p = canonical_prob(r)
     if p is not None:
         pct = round(p * 100, 1)
-        old = _finite_prob(r.get("prob"))
+        old = _pct_prob(r.get("prob"))
         if old is not None and abs(old - p) > 0.0005 and "prob_blend" not in r:
             r["prob_blend"] = round(old * 100, 1)
         if r.get("model_only") and r.get("p_cal") is None:
@@ -3469,9 +3484,9 @@ def books_clear_price(r):
     no market chance or no price to compare."""
     if not isinstance(r, dict):
         return None
-    m = _finite_prob(r.get("prob_market"))
+    m = _pct_prob(r.get("prob_market"))
     if m is None:
-        m = _finite_prob(r.get("market_prob"))
+        m = _pct_prob(r.get("market_prob"))
     if m is None:
         return None
     kq = r.get("kalshi") if isinstance(r.get("kalshi"), dict) else None
@@ -3543,7 +3558,7 @@ def sharp_anchor_prob(r):
     except Exception:
         justin = False
     parts = []
-    sp = _finite_prob(r.get("prob_sharp"))
+    sp = _pct_prob(r.get("prob_sharp"))
     try:
         n_sharp = int(r.get("sharp_books") or 0)
     except (TypeError, ValueError):
@@ -3604,16 +3619,16 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         r["_goalies"] = len(c.get("probables") or {}) >= 2
     else:
         r["_goalies"] = None
-    raw = _finite_prob((r.get("model") or {}).get("prob"))
+    raw = _pct_prob((r.get("model") or {}).get("prob"))
     # Pure market anchor: prob_market is set before any model blend and, for
     # Justin rows, excludes Kalshi. Never anchor to blended r["prob"].
-    anchor_p = _finite_prob(r.get("prob_consensus"))
+    anchor_p = _pct_prob(r.get("prob_consensus"))
     if anchor_p is None:
-        anchor_p = _finite_prob(r.get("prob_market"))
+        anchor_p = _pct_prob(r.get("prob_market"))
     if anchor_p is None:
-        anchor_p = _finite_prob(r.get("market_prob"))
+        anchor_p = _pct_prob(r.get("market_prob"))
     if anchor_p is None:
-        anchor_p = _finite_prob(r.get("prob"))
+        anchor_p = _pct_prob(r.get("prob"))
     r["prob_consensus"] = round(anchor_p * 100, 1) if anchor_p is not None else r.get("prob_consensus")
     # Sharp tilt: when Pinnacle / the sharp books / the exchanges priced this
     # line, the anchor moves toward their number (learn.sharp_anchor_w: prior
@@ -4587,12 +4602,26 @@ def graded_rows(select, extra=None, optional=()):
     # rebuild the anchor from book_probs so the learners, which all need a
     # market number, keep them instead of skipping them.
     if "market_prob" in full and "book_probs" in full:
+        bad = 0
         for r in rows:
-            if isinstance(r, dict) and _finite_prob(r.get("market_prob")) is None:
+            if not isinstance(r, dict):
+                continue
+            if _finite_prob(r.get("market_prob")) is None:
                 c = learn_mod.consensus_from_books(r.get("book_probs"))
                 if c is not None:
                     r["market_prob"] = round(c, 4)
                     r["market_prob_rebuilt"] = True
+            # Scale-corrupted longshots (a 0.7% board prob read as 70% before
+            # _pct_prob existed): every book under 2% while the shipped chance
+            # is 10x the best book. 7 NCAAB moneylines; each would train the
+            # calibrators as "a 50% chance that lost". Dropped from the sample.
+            top = learn_mod.best_book_prob(r.get("book_probs"))
+            pv = _finite_prob(r.get("prob"))
+            if top is not None and top < 0.02 and pv is not None and pv > 10 * top:
+                r["corrupt_scale"] = True
+                bad += 1
+        if bad:
+            rows = [r for r in rows if not (isinstance(r, dict) and r.get("corrupt_scale"))]
     # Global time sort (newest first). Outcomes and picks were each sorted,
     # but interleaving them unsorted corrupted every oldest-first refit.
     def _when(r):

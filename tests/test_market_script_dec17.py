@@ -657,6 +657,20 @@ def test_core_price_gate_needs_the_lean_too():
     assert core.lean_short({"p_cal": 0.575, "prob_market": 56.0}, min_lean=1.0) == ""
 
 
+def test_a_longshot_board_prob_is_not_read_as_a_fraction():
+    # Alcorn St +9900: books ~0.7%. The board stored prob 0.7 (a percent);
+    # the magnitude guess read it as 70% and shipped that as the anchor
+    # (EV +6900%). Board percent fields always divide by 100.
+    assert abs(core._pct_prob(0.7) - 0.007) < 1e-9
+    assert abs(core._pct_prob(99.3) - 0.993) < 1e-9
+    assert core._pct_prob(0) is None and core._pct_prob(100) is None and core._pct_prob("x") is None
+    r = {"prob": 0.7, "prob_market": 0.7, "prob_consensus": 0.7, "price": 9900, "sport": "NCAAB",
+         "market": "Moneyline", "side": "Alcorn St Braves", "selection": "Alcorn St Braves", "model": None}
+    bc = core.books_clear_price(r)
+    assert bc is not None and not bc[0]  # 0.7% market does not clear +9900's 1% break-even
+    assert abs(core.prob_meta(r)["_meta_consensus_prob"] - 0.007) < 1e-9
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

@@ -84,8 +84,24 @@ def test_graded_rows_fills_market_prob_from_books():
     assert by["b"]["market_prob"] == 0.55 and not by["b"].get("market_prob_rebuilt")
 
 
+def test_graded_rows_drops_scale_corrupted_longshots():
+    rows = [{"pick_key": "dog", "prob": 0.70, "market_prob": 0.70, "commence_time": "2026-12-16T00:00:00Z",
+             "book_probs": {"betmgm": 0.0123, "onexbet": 0.0014, "everygame": 0.0147}, "result": "loss"},
+            {"pick_key": "ok", "prob": 0.012, "market_prob": 0.011, "commence_time": "2026-12-16T00:00:00Z",
+             "book_probs": {"betmgm": 0.0123, "onexbet": 0.0014, "everygame": 0.0147}, "result": "loss"}]
+    old = core._paged, core.SB_ON
+    core._paged = lambda table, params, **k: [dict(r) for r in rows] if table == "props_outcomes" else []
+    core.SB_ON = True
+    try:
+        out = core.graded_rows("prob,market_prob,book_probs,result,commence_time")
+    finally:
+        core._paged, core.SB_ON = old
+    assert [r["pick_key"] for r in out] == ["ok"]
+
+
 if __name__ == "__main__":
     test_alt_lines_of_a_highlighted_ladder_grade_as_no()
     test_consensus_from_books_rebuilds_a_missing_anchor()
     test_graded_rows_fills_market_prob_from_books()
+    test_graded_rows_drops_scale_corrupted_longshots()
     print("graded record headline ok")

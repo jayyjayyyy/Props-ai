@@ -557,3 +557,13 @@ A PLAY now needs the shipped chance >= 2.5 points over the market anchor: `core.
 core Price gate (Standard PLAY) and the "Edge over the market" check in `gates.evaluate` (Justin).
 `min_lean_pp` in both profiles; 0 turns it off. HIGH is untouched on purpose: it is a hit-chance
 label, not an edge claim, and the low-lean HIGH rows hit 81% (heavy favourites at -200).
+
+### Longshot scale bug (fixed)
+
+`core._finite_prob` guessed a number's scale by magnitude (over 1 = percent). A board row whose
+market chance is under 1% (Alcorn St +9900, books 0.7%) stored `prob 0.7`, which the anchor
+resolution in `_stamp_profile` read as 70% and shipped as the market anchor: EV +6900%, and seven
+NCAAB moneylines went into the graded record as "a 50-80% chance that lost". Board percent fields
+(`prob`, `prob_market`, `market_prob`, `prob_consensus`, `prob_sharp`, `model.prob`) now go
+through `_pct_prob`, which always divides by 100. `graded_rows` drops the seven old rows from the
+learning sample (every book under 2% while the shipped chance is 10x the best book).

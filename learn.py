@@ -420,6 +420,16 @@ def consensus_from_books(book_probs, min_books=3):
     return num / den if den and n >= min_books else None
 
 
+def best_book_prob(book_probs):
+    """The highest per-book chance in a saved book_probs dict, or None."""
+    if not isinstance(book_probs, dict):
+        return None
+    vals = [_prob(v) for b, v in book_probs.items()
+            if isinstance(b, str) and not b.startswith("_meta") and not b.startswith("kalshi_")]
+    vals = [v for v in vals if v is not None]
+    return max(vals) if vals else None
+
+
 def sharp_anchor_w(sport):
     """Weight the market anchor puts on the sharp-book consensus for this sport."""
     w = _prob(SHARP_W.get(_key(sport)))
