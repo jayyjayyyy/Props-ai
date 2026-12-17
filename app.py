@@ -202,6 +202,21 @@ st.markdown("<style>" + FONTS + """
   .learned .lr b {font-size: .92rem;} .learned .lr span {font-size: .9rem; opacity: .85;}
   /* section picker (replaced the 8 top tabs so only the open section runs) */
   .st-key-section_nav button {min-height: 44px;}
+  /* phones: the sport chips and the section picker each wrapped to three rows
+     (~550px before any content). One swipeable row each instead; the open
+     chip is scrolled into view by the browser. */
+  @media (max-width: 640px) {
+    .st-key-section_nav div[data-testid="stButtonGroup"] > div,
+    .st-key-sport_nav div[data-testid="stButtonGroup"] > div {
+      display: flex; flex-wrap: nowrap !important; overflow-x: auto; overflow-y: hidden; gap: 6px;
+      padding: 2px 2px 6px; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+      scroll-snap-type: x proximity; mask-image: linear-gradient(90deg, #000 93%, transparent);
+      -webkit-mask-image: linear-gradient(90deg, #000 93%, transparent);}
+    .st-key-section_nav div[data-testid="stButtonGroup"] > div::-webkit-scrollbar,
+    .st-key-sport_nav div[data-testid="stButtonGroup"] > div::-webkit-scrollbar {display: none;}
+    .st-key-section_nav div[data-testid="stButtonGroup"] button,
+    .st-key-sport_nav div[data-testid="stButtonGroup"] button {flex: 0 0 auto; scroll-snap-align: start;}
+  }
   .st-key-section_nav button p {font-family: var(--display) !important; font-weight: 800; font-size: 1.02rem;}
 
   /* buttons */
@@ -4994,7 +5009,7 @@ def check_tab(sport):
     st.caption("Pick any player, stat and line. The stats model runs every check on his games and, "
                "if tonight's odds are pulled, puts the market's number next to it.")
     check_markets = _model().CHECK_MARKETS if isinstance(
-        getattr(model, "CHECK_MARKETS", None), dict) else {}
+        getattr(_model(), "CHECK_MARKETS", None), dict) else {}
     if sport not in check_markets:
         st.info(f"Not available for {sport} yet.")
         return
@@ -5126,12 +5141,12 @@ def check_tab(sport):
         home = st.segmented_control("Venue", ["Home", "Away"], default=venue_default,
                                     key=f"cv_{sport}_{pick['id']}") == "Home"
     kind_ = (_model().KIND.get(sport)
-             if isinstance(getattr(model, "KIND", None), dict) else None)
+             if isinstance(getattr(_model(), "KIND", None), dict) else None)
     with st.expander("⏱️ Minutes / role (what if)"):
         minutes = usage_pct = None
         if kind_ in ("nba", "nhl"):
             usage = (_model().USAGE_STAT.get(kind_)
-                     if isinstance(getattr(model, "USAGE_STAT", None), dict)
+                     if isinstance(getattr(_model(), "USAGE_STAT", None), dict)
                      else None)
             uk, lbl = usage if isinstance(usage, (list, tuple)) \
                 and len(usage) == 2 else ("min", "minutes")
@@ -5329,7 +5344,7 @@ def model_leg(leg, sports):
     """No board row: run the stats model on the player's games, like Check a prop."""
     leg = ui_guard.clean_leg(leg)
     check_markets = _model().CHECK_MARKETS if isinstance(
-        getattr(model, "CHECK_MARKETS", None), dict) else {}
+        getattr(_model(), "CHECK_MARKETS", None), dict) else {}
     for sp in sports if isinstance(sports, (list, tuple)) else []:
         if sp not in SPORTS or leg["market"] not in check_markets.get(sp, []):
             continue
@@ -6173,16 +6188,16 @@ def my_books_section():
 
 def weights_section():
     """Rithmm-style model builder: your own weight per check, tested on graded picks."""
+    my_books_section()
     st.subheader("🎛️ Model weights")
     st.caption("How much each check counts in the stats model. 1× is the default, 0 ignores it, 2× doubles "
                "it. The learning still adjusts on top of these. The test below re-scores your graded picks "
                "with these weights, so you can see what would have happened before you save them.")
-    my_books_section()
     core.load_user_weights()
     saved = dict(core.USER_W) if isinstance(
         getattr(core, "USER_W", None), dict) else {}
     base_w = _model().BASE_W if isinstance(
-        getattr(model, "BASE_W", None), dict) else {}
+        getattr(_model(), "BASE_W", None), dict) else {}
     keys = [k for k in list(base_w) + ["sim"] if isinstance(k, str)]
     groups = [("Form & splits", ["proj", "l5", "l10", "season", "venue", "h2h"]),
               ("Matchup & game", ["defense", "env", "sim", "blowout", "defout", "volume"]),
@@ -6200,7 +6215,7 @@ def weights_section():
                 ui_guard.repair_slider_state(
                     st.session_state, f"w_{k}", 0.0, 2.0, default, 0.1)
                 check_names = _model().CHECK_NAMES if isinstance(
-                    getattr(model, "CHECK_NAMES", None), dict) else {}
+                    getattr(_model(), "CHECK_NAMES", None), dict) else {}
                 new[k] = st.slider(ui_guard.text(check_names.get(k), 80) or k,
                                    0.0, 2.0, default, 0.1,
                                    key=f"w_{k}", format="%.1f×")
@@ -7922,8 +7937,9 @@ def sport_chip(sp):
 
 ui_guard.repair_choice_state(st.session_state, "sport_pills",
                              list(SPORTS), st.session_state.sport)
-picked = st.pills("Sport", list(SPORTS), format_func=sport_chip, key="sport_pills",
-                  default=st.session_state.sport, label_visibility="collapsed")
+with st.container(key="sport_nav"):
+    picked = st.pills("Sport", list(SPORTS), format_func=sport_chip, key="sport_pills",
+                      default=st.session_state.sport, label_visibility="collapsed")
 if picked in SPORTS and picked != st.session_state.sport:
     st.session_state.sport = picked
     save_ui_prefs(sport=picked)
