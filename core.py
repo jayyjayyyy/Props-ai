@@ -226,15 +226,21 @@ def cache(ttl, max_entries=128, max_bytes=8 * 1024 * 1024):
         budget = max(65536, int(max_bytes))
 
         def _pack(val):
-            size = _stored_size(val)
-            if size > 16384:
+            # pickle once: measure the same bytes we may compress, instead
+            # of _stored_size() dumping a second copy of every large value
+            try:
+                import pickle as _pickle
+                raw = _pickle.dumps(val, 5)
+            except Exception:
+                raw = None
+            if raw is not None and len(raw) > 16384:
                 try:
-                    import pickle as _pickle
                     import zlib as _zlib
-                    blob = _zlib.compress(_pickle.dumps(val, 5), 6)
+                    blob = _zlib.compress(raw, 6)
                     return ("z", blob), len(blob) + 128
                 except Exception:
                     pass
+            size = len(raw) if raw is not None else _stored_size(val)
             return ("o", copy.deepcopy(val)), size + 128
 
         def _unpack(packed):
@@ -847,6 +853,10 @@ _SETTINGS_LOCK = threading.Lock()
 BIG_SETTING_KEYS = frozenset({
     "moneypuck_lines_2026", "moneypuck_teams_2026",
     "nfl_usage_snapshot_v1", "nfl_team_stats_2026", "sim_cal_v1",
+    # pull-job-only blobs (shadow state can reach MBs; alert ledger ~220KB):
+    # the app never reads them, so they must not ride the per-minute bulk read
+    "shadow_trainer_v1", "alert_ledger",
+    "history_warehouse_v1", "auto_backfill_5wk_v1",
 })
 _BIG_SETTINGS = {}  # name -> (fetched_at, value)
 

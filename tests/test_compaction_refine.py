@@ -59,3 +59,31 @@ def test_lazy_modules_freshen_checked():
     assert '"model"' in line and '"share"' in line
     # quickadd must freshen before slip binds its synonym table
     assert line.index('"quickadd"') < line.index('"slip"')
+
+
+def test_big_settings_exclude_pull_only_blobs():
+    import core
+    for key in ("shadow_trainer_v1", "alert_ledger",
+                "history_warehouse_v1", "auto_backfill_5wk_v1"):
+        assert key in core.BIG_SETTING_KEYS, key
+
+
+def test_moneypuck_line_index_matches_scan():
+    import moneypuck
+    # multi-word surnames used to silently miss; index fixes the join
+    row = moneypuck.best_line_for("Joel Eriksson Ek")
+    assert row and "Eriksson Ek" in row["name"]
+    assert moneypuck.best_line_for("Nobody Here") is None
+    assert moneypuck.best_line_for("") is None
+
+
+def test_nfl_team_stats_cached():
+    import nfl_team_stats
+    assert nfl_team_stats.teams() is nfl_team_stats.teams()
+    assert nfl_team_stats.lookup("KC")
+
+
+def test_orphan_css_gone():
+    app = _src("app.py")
+    for sel in (".meter", ".mcb", ".bars", ".ten-t", ".sb .num"):
+        assert sel not in app, sel

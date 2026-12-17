@@ -16,6 +16,7 @@ Storage: props_settings JSON via the scheduled pull's auto-upload
 (no new table/SQL), same pattern as moneypuck teams.
 """
 import csv
+from functools import lru_cache
 import json
 import math
 import os
@@ -63,8 +64,11 @@ _RANGES = {"plays_per_game": (0, 120), "pass_pct": (0, 100),
            "pts_per_game": (0, 100), "games": (0, 30), "gp": (0, 30)}
 
 
+@lru_cache(maxsize=4)
 def teams(path=None):
-    """{team name: row dict with numeric fields} from the clean seed."""
+    """{team name: row dict with numeric fields} from the clean seed.
+    Cached: context_notes called this twice per NFL evaluate(), re-parsing
+    the CSV hundreds of times per board. Callers treat rows as read-only."""
     path = path or os.path.join(DATA, "nfl_team_stats_2026.csv")
     out = {}
     with open(path, newline="", encoding="utf-8-sig") as f:

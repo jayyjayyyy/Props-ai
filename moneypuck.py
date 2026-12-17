@@ -116,14 +116,23 @@ def lines(min_icetime=600):
     return sorted(rows, key=lambda r: -r["icetime_s"])
 
 
+@lru_cache(maxsize=1)
+def _line_index():
+    """surname -> most-used line row, built once (lines() is icetime-sorted,
+    so the first row seen per surname is the answer best_line_for gave)."""
+    idx = {}
+    for r in lines():
+        for p in r["name"].split("-"):
+            parts = pkey(p).split()
+            if parts:
+                idx.setdefault(parts[-1], r)
+    return idx
+
+
 def best_line_for(name):
     """Most-used 5on5 line containing the player's surname, or None."""
     surname = pkey(name).split()[-1] if pkey(name) else ""
-    for r in lines():
-        parts = [pkey(p) for p in r["name"].split("-")]
-        if surname and surname in parts:
-            return r
-    return None
+    return _line_index().get(surname) if surname else None
 
 
 def _prior_rows():

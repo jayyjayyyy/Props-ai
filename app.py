@@ -155,7 +155,6 @@ st.markdown("<style>" + FONTS + """
     .block-container {padding-left: .7rem; padding-right: .7rem;}
     .stButton button, [data-testid="stPopover"] button, [data-baseweb="tab"] {min-height: 44px;}
     .tk-body {grid-template-columns: 108px minmax(0, 1fr) !important; align-items: start;}
-    .bars {grid-template-columns: 92px 1fr 52px;}
     .tiles, .hero-stats {grid-template-columns: repeat(2, 1fr) !important;}
     .mast .wm {font-size: 2.15rem;}
   }
@@ -229,13 +228,6 @@ st.markdown("<style>" + FONTS + """
   .tk-body {display: grid; grid-template-columns: 104px 1fr; gap: 14px; align-items: center;}
   .sb {text-align: center; padding: 6px 4px 8px; border-radius: 10px; background: #0A1522;
       border: 1px solid var(--line);}
-  .sb .num {font-family: var(--display); font-weight: 900; font-size: 3.4rem; line-height: .9;
-      font-variant-numeric: tabular-nums;}
-  .sb .num span {font-size: 1.5rem; margin-left: 1px;}
-  .sb .lbl {font-size: .7rem; color: var(--fog); margin-top: 2px;}
-  .meter {height: 5px; border-radius: 9px; background: rgba(138,155,176,.18); margin: 6px 6px 0;
-      overflow: hidden;}
-  .meter i {display: block; height: 100%; border-radius: 9px;}
   .tk-who {display: flex; align-items: center; gap: 10px; min-width: 0;}
   .tk-name {font-size: .86rem; color: var(--fog); font-weight: 600;}
   .tk-pick {font-family: var(--display); font-weight: 800; font-size: 1.65rem; line-height: 1;
@@ -277,12 +269,6 @@ st.markdown("<style>" + FONTS + """
   .xl {font-size: .84rem; color: var(--chalk); padding: 3px 0; opacity: .9;}
   .xl b {font-family: var(--display); font-size: 1rem;}
 
-  .bars {display: grid; grid-template-columns: 108px 1fr 60px; gap: 6px 10px; align-items: center;
-      font-size: .78rem; margin-top: 10px;}
-  .bars .l {color: var(--fog);}
-  .bars .v {color: var(--chalk); font-weight: 700; text-align: right;}
-  .bars .t {height: 6px; border-radius: 99px; background: rgba(138,155,176,.15); overflow: hidden;}
-  .bars .f {height: 100%; border-radius: 99px;}
   .hist {margin-top: 12px; padding: 8px 10px 4px; border-radius: 10px; background: #0A1522;}
   .hist-t {font-size: .78rem; color: var(--chalk); margin-bottom: 2px;}
   .hist-n {font-size: .68rem; color: var(--fog); margin-top: 2px;}
@@ -427,8 +413,6 @@ st.markdown("<style>" + FONTS + """
       padding: 5px 0; border-bottom: 1px solid var(--line); font-size: .8rem; color: var(--chalk);}
   .mc em {grid-column: 1 / -1; font-style: normal; color: var(--fog); font-size: .74rem;}
   .mc b {text-align: right; font-family: var(--display); font-size: 1rem;}
-  .mcb {height: 5px; border-radius: 9px; background: rgba(138,155,176,.16); overflow: hidden;}
-  .mcb i {display: block; height: 100%;}
   ul.mn {margin: 6px 0 0 18px; padding: 0; font-size: .78rem; color: var(--heat);}
 
   /* ================= v3: glass, glow, light ================= */
@@ -464,8 +448,7 @@ st.markdown("<style>" + FONTS + """
       text-shadow: 0 0 10px rgba(255,176,32,.5);}
 
   /* LED numbers */
-  .sb .num, .tv, .sd .pc, .slip b, .mc b {text-shadow: 0 0 16px currentColor, 0 0 2px currentColor;}
-  .meter i, .bars .f, .mcb i {box-shadow: 0 0 10px currentColor;}
+  .tv, .sd .pc, .slip b, .mc b {text-shadow: 0 0 16px currentColor, 0 0 2px currentColor;}
   .sb {box-shadow: inset 0 0 24px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.06) !important;}
 
   /* tickets: glass + lit edge + verdict glow + one holographic sweep on the best ones */
@@ -517,7 +500,6 @@ st.markdown("<style>" + FONTS + """
   /* record strip */
   .ten {border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin: 2px 0 12px;
       background: linear-gradient(135deg, rgba(245,193,74,.10), rgba(61,220,151,.06));}
-  .ten-t {font-family: var(--display); font-weight: 800; font-size: 1.05rem; margin-bottom: 8px;}
   .ten-g {display: grid; grid-template-columns: 1fr 1fr; gap: 8px;}
   .ten-c {background: rgba(255,255,255,.04); border-radius: 10px; padding: 8px 10px; min-width: 0;}
   .ten-c small {display: block; color: var(--fog); font-size: .72rem; text-transform: uppercase; letter-spacing: .04em;}
@@ -575,7 +557,7 @@ st.markdown("<style>" + FONTS + """
   .tk-head {position: relative;}
 
   /* sharper type */
-  .tk-pick, .mu .tm .nm, .ghm .tm, .pn b, .sb .num, .tv, .sd .pc, .mast .wm {letter-spacing: -.005em;
+  .tk-pick, .mu .tm .nm, .ghm .tm, .pn b, .tv, .sd .pc, .mast .wm {letter-spacing: -.005em;
       -webkit-font-smoothing: antialiased; text-rendering: geometricPrecision;}
   .tk-pick {text-shadow: 0 1px 0 rgba(0,0,0,.35);}
 
@@ -594,8 +576,7 @@ st.markdown("<style>" + FONTS + """
   .ghm .tm span.fit-m {font-size: 1.02rem;} .ghm .tm span.fit-s {font-size: .9rem;}
   .sd .od {overflow: hidden; text-overflow: ellipsis;}
   .tk-body {grid-template-columns: 96px minmax(0, 1fr) !important; gap: 12px !important;}
-  .sb .num {font-size: 3.1rem;}
-  @media (max-width: 380px) {.tk-body {grid-template-columns: 84px minmax(0, 1fr) !important;} .sb .num {font-size: 2.7rem;}}
+  @media (max-width: 380px) {.tk-body {grid-template-columns: 84px minmax(0, 1fr) !important;}}
 
   .pm summary {grid-template-columns: minmax(0, .78fr) minmax(0, 1fr) minmax(0, 1fr) !important;}
   .pm .mk b {overflow-wrap: anywhere; font-size: .98rem;}
@@ -773,10 +754,6 @@ st.markdown("<style>" + FONTS + """
   .hc.g {border-color: var(--hit); color: var(--hit);}
   .hc.r {border-color: var(--miss); color: var(--miss);}
   .hc.n {border-color: rgba(200,150,255,.28); color: var(--fog);}
-  .bx {display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
-      border: 1.5px solid rgba(139,92,246,.7); border-radius: 7px; padding: 2px 8px; margin: 6px 6px 0 0;
-      font-size: .6rem; color: var(--fog); line-height: 1.15; vertical-align: top;}
-  .bx b {font-size: .9rem; color: var(--chalk); font-family: var(--display); font-weight: 800;}
   @media (max-width: 380px) {.pt b {font-size: 1rem;} .hc {font-size: .68rem;}}
   @media (prefers-reduced-motion: reduce) {* {transition: none !important; animation: none !important;}}
   /* board: hero, kalshi ticket, checks, tags */
