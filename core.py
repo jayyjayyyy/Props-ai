@@ -3664,7 +3664,7 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         # number before the guard is saved (prob_meta) so the guard is always
         # learned on it, never on its own output.
         r["p_pre_guard"] = r["p_cal"]
-        r["p_cal"] = learn_mod.guard(r["p_cal"], anchor_p, sport)
+        r["p_cal"] = learn_mod.guard(r["p_cal"], anchor_p, sport, r.get("market"))
         # Big-gap fade: when the stats model is far from the books it is
         # usually missing news, so past a learned gap the number goes back
         # toward the books. Learned on the number before the fade.

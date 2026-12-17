@@ -52,6 +52,36 @@ def test_fit_guard_learns_tighter_cap_when_the_model_is_noise():
     _reset()
 
 
+def test_guard_learned_per_market_with_sport_fallback():
+    """A market with enough of its own rows uses its own guard; one that kept
+    the default stays on it rather than borrowing a wider sport cap; thin
+    markets inherit the sport's; unknown sports the pooled fit."""
+    _reset()
+    learn.STATE["guard"] = {"NBA": {"cap": 0.10, "k": 1.0},
+                            "NBA|Rebounds": {"cap": 0.15, "k": 1.0},
+                            "NBA|Points": {"cap": 0.05, "k": 1.0, "kept": True},
+                            "*": {"cap": 0.03, "k": 0.8}}
+    assert learn.guard_spec("NBA", "Rebounds") == (0.15, 1.0, "learned")
+    assert learn.guard_spec("NBA", "Points") == (learn.GUARD_CAP, 1.0, "default")
+    assert learn.guard_spec("NBA", "Steals") == (0.10, 1.0, "learned")   # thin market: the sport's
+    assert learn.guard_spec("NBA") == (0.10, 1.0, "learned")
+    assert learn.guard_spec("MLB", "Hits") == (0.03, 0.8, "learned")     # pooled
+    assert learn.guard(0.70, 0.50, "NBA", "Rebounds") == 0.65
+    assert learn.guard(0.70, 0.50, "NBA", "Points") == 0.55
+    # fit_guard writes sport|market keys
+    def mk(rnd, g, pl):
+        m = rnd.uniform(0.35, 0.65)
+        p = min(0.95, max(0.05, m + rnd.choice((-1, 1)) * rnd.uniform(0.06, 0.20)))
+        y = "win" if rnd.random() < m else "loss"
+        return {"sport": "NBA", "event_id": f"g{g}", "market": "Points", "selection": f"p{pl}",
+                "side": "Over", "prob": p, "market_prob": m, "result": y,
+                "commence_time": f"2026-12-{1 + g // 40:02d}T00:00:{g % 60:02d}Z"}
+    _reset()
+    learned, report = learn.fit_guard(_rows(400, mk, seed=8))
+    assert "NBA|Points" in report and "NBA|Points" in learned
+    _reset()
+
+
 def test_learned_pull_goes_toward_the_books_not_50():
     """Dec 16 board: a learned pull toward 50% turned an 85% favorite the app
     rated 81% into 73%, further from the books and on the other side of them,

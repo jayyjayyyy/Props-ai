@@ -627,3 +627,21 @@ nothing. `fit_sim_share` now also fits (sport, market): a market with enough of 
 its own share -- adopted or an explicit 0 when the sim added nothing -- and only thin markets
 inherit the sport's. Live rows: Rebounds 60%, Pts+Reb+Ast 60%, Points 10%, Assists 0, 3PM 0,
 other NBA markets the sport's 40%.
+
+### Market guard per market (adopted as machinery; the gate kept the default)
+
+The sim's disagreements with the books are not equal across markets. NBA Over rows, current sim,
+by how far the sim sits from the books:
+
+| market | sim 10+ under the books | sim said | books | Over hit |
+|---|---|---|---|---|
+| Rebounds | 80 | 44.9% | 58.8% | **41.3%** |
+| Pts+Reb+Ast | 230 | 43.8% | 58.1% | **43.9%** |
+| Points | 280 | 46.1% | 61.4% | 55.0% |
+
+On rebounds and combos the sim's big calls are right and the books are 15 points off; on points
+they are half right. So `fit_guard` now also fits (sport, market) with the sport and pooled fits as
+fallbacks (`guard_spec(sport, market)`), and the cap grid reaches 15 points. Replayed on the live
+rows with the sim share in place, the held-out gate kept the 5-point default on every NBA market:
+the shared number inside 5 points scores as well as a wider cap. NHL tightens to 2 points, NHL
+assists temper 0.4. The wider cap turns on by itself if the newest games ever say so.
