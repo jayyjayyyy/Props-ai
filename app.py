@@ -3066,6 +3066,50 @@ def recap_tab():
                 _recap_card(game, markers.get(id(game)))
 
 
+def shadow_likeliest_section():
+    """Record tab: the test model's likeliest near-even bets on the saved
+    boards. Shown whether or not any live pick is graded yet; never a pick."""
+    with st.expander("🧪 Test model's likeliest bets (not picks)"):
+        st.caption("What the test model rates most likely on the saved boards, near-even "
+                   "book lines only. It is still being graded, so these are not picks and "
+                   "never feed Tonight, Parlay or Place bet.")
+
+        def fetch():
+            rows = []
+            for sp in SPORTS:
+                for gv in (boards_cached(sp, limit=20) or {}).values():
+                    if not isinstance(gv, dict):
+                        continue
+                    g = gv.get("game") if isinstance(gv.get("game"), dict) else {}
+                    label = (f"{g.get('away_team', '')} @ {g.get('home_team', '')}"
+                             if g.get("home_team") else "")
+                    rows.extend(core.shadow_likeliest(
+                        [{**r, "sport": r.get("sport") or gv.get("sport") or sp,
+                          "game": r.get("game") or label}
+                         for r in ui_guard.dict_rows(gv.get("rows"))], n=12))
+            # Only the compact ranking is kept, so reruns don't reload six
+            # sports' boards (the boards memo keeps one sport at a time).
+            return core.shadow_likeliest(
+                [dict(d, shadow_prob=d["test"], market_prob=d["book"],
+                      prob=d["live"]) for d in rows])
+        try:
+            top = _session_memo(("shadow_top",), 90, fetch)
+        except Exception as e:
+            top = []
+            st.caption(f"Test model list unavailable: {redact(e)}")
+        if top:
+            st.dataframe([{
+                "Sport": d["sport"], "Game": d["game"], "Market": d["market"],
+                "Bet": " ".join(dict.fromkeys(str(x) for x in (d["selection"], d["side"], d["point"])
+                                              if x not in (None, ""))),
+                "Test model %": d["test"],
+                "Live model %": "" if d["live"] is None else d["live"],
+                "Books %": d["book"],
+            } for d in top], hide_index=True, width="stretch")
+        else:
+            st.caption("No test-model chances on the saved boards yet. They show after the next pull.")
+
+
 def track_record():
     ui_panels.import_picks(core.save_imported_picks if core.SB_ON else None)
     if st.session_state.get("imported_picks") and not core.SB_ON:
@@ -3168,6 +3212,7 @@ def track_record():
     except Exception:
         pass
 
+    shadow_likeliest_section()
     try:
         data = ui_guard.dict_rows(record_picks())
     except Exception as e:

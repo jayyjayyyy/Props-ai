@@ -5046,12 +5046,52 @@ def training_report(get_setting=None):
                 continue
             games = int(_num(v.get("graded_shadow_games")) or 0)
             bits.append(f"{lg} {games} of 200 games")
-        out.append(("Test model", ("Graded on every board bet. " + ", ".join(bits) + ". It joins picks only "
-                                   "after it beats the current model over 200+ games and you OK it.")
-                    if bits else "No graded test-model bets yet."))
+        cur_bits = [f"{lg} {int(_num(v.get('this_season_games')) or 0)}" for lg, v in sorted(per.items())
+                    if isinstance(v, dict) and _num(v.get("this_season_games"))]
+        season = (" This season's games it has learned from: " + ", ".join(cur_bits) + ".") if cur_bits else ""
+        out.append(("Test model", (("Graded on every board bet. " + ", ".join(bits) + ". It joins picks only "
+                                    "after it beats the current model over 200+ games and you OK it.")
+                                   if bits else "No graded test-model bets yet.") + season))
     except Exception as _exc:
         log_fail("training report test model", _exc, optional=True)
     return out
+
+
+def shadow_likeliest(rows, n=12, lo=40.0, hi=60.0):
+    """The test model's likeliest bets on today's boards, for a labeled
+    list on the Record screen. Read-only: it never feeds picks.
+
+    Keeps main lines whose book price is near even (lo..hi percent, so
+    the list is not just heavy favorites), one row per bet, sorted by
+    the test model's chance. Each row: sport, game, market, selection,
+    side, point, test (test model %), live (live %, if any), book
+    (market %), edge (test minus book, points)."""
+    out, seen = [], set()
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("alt"):
+            continue
+        sp = _finite_prob(r.get("shadow_prob"))
+        mk = _num(r.get("market_prob"))
+        if sp is None or mk is None:
+            continue
+        mk = mk / 100.0 if mk > 1 else mk
+        if not (lo / 100.0 <= mk <= hi / 100.0):
+            continue
+        key = (r.get("event_id"), r.get("market"), r.get("selection"), r.get("side"), r.get("point"))
+        if key in seen:
+            continue
+        seen.add(key)
+        live = _num(r.get("prob"))
+        live = live / 100.0 if live is not None and live > 1 else live
+        out.append({
+            "sport": r.get("sport") or "", "game": r.get("game") or "",
+            "market": r.get("market") or "", "selection": r.get("selection") or "",
+            "side": r.get("side") or "", "point": r.get("point"),
+            "test": round(sp * 100, 1), "live": None if live is None else round(live * 100, 1),
+            "book": round(mk * 100, 1), "edge": round((sp - mk) * 100, 1),
+        })
+    out.sort(key=lambda d: (-d["test"], -d["edge"]))
+    return out[:max(0, int(n))]
 
 
 def learn_summary():
