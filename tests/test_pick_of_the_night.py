@@ -103,6 +103,18 @@ def test_ai_vet_pick_asks_only_the_news_question():
     assert "'app_chance': '66%'" in p and "w1" in p
 
 
+def test_why_pick_names_the_learned_pieces_that_moved_the_number():
+    import experience
+    r = {"prob": 64.0, "p_cal": 0.64, "p_pre_sim_share": 0.60, "sim_share_w": 0.6, "sim": {"prob": 68.0},
+         "anchor_cal": 62.0, "prob_market": 58.0, "move_pp": 4.0, "move_edge_w": 0.5, "ev": 3.0}
+    txt = " ".join(experience.why_pick(r, limit=10)["reasons"])
+    assert "sim says 68% and carries 60%" in txt and "(60% → 64%)" in txt
+    assert "their number has run low this season — read as 62%" in txt
+    assert "50% of that is counted" in txt
+    plain = " ".join(experience.why_pick({"prob": 64.0, "ev": 3.0, "move_pp": 4.0}, limit=10)["reasons"])
+    assert "money agrees" in plain and "carries" not in plain and "read as" not in plain
+
+
 if __name__ == "__main__":
     test_forced_pick_prefers_the_best_this_season_evidence()
     test_a_play_is_the_pick_when_there_is_one()
@@ -110,4 +122,5 @@ if __name__ == "__main__":
     test_empty_and_unlooked_boards_give_no_pick()
     test_ai_brief_carries_the_apps_whole_read()
     test_ai_vet_pick_asks_only_the_news_question()
+    test_why_pick_names_the_learned_pieces_that_moved_the_number()
     print("pick of the night ok")

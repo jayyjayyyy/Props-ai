@@ -123,8 +123,27 @@ def why_pick(r, limit=3):
             reasons.append(f"Hit in {hits} of the last {n} games.")
         else:
             risks.append(f"Only hit in {hits} of the last {n} games.")
+    # Where the number came from, when a learned piece moved it: the
+    # full-roster sim's share, the books' correction, a line-move share.
+    ws = _num(r.get("sim_share_w"))
+    sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+    sp = _num(sm.get("prob"))
+    if ws and sp is not None:
+        pre = _share(r.get("p_pre_sim_share"))
+        now = _share(r.get("p_cal"))
+        moved = f" ({pre * 100:.0f}% → {now * 100:.0f}%)" if pre is not None and now is not None \
+            and abs(now - pre) >= 0.005 else ""
+        reasons.append(f"Full-roster sim says {sp:.0f}% and carries {ws:.0%} of the number{moved}.")
+    ac = _num(r.get("anchor_cal"))
+    mk = _num(r.get("prob_market"))
+    if ac is not None and mk is not None and abs(ac - mk) >= 0.5:
+        reasons.append(f"Books say {mk:.0f}%, but on this stat their number has run "
+                       f"{'low' if ac > mk else 'high'} this season — read as {ac:.0f}%.")
+    mw = _num(r.get("move_edge_w"))
     mv = _num(r.get("move_pp")) or 0
-    if mv >= 3:
+    if mw and mv:
+        reasons.append(f"Line moved {mv:+.1f} pts this way since it opened; {mw:.0%} of that is counted.")
+    elif mv >= 3:
         reasons.append("Line has moved toward this side — money agrees.")
     elif mv <= -3:
         risks.append("Line has moved against this side since it opened.")
