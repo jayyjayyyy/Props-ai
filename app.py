@@ -4970,7 +4970,7 @@ def check_tab(sport):
     st.caption("Pick any player, stat and line. The stats model runs every check on his games and, "
                "if tonight's odds are pulled, puts the market's number next to it.")
     check_markets = _model().CHECK_MARKETS if isinstance(
-        getattr(model, "CHECK_MARKETS", None), dict) else {}
+        getattr(_model(), "CHECK_MARKETS", None), dict) else {}
     if sport not in check_markets:
         st.info(f"Not available for {sport} yet.")
         return
@@ -5102,12 +5102,12 @@ def check_tab(sport):
         home = st.segmented_control("Venue", ["Home", "Away"], default=venue_default,
                                     key=f"cv_{sport}_{pick['id']}") == "Home"
     kind_ = (_model().KIND.get(sport)
-             if isinstance(getattr(model, "KIND", None), dict) else None)
+             if isinstance(getattr(_model(), "KIND", None), dict) else None)
     with st.expander("⏱️ Minutes / role (what if)"):
         minutes = usage_pct = None
         if kind_ in ("nba", "nhl"):
             usage = (_model().USAGE_STAT.get(kind_)
-                     if isinstance(getattr(model, "USAGE_STAT", None), dict)
+                     if isinstance(getattr(_model(), "USAGE_STAT", None), dict)
                      else None)
             uk, lbl = usage if isinstance(usage, (list, tuple)) \
                 and len(usage) == 2 else ("min", "minutes")
@@ -5305,7 +5305,7 @@ def model_leg(leg, sports):
     """No board row: run the stats model on the player's games, like Check a prop."""
     leg = ui_guard.clean_leg(leg)
     check_markets = _model().CHECK_MARKETS if isinstance(
-        getattr(model, "CHECK_MARKETS", None), dict) else {}
+        getattr(_model(), "CHECK_MARKETS", None), dict) else {}
     for sp in sports if isinstance(sports, (list, tuple)) else []:
         if sp not in SPORTS or leg["market"] not in check_markets.get(sp, []):
             continue
@@ -6117,7 +6117,7 @@ def weights_section():
     saved = dict(core.USER_W) if isinstance(
         getattr(core, "USER_W", None), dict) else {}
     base_w = _model().BASE_W if isinstance(
-        getattr(model, "BASE_W", None), dict) else {}
+        getattr(_model(), "BASE_W", None), dict) else {}
     keys = [k for k in list(base_w) + ["sim"] if isinstance(k, str)]
     groups = [("Form & splits", ["proj", "l5", "l10", "season", "venue", "h2h"]),
               ("Matchup & game", ["defense", "env", "sim", "blowout", "defout", "volume"]),
@@ -6135,7 +6135,7 @@ def weights_section():
                 ui_guard.repair_slider_state(
                     st.session_state, f"w_{k}", 0.0, 2.0, default, 0.1)
                 check_names = _model().CHECK_NAMES if isinstance(
-                    getattr(model, "CHECK_NAMES", None), dict) else {}
+                    getattr(_model(), "CHECK_NAMES", None), dict) else {}
                 new[k] = st.slider(ui_guard.text(check_names.get(k), 80) or k,
                                    0.0, 2.0, default, 0.1,
                                    key=f"w_{k}", format="%.1f×")
