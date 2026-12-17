@@ -4091,9 +4091,7 @@ def game_view(gv, min_prob):
             _tl = ""
         if _tl:
             st.caption(_tl)
-    st.caption("✅ PLAY = every check passed. A failed check is not a play. "
-               f"🔥 HIGH % = {min_prob}%+ to hit and clears the matchup and situation checks, but the "
-               "price is short of +2.5% EV.")
+    st.caption(f"✅ PLAY = every check passed. 🔥 HIGH = {min_prob}%+ to hit, but the price is short of +2.5% EV.")
     if hl:
         show(hl, "gate", "g")
     _forced = None
@@ -4118,9 +4116,8 @@ def game_view(gv, min_prob):
         st.markdown(GATE_LEGEND + LEGEND)
 
     st.subheader("Every player")
-    st.caption("Big % = the app's chance to hit; books % = the books' own no-vig chance. "
-               "Dots = last 10 games (green = would have hit). "
-               "Icons = the 5 gates. Tap a player, then a line, for the reasons.")
+    st.caption("Big % = the app's chance; books % = the books' no-vig chance. Dots = last 10 games. "
+               "Tap a player, then a line, for the reasons.")
     # One pass for both lists: highlighted players keep every line in
     # Every player, without rescanning the whole board per player.
     filtered = ui_guard.group_players(rows, TEAM_MARKETS, keep)
