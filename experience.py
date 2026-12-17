@@ -592,6 +592,58 @@ def tier_record(rows):
     return out
 
 
+def kind_record(rows, min_n=8):
+    """Track record of each KIND of highlighted bet: {(sport, market, side-kind,
+    verdict): {"w", "l", "n", "hit", "roi"}} over graded picks, ROI at the
+    pick's own price per unit. side-kind is Over/Under for props and 'side'
+    for team markets, so one team's spread picks pool with every other's.
+    Only kinds with min_n decided picks; the rest are too few to say."""
+    acc = {}
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("verdict") not in ("PLAY", "HIGH") \
+                or r.get("result") not in ("win", "loss"):
+            continue
+        side = r.get("side")
+        sk = side if side in ("Over", "Under", "Yes", "No") else "side"
+        key = (str(r.get("sport") or ""), str(r.get("market") or ""), sk, r["verdict"])
+        price = _num(r.get("price"))
+        if price is None or not math.isfinite(price) or price == 0 or abs(price) < 100:
+            ret = 1.0 if r["result"] == "win" else -1.0   # unpriced: even money
+        elif r["result"] == "win":
+            ret = price / 100.0 if price > 0 else 100.0 / -price
+        else:
+            ret = -1.0
+        a = acc.setdefault(key, [0, 0, 0.0])
+        a[0] += r["result"] == "win"
+        a[1] += r["result"] == "loss"
+        a[2] += ret
+    out = {}
+    for key, (w, l, ret) in acc.items():
+        n = w + l
+        if n >= max(1, int(_num(min_n) or 8)):
+            out[key] = {"w": w, "l": l, "n": n, "hit": w / n, "roi": ret / n}
+    return out
+
+
+def kind_line(rec, r):
+    """'📒 NBA Rebounds Unders rated HIGH: 14-9 this season (61%, +7% ROI)' for
+    this card's kind, or '' when the record has too few of them."""
+    if not isinstance(rec, dict) or not isinstance(r, dict):
+        return ""
+    v = r.get("verdict")
+    if v not in ("PLAY", "HIGH"):
+        return ""
+    side = r.get("side")
+    sk = side if side in ("Over", "Under", "Yes", "No") else "side"
+    x = rec.get((str(r.get("sport") or ""), str(r.get("market") or ""), sk, v))
+    if not isinstance(x, dict):
+        return ""
+    what = f"{r.get('sport', '')} {r.get('market', '')}".strip()
+    what += {"Over": " Overs", "Under": " Unders", "Yes": " Yes", "No": " No"}.get(sk, "")
+    return (f"📒 {what} rated {v}: {x['w']}-{x['l']} this season "
+            f"({x['hit']:.0%}, {x['roi']:+.0%} ROI)")
+
+
 def tier_line(rec, min_n=10):
     min_n = _num(min_n)
     min_n = max(1, int(min_n)) if min_n is not None else 10

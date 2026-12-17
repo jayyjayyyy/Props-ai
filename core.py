@@ -4943,7 +4943,7 @@ def tier_picks():
     if not SB_ON:
         return []
     try:
-        return _paged("props_picks", {"select": "verdict,result,prob",
+        return _paged("props_picks", {"select": "verdict,result,prob,sport,market,side,price",
                                       "verdict": "in.(PLAY,HIGH)", "result": "in.(win,loss)",
                                       "order": "commence_time.desc,pick_key.asc"}, cap=20000)
     except Exception as _exc:

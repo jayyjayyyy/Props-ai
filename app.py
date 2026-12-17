@@ -1029,6 +1029,7 @@ st.markdown("<style>" + FONTS + """
   /* 3. contrast: no-bet pill, Pass lean, Kalshi NO badge, slip payout */
   .tk.v-no .vd-no {background: #334155 !important; color: var(--chalk) !important;}
   .tk .vd-pick {background: #0ea5e9 !important; color: #06111c !important;}
+  .tk-kind {color: var(--fog); font-size: .8rem;}
   /* best 5-leg parlay of the night */
   .night {border: 1px solid rgba(250,204,21,.45); border-radius: 14px; padding: 10px 12px; margin: 6px 0 8px;
           background: linear-gradient(180deg, rgba(250,204,21,.07), rgba(0,0,0,0));}
@@ -1497,10 +1498,22 @@ _SKIP_REASON = ("model gives", "model:", "price is", "price:", "kalshi ask", "mo
                 "lineup:", "data freshness", "it cleared", "recent form and", "the price hasn't")
 
 
+def kind_record_cached():
+    """Track record per kind of highlighted bet (experience.kind_record), from
+    the graded picks; empty off-line or in the demo."""
+    if not SB_ON or DEMO:
+        return {}
+    try:
+        return experience.kind_record(core.tier_picks())
+    except Exception:
+        return {}
+
+
 def top_reason(r):
     """The one line that stays on a card. A play or high-% bet gets the first
     reason the ring, odds and edge line don't already say (form, matchup, line
-    move); anything else gets the main thing holding it back."""
+    move), plus how bets of its kind have done this season; anything else
+    gets the main thing holding it back."""
     try:
         w = experience.why_pick(r, limit=50)
     except Exception:
@@ -1510,7 +1523,14 @@ def top_reason(r):
         return f'<div class="tk-why tk-why-no">⚠️ {_esc(risk)}</div>' if risk else ""
     pick = next((x for x in w.get("reasons") or []
                  if not str(x).lower().startswith(_SKIP_REASON)), None)
-    return f'<div class="tk-why">💡 {_esc(pick)}</div>' if pick else ""
+    out = f'<div class="tk-why">💡 {_esc(pick)}</div>' if pick else ""
+    try:
+        kl = experience.kind_line(kind_record_cached(), r)
+    except Exception:
+        kl = ""
+    if kl:
+        out += f'<div class="tk-why tk-kind">{_esc(kl)}</div>'
+    return out
 
 
 def line_shop_html(r):
@@ -2400,7 +2420,14 @@ def pick_of_the_night_section(rows, tab, when_play=False):
     else:
         st.caption("The strongest play on the board tonight.")
     show([{**top["row"], "_pick_of_night": True}], "gate", tab, limit=1)
-    why = top.get("why") or []
+    why = list(top.get("why") or [])
+    try:
+        kl = experience.kind_line(kind_record_cached(), {**top["row"], "verdict": top["row"].get("verdict")
+                                                        if top["row"].get("verdict") in ("PLAY", "HIGH") else "HIGH"})
+    except Exception:
+        kl = ""
+    if kl:
+        why.append(kl.replace("📒 ", "Bets of this kind — "))
     if why:
         st.markdown("\n".join(f"- {ui_guard.text(w, 200)}" for w in why))
     if top["forced"] and top.get("short"):
