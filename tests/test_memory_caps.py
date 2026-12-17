@@ -75,7 +75,7 @@ def test_app_caches_capped_and_no_duplicate_layer():
     assert "_boards_fetch.clear" not in src
     assert "_record_picks_fetch.clear" not in src
     # session memo + pools caps present
-    assert '("boards", 2)' in src
+    assert '("boards", 1)' in src
     assert "_pool_key[:1] == (sport,)" in src
 
 
@@ -85,9 +85,9 @@ def test_memo_caps_in_core_model_appearance():
     assert "while len(_SNAP_MEMO) > 2" in core_src
     assert "4000" not in core_src.split("def cache(")[1].split("ODDS_KEY")[0]
     model_src = open(os.path.join(ROOT, "model.py")).read()
-    assert "while len(_DVP_ROWS) > 2" in model_src
+    assert "while len(_DVP_ROWS) > 1" in model_src
     appr = open(os.path.join(ROOT, "appearance.py")).read()
-    assert "while len(self._good) > 2" in appr
+    assert "while len(self._good) > 1" in appr
     # every @cache in core/model carries an explicit cap or the small
     # default (128) -- never the old 4,000
     for name in ("core.py", "model.py"):
@@ -103,8 +103,8 @@ def test_board_fallback_cap_functional():
     for sp in ("NBA", "NHL", "NFL", "NCAAB"):
         boards, off = fb.get(sp, lambda sp=sp: {sp: {"rows": [1]}})
         assert not off and boards
-    assert len(fb._good) == 2
-    assert set(fb._good) == {"NFL", "NCAAB"}
+    assert len(fb._good) == 1
+    assert set(fb._good) == {"NCAAB"}
     boards, off = fb.get("NBA", lambda: (_ for _ in ()).throw(RuntimeError()))
     assert off and boards == {}  # evicted fallback degrades, never crashes
 

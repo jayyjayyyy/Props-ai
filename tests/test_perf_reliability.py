@@ -150,7 +150,7 @@ def test_clv_uses_memoized_snapshots():
 def test_app_session_memo_wiring():
     src = open(os.path.join(ROOT, "app.py")).read()
     for needle in ("def _session_memo(", "def _memo_clear(",
-                   '_session_memo(("boards", sport), 90, fetch)',
+                   '_session_memo(("boards", sport, scope), 90, fetch)',
                    '_session_memo("record_picks", 120',
                    '_session_memo("cached_bets", 120',
                    '_session_memo("cached_tickets", 120',

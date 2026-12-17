@@ -4,8 +4,6 @@ import os
 import re
 import requests
 import zlib
-import numpy as np
-import pandas as pd
 import streamlit as st
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -15,32 +13,55 @@ st.set_page_config(page_title="Better Bets AI", layout="wide",
                    page_icon=os.path.join(os.path.dirname(__file__), "static", "icon.png"))
 
 import core  # noqa: E402
-import model  # noqa: E402
-import share  # noqa: E402
 
 # Streamlit re-runs this page on every update but keeps imported files in memory, so after a
 # deploy the engine could be an older version than the page. Reload any file that changed.
 import importlib  # noqa: E402
-import bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.splits, bsim.data, bsim.matchup, bsim.engine, bsim.flex, bsim.report  # noqa: E402,E401
-_bsim_new = False
-for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.splits, bsim.data, bsim.matchup, bsim.engine, bsim.flex, bsim.report):
-    try:
-        _mt = os.path.getmtime(_mod.__file__)
-        if getattr(_mod, "_mt", None) is None:
-            _mod._mt = _mt
-        elif _mt > _mod._mt:
-            _mod = importlib.reload(_mod)
-            _mod._mt, _bsim_new = _mt, True
-    except Exception:
-        pass
+bsim = None  # loaded lazily by _load_bsim() when the Sim tab opens;
+# importing every bsim submodule (and numpy with them) at startup cost
+# ~25MB before Tonight rendered a single card.
+def _load_bsim():
+    global bsim
+    if bsim is not None:
+        return bsim
+    import bsim as _bsim
+    import bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.splits, bsim.data, bsim.matchup, bsim.engine, bsim.flex, bsim.report  # noqa: E402,F401
+    _new = False
+    for _mod in (bsim.common, bsim.nfl_prep, bsim.nfl, bsim.nba, bsim.nhl, bsim.dfs, bsim.splits, bsim.data, bsim.matchup, bsim.engine, bsim.flex, bsim.report):
+        try:
+            _mt = os.path.getmtime(_mod.__file__)
+            if getattr(_mod, "_mt", None) is None:
+                _mod._mt = _mt
+            elif _mt > _mod._mt:
+                _mod = importlib.reload(_mod)
+                _mod._mt, _new = _mt, True
+        except Exception:
+            pass
+    if _new:
+        core.LOADED_AT = 0
+    bsim = _bsim
+    return bsim
+
+
+def _pd():
+    """pandas, imported on first use (Record/Settings/Sim tables).
+    ~77MB RSS that Tonight never needed."""
+    import pandas as _pandas
+    return _pandas
+
+
+def _model():
+    import model as _m
+    return _m
+
+
 import freshen  # noqa: E402
 # The engine's own helpers come first; if any of them changed, reload the engine too, since
 # it copies names out of them (log_fail, devig, ...). Freshen BEFORE importing names out of
 # a helper: Streamlit keeps the old module in memory after a deploy, so
 # `from logutil import redact` ahead of this line crashed the whole app when redact was
 # added to the already-loaded logutil (PR #93).
-if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "names")):
-    _bsim_new = True
+freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "names"))
 try:
     from logutil import redact  # noqa: E402
 except Exception:  # stale/partial deploy: never let a scrubber import kill the app
@@ -54,9 +75,7 @@ except Exception:  # stale/partial deploy: never let a scrubber import kill the 
                 return ""
             return re.sub(r"(?i)\b(api[_-]?key|token|secret|password|pin)([\"']?\s*[:=]\s*[\"']?)[^\s&;,\'\")\]}]+",
                           r"\1\2***", str(text))
-if _bsim_new:  # the engine holds the simulator: reload it too so it sees the new version
-    core.LOADED_AT = 0
-for _mod in (core, model, share):
+for _mod in (core,):
     try:
         if os.path.getmtime(_mod.__file__) > getattr(_mod, "LOADED_AT", 0):
             importlib.reload(_mod)
@@ -2109,7 +2128,7 @@ def _session_memo(key, ttl, fetch):
     # objects in the session. Keep the two most recent sports' boards
     # and only the latest CLV/ticket fingerprint; expired entries for
     # the big keys go now instead of lingering until revisited.
-    for kind, keep in (("boards", 2), ("cached_clv", 1),
+    for kind, keep in (("boards", 1), ("cached_clv", 1),
                        ("ticket_leg_results", 1)):
         keys = [k for k in memo if isinstance(k, tuple) and k and k[0] == kind]
         keys.sort(key=lambda k: ui_guard.finite(
@@ -2286,7 +2305,8 @@ if _memo_pending_clear:   # a background grade landed since this session last lo
 
 @st.cache_data(ttl=900, show_spinner=False, max_entries=20)
 def share_png(payload):
-    return share.card_png(**dict(payload))
+    import share as _share
+    return _share.card_png(**dict(payload))
 
 
 def share_payload(r):
@@ -2806,9 +2826,9 @@ def check_accuracy(data):
                      "Called it right": round(100 * right / n) if n >= 20 else None,
                      "Accuracy score": round(1 - br / n / 0.25, 2) if n >= 20 else None,
                      "Weight now": round(ui_guard.finite(
-                         model.CHECK_W.get(k.split("_")[0], 1.0), 1.0), 2),
+                         _model().CHECK_W.get(k.split("_")[0], 1.0), 1.0), 2),
                      "_sort": right / n if n >= 20 else -1})
-    df = pd.DataFrame(rows).sort_values(["_sort", "Picks"], ascending=False).drop(columns="_sort")
+    df = _pd().DataFrame(rows).sort_values(["_sort", "Picks"], ascending=False).drop(columns="_sort")
     st.dataframe(df, hide_index=True, width="stretch", column_config={
         "Called it right": st.column_config.ProgressColumn(
             "Called it right", format="%d%%", min_value=0, max_value=100,
@@ -2921,7 +2941,7 @@ def tickets_section():
             a_ = agg.setdefault(k, [0, 0])
             a_[0] += p["result"] == "win"
             a_[1] += 1
-        tab = pd.DataFrame([{"Sport": k[0], "Bet type": f"{k[1]} {k[2]}", "Hit": f"{v[0]}/{v[1]}",
+        tab = _pd().DataFrame([{"Sport": k[0], "Bet type": f"{k[1]} {k[2]}", "Hit": f"{v[0]}/{v[1]}",
                              "Hit %": round(100 * v[0] / v[1]), "n": v[1]} for k, v in agg.items()])
         st.dataframe(tab.sort_values(["n", "Hit %"], ascending=[False, False]).drop(columns="n"), hide_index=True,
                      width="stretch")
@@ -3151,14 +3171,14 @@ def track_record():
                        f"({_eclv['n']} bets). Model-pick CLV below is "
                        "vs the seen price — kept separate on purpose.")
     st.subheader("💵 My bets")
-    bets = pd.DataFrame(ui_guard.dict_rows(cached_bets()))
+    bets = _pd().DataFrame(ui_guard.dict_rows(cached_bets()))
     if bets.empty:
         st.caption("Tap **💵 Placed it** on any card to log a bet you actually made.")
     else:
         for col in ("stake", "price", "result"):
             if col not in bets:
                 bets[col] = None
-        bets["stake"] = pd.to_numeric(bets["stake"], errors="coerce").fillna(0.0)
+        bets["stake"] = _pd().to_numeric(bets["stake"], errors="coerce").fillna(0.0)
         bets.loc[~bets["stake"].apply(lambda x: ui_guard.finite(x, None) is not None),
                  "stake"] = 0.0
         done_b = bets[bets["result"].isin(["win", "loss", "push", "void"])].copy()
@@ -3196,7 +3216,7 @@ def track_record():
             for title, rows_ in (("By sport", tend["by_sport"]), ("By market", tend["by_market"])):
                 if rows_:
                     st.caption(title)
-                    st.dataframe(pd.DataFrame([{
+                    st.dataframe(_pd().DataFrame([{
                         "": x.get("name", ""), "Record": f"{x.get('w', 0)}-{int(ui_guard.clamp(x.get('n'), 0, 10**9, 0)) - int(ui_guard.clamp(x.get('w'), 0, 10**9, 0))}",
                         "Hit %": f"{float(x['hit']):.0%}" if ui_guard.finite(x.get("hit"), None) is not None else "—",
                         "ROI": f"{float(x['roi']):+.0%}" if ui_guard.finite(x.get("roi"), None) is not None else "—",
@@ -3216,12 +3236,12 @@ def track_record():
         st.info("No picks logged yet. Every highlighted pick is saved automatically, then "
                 "graded after the game.")
         return
-    df = pd.DataFrame(data)
+    df = _pd().DataFrame(data)
     for col in ("prob", "result", "verdict", "price", "market",
                 "commence_time", "id", "game", "selection", "side", "point"):
         if col not in df:
             df[col] = None
-    df["prob"] = pd.to_numeric(df["prob"], errors="coerce")
+    df["prob"] = _pd().to_numeric(df["prob"], errors="coerce")
     # Stored prob is a 0-1 share; tolerate percent rows from older saves.
     df.loc[df["prob"] > 1, "prob"] = df.loc[df["prob"] > 1, "prob"] / 100
     df = df[df["prob"].between(0, 1)]
@@ -3287,7 +3307,7 @@ def track_record():
         accuracy_check_panel()
         st.subheader("Calibration")
         st.caption("If the probabilities are accurate, each bar pair should be about equal.")
-        done["bucket"] = pd.cut(done["prob"], [0, .4, .5, .55, .6, .65, .7, .75, .8, 1.0])
+        done["bucket"] = _pd().cut(done["prob"], [0, .4, .5, .55, .6, .65, .7, .75, .8, 1.0])
         cal = done.groupby("bucket", observed=True).agg(
             picks=("hit", "size"), predicted=("prob", "mean"), actual=("hit", "mean"))
         cal.index = cal.index.astype(str)
@@ -3316,12 +3336,12 @@ def track_record():
             for line in validation.report_lines(vrep):
                 st.caption(line)
             if isinstance(vrep, dict) and vrep.get("folds"):
-                st.dataframe(pd.DataFrame(ui_guard.dict_rows(
+                st.dataframe(_pd().DataFrame(ui_guard.dict_rows(
                     vrep["folds"], cap=ui_guard.MAX_TABLE_ROWS)),
                     hide_index=True, width="stretch")
             if vrep.get("by_verdict"):
                 st.caption("By verdict (whole board; BOARD = unhighlighted outcomes)")
-                st.dataframe(pd.DataFrame(
+                st.dataframe(_pd().DataFrame(
                     [{"verdict": k, "n": v["n"], "predicted": v.get("predicted"),
                       "actual": v.get("actual"),
                       "actual_ci95": (f"{float(v['actual_ci95'][0]):.0%}-{float(v['actual_ci95'][1]):.0%}"
@@ -3335,7 +3355,7 @@ def track_record():
                     hide_index=True, width="stretch")
             if vrep.get("by_price_bucket"):
                 st.caption("By price bucket")
-                st.dataframe(pd.DataFrame(
+                st.dataframe(_pd().DataFrame(
                     [{"bucket": k, **{kk: vv for kk, vv in v.items() if kk != "reliability"}}
                      for k, v in vrep["by_price_bucket"].items()]),
                     hide_index=True, width="stretch")
@@ -3372,16 +3392,16 @@ def track_record():
         else:
             if core.LEARNED_WEIGHT:
                 st.caption("Book weights from their accuracy on your graded picks (1.0 = unchanged):")
-                st.dataframe(pd.DataFrame([{"book": b, "weight": round(w, 2)} for b, w in
+                st.dataframe(_pd().DataFrame([{"book": b, "weight": round(w, 2)} for b, w in
                                            sorted(core.LEARNED_WEIGHT.items(), key=lambda x: -x[1])]),
                              hide_index=True, width="stretch")
     else:
         st.info("No graded picks yet - check back after games finish.")
 
     st.subheader("Needs a manual grade")
-    commence = pd.to_datetime(df["commence_time"], utc=True, errors="coerce")
+    commence = _pd().to_datetime(df["commence_time"], utc=True, errors="coerce")
     past = df[df["result"].isna() & commence.notna()
-              & (commence < pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=4))]
+              & (commence < _pd().Timestamp.now(tz="UTC") - _pd().Timedelta(hours=4))]
     if past.empty:
         st.caption("Nothing waiting.")
         return
@@ -3525,7 +3545,7 @@ def accuracy_check_panel(rows=None):
         st.caption(f"No graded nights since the {acc['since']} change yet. They show here after "
                    "the morning grading run.")
     mark = {"app": "✅ App", "books": "📚 Books", "tie": "➖ Tie"}
-    st.dataframe(pd.DataFrame([{
+    st.dataframe(_pd().DataFrame([{
         "Night": n["night"], "Bets": n["bets"], "Games": n["games"],
         "App": f"{n['app']:.4f}", "Books": f"{n['books']:.4f}", "Closer": mark[n["winner"]]}
         for n in acc["nights"]]), width="stretch", hide_index=True)
@@ -3813,27 +3833,35 @@ def game_view(gv, min_prob):
                          hide_index=True, width="stretch")
 
 
-def _boards_fetch(sport):
+def _boards_fetch(sport, event_ids=None, limit=None):
     # strict: a failed read raises instead of returning {}, so the
     # wrapper below can tell "database unreachable" from "no boards
     # pulled yet" (the old code showed the second for both).
-    return load_boards(sport, strict=True)
+    return load_boards(sport, event_ids, strict=True, limit=limit)
 
 
-def boards_cached(sport):
+def boards_cached(sport, event_ids=None, limit=None):
     """Saved boards, with last-board resilience: if the database read
     fails, serve the last boards this session loaded (Tonight labels
     them) instead of an empty slate that reads as "not pulled yet".
     Session-memoized 90s (same TTL as the fetch cache): Tonight,
     best-bets, Sim and Parlay each asked for the boards on one rerun,
     and every cache_data return was a pickle copy of every row."""
+    # Scope the read: Tonight passes tonight's game ids, so opening the
+    # app no longer drags every upcoming board (tomorrow's slate too,
+    # ~24MB JSON for one NBA night) into memory. limit caps the
+    # every-sport / parlay / sim reads at the nearest games.
+    ids = tuple(str(i) for i in event_ids) if event_ids else None
+    scope = ids if ids else (("limit", int(limit)) if limit else None)
     def fetch():
         fb = st.session_state.get("board_fallback")
         if not hasattr(fb, "get"):
             fb = st.session_state["board_fallback"] = appearance.BoardFallback()
-        boards, _offline = fb.get(sport, lambda: _boards_fetch(sport))
+        boards, _offline = fb.get(
+            f"{sport}|{scope}",
+            lambda: _boards_fetch(sport, list(ids) if ids else None, limit))
         return boards if isinstance(boards, dict) else {}
-    return _session_memo(("boards", sport), 90, fetch)
+    return _session_memo(("boards", sport, scope), 90, fetch)
 
 
 def _boards_clear():
@@ -3849,7 +3877,10 @@ boards_cached.clear = _boards_clear
 
 def boards_offline(sport):
     fb = st.session_state.get("board_fallback")
-    return bool(fb and hasattr(fb, "offline") and fb.offline(sport))
+    if not (fb and hasattr(fb, "offline")):
+        return False
+    return any(fb.offline(k) for k in list(getattr(fb, "_offline", {}))
+               if str(k).startswith(f"{sport}|")) or fb.offline(sport)
 
 
 @st.cache_data(ttl=1800, show_spinner=False, max_entries=4)
@@ -3932,7 +3963,7 @@ def credits_per_game(markets, sharp, exchanges, alts):
     return n * regions
 
 
-def _pull_games_parallel(jobs, on_done=None, workers=3):
+def _pull_games_parallel(jobs, on_done=None, workers=2):
     """Run per-game pulls concurrently (network + sim bound), results in
     job order as (gv, None) / (None, exception). Games are independent:
     shared caches are lock-guarded, learn() is memoized under its lock,
@@ -4069,7 +4100,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         cutoff = _now + timedelta(hours=30)
         _boards = []
         for sp in SPORTS:
-            for gv in (boards_cached(sp) or {}).values():
+            for gv in (boards_cached(sp, limit=20) or {}).values():
                 if not isinstance(gv, dict):
                     continue
                 game = gv.get("game") if isinstance(gv.get("game"), dict) else {}
@@ -4443,7 +4474,7 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         if not isinstance(gv, dict) or gv.get("id") != sel["id"]:
             gv = None
         if not gv and not refresh:
-            stored = boards_cached(sport).get(sel["id"])
+            stored = boards_cached(sport, [sel["id"]]).get(sel["id"])
             if isinstance(stored, dict) \
                     and (board_age_min(stored) or 10 ** 9) <= core.reuse_min():
                 gv = stored  # saved pull: costs no credits
@@ -4506,7 +4537,7 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         # boards' games, clearly labeled; only error when there is
         # genuinely nothing saved to show.
         core.log_fail("odds api", e)
-        saved = boards_cached(sport)
+        saved = boards_cached(sport, limit=20)
         games = sorted(
             (gv["game"] for gv in saved.values()
              if isinstance(gv, dict) and isinstance(gv.get("game"), dict)
@@ -4537,7 +4568,7 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             "Nothing is on the board for this sport. The next slate usually posts the day before."),
             unsafe_allow_html=True)
         return []
-    boards = boards_cached(sport)
+    boards = boards_cached(sport, [g["id"] for g in games])
     boards = boards if isinstance(boards, dict) else {}
     if offline_note:
         st.warning(offline_note)
@@ -4859,7 +4890,7 @@ def board_row_for(sport, name, market, nxt=None, team_name=None):
     """Tonight's board row for this player + market, pinned to the
     player's next game (core.board_rows_for): no doubleheader game 2 or
     tomorrow bleed."""
-    boards = boards_cached(sport)
+    boards = boards_cached(sport, limit=20)
     values = boards.values() if isinstance(boards, dict) else []
     out = core.board_rows_for(values, ui_guard.text(name, 120), market,
                               nxt=nxt if isinstance(nxt, dict) else None,
@@ -4904,7 +4935,7 @@ def check_tab(sport):
     st.subheader("Check any prop")
     st.caption("Pick any player, stat and line. The stats model runs every check on his games and, "
                "if tonight's odds are pulled, puts the market's number next to it.")
-    check_markets = model.CHECK_MARKETS if isinstance(
+    check_markets = _model().CHECK_MARKETS if isinstance(
         getattr(model, "CHECK_MARKETS", None), dict) else {}
     if sport not in check_markets:
         st.info(f"Not available for {sport} yet.")
@@ -4914,7 +4945,7 @@ def check_tab(sport):
     if len(q.strip()) < 2:
         return
     found = [x for x in ui_guard.dict_rows(
-        model.search_players(sport, q.strip()))
+        _model().search_players(sport, q.strip()))
         if x.get("id") is not None and ui_guard.text(x.get("name"))]
     # Duplicate ids would make the selectbox state ambiguous.
     found = list({str(x["id"]): x for x in found}.values())[:50]
@@ -4929,7 +4960,7 @@ def check_tab(sport):
             f"{ui_guard.text(p.get('name'))}  ·  "
             f"{ui_guard.text(p.get('team'))}  {ui_guard.text(p.get('pos'))}"),
         key=f"cp_{sport}", label_visibility="collapsed")
-    prof_raw = model.profile(sport, pick["id"])
+    prof_raw = _model().profile(sport, pick["id"])
     prof = prof_raw if isinstance(prof_raw, dict) else {}
     prof = {**pick, **prof}
     prof.setdefault("team_id", "")
@@ -4939,17 +4970,17 @@ def check_tab(sport):
     if not ui_guard.text(prof.get("name")):
         prof["name"] = pick["name"]
     games = [g for g in ui_guard.dict_rows(
-        model.season_log(SPORTS[sport][1], pick["id"]))
+        _model().season_log(SPORTS[sport][1], pick["id"]))
         if isinstance(g.get("stats"), dict)]
     market_opts = [m for m in check_markets.get(sport, [])
                    if isinstance(m, str)]
     markets = [m for m in market_opts
-               if sum(ui_guard.finite(model.value(m, g["stats"]), None)
+               if sum(ui_guard.finite(_model().value(m, g["stats"]), None)
                       is not None for g in games) >= 3]
     if not markets:
         st.warning("Not enough games on record for this player yet.")
         return
-    nxt_raw = (model.next_game(sport, prof["team_id"])
+    nxt_raw = (_model().next_game(sport, prof["team_id"])
                if prof.get("team_id") else None)
     nxt = nxt_raw if isinstance(nxt_raw, dict) and nxt_raw.get("date") else None
     status = (f' · <b style="color:#FFB020">'
@@ -4981,7 +5012,7 @@ def check_tab(sport):
     market_row = board_row_for(sport, prof["name"] or pick["name"], mk,
                                nxt=nxt, team_name=prof.get("team_name"))
     vals = [v for g in games
-            if (v := ui_guard.finite(model.value(mk, g["stats"]), None))
+            if (v := ui_guard.finite(_model().value(mk, g["stats"]), None))
             is not None][:10]
     _mr_point = next((ui_guard.finite(r.get("point"), None)
                       for r in market_row.values()
@@ -5011,7 +5042,7 @@ def check_tab(sport):
         st.session_state, f"co_{sport}_{pick['id']}_{mk}_{side}",
         odds_default, 30)
     odds_txt = c3.text_input("Odds", value=odds_default, key=f"co_{sport}_{pick['id']}_{mk}_{side}")
-    tl = [t for t in ui_guard.dict_rows(model.teams(sport))
+    tl = [t for t in ui_guard.dict_rows(_model().teams(sport))
           if t.get("id") is not None and ui_guard.text(t.get("name"))]
     tl = list({str(t["id"]): t for t in tl}.values())[:100]
     opp_default = next((t for t in tl
@@ -5036,12 +5067,12 @@ def check_tab(sport):
             ["Home", "Away"], venue_default)
         home = st.segmented_control("Venue", ["Home", "Away"], default=venue_default,
                                     key=f"cv_{sport}_{pick['id']}") == "Home"
-    kind_ = (model.KIND.get(sport)
+    kind_ = (_model().KIND.get(sport)
              if isinstance(getattr(model, "KIND", None), dict) else None)
     with st.expander("⏱️ Minutes / role (what if)"):
         minutes = usage_pct = None
         if kind_ in ("nba", "nhl"):
-            usage = (model.USAGE_STAT.get(kind_)
+            usage = (_model().USAGE_STAT.get(kind_)
                      if isinstance(getattr(model, "USAGE_STAT", None), dict)
                      else None)
             uk, lbl = usage if isinstance(usage, (list, tuple)) \
@@ -5091,7 +5122,7 @@ def check_tab(sport):
         if isinstance(prob_raw, dict):
             for tid, p in prob_raw.items():
                 probables["me" if tid == prof.get("team_id") else "opp"] = p
-        res_raw = model.evaluate(sport, pick["id"], prof["name"] or pick["name"], prof.get("pos", ""), mk, line, side,
+        res_raw = _model().evaluate(sport, pick["id"], prof["name"] or pick["name"], prof.get("pos", ""), mk, line, side,
                              games=games, home=home, opp_id=opp["id"] if opp else None,
                              opp_abbr=ui_guard.text(opp.get("abbr")) if opp else "", status=prof.get("status"), mates_out=mates_out,
                              opp_out=opp_out, starters=probables, team_key="me", opp_key="opp",
@@ -5165,7 +5196,7 @@ def check_tab(sport):
       <div class="tk-body">
       <div class="sb rg">{ring(prob_h, sub="shipped" if head['source'] == 'board' else "model only", size=112, big=True)}</div>
       <div><div class="tk-name">{ui_guard.text(prof.get('name')) or pick['name']}</div><div class="tk-pick">{mk} {side} {line:g}</div>
-      <div class="tk-odds"><b>{model.fair_odds(prob_h)}</b> fair odds · projects {res['proj']:g}</div>
+      <div class="tk-odds"><b>{_model().fair_odds(prob_h)}</b> fair odds · projects {res['proj']:g}</div>
       <div class="pc-sub">{res['confidence']} confidence · {res['n']} games</div></div></div>
       <div style="padding:0 12px">{read_strip(rd)}</div>{market_bit}{"".join(f'<div class="xl">⚠️ {n}</div>' for n in res['notes'])}
       {log_chart(res['log'], line)}</div>"""), unsafe_allow_html=True)
@@ -5207,7 +5238,7 @@ def find_board_row(leg, sports):
         if sp in SPORTS and sp not in seen_sports:
             seen_sports.append(sp)
     for sp in seen_sports:
-        boards = boards_cached(sp)
+        boards = boards_cached(sp, limit=20)
         if not isinstance(boards, dict):
             continue
         for gv in boards.values():
@@ -5239,30 +5270,30 @@ def find_board_row(leg, sports):
 def model_leg(leg, sports):
     """No board row: run the stats model on the player's games, like Check a prop."""
     leg = ui_guard.clean_leg(leg)
-    check_markets = model.CHECK_MARKETS if isinstance(
+    check_markets = _model().CHECK_MARKETS if isinstance(
         getattr(model, "CHECK_MARKETS", None), dict) else {}
     for sp in sports if isinstance(sports, (list, tuple)) else []:
         if sp not in SPORTS or leg["market"] not in check_markets.get(sp, []):
             continue
         found = [x for x in ui_guard.dict_rows(
-            model.search_players(sp, leg["player"]))
+            _model().search_players(sp, leg["player"]))
             if x.get("id") is not None and ui_guard.text(x.get("name"))]
         hit = next((x for x in found
                     if pkey(x["name"]) == pkey(leg["player"])),
                    found[0] if found else None)
         if not hit:
             continue
-        prof_raw = model.profile(sp, hit["id"])
+        prof_raw = _model().profile(sp, hit["id"])
         prof = {**hit, **(prof_raw if isinstance(prof_raw, dict) else {})}
         prof.setdefault("team_id", "")
         prof.setdefault("status", None)
         games = [g for g in ui_guard.dict_rows(
-            model.season_log(SPORTS[sp][1], hit["id"]))
+            _model().season_log(SPORTS[sp][1], hit["id"]))
             if isinstance(g.get("stats"), dict)]
-        nxt_raw = (model.next_game(sp, prof["team_id"])
+        nxt_raw = (_model().next_game(sp, prof["team_id"])
                    if prof.get("team_id") else None)
         nxt = nxt_raw if isinstance(nxt_raw, dict) else None
-        tl = [t for t in ui_guard.dict_rows(model.teams(sp))
+        tl = [t for t in ui_guard.dict_rows(_model().teams(sp))
               if t.get("id") is not None and ui_guard.text(t.get("name"))]
         opp = next((t for t in tl if nxt and t["id"] == nxt.get("opp_id")), None)
         inj = [i for i in ui_guard.dict_rows(injuries(SPORTS[sp][1], ()))
@@ -5273,7 +5304,7 @@ def model_leg(leg, sports):
         opp_out = [i["player"] for i in inj if opp and tkey(i.get("team")) == tkey(opp.get("name"))
                    and status_kind(i.get("status")) == "out"]
         line = leg["line"] if leg["line"] is not None else 0.5
-        res = model.evaluate(sp, hit["id"], hit["name"], prof.get("pos", hit.get("pos", "")), leg["market"], line,
+        res = _model().evaluate(sp, hit["id"], hit["name"], prof.get("pos", hit.get("pos", "")), leg["market"], line,
                              leg["side"] or "Over", games=games, home=(nxt or {}).get("home", True),
                              opp_id=opp["id"] if opp else None, opp_abbr=ui_guard.text(opp.get("abbr")) if opp else "",
                              status=prof.get("status"), mates_out=mates_out, opp_out=opp_out,
@@ -6042,7 +6073,7 @@ def weights_section():
     core.load_user_weights()
     saved = dict(core.USER_W) if isinstance(
         getattr(core, "USER_W", None), dict) else {}
-    base_w = model.BASE_W if isinstance(
+    base_w = _model().BASE_W if isinstance(
         getattr(model, "BASE_W", None), dict) else {}
     keys = [k for k in list(base_w) + ["sim"] if isinstance(k, str)]
     groups = [("Form & splits", ["proj", "l5", "l10", "season", "venue", "h2h"]),
@@ -6060,7 +6091,7 @@ def weights_section():
                 default = ui_guard.slider_value(saved.get(k), 0.0, 2.0, 1.0, 0.1)
                 ui_guard.repair_slider_state(
                     st.session_state, f"w_{k}", 0.0, 2.0, default, 0.1)
-                check_names = model.CHECK_NAMES if isinstance(
+                check_names = _model().CHECK_NAMES if isinstance(
                     getattr(model, "CHECK_NAMES", None), dict) else {}
                 new[k] = st.slider(ui_guard.text(check_names.get(k), 80) or k,
                                    0.0, 2.0, default, 0.1,
@@ -6098,7 +6129,7 @@ def weights_section():
                 "below to grade more, then come back.")
         if not rows:
             return
-    df = pd.DataFrame(rows)
+    df = _pd().DataFrame(rows)
     for col in ("market", "picks", "now_backed", "yours_backed",
                 "now_hit", "yours_hit", "now_roi", "yours_roi",
                 "now_brier", "yours_brier"):
@@ -6113,7 +6144,7 @@ def weights_section():
     def _brier_pair(a, b):
         x, y = ui_guard.finite(a, None), ui_guard.finite(b, None)
         return "—" if x is None or y is None else f"{x:.4f} → {y:.4f}"
-    show = pd.DataFrame({
+    show = _pd().DataFrame({
         "Market": [ui_guard.text(x, 80) for x in df["market"]],
         "Graded": [int(ui_guard.clamp(x, 0, 1000000, 0))
                    for x in df["picks"]],
@@ -6608,6 +6639,12 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             board = boards.get(g["id"])
             return bool(far and isinstance(board, dict)
                         and ui_guard.clamp(board_age_min(board), 0, 100000, 0) > 60)
+        # Seed Tonight's memo with the boards auto-pull just read, so
+        # Tonight doesn't re-download the same slate seconds later.
+        _memo = st.session_state.get("_memo")
+        if isinstance(_memo, dict):
+            _memo[("boards", sport, tuple(str(g["id"]) for g in games))] = (
+                datetime.now(timezone.utc).timestamp(), boards)
         far_stale = any(_far_stale(g) for g in games)
         st.session_state["auto_msg"] = (sport,
             f"Saved {sport} board ready — fresh pull closer to game time." if far_stale
@@ -6689,13 +6726,14 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     boards_cached.clear()
     odds_key_status.clear()
     st.session_state.pop("gv", None)
+    core.trim_memory()
     spent = f" · ~{est_each * done} credits" if done else ""
     st.session_state["auto_msg"] = (sport, f"Pulled {done} of {len(due)} {sport} games when you opened the app "
                                            f"({datetime.now(LOCAL_TZ):%-I:%M %p}){spent}.")
 
 
 # ---------- 🎲 Sim: Betting Sim's full-roster simulator, Flex picks, and totals & moneyline ----------
-SIM_SPORTS = bsim.engine.SPORTS
+SIM_SPORTS = ("NFL", "NBA", "NHL")  # bsim.engine.SPORTS, without importing bsim
 NBA_COLS = [("min", "Min"), ("pts", "Pts"), ("reb", "Reb"), ("ast", "Ast"), ("fg3m", "3PM")]
 NHL_COLS = [("toi", "TOI"), ("hsog", "SOG"), ("hpts", "Pts"), ("hg", "G"), ("ha", "A"), ("hhit", "Hits"), ("hblk", "Blk")]
 NFL_COLS = [("pyds", "Pass yds"), ("cmp", "Cmp"), ("ryds", "Rush yds"), ("rec", "Rec"), ("recyds", "Rec yds"), ("td", "TD")]
@@ -6721,7 +6759,7 @@ def sim_lines(sport, D):
     """{sim game id: (lines, board rows)}: live lines pulled on this tab, else a saved board (free)."""
     D = D if isinstance(D, dict) else {}
     out = {}
-    boards = boards_cached(sport)
+    boards = boards_cached(sport, limit=20)
     for gv in boards.values() if isinstance(boards, dict) else []:
         if not isinstance(gv, dict):
             continue
@@ -6792,7 +6830,7 @@ def _am(p):
 def sim_sig(sport, D):
     """Changes whenever new stats, a new pull or new live lines come in, so cached results rerun."""
     live = st.session_state.get(f"sim_live_{sport}")
-    boards = boards_cached(sport)
+    boards = boards_cached(sport, limit=20)
     pulls = tuple(sorted(
         (str(k), ui_guard.text(v.get("pulled"), 100)
          if isinstance(v, dict) else "")
@@ -6915,7 +6953,7 @@ def sim_splits(sport, D):
     if not ww:
         st.caption(f"{who} hasn't missed enough games this season (or played enough) to compare.")
     else:
-        df = pd.DataFrame([{"Teammate": ui_guard.text(r.get("name")),
+        df = _pd().DataFrame([{"Teammate": ui_guard.text(r.get("name")),
                             "Stat": ui_guard.text(r.get("label")),
                             "With him": round(ui_guard.clamp(r["with"], -10000, 10000, 0), 1),
                             "Without him": round(ui_guard.clamp(r["without"], -10000, 10000, 0), 1),
@@ -6964,7 +7002,7 @@ def sim_splits(sport, D):
                       "When he's below": round(ui_guard.clamp(r["lo"], -10000, 10000, 0), 1),
                       "Link": ("▲ " if corr > 0 else "▼ ") + ui_guard.text(bsim.splits.strength(corr), 40),
                       "Games": int(ui_guard.clamp(r.get("n"), 0, 10000, 0))})
-    st.dataframe(pd.DataFrame(rows_), hide_index=True, width="stretch")
+    st.dataframe(_pd().DataFrame(rows_), hide_index=True, width="stretch")
     st.caption("▲ = they tend to hit together: pairing both Overs (or both Unders) in a combo or Flex entry is "
                "more likely than the separate chances suggest, and riskier if one misses. ▼ = when one is up the "
                "other tends to be down: don't stack both Overs. Strong ≥ 0.5 correlation, moderate ≥ 0.3.")
@@ -7277,7 +7315,7 @@ def sim_totals(sport, D):
             sides = R.get("sides") if isinstance(R.get("sides"), (list, tuple)) else []
             def _mean(values):
                 try:
-                    return ui_guard.clamp(float(np.mean(values)), -10000, 10000, 0)
+                    return ui_guard.clamp((sum(values) / len(values) if values else 0.0), -10000, 10000, 0)
                 except Exception:
                     return 0.0
             hs = _mean(sides[0].get("score")) if len(sides) > 0 and isinstance(sides[0], dict) else 0
@@ -7435,7 +7473,7 @@ def sim_game(sport, D):
         if len(sides) <= index or not isinstance(sides[index], dict):
             return 0.0
         try:
-            return ui_guard.clamp(float(np.mean(sides[index].get("score"))),
+            return ui_guard.clamp((lambda _v: sum(_v) / len(_v) if _v else 0.0)(list(sides[index].get("score") or [])),
                                   -10000, 10000, 0)
         except Exception:
             return 0.0
@@ -7493,12 +7531,12 @@ def sim_game(sport, D):
                     r[lab] = None
                 elif k == "td":
                     try:
-                        r[lab] = f"{ui_guard.clamp(float(np.mean(a > 0.5)), 0, 1, 0):.0%}"
+                        r[lab] = f"{ui_guard.clamp((sum(1 for _x in a if _x > 0.5) / len(a) if len(a) else 0.0), 0, 1, 0):.0%}"
                     except Exception:
                         r[lab] = None
                 else:
                     try:
-                        r[lab] = round(ui_guard.clamp(float(np.mean(a)), -10000, 10000, 0), 1)
+                        r[lab] = round(ui_guard.clamp((float(sum(a)) / len(a) if len(a) else 0.0), -10000, 10000, 0), 1)
                     except Exception:
                         r[lab] = None
             tab.append(r)
@@ -7508,7 +7546,7 @@ def sim_game(sport, D):
         total_tab = len(tab)
         tab = tab[:60]
         st.markdown(f"**{ui_guard.text(t)}** · average in the simulated games")
-        st.dataframe(pd.DataFrame(tab), hide_index=True, width="stretch")
+        st.dataframe(_pd().DataFrame(tab), hide_index=True, width="stretch")
         if total_tab > len(tab):
             st.caption(f"Showing {len(tab)} of {total_tab} players.")
         s_ = sides[i] if len(sides) > i and isinstance(sides[i], dict) else {}
@@ -7516,7 +7554,7 @@ def sim_game(sport, D):
         if sport == "NHL" and goalie_obj:
             gstats = s_.get("gStats") if isinstance(s_.get("gStats"), dict) else {}
             try:
-                saves = ui_guard.clamp(float(np.mean(gstats.get("hsv"))), 0, 1000, 0)
+                saves = ui_guard.clamp((lambda _v: float(sum(_v)) / len(_v) if _v else 0.0)(list(gstats.get("hsv") or [])), 0, 1000, 0)
             except Exception:
                 saves = 0
             svp = ui_guard.clamp(goalie_obj.get("svp"), 0, 1, 0)
@@ -7556,7 +7594,7 @@ def sim_game(sport, D):
                       "Sim − books": round((p_ - bk) * 100, 1)})
     if props:
         st.markdown("**Props on your saved pull: sim vs books (Over side)**")
-        df = pd.DataFrame(props).sort_values("Sim − books", key=abs, ascending=False)
+        df = _pd().DataFrame(props).sort_values("Sim − books", key=abs, ascending=False)
         shown = df.head(ui_guard.MAX_TABLE_ROWS)
         st.dataframe(shown, hide_index=True, width="stretch")
         if len(df) > len(shown):
@@ -7608,6 +7646,7 @@ def sim_game(sport, D):
 
 
 def sim_tab(sport):
+    _load_bsim()
     if sport not in SIM_SPORTS:
         st.info("The full-roster simulator covers the NFL, NBA and NHL. Pick one of those sports at the top.")
         return
@@ -7978,11 +8017,11 @@ for _pool_key in list(pools):
     if not (isinstance(_pool_key, tuple) and _pool_key[:1] == (sport,)):
         pools.pop(_pool_key, None)
         continue
-    pools[_pool_key] = ui_guard.render_rows(pools.get(_pool_key))[:1000]
+    pools[_pool_key] = ui_guard.render_rows(pools.get(_pool_key))[:300]
 if section == SECTIONS[0]:
     pools[(sport, "tonight")] = ui_guard.render_rows(
         tonight_tab(sport, markets, sharp, exchanges, stale_min,
-                    min_prob, alts))[:1000]
+                    min_prob, alts))[:300]
 elif section == SECTIONS[1]:
     sim_tab(sport)
 elif section == SECTIONS[2]:
@@ -7992,15 +8031,15 @@ elif section == SECTIONS[3]:
 elif section == SECTIONS[4]:
     pools[(sport, "scan")] = ui_guard.render_rows(
         scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges,
-                 stale_min, hide_flagged))[:1000]
+                 stale_min, hide_flagged))[:300]
 elif section == SECTIONS[5]:
     pool_rows = (pools.get((sport, "tonight"), [])
                  + pools.get((sport, "scan"), []))
     pool = {pk(r): r for r in ui_guard.render_rows(pool_rows)[:2000]}
     if not pool:  # direct entry in a new session: build from saved boards, free
-        boards = boards_cached(sport)
+        boards = boards_cached(sport, limit=20)
         if isinstance(boards, dict):
-            for gv in list(boards.values())[:200]:
+            for gv in list(boards.values())[:20]:
                 if not isinstance(gv, dict):
                     continue
                 judged = rejudge(gv, min_prob)

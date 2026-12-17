@@ -33,7 +33,6 @@ from logutil import log_fail, db_error_info, classify_db_error, note_success, re
 from pricing import canonical_prob, decimal, devig, fmt_odds, implied
 from names import player_key as _player_key
 
-from bsim import engine as bsim_engine
 
 import time as _time
 LOADED_AT = _time.time()  # app.py reloads this file when it changes on disk
@@ -51,19 +50,70 @@ def secret(name, default=""):
         return default
 
 
-def cache(ttl, max_entries=128):
-    """Thread-safe TTL cache, LRU-capped per function.
+def _stored_size(val):
+    """Resident bytes for a cache value, estimated from its pickle.
+    Entry-count caps alone did not bound memory: 320 season logs or
+    192 odds payloads are each hundreds of MB as live dicts even though
+    the count looks small (Streamlit Cloud OOM again after PR #101)."""
+    try:
+        import pickle as _pickle
+        return len(_pickle.dumps(val, 5))
+    except Exception:
+        return 4096
 
-    Streamlit Cloud killed the app for memory (Dec 16): the old cap was
-    4,000 entries PER cached function and expired entries were never
-    evicted, so per-player logs, odds payloads and box scores from every
-    slate since boot stayed resident. Now expired entries purge on every
-    insert and the store is LRU-trimmed to max_entries. Returns copies,
-    so callers can't change what's cached."""
+
+def trim_memory():
+    """Return freed arenas to the OS after a big transient (board load,
+    slate pull). Python/glibc otherwise hold the peak RSS forever, so
+    one 13-game pull keeps the process at its high-water mark and the
+    next rerun tips it over Streamlit Cloud's limit."""
+    try:
+        import gc as _gc
+        _gc.collect()
+    except Exception:
+        pass
+    try:
+        import ctypes as _ctypes
+        _ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
+
+
+def cache(ttl, max_entries=128, max_bytes=8 * 1024 * 1024):
+    """Thread-safe TTL cache, LRU-capped by entries AND resident bytes.
+
+    Large payloads (odds responses, season logs, box scores) are stored
+    zlib-compressed pickle and re-inflated per hit: resident cost drops
+    roughly 5-10x versus live dicts, and every hit is still an
+    independent copy, so callers can't mutate what's cached. Small
+    values keep the old deepcopy path. Eviction is LRU until both the
+    entry cap and the byte budget fit; a single value bigger than the
+    whole budget is returned but not retained."""
     from collections import OrderedDict
 
     def deco(fn):
         store, lock = OrderedDict(), threading.Lock()
+        budget = max(65536, int(max_bytes))
+
+        def _pack(val):
+            size = _stored_size(val)
+            if size > 16384:
+                try:
+                    import pickle as _pickle
+                    import zlib as _zlib
+                    blob = _zlib.compress(_pickle.dumps(val, 5), 6)
+                    return ("z", blob), len(blob) + 128
+                except Exception:
+                    pass
+            return ("o", copy.deepcopy(val)), size + 128
+
+        def _unpack(packed):
+            kind, payload = packed
+            if kind == "z":
+                import pickle as _pickle
+                import zlib as _zlib
+                return _pickle.loads(_zlib.decompress(payload))
+            return copy.deepcopy(payload)
 
         def wrapper(*args, **kw):
             key = (args, tuple(sorted(kw.items())))
@@ -72,18 +122,28 @@ def cache(ttl, max_entries=128):
                 hit = store.get(key)
                 if hit and now - hit[0] < ttl:
                     store.move_to_end(key)
-                    return copy.deepcopy(hit[1])
-                if hit:
-                    store.pop(key, None)
+                    packed = hit[1]
+                else:
+                    if hit:
+                        store.pop(key, None)
+                    packed = None
+            if packed is not None:
+                return _unpack(packed)
             val = fn(*args, **kw)
-            with lock:
-                for k in [k for k, v in store.items() if now - v[0] >= ttl]:
-                    store.pop(k, None)
-                store[key] = (now, val)
-                store.move_to_end(key)
-                while len(store) > max(1, int(max_entries)):
-                    store.popitem(last=False)
-            return copy.deepcopy(val)
+            packed, size = _pack(val)
+            if size <= budget:
+                with lock:
+                    for k in [k for k, v in store.items()
+                              if now - v[0] >= ttl]:
+                        store.pop(k, None)
+                    store[key] = (now, packed, size)
+                    store.move_to_end(key)
+                    total = sum(v[2] for v in store.values())
+                    while store and (len(store) > max(1, int(max_entries))
+                                     or total > budget):
+                        _k, _v = store.popitem(last=False)
+                        total -= _v[2]
+            return val
 
         def clear_matching(pred):
             with lock:
@@ -96,6 +156,7 @@ def cache(ttl, max_entries=128):
         wrapper.clear = clear
         wrapper.clear_matching = clear_matching
         wrapper._store = store  # tests / memory audits
+        wrapper._budget = budget
         wrapper.__wrapped__ = fn
         return wrapper
     return deco
@@ -556,7 +617,7 @@ def _safe_request_error(exc):
     return type(exc)(redact(exc), response=getattr(exc, "response", None))
 
 
-@cache(300, max_entries=192)
+@cache(300, max_entries=96, max_bytes=24*1024*1024)
 def get(url, **params):
     """Cached for 5 minutes so re-runs don't burn API credits."""
     try:
@@ -564,7 +625,12 @@ def get(url, **params):
         r.raise_for_status()
     except requests.RequestException as e:
         raise _safe_request_error(e) from None
-    return r.json(), r.headers.get("x-requests-remaining")
+    import sys as _sys
+    text = getattr(r, "text", None)
+    data = (json.loads(text, object_hook=lambda d: {
+        _sys.intern(k): v for k, v in d.items()})
+        if text else r.json())
+    return data, r.headers.get("x-requests-remaining")
 
 
 def evict_cached_odds(event_id=None):
@@ -613,7 +679,14 @@ def sb(method, table, params=None, json=None, prefer=None):
             err.db_code = err.db_message = None
         raise err
     note_success(table)
-    return r.json() if r.text else None
+    if not getattr(r, "text", None):
+        return r.json() if getattr(r, "content", None) else None
+    # Intern dict keys while parsing: a night of boards is ~500k row
+    # dicts, and json.loads otherwise allocates a fresh copy of every
+    # key string ("book_lines", "prob", ...) for every row.
+    import sys as _sys
+    return json.loads(r.text, object_hook=lambda d: {
+        _sys.intern(k): v for k, v in d.items()})
 
 
 # ---------- settings you can change from the app (stored in Supabase) ----------
@@ -1011,7 +1084,7 @@ def analyze(event, sport, stale_min):
 
 
 # ---------- everything else that moves a bet ----------
-@cache(900, max_entries=8)
+@cache(900, max_entries=8, max_bytes=6*1024*1024)
 def _injuries_raw(espn_path):
     """The league injury payload, fetched once per league per 15 min.
     injuries() used to cache per team-pair, so every game on the slate
@@ -1157,7 +1230,7 @@ def espn_match(espn_path, start, home, away):
     return (e, comp) if _gap((e, comp, _)) <= 6 * 3600 else (None, None)
 
 
-@cache(45, max_entries=24)
+@cache(45, max_entries=16, max_bytes=6*1024*1024)
 def _espn_scoreboard(espn_path, day, extra=()):
     """Raw ESPN scoreboard events for one sports day. Display-only and
     fail-soft: short timeout, failures cached briefly and logged at debug
@@ -1267,7 +1340,7 @@ def weather_at(lat, lon, start_iso):
         log_fail("core", _exc); return None
 
 
-@cache(600, max_entries=96)
+@cache(600, max_entries=48, max_bytes=6*1024*1024)
 def summary_context(espn_path, espn_id):
     """Lineup + officials crew from ONE ESPN summary fetch (gameInfo carries
     the crew; it was previously fetched and thrown away)."""
@@ -1353,7 +1426,7 @@ def game_context(sport, espn_path, games):
     return ctx
 
 
-@cache(900, max_entries=48)
+@cache(900, max_entries=32, max_bytes=6*1024*1024)
 def news(espn_path, words):
     """Latest ESPN headlines that mention a team or player we're betting on."""
     try:
@@ -1394,7 +1467,7 @@ def stat_value(d, market):
     return None
 
 
-@cache(21600, max_entries=48)
+@cache(21600, max_entries=32, max_bytes=8*1024*1024)
 def roster_info(espn_path, team_id):
     """{player key: {id, pos, head}} for a team (head = ESPN headshot URL)."""
     try:
@@ -1414,7 +1487,7 @@ def roster(espn_path, team_id):
     return {k: v["id"] for k, v in roster_info(espn_path, team_id).items()}
 
 
-@cache(10800, max_entries=320)
+@cache(10800, max_entries=160, max_bytes=16*1024*1024)
 def gamelog(espn_path, athlete_id):
     """Most recent regular-season games, newest first, as {statName: value} dicts."""
     try:
@@ -1445,7 +1518,7 @@ def gamelog(espn_path, athlete_id):
     return games  # the whole season, newest first (for home/away and head-to-head splits)
 
 
-@cache(10800, max_entries=96)
+@cache(10800, max_entries=48, max_bytes=8*1024*1024)
 def team_games(espn_path, team_id):
     """A team's last 10 finished games, newest first: date, opponent, points for/against."""
     try:
@@ -2685,7 +2758,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             by_ev.setdefault(r["event_id"], []).append(r)
         for rs in by_ev.values():
             try:
-                bsim_engine.prop_checks(sport, rs, rs[0].get("home", ""), rs[0].get("away", ""))
+                __import__('bsim.engine', fromlist=['prop_checks']).prop_checks(sport, rs, rs[0].get("home", ""), rs[0].get("away", ""))
             except Exception as _exc:
                 log_fail("core", _exc)
                 continue
@@ -4028,7 +4101,7 @@ def graded_rows(select, extra=None, optional=()):
     return rows
 
 
-@cache(3600, max_entries=2)
+@cache(3600, max_entries=2, max_bytes=12*1024*1024)
 def tier_picks():
     """Graded PLAY and HIGH picks (verdict, result, prob only) for the
     record line above Highlighted bets. A few hundred small rows."""
@@ -4043,14 +4116,14 @@ def tier_picks():
         return []
 
 
-@cache(21600, max_entries=2)
+@cache(21600, max_entries=2, max_bytes=12*1024*1024)
 def _graded_picks():
     return graded_rows("sport,prob,result,book_probs,model_prob,model_checks,"
                        "event_id,commence_time,market,selection,side,point,price,verdict",
                        optional=("market_prob", "board_pulled_at", "sim_prob"))
 
 
-@cache(3600, max_entries=2)
+@cache(3600, max_entries=2, max_bytes=12*1024*1024)
 def accuracy_rows():
     """Graded bets with the app's and the books' chances, for the nightly
     accuracy check. Never raises: the check is a view, not a gate."""
@@ -4083,7 +4156,7 @@ def validation_rows():
 LINE_HIST_EVENTS = 400  # most recent graded games whose line history learning reads
 
 
-@cache(21600, max_entries=4)
+@cache(21600, max_entries=4, max_bytes=8*1024*1024)
 def _line_history(events):
     """{(event_id, market, selection, side, point): [(taken_at, fair chance), ...]}
     from snapshots before each game, oldest first. Timed tuples let closing
@@ -4341,8 +4414,7 @@ def _fit_market_blend(rows, close=None, force=False):
     Uses a separate read so a database without the sim columns cannot wipe the
     rest of learning.
     """
-    from bsim import engine as bsim_engine
-    # Sidebar calls this on every Streamlit rerun just to print blend_line;
+        # Sidebar calls this on every Streamlit rerun just to print blend_line;
     # refitting (and re-reading graded rows) each tap is pure waste. A
     # no-close call reuses any fresh fit; a with-close call only reuses a
     # fresh with-close fit, so learn()'s richer fit is never masked.
@@ -4384,7 +4456,7 @@ def _fit_market_blend(rows, close=None, force=False):
             w, info = learn_mod.pick_blend([q[:3] for q in quads], weights=gw, groups=groups)
         n = info.get("n") or len(quads)
         if w is not None:
-            bsim_engine.BLEND[key] = w
+            __import__('bsim.engine', fromlist=['BLEND']).BLEND[key] = w
             report["adopted"].append((key[0], key[1], w, n))
         elif "need" in (info.get("reason") or ""):
             report["waiting"].append(key)
@@ -4622,7 +4694,7 @@ def load_user_weights():
                 USER_W[k] = min(3.0, max(0.0, w))
 
 
-@cache(600, max_entries=2)
+@cache(600, max_entries=2, max_bytes=12*1024*1024)
 def backtest_picks():
     """Graded picks that have the stats model's check-by-check numbers saved."""
     return graded_rows("sport,market,price,prob,model_prob,model_checks,result",
@@ -4689,7 +4761,7 @@ def backtest(weights, edge=0.02):
 
 
 # ---------- tonight: game list → one game ----------
-@cache(300, max_entries=8)
+@cache(300, max_entries=8, max_bytes=4*1024*1024)
 def list_events(sport):
     """Upcoming games. The Odds API's events list is free (0 credits)."""
     data, _ = get(f"{BASE}/{SPORTS[sport][0]}/events", apiKey=odds_key())
@@ -4921,7 +4993,7 @@ def save_board(gv):
 BOARD_LOAD_CHUNK = 3
 
 
-def load_boards(sport, event_ids=None, strict=False):
+def load_boards(sport, event_ids=None, strict=False, limit=None):
     """Stored boards for upcoming games: {event_id: gv}.
 
     Lists the matching boards first (ids only), then reads their rows
@@ -4940,6 +5012,8 @@ def load_boards(sport, event_ids=None, strict=False):
         log_fail("core", _exc)
         if strict: raise
         return {}
+    if limit:
+        ids = ids[:max(1, int(limit))]
     cols = "event_id,sport,home_team,away_team,commence_time,pulled_at,rows,ctx"
 
     def read(chunk):
@@ -4998,6 +5072,7 @@ def load_boards(sport, event_ids=None, strict=False):
                      "commence_time": b["commence_time"]}}
     if failed is None:
         clear_where("core.read_chunk", "saved boards")
+    trim_memory()
     return out
 
 
@@ -5053,7 +5128,7 @@ def rejudge(gv, min_prob):
     return gv
 
 
-@cache(120, max_entries=8)
+@cache(120, max_entries=8, max_bytes=6*1024*1024)
 def kalshi_board(sport):
     """Open Kalshi markets for this sport. Warnings are kept for the stale-data badge."""
     global KALSHI_WARNINGS
@@ -6144,14 +6219,19 @@ def iso(dt):
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-@cache(86400, max_entries=32)
+@cache(86400, max_entries=16, max_bytes=8*1024*1024)
 def hist_get(path, **params):
     try:
         r = requests.get(f"{HIST}/{path}", params={"apiKey": odds_key(), **params}, timeout=40)
         r.raise_for_status()
     except requests.RequestException as e:
         raise _safe_request_error(e) from None
-    return r.json(), r.headers.get("x-requests-remaining"), r.headers.get("x-requests-last")
+    import sys as _sys
+    text = getattr(r, "text", None)
+    data = (json.loads(text, object_hook=lambda d: {
+        _sys.intern(k): v for k, v in d.items()})
+        if text else r.json())
+    return data, r.headers.get("x-requests-remaining"), r.headers.get("x-requests-last")
 
 
 def n_regions(sharp, exchanges):
