@@ -2081,10 +2081,23 @@ def _pick_guard(xs, ws, groups, min_n):
         return fn([xs[i] for i in idx], lambda x: _guard_raw(x[0], x[1], cap, k), [ws[i] for i in idx])
 
     best = min(((c, k) for c in GUARD_CAPS for k in GUARD_TEMPERS), key=lambda ck: score(*ck, tr))
-    base, new = score(GUARD_CAP, 1.0, ho), score(*best, ho)
-    base_ll, new_ll = score(GUARD_CAP, 1.0, ho, _wlogloss), score(*best, ho, _wlogloss)
-    info.update(cap=best[0], k=best[1], holdout=round(new, 5), default=round(base, 5))
-    if best != (GUARD_CAP, 1.0) and new < base - ADOPT_MARGIN_BRIER and new_ll <= base_ll + LOGLOSS_GUARD:
+    # Judge the candidate where it bites: the held-out rows on which it and
+    # the default give different numbers. Rows inside both caps add nothing
+    # but zeros to the comparison, and on a market where the number only
+    # strays far from the books now and then (the sim's big rebound calls)
+    # those zeros buried a real gain: on 190 rebound rows 8+ points from the
+    # books the 5-point cap scored 0.2397 and a 15-point cap 0.2303, while
+    # the all-rows mean moved by less than the margin.
+    bind = [i for i in ho if abs(_guard_raw(xs[i][0], xs[i][1], *best)
+                                 - _guard_raw(xs[i][0], xs[i][1], GUARD_CAP, 1.0)) > 1e-9]
+    n_bind = n_eff([ws[i] for i in bind])
+    base, new = score(GUARD_CAP, 1.0, bind), score(*best, bind)
+    base_ll, new_ll = score(GUARD_CAP, 1.0, bind, _wlogloss), score(*best, bind, _wlogloss)
+    info.update(cap=best[0], k=best[1], n_binding=round(n_bind),
+                holdout=round(new, 5) if new is not None else None,
+                default=round(base, 5) if base is not None else None)
+    if best != (GUARD_CAP, 1.0) and n_bind >= 20 and new is not None and base is not None \
+            and new < base - ADOPT_MARGIN_BRIER and new_ll <= base_ll + LOGLOSS_GUARD:
         return {"cap": best[0], "k": best[1]}, {**info, "adopted": True}
     return None, {**info, "adopted": False, "reason": "the default guard did as well on the newest games"}
 

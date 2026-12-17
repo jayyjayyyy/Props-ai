@@ -715,3 +715,19 @@ a night. Sidebar line "Books corrected" reports whatever is in force.
 Also this round: the board's hero block is gone (its matchup and counts were the game header and
 the strip right under it); the sim's part picker and the market chips swipe in one row on phones;
 the Record section shows every highlighted kind with W-L, hit, said and ROI.
+
+### Guard gate judged where the cap bites (adopted)
+
+On the stamped rows 8+ points from the books (the sim's big calls), widening the cap improves
+every number: Rebounds (190 rows) Brier 0.2397 / 0.2335 / 0.2303 at caps 5 / 10 / 15 and the bets
+at -110 go +9% / +29% / +39% ROI; Pts+Reb+Ast (278 rows) 0.2422 / 0.2324 / 0.2285 and +7% / +32% /
++44%; Points (16 rows) the other way. `fit_guard`'s gate compared mean Brier over all held-out rows,
+where the rows inside both caps contribute zeros that bury that gain. It now compares on the rows
+where the candidate and the default differ (n_binding, at least 20 effective). On the live rows the
+rebounds cap still does not clear on the newest slice (4 games of binding rows: 0.2258 vs 0.2253):
+in-sample it is the strongest thing in the record, out of sample there is not enough yet. The gate
+now asks the right question and opens on its own.
+
+Pipeline check: on Dec 17 every NBA (13/13) and NHL (4/4) game had a board inside 3 h of tip, so
+the play window is being met by the pre-game pull; Dec 15 missed it (1 of 11), a night with no
+plays by design.
