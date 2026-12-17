@@ -151,6 +151,10 @@ def _stored_log(espn_path, pid):
             "select": "espn_event_id,game_date,opponent_id,opponent_abbr,"
                       "home_away,team_id,stats",
             "league": f"eq.{league}", "player_id": f"eq.{pid}",
+            # Finals-memory rows only: historical-warehouse rows
+            # (source history_*) are reference/training data and must
+            # never enter a live projection until the gate passes.
+            "source": "not.like.history*",
             "played": "eq.true", "order": "game_date.desc",
             "limit": "100"}) or []
     except Exception:
