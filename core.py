@@ -601,6 +601,12 @@ def prob_meta(r):
         "_meta_p_pre_fade": _finite_prob(r.get("p_pre_fade")),
         "_meta_p_pre_sim_share": _finite_prob(r.get("p_pre_sim_share")),
         "_meta_p_pre_move": _finite_prob(r.get("p_pre_move")),
+        # Blocking checks' pass/fail, so learn.fit_check_value can tell
+        # which checks actually separate winners from losers.
+        "_meta_checks": ({c["key"]: c["status"][0] for c in r["profile_checks"]
+                          if isinstance(c, dict) and c.get("key") and (c.get("blocks") or c.get("demoted"))
+                          and c.get("status") in ("pass", "fail")}
+                         if isinstance(r.get("profile_checks"), list) else None) or None,
         "_meta_anchor_cal": _pct_prob(r.get("anchor_cal")),
         "_meta_move_edge_w": _num(r.get("move_edge_w")),
         "_meta_sim_share_w": _num(r.get("sim_share_w")),
@@ -5626,6 +5632,13 @@ def _learn_impl():
                                         "info": dict(learn_mod.LAST_SHARP)}
     except Exception as _exc:
         log_fail("sharp anchor", _exc)
+    # Which blocking checks earn their place (learn.fit_check_value).
+    try:
+        LEARN_REPORT["check_value"] = {"demoted": {k: sorted(v) for k, v in
+                                                   learn_mod.fit_check_value(oldest).items()},
+                                       "info": dict(learn_mod.LAST_CHECK_VALUE)}
+    except Exception as _exc:
+        log_fail("check value", _exc)
     # The books' own number, corrected where graded rows show it is off (learn.fit_anchor_cal).
     try:
         LEARN_REPORT["anchor_cal"] = {"cal": learn_mod.fit_anchor_cal(oldest),
@@ -6043,6 +6056,16 @@ def learn_summary():
         out.append(("Sharp books", f"The market anchor is {round(learn_mod.SHARP_PRIOR_W * 100)}% the sharp books "
                     "(Pinnacle, exchanges) when they price the line; a learned share per sport turns on once "
                     "graded bets pick one."))
+    # Blocking checks that graded bets say add nothing.
+    cd = {k: sorted(v) for k, v in (learn_mod.CHECK_DEMOTE or {}).items()}
+    if cd:
+        out.append(("Checks demoted", "; ".join(f"{'all sports' if k == '*' else k}: {', '.join(v)}"
+                                                for k, v in sorted(cd.items()))
+                    + ". Passing these did no better against the books than failing them, across "
+                    "several nights held out — shown on the card, no longer blocking a PLAY."))
+    else:
+        out.append(("Checks demoted", "Every blocking check still blocks. Each one's pass/fail is saved with "
+                    "every graded bet; a check is shown-only once passes stop beating fails across nights."))
     # The books' number, corrected per market where the record says it is off.
     ac = {k: v for k, v in (learn_mod.ANCHOR_CAL or {}).items() if v != (0.0, 1.0)}
     if ac:

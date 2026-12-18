@@ -688,6 +688,104 @@ def fit_anchor_cal(rows, min_train=ANCHOR_MIN_TRAIN):
     return {k: v for k, v in out.items() if v != (0.0, 1.0)}
 
 
+# ---------- which blocking checks earn their place ----------
+# Each graded board bet saves its blocking checks' pass/fail
+# (_meta_checks). A check is worth blocking on only if bets that pass it
+# beat the books by more than bets that fail it. On the one stamped NBA
+# night (Dec 17) the opponent-defense check was backwards (passes -2.3 pts
+# vs the books, fails +4.2) while last-10 and head-to-head worked; one
+# night of correlated props proves nothing, so this is learned across
+# nights and held out, never hard-coded.
+CHECK_DEMOTE = {}            # sport or "*" -> set of check keys shown but not blocking
+CHECK_MIN_N = 80.0           # effective rows per side (pass and fail) in the training slice
+CHECK_MIN_HOLD = 40.0        # ...and in the held-out slice
+CHECK_MIN_NIGHTS = 3         # distinct nights in the whole sample
+CHECK_GAP_PP = 1.0           # pass must trail fail by this many points, both slices
+NEVER_DEMOTE = {"staleness", "kalshi", "floor", "agree", "edge_ceiling", "timing", "books", "lean"}
+LAST_CHECK_VALUE = {}
+
+
+def demoted_checks(sport):
+    out = set(CHECK_DEMOTE.get("*") or ())
+    out |= set(CHECK_DEMOTE.get(_key(sport)) or ())
+    return out
+
+
+def _gap(items):
+    """(pass residual - fail residual) in points, weighted, + its SE; None if thin."""
+    acc = {"p": [0.0, 0.0, 0.0], "f": [0.0, 0.0, 0.0]}
+    for st, resid, w in items:
+        a = acc[st]
+        a[0] += w
+        a[1] += w * resid
+        a[2] += w * resid * resid
+    if acc["p"][0] <= 0 or acc["f"][0] <= 0:
+        return None, None, 0.0, 0.0
+    mp, mf = acc["p"][1] / acc["p"][0], acc["f"][1] / acc["f"][0]
+    vp = max(1e-9, acc["p"][2] / acc["p"][0] - mp * mp)
+    vf = max(1e-9, acc["f"][2] / acc["f"][0] - mf * mf)
+    se = math.sqrt(vp / acc["p"][0] + vf / acc["f"][0])
+    return (mp - mf) * 100, se * 100, acc["p"][0], acc["f"][0]
+
+
+def fit_check_value(rows):
+    """Demote a blocking check when bets that passed it did no better
+    against the books than bets that failed it: the pass-minus-fail
+    residual (result - books) must be below -CHECK_GAP_PP in the older 70%
+    AND the newest 30% (event-blocked, game-weighted so one game's props
+    count once), the held-out gap 2 SE below zero, enough rows on both
+    sides of both slices, across CHECK_MIN_NIGHTS nights. Per sport and
+    pooled. Rows oldest first, each with book_probs._meta_checks
+    {key: "p" | "f"}, market_prob and a result. Returns {scope: set}."""
+    rows = [r for r in rows or [] if isinstance(r, dict)
+            and r.get("result") in ("win", "loss", "hit")
+            and _prob(r.get("market_prob")) is not None
+            and isinstance((r.get("book_probs") or {}).get("_meta_checks"), dict)]
+    out, report = {}, {}
+    scopes = {"*": rows}
+    for r in rows:
+        scopes.setdefault(_key(r.get("sport")), []).append(r)
+    for scope, rs in scopes.items():
+        nights = {str(r.get("commence_time") or "")[:10] for r in rs}
+        gw = group_weights(rs)
+        tr_i, ho_i = blocked_split([r.get("event_id") or None for r in rs])
+        keys = set()
+        for r in rs:
+            keys |= set(r["book_probs"]["_meta_checks"])
+        rep, demote = {}, set()
+        for k in sorted(keys - NEVER_DEMOTE):
+            def items(idx):
+                out_ = []
+                for i in idx:
+                    st = rs[i]["book_probs"]["_meta_checks"].get(k)
+                    if st in ("p", "f"):
+                        y = 1.0 if rs[i]["result"] in ("win", "hit") else 0.0
+                        out_.append((st, y - _prob(rs[i]["market_prob"]), gw[i]))
+                return out_
+            g_tr, _se_tr, ptr, ftr = _gap(items(tr_i))
+            g_ho, se_ho, pho, fho = _gap(items(ho_i))
+            info = {"gap_train": round(g_tr, 2) if g_tr is not None else None,
+                    "gap_holdout": round(g_ho, 2) if g_ho is not None else None,
+                    "se_holdout": round(se_ho, 2) if se_ho is not None else None,
+                    "n_pass": round(ptr + pho), "n_fail": round(ftr + fho), "nights": len(nights)}
+            ok = (g_tr is not None and g_ho is not None
+                  and min(ptr, ftr) >= CHECK_MIN_N and min(pho, fho) >= CHECK_MIN_HOLD
+                  and len(nights) >= CHECK_MIN_NIGHTS
+                  and g_tr <= -CHECK_GAP_PP and g_ho <= -CHECK_GAP_PP and g_ho + 2 * se_ho < 0)
+            info["demoted"] = ok
+            if ok:
+                demote.add(k)
+            rep[k] = info
+        report[scope] = rep
+        if demote:
+            out[scope] = demote
+    CHECK_DEMOTE.clear()
+    CHECK_DEMOTE.update(out)
+    LAST_CHECK_VALUE.clear()
+    LAST_CHECK_VALUE.update(report)
+    return out
+
+
 MOVE_LAMBDA = {}      # sport -> share of a line move (open -> board) added to the chance
 MOVE_CAP_PP = 3.0     # most a move can add, in points
 LAST_MOVE = {}

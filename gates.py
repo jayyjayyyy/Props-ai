@@ -453,8 +453,28 @@ def evaluate(r, profile):
     else:
         _add(checks, "agree", "Model and sim agree", "na", "No sim on this bet", blocks=False)
 
+    # Checks graded bets say add nothing (learn.fit_check_value): passing
+    # them did no better against the books than failing them, across
+    # several nights held out. Still shown, never blocking.
+    demoted = _demoted_checks(r.get("sport"))
+    if demoted:
+        for c in checks:
+            if c.get("key") in demoted and c.get("blocks"):
+                c["blocks"] = False
+                c["demoted"] = True
+                c["detail"] = (c.get("detail") or "") + \
+                    " · shown only: on your graded bets, passing this did no better than failing it"
     r["profile_checks"] = checks
     return checks
+
+
+def _demoted_checks(sport):
+    """Check keys learn.fit_check_value demoted for this sport (or pooled)."""
+    try:
+        import learn
+        return learn.demoted_checks(sport)
+    except Exception:
+        return set()
 
 
 def justin_verdict(r):

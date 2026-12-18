@@ -102,6 +102,8 @@ def why_pick(r, limit=3):
     for c in r.get("profile_checks") or []:
         label, detail = c.get("label") or "", (c.get("detail") or "").strip()
         text = f"{label}: {detail}" if detail else label
+        if c.get("demoted"):
+            continue   # learned to add nothing: shown on the checks list, not a reason or a risk
         if c.get("status") == "pass" and text:
             reasons.append(text)
         elif c.get("status") in ("fail", "pending", "caution") and text:

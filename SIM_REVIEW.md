@@ -753,3 +753,38 @@ fallbacks), adopted only when that market's own held-out slice improves. Live ro
 adopts (sim x2.0, projection x0.4, last-5 x0.4, last-10 x0.6; held-out Brier 0.2478 vs 0.2536),
 Points adopts (last-10 x1.44, season x1.32, sim x1.53, head-to-head x0.4; 0.2424 vs 0.2446),
 Assists adopts (projection x1.5, last-10 x1.4, sim x1.7); Rebounds and 3PM keep the sport's set.
+
+## Round 17 (Dec 18): every blocking check has to earn its place
+
+Merged main (#120-#126) first: the base stylesheet moved to app_style.py on main, so this branch's
+CSS was three-way merged into app_style.BASE_CSS; one `_pct_prob` (main's); the anchor is the
+consensus first, then main's `market_anchor`, then the sharp tilt; the calibration nudge's guard
+cap is read per market. 780 tests passed after the merge.
+
+Justin's PLAY needs every blocking check to pass, but nothing ever measured whether passing a
+check means a bet does better. Joining saved boards to graded outcomes (NBA props), pass vs fail,
+result minus the books:
+
+| check | passes | fails |
+|---|---|---|
+| Opponent defense | -2.3 pts (n=3,228) | **+4.0 (n=1,803)** |
+| Season vs line | -2.6 (n=1,973) | +1.3 (n=4,049) |
+| Last 10 | **+2.3** (n=1,923) | -1.1 (n=4,099) |
+| Head to head | **+2.4** (n=1,882) | -1.6 (n=2,870) |
+
+So the defense check looked backwards, which would mean it blocks the better bets. But nearly all of
+those rows are one night (Dec 17, 13 games), and one game's props move together; by night the
+defense gap is -0.6 on Dec 15 and -6.5 on Dec 17. Not proof. So nothing is hard-coded; the
+app now tracks it:
+
+- Every graded bet saves its blocking checks' pass/fail (`_meta_checks`, via `prob_meta`).
+- `learn.fit_check_value`: per sport and pooled, the pass-minus-fail residual must be below -1 pt
+  on the older 70% AND the newest 30% (event-blocked, game-weighted), the held-out gap 2 SE below
+  zero, 80+ effective rows each side in training and 40+ held out, across 3+ nights. Safety checks
+  (freshness, Kalshi ask, floor, model/sim agree, edge ceiling, timing, books-clear, lean) are
+  never demoted.
+- `gates.evaluate` marks a demoted check `demoted`, still shown, no longer blocking; the card's
+  "why" panel stops listing it as a risk. Sidebar line "Checks demoted" says what is in force.
+
+Cohort tables (market band x lean x sim gap, residual vs the books) were also tested out of
+sample: 0.2378-0.2397 held-out Brier vs the app's 0.2385. No gain, not adopted.
