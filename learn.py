@@ -22,7 +22,7 @@ MIN_PLATT = 15
 # Market blend: only replace the 0.8 prior when a held-out slice says so.
 MIN_BLEND = 80
 MIN_ISO = 200
-MAX_MODEL_W = 0.5  # model's share of the market blend until a held-out slice says more
+MAX_MODEL_W = 0.5  # kept for older callers; the shipped share is DEFAULT_MODEL_W (see _shrink)
 SHRINK_K = 30
 MIN_TRAIN = 80
 
@@ -169,26 +169,29 @@ def fit_isotonic(ps, ys, weights=None):
     return predict
 
 
-DEFAULT_MODEL_W = 0.20  # zero graded bets: 20% model, 80% pure market anchor
+DEFAULT_MODEL_W = 0.20  # 20% model, 80% pure market anchor, until a held-out slice says otherwise
 
 
 def _shrink(p_model, p_market, n, k=SHRINK_K, market_w=None):
+    """The stats model's number mixed with the books': DEFAULT_MODEL_W of the model unless a
+    held-out slice picked another weight (market_w, from pick_blend).
+
+    The model's share used to climb from 20% toward 50% as graded bets piled up (35% at 30
+    bets, 46% at 200) whether or not the model had beaten the books on them. A bigger sample
+    makes the calibration curve more reliable; it does not make the model better than the
+    market. On the graded NBA, NHL and NFL boards of Dec 12-17 2026 (69 games, about 2,800
+    player and team lines) the books alone scored at least as well as any mix with 20% or
+    more of the raw model, for props and for team lines in each sport, and keeping 40% of
+    the app's move away from the books scored better than keeping all of it in each sport.
+    So the share now stays at 20% for any sample size, and only pick_blend's holdout can
+    raise or lower it. n and k are accepted for older callers."""
     p_model, p_market = _prob(p_model), _prob(p_market)
     if p_model is None:
         return p_market
     if p_market is None:
         return p_model
-    n = _finite(n) or 0.0
-    k = _finite(k)
-    k = k if k is not None and k > 0 else SHRINK_K
     market_w = _prob(market_w) if market_w is not None else None
-    if market_w is not None:
-        w = 1 - market_w
-    elif n <= 0:
-        w = DEFAULT_MODEL_W
-    else:
-        # Grow from the zero-sample prior toward the cap, never jumping.
-        w = DEFAULT_MODEL_W + (MAX_MODEL_W - DEFAULT_MODEL_W) * n / (n + k)
+    w = DEFAULT_MODEL_W if market_w is None else 1 - market_w
     return w * p_model + (1 - w) * p_market
 
 
@@ -1538,7 +1541,8 @@ def fit(rows):
                 spec["half_life"] = hl
         # Let a held-out slice say how far to trust the model over the market.
         with_m = [x for x in xs if x[2] is not None]
-        mw, info = pick_blend([(x[2], x[0], x[1]) for x in with_m], prior=1 - MAX_MODEL_W,
+        # Judged against what ships without it: DEFAULT_MODEL_W of the model.
+        mw, info = pick_blend([(x[2], x[0], x[1]) for x in with_m], prior=1 - DEFAULT_MODEL_W,
                               weights=[x[4] for x in with_m],
                               groups=[x[6] for x in with_m])
         if mw is not None:

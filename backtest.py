@@ -196,9 +196,16 @@ def run(rows, base_weights=None, folds=FOLDS, gate_ev=None):
         train_xs = [(p, y, w) for _b, _s, p, y, _t, w, _eid in sim_cal.samples(train)]
         alpha, beta, _info = sim_cal._gate(train_xs) if train_xs else (None, None, {})
         if alpha is not None:
-            add("sim_cal", lambda r, a=alpha, b=beta: (
-                sim_cal._sigmoid(a + b * sim_cal._logit(_sim_p(r)))
-                if _sim_p(r) is not None else None))
+            # The residual is fitted on the Over's chance (sim_cal.samples),
+            # so an Under is corrected as its Over and turned back.
+            def resid_p(r, a=alpha, b=beta):
+                p = _sim_p(r)
+                if p is None:
+                    return None
+                under = r.get("side") in learn_mod.UNDER_SIDES
+                q = sim_cal._sigmoid(a + b * sim_cal._logit(1.0 - p if under else p))
+                return 1.0 - q if under else q
+            add("sim_cal", resid_p)
         # Direct over-space CAL candidate: per-bucket fit on training raw
         # rows only, applied to test rows carrying a raw_over. Buckets
         # without enough training raw rows simply don't score.
