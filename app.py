@@ -4885,7 +4885,8 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
     try:
         _cov = core.setting("pull_coverage") if core.SB_ON else None
         import logutil as _lu
-        _cline = _lu.credit_line(_cov, res.get("credits"))
+        _cline = _lu.credit_line(_cov, res.get("credits"),
+                                 credits_at=st.session_state.get("res_at"))
         if _cline:
             st.caption(_cline)
     except Exception:

@@ -212,30 +212,62 @@ def _age_min(iso, now):
         return None
 
 
-def credit_line(coverage, credits_left=None, floor=1500):
+def _when(v):
+    """ISO text or datetime -> aware UTC datetime, or None."""
+    from datetime import datetime, timezone
+    if isinstance(v, datetime):
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+    try:
+        t = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def _int(v):
+    if v in (None, "", "—") or isinstance(v, bool):
+        return None
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def credit_line(coverage, credits_left=None, floor=1500, credits_at=None, now=None):
     """One Tonight line on odds credits: what's left, today's paced budget
     and whether the scheduled pull is paused under its floor. Pure; ""
     when there is nothing to say. coverage is the pull_coverage setting
-    (dict or JSON text); credits_left is the live board's count, which
-    wins over the pull's saved one."""
+    (dict or JSON text, stamped "at" when saved); credits_left is the live
+    board's count, read at credits_at. The newer of the two balances wins.
+    The budget figures are shown only when the pull saved them today
+    (Eastern), and "used" is only shown next to the balance it came from."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
     cov = _as_dict(coverage)
     try:  # the scheduled pull saves its own floor (MIN_CREDITS)
         floor = int(cov.get("min_credits", floor))
     except (TypeError, ValueError):
         pass
-    left = credits_left if credits_left not in (None, "", "—") else cov.get("credits_left")
-    try:
-        left = int(float(left))
-    except (TypeError, ValueError):
-        left = None
+    cov_at, live_at = _when(cov.get("at")), _when(credits_at)
+    live, saved = _int(credits_left), _int(cov.get("credits_left"))
+    if live is not None and not (saved is not None and cov_at and live_at and cov_at > live_at):
+        left, from_pull = live, False
+    else:
+        left, from_pull = saved, saved is not None
+    et = ZoneInfo("America/New_York")
+    now = _when(now) or datetime.now(timezone.utc)
+    today_ok = cov_at is None or cov_at.astimezone(et).date() == now.astimezone(et).date()
     bits = []
     if left is not None:
         bits.append(f"{left:,} left")
     pace = _as_dict(cov.get("pace"))
     budget, spent = pace.get("budget"), pace.get("spent")
-    if isinstance(budget, (int, float)) and not isinstance(budget, bool):
-        used = (f", {int(spent):,} used" if isinstance(spent, (int, float))
-                and not isinstance(spent, bool) else "")
+    has_budget = today_ok and isinstance(budget, (int, float)) and not isinstance(budget, bool)
+    if has_budget:
+        used = ""
+        if isinstance(spent, (int, float)) and not isinstance(spent, bool):
+            used = (f", {int(spent):,} used" if from_pull
+                    else f", {int(spent):,} used by the last scheduled pull")
         bits.append(f"today's budget {int(budget):,}{used}")
     if not bits:
         return ""
@@ -247,8 +279,9 @@ def credit_line(coverage, credits_left=None, floor=1500):
             line += f" ({_fmt_day(pace['resets'])}"
             line += ")" if pace.get("reset_day_known") else ", assumed)"
         line += "."
-    elif isinstance(budget, (int, float)) and not isinstance(budget, bool):
-        line += ". Lines for games starting within 90 minutes always pull."
+    elif has_budget:
+        line += (". Games starting within 90 minutes skip the daily budget but still "
+                 f"need credits above the {int(floor):,} reserve.")
     return line
 
 

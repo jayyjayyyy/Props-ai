@@ -483,10 +483,12 @@ def profit_by_day(rows, days=60):
     chart. Pure. rows: graded picks with result, price (American),
     sport and commence_time. Returns (days_sorted, {sport: [cum units]})
     with every sport carried across every day, so lines stay flat on
-    days a sport had no graded pick. Wins pay at the logged price;
-    pushes and voids are skipped; a missing or bad price loses 1u on a
-    loss and is skipped on a win (no made-up payout)."""
-    from datetime import datetime, timedelta, timezone
+    days a sport had no graded pick. Wins pay at the logged price,
+    losses cost 1u; pushes, voids and picks with no usable price (a
+    Kalshi-only quote, say) are left out on both outcomes, so a win is
+    never dropped while its matching loss counts. The window is the last
+    `days` Eastern dates, today included."""
+    from datetime import datetime, timedelta
     import pricing
     per = {}
     for r in rows or []:
@@ -497,25 +499,23 @@ def profit_by_day(rows, days=60):
             continue
         day = t.astimezone(_et()).date().isoformat()
         sport = str(r.get("sport") or "Other")
-        if r["result"] == "loss":
-            u = -1.0
-        else:
-            try:
-                d = pricing.decimal(r.get("price"))
-            except Exception:
-                continue
-            if not (isinstance(d, float) and d > 1 and d < 1e6):
-                continue
-            u = d - 1.0
+        try:
+            d = pricing.decimal(r.get("price"))
+        except Exception:
+            continue
+        if not (isinstance(d, float) and d > 1 and d < 1e6):
+            continue
+        u = -1.0 if r["result"] == "loss" else d - 1.0
         per.setdefault(day, {}).setdefault(sport, 0.0)
         per[day][sport] += u
     if not per:
         return [], {}
     all_days = sorted(per)
     if days:
-        cutoff = (datetime.now(_et()).date() - timedelta(days=int(days))).isoformat()
-        kept = [d for d in all_days if d >= cutoff]
-        all_days = kept or all_days[-1:]
+        cutoff = (datetime.now(_et()).date() - timedelta(days=int(days) - 1)).isoformat()
+        all_days = [d for d in all_days if d >= cutoff]
+        if not all_days:
+            return [], {}
     sports = sorted({s for d in all_days for s in per[d]})
     series = {s: [] for s in sports}
     for s in sports:

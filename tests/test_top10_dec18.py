@@ -95,12 +95,24 @@ def test_profit_by_day_uses_eastern_game_day():
     assert days == [(d - timedelta(days=1)).isoformat()]
 
 
-def test_profit_by_day_skips_bad_price_wins_and_empty():
+def test_profit_by_day_skips_unpriced_picks_on_both_outcomes_and_empty():
     assert ui_panels.profit_by_day([]) == ([], {})
-    today = datetime.now(timezone.utc).date().isoformat()
-    days, series = ui_panels.profit_by_day([_pick(today, "NFL", "win", None),
-                                            _pick(today, "NFL", "loss")])
+    d = (datetime.now(timezone.utc).date() - timedelta(days=2)).isoformat()
+    days, series = ui_panels.profit_by_day([_pick(d, "NFL", "win", None),
+                                            _pick(d, "NFL", "loss", None),
+                                            _pick(d, "NFL", "loss")])
     assert series["NFL"] == [-1.0]
+
+
+def test_profit_by_day_window_is_60_eastern_dates():
+    import ui_panels as _up
+    today = datetime.now(_up._et()).date()
+    # Noon UTC keeps the Eastern date the same as the UTC date.
+    rows = [{"commence_time": f"{(today - timedelta(days=n)).isoformat()}T17:00:00+00:00",
+             "sport": "NBA", "result": "loss", "price": -110} for n in (59, 60)]
+    days, series = ui_panels.profit_by_day(rows, days=60)
+    assert days == [(today - timedelta(days=59)).isoformat()] and series["NBA"] == [-1.0]
+    assert ui_panels.profit_by_day(rows[1:], days=60) == ([], {})
 
 
 def test_record_draws_profit_chart_for_highlights():
@@ -118,7 +130,7 @@ def test_credit_line_budget_and_left():
                     "reset_day_known": False}}
     line = logutil.credit_line(cov)
     assert line.startswith("🎟️ Odds credits: 2,900 left · today's budget 140, 60 used")
-    assert "within 90 minutes always pull" in line
+    assert "within 90 minutes skip the daily budget but still need credits above the 1,500 reserve" in line
 
 
 def test_credit_line_paused_under_floor_and_live_count_wins():
@@ -126,6 +138,28 @@ def test_credit_line_paused_under_floor_and_live_count_wins():
     line = logutil.credit_line(cov, credits_left=1268)
     assert "1,268 left" in line
     assert "paused under 1,500 until your plan refills (Jan 1)" in line
+
+
+def test_credit_line_newer_balance_wins_and_used_matches_it():
+    cov = {"at": "2026-12-18T15:00:00+00:00", "credits_left": 1200, "min_credits": 1500,
+           "pace": {"budget": 140, "spent": 60, "resets": "2027-01-01"}}
+    now = "2026-12-18T16:00:00+00:00"
+    # The scheduled pull is newer than the scan: its balance (and pause) show.
+    line = logutil.credit_line(cov, credits_left=2000, credits_at="2026-12-18T14:00:00+00:00", now=now)
+    assert "1,200 left" in line and "paused under 1,500" in line and "60 used by" not in line
+    # The scan is newer: its balance shows, and "used" says where it came from.
+    cov["credits_left"] = 2940
+    line = logutil.credit_line(cov, credits_left=2900, credits_at="2026-12-18T15:30:00+00:00", now=now)
+    assert "2,900 left" in line and "60 used by the last scheduled pull" in line
+
+
+def test_credit_line_hides_yesterdays_budget():
+    cov = {"at": "2026-12-18T04:00:00+00:00", "credits_left": 2900,   # 11 PM ET Dec 17
+           "pace": {"budget": 140, "spent": 60}}
+    line = logutil.credit_line(cov, now="2026-12-18T14:00:00+00:00")
+    assert line == "🎟️ Odds credits: 2,900 left"
+    line = logutil.credit_line(cov, now="2026-12-18T04:30:00+00:00")
+    assert "today's budget 140, 60 used" in line
 
 
 def test_credit_line_empty_and_junk():
@@ -137,7 +171,8 @@ def test_credit_line_empty_and_junk():
 
 def test_pull_saves_its_floor_and_tonight_shows_line():
     assert 'coverage["min_credits"] = MIN_CREDITS' in _src(os.path.join("jobs", "pull.py"))
-    assert "_lu.credit_line(_cov, res.get(\"credits\"))" in _src("app.py")
+    assert "_lu.credit_line(_cov, res.get(\"credits\")," in _src("app.py")
+    assert 'credits_at=st.session_state.get("res_at")' in _src("app.py")
 
 
 # ---------- 8. Place bet from the slip bar ----------
