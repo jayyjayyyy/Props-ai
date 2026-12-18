@@ -513,11 +513,28 @@ alter table public.props_player_priors add column if not exists source text not 
 alter table public.props_player_priors add column if not exists fetched_at timestamptz not null default now();
 
 
--- Unique keys the app's on_conflict upserts rely on.
-create unique index if not exists props_picks_pick_key_uidx on public.props_picks (pick_key);
-create unique index if not exists props_outcomes_pick_key_uidx on public.props_outcomes (pick_key);
-create unique index if not exists props_hist_lines_uidx
-  on public.props_hist_lines (sport, player, market, game_id);
+-- Unique keys the app's on_conflict upserts rely on. Each is made only when
+-- the table has no unique index on those columns yet: tables created by this
+-- file already get one from their primary key or unique constraint, and a
+-- second copy only slows every write (Supabase advisor: duplicate index).
+do $$
+declare k record;
+begin
+  for k in select * from (values
+      ('props_picks', 'props_picks_pick_key_uidx', 'pick_key'),
+      ('props_outcomes', 'props_outcomes_pick_key_uidx', 'pick_key'),
+      ('props_hist_lines', 'props_hist_lines_uidx', 'sport, player, market, game_id')) v(t, n, cols)
+  loop
+    if not exists (
+        select 1 from pg_index i
+        where i.indrelid = ('public.' || k.t)::regclass and i.indisunique and i.indpred is null
+          and (select string_agg(a.attname, ', ' order by x.ord)
+               from unnest(i.indkey) with ordinality x(attnum, ord)
+               join pg_attribute a on a.attrelid = i.indrelid and a.attnum = x.attnum) = k.cols) then
+      execute format('create unique index if not exists %I on public.%I (%s)', k.n, k.t, k.cols);
+    end if;
+  end loop;
+end $$;
 
 -- Query indexes (grading, CLV/snapshot history, tonight boards, DvP logs).
 create index if not exists props_picks_result_time_idx on public.props_picks (result, commence_time desc);
