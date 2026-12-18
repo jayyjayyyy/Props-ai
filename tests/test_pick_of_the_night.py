@@ -100,7 +100,8 @@ def test_ai_vet_pick_asks_only_the_news_question():
     assert out == "**Keep**"
     p = captured["p"]
     assert "forced pick of the night" in p and "Do NOT re-derive" in p and "last 48 hours" in p
-    assert "'app_chance': '66%'" in p and "w1" in p
+    # The AI is told the card's own number (prob 64), not the raw model's 66.
+    assert "'app_chance': '64%'" in p and "w1" in p
 
 
 def test_why_pick_names_the_learned_pieces_that_moved_the_number():

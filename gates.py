@@ -69,7 +69,7 @@ def _pct(v):
     v = _f(v)
     if v is None or v < 0 or v > 100:
         return None
-    return v * 100 if v <= 1 else v
+    return v  # percent fields (prob_market, model/sim prob): never rescale by size
 
 
 def model_sim_split(r):

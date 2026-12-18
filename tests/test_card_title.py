@@ -40,3 +40,31 @@ if __name__ == "__main__":
         if k.startswith("test_"):
             f()
     print("card title tests passed")
+
+
+def test_long_shot_percent_not_rescaled():
+    import gates
+    r = {"prob_market": 0.7, "prob_sharp": 0.8, "sharp_books": 2}
+    assert ui_panels.books_pct(r) == 0.7
+    assert "1%" in ui_panels.sharp_note(r, 0.7) or ui_panels.sharp_note(r, 0.7) == ""
+    assert "80%" not in ui_panels.sharp_note(r, 0.7)
+    assert gates._pct(0.7) == 0.7
+
+
+if __name__ == "__main__":
+    test_long_shot_percent_not_rescaled()
+
+
+def test_canonical_prob_prefers_board_prob_over_raw_model():
+    import pricing
+    # Model-only board row: no true_prob mirror; prob/EV hold the shipped number.
+    r = {"prob": 62.6, "price": -200, "ev": -6.6, "model": {"prob": 92.1}}
+    assert abs(pricing.canonical_prob(r) - 0.626) < 1e-9
+    # A row with no prob at all still falls back to the model.
+    assert abs(pricing.canonical_prob({"model": {"prob": 55.0}}) - 0.55) < 1e-9
+    # Saved (DB) rows keep their fraction reading.
+    assert abs(pricing.canonical_prob({"prob": 0.62, "pick_key": "k"}) - 0.62) < 1e-9
+
+
+if __name__ == "__main__":
+    test_canonical_prob_prefers_board_prob_over_raw_model()

@@ -1,3 +1,4 @@
+import re
 """Experience helpers: tonight snapshot, plain-English why, copy-slip,
 line shopping, parlay correlation summary, loss autopsy, tendencies.
 
@@ -789,20 +790,61 @@ def _needs_pct(r):
     return _breakeven_pct(r.get("price"))
 
 
+def _clip(text, n=90):
+    """First clause of a gate detail, at most n characters, cut at a word."""
+    t = " ".join(str(text or "").split())
+    t = t.split(" · ")[0].strip(" .;")
+    if len(t) > n:
+        t = t[:n].rsplit(" ", 1)[0].rstrip(" ,;:(") + "…"
+    return t
+
+
+def _problem_text(label, detail):
+    label = str(label or "").strip()
+    d = _clip(detail)
+    low = d.lower()
+    if label.lower().startswith("kalshi"):
+        if low.startswith("no kalshi"):
+            return "no Kalshi price for this line"
+        m = re.search(r"costs (\d+)% after fees", str(detail or ""))
+        return (f"the Kalshi price is too high (costs {m.group(1)}% after fees)" if m
+                else "the Kalshi price doesn't work")
+    if label.lower() == "lineup" and ":" in str(detail or ""):
+        status, rest = str(detail).split(":", 1)
+        # "Day-To-Day: <a news blurb>" -> just the status; a list of
+        # names ("Questionable: A (Spurs), B (Heat)") keeps the names.
+        names = re.match(r"\s*[A-Z][\w.'-]*(?: [A-Z][\w.'-]*)* \([^)]{2,30}\)(?:,|$)", rest)
+        if not names:
+            return "Lineup: " + status.strip()
+    if not d:
+        return label
+    if not label or low.startswith(label.lower()) or label.lower() in low[:len(label) + 12]:
+        return d
+    return f"{label}: {d}"
+
+
 def _first_problem(r):
     """The one thing keeping this bet from being a play, in plain words."""
     gates = r.get("gates") if isinstance(r.get("gates"), dict) else {}
+    for g in ("Lineup",):
+        v = gates.get(g)
+        if isinstance(v, (list, tuple)) and v and v[0] in ("fail", "pending"):
+            return _problem_text(g, v[1] if len(v) > 1 else "")
     for c in r.get("profile_checks") or []:
         if isinstance(c, dict) and c.get("blocks", True) and not c.get("demoted") \
                 and c.get("status") in ("fail", "pending"):
-            d = str(c.get("detail") or "").strip()
-            return f"{c.get('label')}: {d}" if d else str(c.get("label") or "")
-    for g in ("Lineup", "Price", "Matchup", "Situation", "Risk"):
+            return _problem_text(c.get("label"), c.get("detail"))
+    for g in ("Price", "Matchup", "Situation", "Risk"):
         v = gates.get(g)
         if isinstance(v, (list, tuple)) and v and v[0] in ("fail", "pending"):
-            d = str(v[1]).strip() if len(v) > 1 else ""
-            return f"{g}: {d}" if d else g
+            return _problem_text(g, v[1] if len(v) > 1 else "")
     return ""
+
+
+def _sent(t):
+    """End a reason with one period (a clipped reason already ends in …)."""
+    t = str(t or "").rstrip()
+    return t if t.endswith(("…", ".", "!", "?")) else t + "."
 
 
 def bottom_line(r, unit_dollars=None):
@@ -826,19 +868,24 @@ def bottom_line(r, unit_dollars=None):
         stake = ""
         if units:
             ud = _num(unit_dollars)
-            stake = f" {units:g} unit{'s' if units != 1 else ''}" + (f" (${units * ud:,.0f})" if ud else "") + "."
+            usd = units * ud if ud else None
+            money = "" if usd is None else (f" (${usd:,.0f})" if usd >= 10 or usd == int(usd) else f" (${usd:,.2f})")
+            stake = f" {units:g} unit{'s' if units != 1 else ''}{money}."
         need = f", and this price only needs {be:.0f}%" if be is not None else ""
         return f"Bet it: {prob_s} to hit{need}. Every check passed.{stake}"
     if v == "HIGH":
-        need = f": it needs {be:.0f}%" if be is not None else ""
-        better = f" Worth it at {r['price_needed']} or better." if r.get("price_needed") else ""
-        return f"Likely ({prob_s}), but not at this price{need}.{better}"
+        # Only blame the price when the price is what's short.
+        if be is not None and p is not None and p < be + 0.5:
+            better = f" Worth it at {r['price_needed']} or better." if r.get("price_needed") else ""
+            return f"Likely ({prob_s}), but not at this price: it needs {be:.0f}%.{better}"
+        why = problem or "it missed one of the play checks"
+        return "Likely (" + prob_s + "), but not a play: " + _sent(why)
     if v == "PENDING":
-        return f"Wait: {problem or 'news that could change it'}. Check back closer to tip."
+        return "Wait: " + _sent(problem or "news that could change it") + " Check back closer to tip."
     if v == "OUT":
-        return f"Off: {problem or 'the player is out'}."
+        return "Off: " + _sent(problem or "the player is out")
     if problem:
-        return f"Skip: {problem}."
+        return "Skip: " + _sent(problem)
     if be is not None and p is not None and p < be:
         return f"Skip: {prob_s} to hit, but this price needs {be:.0f}%."
     return "Skip: not enough edge at this price."

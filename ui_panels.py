@@ -92,12 +92,13 @@ def kalshi_quote(r):
 
 def books_pct(r):
     """The books' no-vig chance for this side, 0-100, or None. Board rows keep
-    it as prob_market (older rows: market_prob); either may be a 0-1 share."""
+    it as prob_market (older rows: market_prob), both in percent."""
+    # Board rows store these in PERCENT. Guessing the unit by size read a
+    # long shot under 1% (0.7% at +9900) as a 70% chance.
     for k in ("prob_market", "market_prob"):
-        v = r.get(k)
-        v = ui_guard.finite(v, None)
+        v = ui_guard.finite(r.get(k), None)
         if v is not None and 0 <= v <= 100:
-            return round(v * 100, 10) if 0 < v <= 1 else v
+            return v
     return None
 
 
@@ -128,8 +129,7 @@ def sharp_note(r, books=None):
     n = ui_guard.finite(r.get("sharp_books"), 0) or 0
     if sp is None or n < 1:
         return ""
-    sp = sp * 100 if 0 < sp <= 1 else sp
-    if not 0 <= sp <= 100:
+    if not 0 <= sp <= 100:  # stored in percent (core rounds prob_sharp * 100)
         return ""
     if books is not None and abs(sp - books) < 0.5:
         return ""
@@ -370,6 +370,11 @@ def kalshi_no_label(r, kq):
     sel = str(r.get("selection") or r.get("player/team") or "")
     side = str(r.get("side") or "")
     other = str(kq.get("team") or "")
+    # Kalshi abbreviates ("New York R"); use the game's own name for the
+    # other team when the board knows it.
+    home, away = str(r.get("home") or ""), str(r.get("away") or "")
+    if sel and home and away and (sel == home or sel == away):
+        other = away if sel == home else home
     if market in ("Moneyline", "Spread") and sel:
         if other and other.lower() not in sel.lower():
             return (f"Kalshi · {other} to win",
