@@ -6,12 +6,17 @@ import sim_cal, sim_dist, feeds, validation
 
 
 def test_samples_require_cal_bucket():
-    row = {"sport": "NBA", "market": "Points", "result": "win",
+    row = {"sport": "NBA", "market": "Points", "result": "win", "side": "Over",
            "event_id": "e1", "commence_time": "2026-12-01T00:00:00Z",
            "selection": "A", "book_probs": {"_meta_raw_sim_prob": 0.6}}
     assert sim_cal.samples([row]) == []  # light-sim row, no bucket
     row["book_probs"]["_meta_cal_bucket"] = "pts"
     assert len(sim_cal.samples([row])) == 1
+    # Over-space: an Under row flips both its probability and its result.
+    under = {**row, "side": "Under", "result": "loss"}
+    (_b, _s, p, y, *_rest), = sim_cal.samples([under])
+    assert abs(p - 0.4) < 1e-9 and y == 1.0
+    assert sim_cal.samples([{**row, "side": "Boston Celtics"}]) == []  # no O/U side
 
 
 def test_group_weights_many_players_one_game():

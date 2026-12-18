@@ -494,6 +494,19 @@ def match_quote(row, quotes, abbr=None):
     return best
 
 
+def fair_prob(yes_ask, no_ask, action="YES"):
+    """De-vigged Kalshi chance for `action` from both asks, or None."""
+    try:
+        y, n = float(yes_ask), float(no_ask)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(y) and math.isfinite(n)) or y <= 0 or n <= 0 or y >= 1 or n >= 1:
+        return None
+    p_yes = y / (y + n)
+    p = p_yes if action == "YES" else 1 - p_yes
+    return round(min(0.99, max(0.01, p)), 4)
+
+
 def _order(q, action, ask, depth):
     thin = depth is None or depth < THIN_CONTRACTS
     cost = cost_per_contract(ask)
@@ -501,6 +514,11 @@ def _order(q, action, ask, depth):
         "ticker": q["ticker"],
         "action": action,
         "ask": ask,
+        # What Kalshi says the chance is, with its spread taken out: this side's
+        # ask over both asks (yes + no asks sum to one plus the spread). None
+        # when only one side is quoted. This is the exchange's opinion; `ask`
+        # is still what the bet costs.
+        "fair": fair_prob(q.get("yes_ask"), q.get("no_ask"), action),
         "ask_cents": int(round(ask * 100)),
         "depth": None if depth is None or not math.isfinite(depth)
         else int(math.floor(max(0.0, depth))),

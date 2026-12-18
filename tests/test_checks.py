@@ -247,8 +247,12 @@ def test_calibration_shrinks_small_samples_and_zero_sample():
     # 40 bets is Platt now, not isotonic.
     learn.fit(iso_rows[:20] + iso_rows[100:120])
     assert learn.STATE["models"][("NFL", "Pass Yds")]["kind"] == "platt"
-    # Model weight grows from 20% toward the 50% cap, never past it.
-    assert 0.65 < learn._shrink(0.9, 0.5, 300) < 0.70
+    # The model's share stays at 20% however many bets are graded; only a
+    # held-out slice (market_w) moves it.
+    assert abs(learn._shrink(0.9, 0.5, 300) - (0.2 * 0.9 + 0.8 * 0.5)) < 1e-9
+    assert abs(learn._shrink(0.9, 0.5, 0) - learn._shrink(0.9, 0.5, 5000)) < 1e-12
+    assert abs(learn._shrink(0.9, 0.5, 300, market_w=1.0) - 0.5) < 1e-12
+    assert abs(learn._shrink(0.9, 0.5, 300, market_w=0.0) - 0.9) < 1e-12
     # ...and when the record shows the market was right, the held-out slice hands it the blend.
     big = [{"sport": "NBA", "market": "Rebounds", "model_prob": 0.9, "market_prob": 0.5,
             "result": "win" if i % 2 else "loss"} for i in range(300)]

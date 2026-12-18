@@ -46,12 +46,14 @@ def test_tonights_tweaks_are_tried_together():
     assert "blowout" in ch and "rest" in ch
     st = ch["stack"]
     # The tweaks are applied together once, always (not a trial any more).
-    assert not st.get("trial") and "Blowout risk" in st["detail"] and "Rest & travel" in st["detail"]
-    # Both cut the projection, so together they cut it more than either one alone.
-    assert st["prob"] < min(ch["blowout"]["prob"], ch["rest"]["prob"])
-    # Two tweaks move the final chance more than one does.
+    # Rest is shown only since Dec 17 (graded bets: its nudge pointed the
+    # wrong way), so it is flagged off and stays out of the stack.
+    assert not st.get("trial") and "Blowout risk" in st["detail"] and "Rest & travel" not in st["detail"]
+    assert ch["rest"].get("off") and "shown only" in ch["rest"]["detail"]
+    assert st["prob"] <= ch["blowout"]["prob"] + 1e-9
+    # With rest shown only, the game-time rest read no longer changes the final chance.
     one = model.evaluate("NBA", "1", "P", "F", "Points", 23.5, "Over", games=games, spread=-20.0)
-    assert out["prob"] < one["prob"]
+    assert abs(out["prob"] - one["prob"]) < 0.11
     one_st = next(c for c in one["checks"] if c["key"] == "stack")
     assert "Rest & travel" not in one_st["detail"]
 

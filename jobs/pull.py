@@ -26,6 +26,7 @@ Settings (GitHub repo -> Settings -> Secrets and variables -> Actions):
              PULL_WATCH_ONLY (default NCAAB,NCAAF: only watchlisted games; "none" = all)
 """
 import os
+os.environ.setdefault("PROPS_JOB", "1")  # scheduled job: learners may do their heavy refits here
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -70,7 +71,10 @@ RESET_DAY = _env_int("CREDIT_RESET_DAY", 0, 0, 31) or None
 MIN_PROB = _env_int("MIN_PROB", 60, 0, 100)
 ALERT_HIGH = env("ALERT_HIGH", "1") == "1"
 SHARP = env("PULL_SHARP", "1") == "1"
-EXCH = env("PULL_EXCHANGES", "0") == "1"
+# Exchanges (Kalshi, Novig, ProphetX...) are on by default since Dec 17 2026: they feed
+# the sharp anchor and the market-anchored game script. PULL_EXCHANGES=0 turns them off.
+# Cost: one more region per odds call (core.region_count), under the same credit floor.
+EXCH = env("PULL_EXCHANGES", "1") == "1"
 ALTS = env("PULL_ALTS", "0") == "1"
 TEAM_PROPS = env("PULL_TEAM_PROPS", "0") == "1"   # 0 PLAYs in 3 weeks; ~40% of a board's cost
 # Prop markets the scheduled pull asks for. Trimmed Dec 18 2026 to what

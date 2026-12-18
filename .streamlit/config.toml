@@ -6,5 +6,9 @@ secondaryBackgroundColor = "#101C2C"
 textColor = "#F4F1E8"
 font = "sans serif"
 
+[client]
+# Hides the Deploy button and developer menu on phones; the header strip stays for the sidebar toggle.
+toolbarMode = "minimal"
+
 [server]
 enableStaticServing = true

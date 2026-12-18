@@ -9,6 +9,7 @@ import math
 import json
 import os
 import re
+import sys
 import threading
 import time
 from collections import defaultdict
@@ -458,13 +459,19 @@ WEATHER_MARKETS = {"Game Total", "Pass Yds", "Rec Yds", "Hits", "Total Bases"}
 # (e.g. 265.5 vs 270.5). Player stats swing roughly with the square root of the line
 # (a 2.5-assist player varies far less than a 9.5-assist one); game lines use a fixed spread.
 SIGMA_K = {
-    "player_pass_yds": 4.0, "player_rush_yds": 2.6, "player_reception_yds": 3.0,
-    "player_points": 1.3, "player_rebounds": 1.3, "player_assists": 1.2, "player_threes": 1.0,
-    "player_points_rebounds_assists": 1.3, "player_points_rebounds": 1.3,
-    "player_points_assists": 1.3, "player_rebounds_assists": 1.2, "player_blocks": 0.9,
-    "player_steals": 0.9, "player_turnovers": 0.9, "player_shots_on_goal": 0.9,
-    "player_total_saves": 1.1, "player_blocked_shots": 0.9, "player_receptions": 0.9,
-    "player_rush_reception_yds": 3.0, "player_pass_tds": 0.8, "player_pass_completions": 1.0,
+    # Refit Dec 17 2026 from props_player_game_logs (within-player SD / sqrt(mean),
+    # NBA 259 players 8+ games at 15+ min, NHL 639 skaters/goalies 8+ games, NFL 752
+    # players 4+ games -- scripts/sigma_fit.sql). The old priors had NBA points too
+    # narrow (1.3 vs 1.6 fitted) and rebounds/assists too wide (1.3/1.2 vs 1.08/1.04);
+    # NHL saves (1.1 vs 1.53) and NFL rush yards (2.6 vs 4.1) were far too narrow.
+    # NFL is five weeks of data, so it moved halfway; the rest took the fit.
+    "player_pass_yds": 4.4, "player_rush_yds": 3.4, "player_reception_yds": 3.6,
+    "player_points": 1.6, "player_rebounds": 1.1, "player_assists": 1.05, "player_threes": 0.95,
+    "player_points_rebounds_assists": 1.55, "player_points_rebounds": 1.55,
+    "player_points_assists": 1.55, "player_rebounds_assists": 1.1, "player_blocks": 0.8,
+    "player_steals": 0.95, "player_turnovers": 0.95, "player_shots_on_goal": 1.0,
+    "player_total_saves": 1.5, "player_blocked_shots": 0.9, "player_receptions": 0.95,
+    "player_rush_reception_yds": 3.5, "player_pass_tds": 0.8, "player_pass_completions": 1.0,
     "pitcher_strikeouts": 0.9,
 }
 SIGMA_FIXED = {
@@ -478,6 +485,50 @@ BOOK_WEIGHT = {"pinnacle": 3.0, "betonlineag": 1.5, "lowvig": 1.5,
 # Exchanges charge fees on top of the price, so they feed the fair odds but aren't
 # shown as the "best price".
 EXCHANGES = {"kalshi", "novig", "prophetx", "betopenly", "limitless", "polymarket"}
+# Line sources: feed the consensus and the market projection, but are not a
+# sportsbook you can bet at this price (never "best odds", never one of the
+# MIN_BOOKS real books a market needs). Underdog pick'em lines (underdog_feed).
+LINE_SOURCES = {"underdog"}
+BOOK_WEIGHT["underdog"] = 0.5
+# Books you can actually bet at. Every book still feeds the consensus; only
+# these may be the headline "best price" (and so the price the Price gate,
+# EV and Kelly use). Graded props Dec 12-17 2026: Bovada was the best price
+# on 7,000 of 12,000 rows and its books-clear picks ran -4.5%, while FanDuel
+# / BetRivers / Coolbet / Circa books-clear picks ran +9% to +13% -- an
+# offshore outlier price you cannot take is noise in the headline. Setting
+# "my_books" (Settings -> Books you can bet at) overrides; empty = all.
+MY_BOOKS_DEFAULT = {  # Odds API keys; Justin bets from Massachusetts
+    "justin": ("draftkings", "fanduel", "betmgm", "williamhill_us", "betrivers",
+               "fanatics", "espnbet", "ballybet", "hardrockbet"),
+    "standard": (),
+}
+_MY_BOOKS_MEMO = {"t": 0.0, "v": None}
+
+
+def my_books(profile_id=None):
+    """Set of Odds API book keys allowed to headline a price, or an empty set for 'any'."""
+    now = time.time()
+    if _MY_BOOKS_MEMO["v"] is None or now - _MY_BOOKS_MEMO["t"] > 300:
+        raw = None
+        try:
+            raw = setting("my_books")
+        except Exception:
+            raw = None
+        try:
+            v = json.loads(raw) if isinstance(raw, str) else raw
+        except (TypeError, ValueError):
+            v = None
+        _MY_BOOKS_MEMO.update(t=now, v=v if isinstance(v, list) else None)
+    v = _MY_BOOKS_MEMO["v"]
+    if isinstance(v, list):
+        return {str(b).strip().lower() for b in v if str(b).strip()}
+    pid = profile_id
+    if pid is None:
+        try:
+            pid = active_profile().get("id")
+        except Exception:
+            pid = "standard"
+    return set(MY_BOOKS_DEFAULT.get(pid, ()))
 LEARNED_WEIGHT = {}  # filled from the track record once enough picks are graded
 SIM_W = 0.25  # how much the game simulation moves the stats model's chance on a prop
 RSIM_SPORTS = {"NFL", "NBA", "NHL"}  # props priced by the full-roster simulator (bsim)
@@ -548,6 +599,17 @@ def prob_meta(r):
         "_meta_p_pre_guard": _finite_prob(r.get("p_pre_guard")),
         # Before the big-gap fade (learn.fade): what fit_fade learns from.
         "_meta_p_pre_fade": _finite_prob(r.get("p_pre_fade")),
+        "_meta_p_pre_sim_share": _finite_prob(r.get("p_pre_sim_share")),
+        "_meta_p_pre_move": _finite_prob(r.get("p_pre_move")),
+        # Blocking checks' pass/fail, so learn.fit_check_value can tell
+        # which checks actually separate winners from losers.
+        "_meta_checks": ({c["key"]: c["status"][0] for c in r["profile_checks"]
+                          if isinstance(c, dict) and c.get("key") and (c.get("blocks") or c.get("demoted"))
+                          and c.get("status") in ("pass", "fail")}
+                         if isinstance(r.get("profile_checks"), list) else None) or None,
+        "_meta_anchor_cal": _pct_prob(r.get("anchor_cal")),
+        "_meta_move_edge_w": _num(r.get("move_edge_w")),
+        "_meta_sim_share_w": _num(r.get("sim_share_w")),
         # Before the calibration nudge (learn.nudge): what fit_nudge learns from.
         "_meta_p_pre_nudge": _finite_prob(r.get("p_pre_nudge")),
         # The test model's pre-game chance (shadow_trainer.board_shadow_prob).
@@ -574,6 +636,18 @@ def prob_meta(r):
         "_meta_quote_at": r.get("_quote_at") or r.get("quote_at"),
         "_meta_best_quote_at": r.get("best_quote_at"),
         "_meta_second_gap_pp": _num(r.get("second_gap_pp")),
+        # Market anchor pieces: the full no-vig consensus before the sharp tilt,
+        # the sharp-book consensus, how many sharp books priced it, and Kalshi's
+        # de-vigged quote. learn.fit_sharp_anchor picks the tilt from these.
+        "_meta_consensus_prob": _pct_prob(r.get("prob_consensus")),
+        "_meta_sharp_prob": _finite_prob(r.get("prob_sharp")),
+        "_meta_sharp_books": int(r["sharp_books"]) if isinstance(r.get("sharp_books"), (int, float))
+        and r.get("sharp_books") else None,
+        "_meta_kalshi_fair": _finite_prob((r.get("kalshi") or {}).get("fair"))
+        if isinstance(r.get("kalshi"), dict) else None,
+        "_meta_sharp_anchor_w": _num(r.get("sharp_anchor_w")),
+        "_meta_books_clear": (True if r.get("books_clear") else False) if "books_clear" in r else None,
+        "_meta_books_need": _num(r.get("books_need")),
         "_meta_steam": True if signals_mod.steam_flag(r) else None,
         "_meta_stale": True if signals_mod.stale_flag(r) else None,
         # Officials crew (assignment only; no tendency claim). Recorded so
@@ -735,14 +809,16 @@ STAT_KEYS = {
     "Pts+Reb": [f"points+{r}" for r in _REB], "Pts+Ast": ["points+assists"],
     "Reb+Ast": [f"{r}+assists" for r in _REB],
     "Blocks": ["blocks"], "Steals": ["steals"], "Turnovers": ["turnovers"],
-    "Shots on Goal": ["shotsTotal", "shots"], "Goals": ["goals"], "Saves": ["saves"],
+    "Shots on Goal": ["shotsTotal", "shotsOnGoal", "shots"], "Goals": ["goals"], "Saves": ["saves"],
     "Blocked Shots": ["blockedShots"], "PP Points": ["powerPlayGoals+powerPlayAssists"],
-    "Pass Yds": ["passingYards"], "Rush Yds": ["rushingYards"], "Rec Yds": ["receivingYards"],
-    "Receptions": ["receptions"], "Pass TDs": ["passingTouchdowns"],
+    "Pass Yds": ["passingYards", "passing_yards"], "Rush Yds": ["rushingYards", "rushing_yards"],
+    "Rec Yds": ["receivingYards", "receiving_yards"],
+    "Receptions": ["receptions"], "Pass TDs": ["passingTouchdowns", "passing_tds"],
     "Completions": ["completions"],
-    "Rush+Rec Yds": ["rushingYards+receivingYards", "receivingYards", "rushingYards"],
-    "Anytime TD": ["rushingTouchdowns+receivingTouchdowns", "receivingTouchdowns",
-                   "rushingTouchdowns"],
+    "Rush+Rec Yds": ["rushingYards+receivingYards", "rushing_yards+receiving_yards",
+                     "receivingYards", "rushingYards"],
+    "Anytime TD": ["rushingTouchdowns+receivingTouchdowns", "rushing_tds+receiving_tds",
+                   "receivingTouchdowns", "rushingTouchdowns"],
     "Hits": ["hits"], "Strikeouts": ["p_strikeouts"], "Total Bases": ["totalBases"],
 }
 
@@ -1053,7 +1129,10 @@ def check_odds_key(key):
     try:
         r = requests.get(BASE, params={"apiKey": key}, timeout=15)
     except Exception as e:
-        return False, None, None, f"Couldn't reach The Odds API: {redact(e)}"
+        # The raw requests error (pool/proxy/tunnel text) filled the
+        # Settings card; the exception type is enough to act on.
+        return False, None, None, (f"Couldn't reach The Odds API right now "
+                                   f"({type(e).__name__}). Try again in a minute.")
     left, used = r.headers.get("x-requests-remaining"), r.headers.get("x-requests-used")
     if r.status_code == 200:
         return True, left, used, "Key works"
@@ -1093,6 +1172,92 @@ def one_sided_quotes(one_sided, quotes):
         out.append({"_key": (mk, desc, "Yes"), "book": bk["key"], "title": bk.get("title") or bk["key"],
                     "point": o.get("point"), "p": p, "price": o["price"], "w": w * ONE_SIDED_W,
                     "alt": alt, "one_sided": True})
+    return out
+
+
+# A book whose whole feed is off: its number sits far from every other book on
+# line after line of the same board. That is a mapping problem (a different
+# line or contract, a one-sided or stale price), not an opinion -- no real
+# market stays 20 points from ten sportsbooks across fifty players. Graded
+# boards, Dec 2026: of 2,451 book x board x market-kind groups with 6+ lines,
+# the typical gap from the other books was 0.7 points and 99.5% were under 4.2.
+# Polymarket's player props on two NBA boards (Dec 17, 291 Over lines) sat 20
+# points under everyone (0.28 where the other books said 0.49), which pulled
+# those fair chances down 1.7 points on average and up to 10, and made the
+# Under look like value. Its team lines on the same boards matched the books
+# to a point. One stale sportsbook board was the only other group past 8.
+# Single odd quotes are left alone: dropping those made the fair chance less
+# accurate on the same boards.
+OFF_MARKET_GAP = 0.08        # median distance from the other books, as a chance
+OFF_MARKET_MIN_LINES = 6     # distinct lines the book must be that far off on
+LAST_OFF_MARKET = {}         # {(book, kind): [median gap, lines]} from the last analyze()
+
+
+def off_market_books(quotes):
+    """{(book, kind): (median gap, lines)} for books to leave out of this board's fair
+    chances, where kind is "prop" (player lines) or "team". A book is out for a kind
+    when, over at least OFF_MARKET_MIN_LINES distinct lines that three or more books
+    quote at the same number, its chance is typically OFF_MARKET_GAP or more from the
+    middle book's. The middle book (the median) is used, not the average, so the odd
+    book cannot drag the yardstick toward itself and get its neighbours thrown out."""
+    gaps = defaultdict(dict)
+    for (mk, desc, side), qs in (quotes or {}).items():
+        kind = "prop" if desc else "team"
+        by_point = defaultdict(dict)
+        for q in qs:
+            p = q.get("p")
+            if not isinstance(p, (int, float)) or not math.isfinite(p):
+                continue
+            by_point[q.get("point")].setdefault(q.get("book"), p)
+        for point, at in by_point.items():
+            if len(at) < 3:
+                continue
+            vals = sorted(at.values())
+            mid = len(vals) // 2
+            med = vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2
+            for book, p in at.items():
+                # The Over and the Under of one line are mirror images: count the line once.
+                line = (mk, desc, point)
+                gaps[(book, kind)][line] = max(gaps[(book, kind)].get(line, 0.0), abs(p - med))
+    out = {}
+    for key, per_line in gaps.items():
+        if len(per_line) < OFF_MARKET_MIN_LINES:
+            continue
+        ds = sorted(per_line.values())
+        mid = len(ds) // 2
+        med = ds[mid] if len(ds) % 2 else (ds[mid - 1] + ds[mid]) / 2
+        if med >= OFF_MARKET_GAP:
+            out[key] = (round(med, 4), len(ds))
+    return out
+
+
+def drop_off_market(quotes):
+    """quotes without the books off_market_books() flags, each only for the kind of
+    market it is off on (Polymarket's team lines matched the books; its props did not).
+    The dropped set is kept in LAST_OFF_MARKET for the pull log and the tests."""
+    LAST_OFF_MARKET.clear()
+    try:
+        off = off_market_books(quotes)
+    except Exception as _exc:
+        log_fail("off-market book check", _exc, optional=True)
+        return quotes
+    if not off:
+        return quotes
+    LAST_OFF_MARKET.update(off)
+    try:
+        import logging
+        logging.getLogger("propsai").info(
+            "off-market feed left out of the fair chance: %s",
+            ", ".join(f"{b} {kind} lines ({gap * 100:.0f} pts from the other books on {n} lines)"
+                      for (b, kind), (gap, n) in sorted(off.items())))
+    except Exception:
+        pass
+    out = defaultdict(list)
+    for key, qs in quotes.items():
+        kind = "prop" if key[1] else "team"
+        kept = [q for q in qs if (q.get("book"), kind) not in off]
+        if kept:
+            out[key] = kept
     return out
 
 
@@ -1205,6 +1370,8 @@ def analyze(event, sport, stale_min):
                          "stamp": stamp(bk, m)})
     for q in one_sided_quotes(one_sided, quotes):
         quotes[q.pop("_key")].append(q)
+    # A feed that is off on the whole board never reaches the fair chance.
+    quotes = drop_off_market(quotes)
 
     # How far the market thinks this player's stat spreads: read off the books' own ladder of
     # lines (the Over chance falls faster across lines when the spread is narrow).
@@ -1255,8 +1422,9 @@ def analyze(event, sport, stale_min):
                     continue
                 if q["book"] not in per_book or dist < per_book[q["book"]][2]:
                     per_book[q["book"]] = (est, wt, dist, q)
-            exact = [q for q in qs if q["point"] == P and q["book"] not in EXCHANGES]
-            if len(per_book) < MIN_BOOKS or not exact:
+            exact = [q for q in qs if q["point"] == P and q["book"] not in EXCHANGES
+                     and q["book"] not in LINE_SOURCES]
+            if sum(1 for b in per_book if b not in LINE_SOURCES) < MIN_BOOKS or not exact:
                 continue
             wavg = lambda d: sum(v[0] * v[1] for v in d.values()) / sum(v[1] for v in d.values())
             fair_all = wavg(per_book)
@@ -1268,8 +1436,20 @@ def analyze(event, sport, stale_min):
                 justin = False
             no_kalshi = {b: v for b, v in per_book.items() if b != "kalshi"}
             fair = wavg(no_kalshi) if justin and len(no_kalshi) >= 2 else fair_all
+            # Sharp consensus: Pinnacle, the other sharp books and the exchanges
+            # only (Justin: still no Kalshi, same rule as the anchor). The full
+            # consensus already weights them; this is the number without the
+            # soft books in it, for the anchor tilt and the game script.
+            sharp_bk = {b: v for b, v in per_book.items()
+                        if (BOOK_WEIGHT.get(b, 1) > 1 or b in EXCHANGES) and not (justin and b == "kalshi")}
+            prob_sharp = wavg(sharp_bk) if sharp_bk else None
             quote_at = max((v[3].get("stamp") for v in per_book.values() if v[3].get("stamp")), default=None)
-            best = max(exact, key=lambda q: q["price"])
+            # Headline price: the best at a book you can bet at; the best anywhere
+            # only when none of yours prices the line (flagged on the row).
+            mine = my_books()
+            bettable = [q for q in exact if q["book"] in mine] if mine else exact
+            best = max(bettable or exact, key=lambda q: q["price"])
+            book_bettable = bool(bettable) or not mine
             # Second-best exact price at a DIFFERENT book: how much of the
             # "edge" is one outlier book vs the next price you could get.
             _second = max((q for q in exact if q["book"] != best["book"]),
@@ -1292,6 +1472,9 @@ def analyze(event, sport, stale_min):
                 "prob": round(fair * 100, 1),
                 "prob_market": round(fair * 100, 1),
                 "market_prob": round(fair * 100, 1),
+                "prob_consensus": round(fair * 100, 1),
+                "prob_sharp": round(prob_sharp * 100, 1) if prob_sharp is not None else None,
+                "sharp_books": len(sharp_bk),
                 "_quote_at": quote_at.isoformat() if quote_at else None,
                 "best_quote_at": best["stamp"].isoformat() if best.get("stamp") else None,
                 "second_price": _second["price"] if _second else None,
@@ -1299,6 +1482,7 @@ def analyze(event, sport, stale_min):
                 "second_gap_pp": second_gap_pp,
                 "best odds": fmt_odds(best["price"]),
                 "book": best["title"],
+                "book_bettable": book_bettable,
                 "ev": round((1 - (push_prob({"market": market, "point": P,
                                             "sport": sport,
                                             "proj": proj.get((mk, desc))
@@ -2522,7 +2706,20 @@ def grade_boards(max_games=20):
         boxes, out, seen = {}, [], set()
         game = f"{b['away_team']} @ {b['home_team']}"
         espn_down = False
-        for r in b.get("rows") if isinstance(b.get("rows"), list) else []:
+        _brows = b.get("rows") if isinstance(b.get("rows"), list) else []
+        # The board shows one headline per player/market/side (combine_cards);
+        # its alt lines are options on that card, and props_picks already
+        # logs only the headline. Grade the record the same way: a PLAY/HIGH
+        # on a non-headline line is stored as NO, so one ladder is one bet in
+        # the hit rate and in every learner that filters on verdict.
+        try:
+            _heads = {pk({**r, "event_id": b["event_id"]})
+                      for r in combine_cards([{**r, "event_id": b["event_id"]}
+                                              for r in _brows if isinstance(r, dict)])}
+        except Exception as _exc:
+            log_fail("core", _exc)
+            _heads = None
+        for r in _brows:
             if not isinstance(r, dict) or not r.get("market") \
                     or not r.get("selection") or not r.get("side"):
                 continue
@@ -2564,7 +2761,9 @@ def grade_boards(max_games=20):
                 "model_checks": {c["key"]: round(float(c["prob"]), 4) for c in m.get("checks") or []
                                  if c.get("key") and _finite_prob(c.get("prob")) is not None} if m else None,
                 "sim_prob": _num(sm.get("prob"), 100), "sim_runs": sm.get("runs"),
-                "verdict": r.get("verdict"), "actual": actual, "result": res,
+                "verdict": ("NO" if _heads is not None and k not in _heads
+                            and r.get("verdict") in ("PLAY", "HIGH") else r.get("verdict")),
+                "actual": actual, "result": res,
                 "graded_at": datetime.now(timezone.utc).isoformat(),
                 "board_pulled_at": b.get("pulled_at")})
         if espn_down:
@@ -3033,8 +3232,9 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                             "detail": (f"{sm['runs']:,} simulated games with tonight's lineups: median {sm['median']:g}, "
                                        f"{adj_pct:.0f}% to hit after calibration" if full else
                                        f"{sm['runs']:,} simulated games: median {sm['median']:g}, "
-                                       f"hits in {sm['prob']:.0f}% of runs, {adj_pct:.0f}% used") + lean_note})
-        w = SIM_W * model.CHECK_W.get("sim", 1.0) * USER_W.get("sim", 1.0)
+                                       f"hits in {sm['prob']:.0f}% of runs, {adj_pct:.0f}% used") + lean_note
+                                      + script_note(r.get("sim_game"))})
+        w = SIM_W * model.check_w(sport, r.get("market")).get("sim", 1.0) * USER_W.get("sim", 1.0)
         m["prob_pre_sim"] = m["prob"]
         m["prob"] = round((1 - w) * m["prob"] + w * adj_pct, 1)
 
@@ -3085,6 +3285,13 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             else:
                 gates["Lineup"] = ("pass", "Not on the injury report" if not s_ else f"Listed {s_['status']}")
 
+        # Early board: a lean the app has hours before tip has not been real
+        # (early_board_note), so a passing Lineup gate waits instead.
+        _early = early_board_note(r)
+        if _early and gates.get("Lineup", ("pass",))[0] == "pass":
+            gates["Lineup"] = ("pending", _early)
+        r["early_board"] = bool(_early)
+
         # 2. Price
         p = r["prob"] / 100
         bump, bar = _ev_bar(r)
@@ -3100,6 +3307,13 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             gates["Price"] = ("fail", "EV is unreadable at this price")
         elif _ev >= ev_min and (one_ := one_book_edge(r, p, ev_min)):
             gates["Price"] = ("fail", one_)
+        elif _ev >= ev_min and r.get("book_bettable") is False:
+            gates["Price"] = ("fail", f"Best price is at {r.get('book')}, not a book you can bet at "
+                                      "(Settings → Books you can bet at)")
+        elif _ev >= ev_min and (bc_ := books_clear_price(r)) and not bc_[0]:
+            gates["Price"] = ("fail", bc_[1])
+        elif _ev >= ev_min and (ln_ := lean_short(r)):
+            gates["Price"] = ("fail", ln_)
         elif _ev >= ev_min:
             gates["Price"] = ("pass", f"{_ev:+.1f}% EV at {r.get('best odds')} ({r.get('book')})" + bar)
         else:
@@ -3295,6 +3509,144 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
 THIN_FULL, THIN_K = 20, 5  # 20+ games = full trust in the stats model's edge
 
 
+# Plays wait for the game to get close. Graded NBA props (Dec 12-17 2026) by
+# how long before tip the board was pulled: inside an hour the app's lean away
+# from the books was real (slope +0.40, app 0.2404 vs books 0.2402 Brier) and
+# the books-clear picks hit 64% (n=44); 1-3 hours out the app beat the books
+# (0.2381 vs 0.2388); 6-12 hours out the lean pointed the wrong way (slope
+# -0.41, app 0.2479 vs books 0.2435) and the same picks hit 49% (n=61); 12+
+# hours out worse still. An early edge is mostly news the market has not
+# priced yet, and it does. So a board pulled more than PLAY_WINDOW_H before
+# tip cannot make a PLAY: the Lineup gate reads pending ("wait") until a
+# later pull, and Justin's checks carry the same wait.
+PLAY_WINDOW_H = 3.0
+
+
+def hours_to_tip(r):
+    """Hours from the board's pull to tip, or None when either stamp is missing."""
+    if not isinstance(r, dict):
+        return None
+    pulled = pricing.instant(r.get("_board_pulled_at") or r.get("board_pulled_at"))
+    start = pricing.instant(r.get("commence") or r.get("commence_time"))
+    if pulled is None or start is None:
+        return None
+    return (start - pulled).total_seconds() / 3600.0
+
+
+def early_board_note(r, window_h=None):
+    """The wait message for a board pulled too early, or '' when it is close enough
+    to tip (or the stamps are missing)."""
+    h = hours_to_tip(r)
+    w = PLAY_WINDOW_H if window_h is None else window_h
+    if h is None or h <= w:
+        return ""
+    return (f"Early board: pulled {h:.0f}h before tip. Plays are judged inside {w:g}h, when "
+            "lineups and prices have settled (early leans have not held up)")
+
+
+# Books must clear the price too. Graded boards Dec 12-17 2026 (props with a
+# best book price): where the app said +EV but the books' own no-vig chance
+# sat under the price's break-even, those bets hit 46% against a 52%
+# break-even (n=564) and 45% vs 48% when the books were 3+ points under
+# (n=197). Where the books' number cleared the price as well, they hit 55%
+# vs a 54% break-even (n=149) -- the only bucket that paid. Team props were
+# worse (37% vs 53% when the books were neutral, n=83). An edge the books
+# do not see has not been real; a price better than the books' fair number
+# is the edge that has. So a PLAY needs the market's chance (the sharp-tilted
+# no-vig consensus) at or above what the price needs: the Kalshi cost after
+# fees when the bet is a Kalshi contract, else the best price's implied chance.
+BOOKS_CLEAR_SLACK = 0.0
+
+
+MIN_LEAN_PP = 2.5  # profiles.min_lean_pp mirrors this; 0 turns the rule off
+
+
+def lean_short(r, min_lean=None):
+    """'' when the shipped chance beats the market anchor by MIN_LEAN_PP
+    points, else the reason it does not. On 60 days of graded boards,
+    EV-positive bets with under 2.5 points of lean hit 47% (-10% ROI, 349
+    rows) while 2.5-6 points hit 60% (+21%, 99 rows): a soft book's price
+    is not an edge, the model disagreeing with the market is. Unknown
+    market or chance: '' (nothing to compare; the other gates still run)."""
+    if not isinstance(r, dict):
+        return ""
+    need = _num(min_lean)
+    if need is None:
+        try:
+            need = _num((active_profile() or {}).get("min_lean_pp"))
+        except Exception:
+            need = None
+    if need is None:
+        need = MIN_LEAN_PP
+    if need <= 0:
+        return ""
+    p = _finite_prob(r.get("p_cal"))          # a fraction by name
+    if p is None:
+        p = _pct_prob(r.get("prob"))           # board percent
+    m = _pct_prob(r.get("prob_market"))        # board percents
+    if m is None:
+        m = _pct_prob(r.get("market_prob"))
+    if p is None or m is None:
+        return ""
+    lean = (p - m) * 100
+    if lean >= need:
+        return ""
+    return (f"Only {lean:+.1f} pts over the market (needs +{need:g}) — "
+            "the value here is the price, not the read")
+
+
+def books_clear_price(r):
+    """(ok, detail) for the books-clear-the-price rule, or None when the row has
+    no market chance or no price to compare."""
+    if not isinstance(r, dict):
+        return None
+    m = _pct_prob(r.get("prob_market"))
+    if m is None:
+        m = _pct_prob(r.get("market_prob"))
+    if m is None:
+        return None
+    kq = r.get("kalshi") if isinstance(r.get("kalshi"), dict) else None
+    need, where = None, ""
+    if kq and kq.get("ask") is not None:
+        c = pricing.cost_per_contract(kq.get("ask"), float(kq.get("contracts_at_stake") or 1.0))
+        if c is not None and math.isfinite(c) and 0 < c < 1:
+            need, where = c, f"the {int(round(float(kq['ask']) * 100))}¢ Kalshi ask after fees"
+    if need is None and r.get("price") is not None and pricing.valid_american(r.get("price")):
+        need, where = implied(r["price"]), f"{fmt_odds(r['price'])} at {r.get('book') or 'the best book'}"
+    if need is None:
+        return None
+    q = push_prob(r) or 0.0
+    need_adj = need / max(1e-9, 1 - q) if q < 0.95 else need   # a push refunds: break-even on the no-push runs
+    need_adj = min(0.99, need_adj)
+    ok = m + BOOKS_CLEAR_SLACK + 1e-9 >= need_adj
+    r["books_clear"] = bool(ok)
+    r["books_need"] = round(need_adj * 100, 1)
+    if ok:
+        return True, f"Books' own chance {m:.1%} clears the {need_adj:.1%} {where} needs"
+    return False, (f"Books' own chance {m:.1%} is under the {need_adj:.1%} {where} needs: "
+                   f"an edge only the app sees hasn't been real")
+
+
+def script_note(gp):
+    """' · game script: model 220 → 225 total with the books (80% market)' for a
+    sim_game that was anchored to the market; '' otherwise."""
+    if not isinstance(gp, dict) or gp.get("src") != "team model + market":
+        return ""
+    bits = []
+    mt, t, wt = _num(gp.get("model_total")), _num(gp.get("total")), _num(gp.get("w_total"))
+    if mt is not None and t is not None and wt is not None:
+        bits.append(f"total {mt:.1f} → {t:.1f}")
+    mm, mg, wm = _num(gp.get("model_margin")), _num(gp.get("margin")), _num(gp.get("w_margin"))
+    if mm is not None and mg is not None and wm is not None:
+        bits.append(f"home margin {mm:+.1f} → {mg:+.1f}")
+    if not bits:
+        return ""
+    w = wt if wt is not None else wm
+    src = gp.get("total_src") or gp.get("margin_src") or "consensus"
+    who = {"sharp": "Pinnacle/exchanges", "moneyline": "the moneyline"}.get(src, "the books")
+    return f" · game script: {', '.join(bits)} with {who} ({w:.0%} market)"
+
+
 def thin_factor(n):
     """How much of the stats model's edge to keep, from the games behind it: 1.0 at 20+ games,
     about 0.83 at 10, 0.63 at 5, 0.46 at 3. Unknown n keeps it all (older saved boards)."""
@@ -3308,6 +3660,35 @@ def thin_factor(n):
 
 def _present(triple):
     return triple if triple and triple[2] else None
+
+
+def sharp_anchor_prob(r):
+    """The sharp number for this row (0-1) or None: the sharp-book consensus from
+    analyze (Pinnacle, sharp books, exchanges) plus, when no exchange priced the
+    line through the odds feed, Kalshi's own de-vigged quote attached to the row
+    (kalshi_client.attach). Justin's rows leave Kalshi out, as the anchor does."""
+    if not isinstance(r, dict):
+        return None
+    try:
+        justin = active_profile().get("id") == "justin"
+    except Exception:
+        justin = False
+    parts = []
+    sp = _pct_prob(r.get("prob_sharp"))
+    try:
+        n_sharp = int(r.get("sharp_books") or 0)
+    except (TypeError, ValueError):
+        n_sharp = 0
+    if sp is not None and n_sharp >= 1:
+        parts.append((sp, float(n_sharp)))
+    kq = r.get("kalshi") if isinstance(r.get("kalshi"), dict) else None
+    kf = _finite_prob((kq or {}).get("fair")) if kq else None
+    bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+    if kf is not None and not justin and "kalshi" not in bp:
+        parts.append((kf, 1.0))
+    if not parts:
+        return None
+    return sum(p * w for p, w in parts) / sum(w for _p, w in parts)
 
 
 def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team, avg_usage):
@@ -3357,23 +3738,68 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
     raw = _pct_prob((r.get("model") or {}).get("prob"))
     # Pure market anchor: prob_market is set before any model blend and, for
     # Justin rows, excludes Kalshi. Never anchor to blended r["prob"].
-    anchor_p = market_anchor(r)
+    anchor_p = _pct_prob(r.get("prob_consensus"))   # the all-book consensus first
+    if anchor_p is None:
+        anchor_p = market_anchor(r)
+    r["prob_consensus"] = round(anchor_p * 100, 1) if anchor_p is not None else r.get("prob_consensus")
+    # Sharp tilt: when Pinnacle / the sharp books / the exchanges priced this
+    # line, the anchor moves toward their number (learn.sharp_anchor_w: prior
+    # half, learned per sport on graded rows that saved both numbers).
+    sharp_p = sharp_anchor_prob(r)
+    if anchor_p is not None and sharp_p is not None:
+        sw = learn_mod.sharp_anchor_w(sport)
+        anchor_p = (1 - sw) * anchor_p + sw * sharp_p
+        r["sharp_anchor_w"] = sw
     anchor = round(anchor_p * 100, 1) if anchor_p is not None else r.get("prob")
     r["prob_market"] = anchor
     r["market_prob"] = anchor
-    r["p_cal"] = learn_mod.calibrated(raw, anchor_p, sport, r["market"],
-                                      r.get("side")) if raw is not None else None
-    if r["p_cal"] is not None and anchor_p is not None:  # few games: pull toward market
-        mkt = anchor_p
+    # Anchor calibration (learn.fit_anchor_cal): the books' own number is
+    # corrected where graded rows show it is off (rebounds: under-confident)
+    # before the model is shrunk toward it. "Books say", the lean rule and
+    # the guard keep the raw books' number.
+    cal_anchor = learn_mod.anchor_cal(anchor_p, sport, r.get("market"), r.get("side")) \
+        if anchor_p is not None else None
+    if cal_anchor is not None and abs(cal_anchor - anchor_p) >= 0.0005:
+        r["anchor_cal"] = round(cal_anchor * 100, 1)
+    else:
+        cal_anchor = anchor_p
+    if raw is not None:
+        r["p_cal"] = learn_mod.calibrated(raw, cal_anchor, sport, r["market"], r.get("side"))
+    elif cal_anchor is not None:
+        r["p_cal"] = round(min(0.99, max(0.01, cal_anchor)), 4)   # no model: the corrected books
+    else:
+        r["p_cal"] = None
+    if r["p_cal"] is not None and cal_anchor is not None:  # few games: pull toward market
+        mkt = cal_anchor
         r["p_cal"] = round(mkt + (r["p_cal"] - mkt) * thin_factor((r.get("model") or {}).get("n")), 4)
     if r["p_cal"] is not None:
+        # Full-roster sim share: a learned slice of the chance goes to the
+        # sim's own number (learn.fit_sim_share; 0 until graded rows pick
+        # one). Before the guard, so the shipped number still stays within
+        # the learned distance of the books. The number before it is saved
+        # so the fit never sees its own output.
+        _sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+        _sim_p = _pct_prob(_sm.get("prob")) if _sm.get("src") == "full rosters" else None
+        _ws = learn_mod.sim_share(sport, r.get("market"))
+        r["p_pre_sim_share"] = r["p_cal"]
+        if _sim_p is not None and _ws > 0:
+            r["p_cal"] = round((1 - _ws) * r["p_cal"] + _ws * _sim_p, 4)
+            r["sim_share_w"] = _ws
+        # Line move: the books under-react to their own moves (learn.fit_move_edge);
+        # a learned share of the move since the opener, toward this side, is
+        # added. Before the guard; the number before it is saved for the fit.
+        r["p_pre_move"] = r["p_cal"]
+        _mv = _num(r.get("move_pp"))
+        if _mv and learn_mod.move_lambda(sport):
+            r["p_cal"] = round(learn_mod.move_adjust(r["p_cal"], _mv, sport), 4)
+            r["move_edge_w"] = learn_mod.move_lambda(sport)
         # Market guard: graded boards lose when the number strays far from the
         # books, so it is held within the learned (default 5-point) distance
         # of the no-vig market and pulled toward it when results say so. The
         # number before the guard is saved (prob_meta) so the guard is always
         # learned on it, never on its own output.
         r["p_pre_guard"] = r["p_cal"]
-        r["p_cal"] = learn_mod.guard(r["p_cal"], anchor_p, sport)
+        r["p_cal"] = learn_mod.guard(r["p_cal"], anchor_p, sport, r.get("market"))
         # Big-gap fade: when the stats model is far from the books it is
         # usually missing news, so past a learned gap the number goes back
         # toward the books. Learned on the number before the fade.
@@ -3386,7 +3812,7 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         _nudged = learn_mod.nudge(r["p_cal"], r.get("side"), sport, r["market"])
         if _nudged is not None and _nudged != r["p_cal"]:
             if anchor_p is not None:
-                _cap = learn_mod.guard_spec(sport)[0]
+                _cap = learn_mod.guard_spec(sport, r.get("market"))[0]
                 _lo, _hi = anchor_p - _cap, anchor_p + _cap
                 # Never pushed past the guard; a number already outside it
                 # (none should be) is only allowed to come back toward the books.
@@ -3578,6 +4004,9 @@ def _card_option(bucket):
                   "ev": float(kev) if isinstance(kev, (int, float))
                   and math.isfinite(kev) else None,
                   "action": str(kq.get("action") or "YES")[:10],
+                  # The contract's own team: a NO buy is on the other
+                  # team's "to win", and the card names it.
+                  "team": str(kq.get("team") or "")[:60],
                   "thin": bool(kq.get("thin"))}
     p = canonical_prob(rep)
     q = push_prob(rep) or 0.0
@@ -3798,6 +4227,295 @@ def rank_best(rows):
         if key not in picked or score > picked[key][0]:
             picked[key] = (score, r)
     return [r for _, r in sorted(picked.values(), key=lambda x: x[0], reverse=True)]
+
+
+@cache(1800, max_entries=2, max_bytes=2 * 1024 * 1024)
+def kind_record_live():
+    """experience.kind_record over the graded picks, for pick scoring."""
+    try:
+        import experience
+        return experience.kind_record(tier_picks())
+    except Exception as _exc:
+        log_fail("kind record", _exc)
+        return {}
+
+
+def kind_residual(r, rec=None):
+    """How far this bet's KIND (sport, market, side, verdict) has run from
+    what the app said for it this season: hit rate minus the average
+    chance given, over graded picks. 0 with no record. Clipped to +-0.15."""
+    if not isinstance(r, dict) or r.get("verdict") not in ("PLAY", "HIGH"):
+        return 0.0
+    rec = rec if isinstance(rec, dict) else kind_record_live()
+    side = r.get("side")
+    sk = side if side in ("Over", "Under", "Yes", "No") else "side"
+    x = rec.get((str(r.get("sport") or ""), str(r.get("market") or ""), sk, r["verdict"]))
+    if not isinstance(x, dict) or x.get("said") is None or (x.get("n") or 0) < 12:
+        return 0.0
+    return max(-0.15, min(0.15, float(x["hit"]) - float(x["said"])))
+
+
+def safe_features_board(r):
+    """learn.fit_safest's features from a live board row (percent fields)."""
+    if not isinstance(r, dict) or r.get("side") not in ("Over", "Under"):
+        return None
+    price = _num(r.get("price"))
+    if price is None or price == 0 or abs(price) < 100:
+        return None
+    dec = price / 100.0 if price > 0 else 100.0 / -price
+    m = r.get("model") if isinstance(r.get("model"), dict) else {}
+    sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+    l10 = None
+    for c in m.get("checks") or []:
+        if isinstance(c, dict) and c.get("key") == "l10":
+            l10 = _pct_prob(c.get("prob"))
+    return {"p": canonical_prob(r), "m": _pct_prob(r.get("prob_market")), "mdl": _pct_prob(m.get("prob")),
+            "sim": _pct_prob(sm.get("prob")), "price": price, "be": 1 / (1 + dec), "dec": dec, "l10": l10}
+
+
+def safest_bets(rows):
+    """Tonight's headline cards that pass the adopted lowest-loss rule, best
+    chance first; [] while no rule is adopted."""
+    if not learn_mod.SAFE_RULE:
+        return []
+    out = [r for r in combine_cards(rows or [])
+           if r.get("verdict") not in ("OUT", "PENDING") and learn_mod.safe_rule_ok(safe_features_board(r))]
+    return sorted(out, key=lambda r: -(canonical_prob(r) or 0))
+
+
+PICK_MIN_GAMES = 5      # the stats model must rest on this many of this season's games
+PICK_MAX_LEAN = 6.0     # lean over the market counts up to here (past it is fade territory)
+
+
+def _pick_evidence(r):
+    """(score, why, short) for pick_of_the_night, or None when the sim or the
+    model did not look at this bet. Everything here is this season's record:
+    the model's game count, the season and last-10 hit rates against the
+    live line, tonight's simulated game, the market, the price."""
+    from signals import effective_verdict
+    if not isinstance(r, dict):
+        return None
+    v = effective_verdict(r)
+    if v == "OUT":
+        return None
+    lg = (r.get("gates") or {}).get("Lineup") if isinstance(r.get("gates"), dict) else None
+    if isinstance(lg, (list, tuple)) and lg and lg[0] == "fail":
+        return None
+    m = r.get("model") if isinstance(r.get("model"), dict) else {}
+    sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+    n_games = _num(m.get("n"))
+    model_p = _pct_prob(m.get("prob"))
+    sim_p = _pct_prob(sm.get("prob"))
+    team = m.get("kind") == "team"
+    if model_p is None or (not team and (n_games is None or n_games < PICK_MIN_GAMES)):
+        return None
+    if sim_p is None:
+        return None
+    p = canonical_prob(r)
+    if p is None:
+        p = _pct_prob(r.get("prob"))
+    if p is None:
+        return None
+    mkt = _pct_prob(r.get("prob_market"))
+    if mkt is None:
+        mkt = _pct_prob(r.get("market_prob"))
+    price = r.get("price")
+    be = _finite_prob(implied(price)) if price is not None else None
+    why, score = [], 0.0
+    # 1. the read against the market
+    if mkt is not None:
+        lean = max(-PICK_MAX_LEAN, min(PICK_MAX_LEAN, (p - mkt) * 100))
+        score += lean
+        why.append(f"App {p:.0%} vs market {mkt:.0%} ({(p - mkt) * 100:+.1f} pts)")
+    else:
+        why.append(f"App {p:.0%}; no market consensus on this line")
+    # 2. model and sim on the same side of the price
+    if be is not None:
+        over = (model_p > be, sim_p > be)
+        if all(over):
+            score += 2.0
+            agree = "both clear the price"
+        elif any(over):
+            agree = "split on the price"
+        else:
+            score -= 3.0
+            agree = "neither clears the price"
+        what = "team model" if team else f"model ({int(n_games)} games this season)"
+        why.append(f"{what.capitalize()} {model_p:.0%} · sim {sim_p:.0%} "
+                   f"({sm.get('runs') or 10000:,} runs) · price needs {be:.0%} — {agree}")
+    else:
+        why.append(f"Model {model_p:.0%} · sim {sim_p:.0%}")
+    # 3. this season against the live line
+    form = r.get("form") if isinstance(r.get("form"), dict) else {}
+    sea = form.get("season")
+    if isinstance(sea, (list, tuple)) and len(sea) == 3 and sea[0] is not None and sea[2]:
+        rate_, hits, n = sea
+        if be is not None:
+            score += (rate_ - be) * (n / (n + 5.0)) * 10
+        why.append(f"This season: {int(hits)} of {int(n)} {r.get('side', '')} {r.get('point', '')}"
+                   .rstrip() + f" ({rate_:.0%})")
+    l10 = form.get("l10")
+    if isinstance(l10, (list, tuple)) and len(l10) == 3 and l10[0] is not None and l10[2]:
+        why.append(f"Last 10: {int(l10[1])} of {int(l10[2])} ({l10[0]:.0%})")
+    # 4. how bets of this kind have actually done against what the app said
+    kr = kind_residual(r)
+    if kr:
+        score += 20 * kr          # +-0.15 -> +-3 points of score
+        why.append(f"Bets of this kind this season: {'ahead of' if kr > 0 else 'behind'} "
+                   f"the app's number by {abs(kr) * 100:.0f} pts")
+    # 5. how far from a play
+    short = _checks_short(r)
+    score -= 1.5 * len(short)
+    if v == "PLAY":
+        score += 100
+    elif v == "HIGH":
+        score += 5
+    return score, why, short
+
+
+def _checks_short(r):
+    """Labels of the checks that stand between this bet and a PLAY."""
+    out = []
+    gates = r.get("gates") if isinstance(r.get("gates"), dict) else {}
+    for g, v_ in gates.items():
+        st_ = v_[0] if isinstance(v_, (list, tuple)) and v_ else v_
+        if st_ in ("fail", "pending"):
+            out.append(str(g))
+    for c in r.get("profile_checks") or []:
+        if isinstance(c, dict) and c.get("status") in ("fail", "pending") and c.get("blocks", True):
+            lab = str(c.get("label") or c.get("key") or "")
+            if lab and lab not in out:
+                out.append(lab)
+    return out
+
+
+def pick_of_the_night(rows, n=3):
+    """Always an answer: the bet tonight's evidence backs most, even when
+    nothing clears every check. A PLAY is the pick when there is one.
+    Otherwise every headline card (one per player/team + market + side)
+    that the sim and the stats model both looked at is scored on this
+    season's record (_pick_evidence) and the top n come back, best first,
+    as {"row", "score", "why", "short", "forced"}. forced is True when the
+    pick is not a PLAY: the card is shown with the checks it missed, never
+    as a play."""
+    out = []
+    seen = set()
+    for r in combine_cards(rows or []):
+        ev = _pick_evidence(r)
+        if ev is None:
+            continue
+        key = (r.get("event_id"), pkey(r.get("selection") or r.get("side") or ""),
+               base_market(r.get("market") or ""))
+        score, why, short = ev
+        if key in seen:
+            continue
+        out.append({"row": r, "score": score, "why": why, "short": short,
+                    "forced": r.get("verdict") != "PLAY", "_key": key})
+    out.sort(key=lambda d: d["score"], reverse=True)
+    picked = []
+    for d in out:
+        if d["_key"] in seen:
+            continue
+        seen.add(d["_key"])
+        d.pop("_key", None)
+        picked.append(d)
+        if len(picked) >= n:
+            break
+    return picked
+
+
+PARLAY_NIGHT_LEGS = 5
+PARLAY_NIGHT_POOL = 14   # legs the combo search draws from (C(14,5) = 2,002 slips)
+
+
+def _night_leg_tier(r):
+    """0 PLAY, 1 HIGH, 2 a strong read (pick_of_the_night evidence), else None."""
+    from signals import effective_verdict
+    if not isinstance(r, dict) or r.get("alerts"):
+        return None
+    v = effective_verdict(r)
+    if v in ("OUT", "PENDING"):
+        return None
+    lg = (r.get("gates") or {}).get("Lineup") if isinstance(r.get("gates"), dict) else None
+    if isinstance(lg, (list, tuple)) and lg and lg[0] != "pass":
+        return None
+    if r.get("sport") == "NHL" and r.get("market") == "Team Total":
+        return None
+    if r.get("price") is None or r.get("book_bettable") is False:
+        return None
+    p = canonical_prob(r)
+    if p is None or p < 0.5:
+        return None
+    if v == "PLAY":
+        return 0
+    if v == "HIGH":
+        return 1
+    ev = _pick_evidence(r)
+    return 2 if ev is not None and ev[0] > 0 else None
+
+
+def best_parlay_of_night(rows, n=PARLAY_NIGHT_LEGS, top_k=3, pool_n=PARLAY_NIGHT_POOL):
+    """The best n-leg parlays across every league tonight, best first.
+
+    Legs: one headline card per player/team + market + side, one leg per
+    game and per player (legs stay independent, so the chance is the
+    product and the book pays legs multiplied). PLAYs first, HIGHs next,
+    then the strongest reads (_pick_evidence); the pool is the top pool_n
+    by (tier, EV, chance). Every n-combination is priced push-correct at
+    one book that offers every leg (parlay_detail); ranked by fewest
+    read-only legs, then EV at that price, then chance. Returns [{"legs", "detail", "tiers", "ev", "prob"}]
+    (at most top_k) or [] when fewer than n games have a usable leg."""
+    import itertools
+    cards = combine_cards(rows or [])
+    scored = []
+    for r in cards:
+        tier = _night_leg_tier(r)
+        if tier is None:
+            continue
+        ev = _num(r.get("ev")) or 0.0
+        p = canonical_prob(r) or 0.0
+        scored.append(((tier, -ev, -p), r))
+    scored.sort(key=lambda x: x[0])
+    # one leg per game and per player in the pool itself, so the top
+    # pool_n are n distinct games whenever n distinct games exist
+    pool, games, who = [], set(), set()
+    for _s, r in scored:
+        eid = r.get("event_id")
+        wk = (eid, pkey(r.get("selection") or r.get("side") or ""))
+        if eid in games or wk in who:
+            continue
+        pool.append(r)
+        games.add(eid)
+        who.add(wk)
+        if len(pool) >= pool_n:
+            break
+    if len(pool) < n:
+        return []
+    best = []
+    for combo in itertools.combinations(pool, n):
+        try:
+            d = parlay_detail(list(combo), sims=0)
+        except Exception:
+            continue
+        if not d or not d.get("book") or not d.get("dec"):
+            continue
+        ev = d.get("ev")
+        if ev is None:
+            ev = d["prob"] * d["dec"] - 1
+        reads = sum(1 for r in combo if _night_leg_tier(r) == 2)
+        best.append((-reads, ev, d["prob"], combo, d))
+    if not best:
+        return []
+    # Vetted legs first (fewest reads that cleared no check), then EV, then chance.
+    best.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+    out = []
+    for _reads, ev, prob, combo, d in best[:top_k]:
+        tiers = {"PLAY": 0, "HIGH": 0, "READ": 0}
+        for r in combo:
+            tiers[("PLAY", "HIGH", "READ")[_night_leg_tier(r)]] += 1
+        out.append({"legs": list(combo), "detail": d, "tiers": tiers,
+                    "ev": ev, "prob": prob})
+    return out
 
 
 def _pav(xs):
@@ -4153,28 +4871,116 @@ def filtered(rows, min_ev, min_prob, hide_flagged):
     return value, likely
 
 
-def ai_breakdown(sport, value, likely, inj, ctx_text, headlines):
-    keys = ("game", "market", "player/team", "pick", "prob", "best odds", "ev", "agreement",
-            "alerts", "move", "recent")
-    slim = lambda rs: [{k: r.get(k, "") for k in keys} for r in rs[:20]]
+def ai_pick_brief(r):
+    """One pick as the AI sees it: the app's whole read, not just the market.
+    The chance it ships, the books' chance, the stats model and how many of
+    this season's games it rests on, the full-roster sim, this season's and
+    the last 10 games' hit rate against the live line, the opponent's
+    defensive rank for the stat, teammates out, and which checks it failed.
+    Everything the AI cannot look up; its job is the news on top of it."""
+    if not isinstance(r, dict):
+        return {}
+    m = r.get("model") if isinstance(r.get("model"), dict) else {}
+    sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+    form = r.get("form") if isinstance(r.get("form"), dict) else {}
+
+    def _rate(key):
+        v = form.get(key)
+        if isinstance(v, (list, tuple)) and len(v) == 3 and v[0] is not None and v[2]:
+            return f"{int(v[1])}/{int(v[2])}"
+        return ""
+    p = canonical_prob(r)
+    mkt = _pct_prob(r.get("prob_market"))
+    if mkt is None:
+        mkt = _pct_prob(r.get("market_prob"))
+    mates = [x.get("name") for x in (r.get("_mates") or []) if isinstance(x, dict) and x.get("name")]
+    out = {
+        "game": r.get("game", ""), "tip": r.get("time", ""), "market": r.get("market", ""),
+        "player": r.get("player/team") or r.get("selection", ""), "pick": r.get("pick", ""),
+        "verdict": r.get("verdict", ""),
+        "app_chance": f"{p:.0%}" if p is not None else "",
+        "books_chance": f"{mkt:.0%}" if mkt is not None else "",
+        "best_price": f"{r.get('best odds', '')} ({r.get('book', '')})".strip(),
+        "ev": r.get("ev", ""),
+        "model": (f"{_pct_prob(m.get('prob')):.0%} on {int(_num(m.get('n')) or 0)} games this season"
+                  if _pct_prob(m.get("prob")) is not None else ""),
+        "sim": (f"{_pct_prob(sm.get('prob')):.0%} ({sm.get('runs') or 10000:,} runs, {sm.get('src') or 'game script'})"
+                if _pct_prob(sm.get("prob")) is not None else ""),
+        "season_vs_line": _rate("season"), "last10_vs_line": _rate("l10"),
+        "opp_defense_rank": (f"{r['_def_rank']} of {r.get('_def_rank_of') or 30} vs this stat"
+                             if r.get("_def_rank") else ""),
+        "teammates_out": mates[:5],
+        "checks_failed": _checks_short(r),
+        "alerts": r.get("alerts", ""), "line_move": r.get("move", ""),
+    }
+    return {k: v for k, v in out.items() if v not in ("", [], None)}
+
+
+def ai_vet_pick(r, why=None, forced=False):
+    """One pick, one question for Gemini with Google Search: is there news
+    from the last 48 hours that breaks this read? Returns short markdown:
+    a Keep / Caution / Drop verdict, the news (or 'nothing found'), and
+    whether anything contradicts the app's lineup assumptions."""
+    brief = ai_pick_brief(r)
+    prompt = (
+        f"Today is {datetime.now(LOCAL_TZ):%B %d, %Y}. A betting app rates this bet "
+        f"{'as a full PLAY (every check passed)' if not forced else 'its forced pick of the night (nothing cleared every check)'}:\n"
+        f"{brief}\nWhy the app likes it: {why or []}\n\n"
+        "The numbers are already the app's stats model, a full-roster game simulation with tonight's "
+        "lineups, and the no-vig market, calibrated on graded results. Do NOT re-derive or second-guess "
+        "them. Use Google Search for the last 48 hours only: injury and practice reports, the confirmed "
+        "starting lineup / goalie / pitcher, minutes or role changes, beat-reporter news, a line that moved "
+        "after news, rest and travel, weather. Answer in at most 6 short lines of markdown:\n"
+        "1. **Keep** / **Caution** / **Drop** and one sentence why, news first.\n"
+        "2. What you found (with the source and when), or 'No news found that changes it'.\n"
+        "3. Anything that contradicts what the app assumed (a starter it counts as in who is out or "
+        "questionable, a teammate back it still lists as out, a goalie change) - that is what breaks "
+        "the simulation. If nothing, say so.\n"
+        "Never invent a report or a stat. Estimates, not guarantees."
+    )
+    return gemini(prompt)
+
+
+def ai_breakdown(sport, value, likely, inj, ctx_text, headlines, pick=None, parlay=None):
+    """Gemini vets the app's picks with live news. It gets the app's full read
+    (ai_pick_brief) so it does not re-derive stats; its job is what the
+    model and sim cannot know: who is in, minutes and roles tonight,
+    beat-reporter news, line moves after news. pick: pick_of_the_night's
+    top entry; parlay: the best 5-leg slip's legs."""
+    slim = lambda rs: [ai_pick_brief(r) for r in rs[:16]]
+    pick_txt = ""
+    if isinstance(pick, dict) and isinstance(pick.get("row"), dict):
+        pick_txt = (f"APP PICK OF THE NIGHT ({'a full PLAY' if not pick.get('forced') else 'forced: nothing cleared every check'}): "
+                    f"{ai_pick_brief(pick['row'])}\nWhy the app picked it: {pick.get('why') or []}\n\n")
+    parlay_txt = ""
+    if isinstance(parlay, (list, tuple)) and parlay:
+        parlay_txt = f"APP BEST 5-LEG PARLAY LEGS: {[ai_pick_brief(l) for l in parlay[:6]]}\n\n"
     prompt = (
         f"You are a careful {sport} betting analyst. Today is {datetime.now(LOCAL_TZ):%B %d, %Y}.\n"
-        "Below are picks from sportsbook data. 'prob' is the no-vig fair probability (%) from a "
-        "sharp-weighted consensus of books and exchanges; 'ev' is expected value (%) at the best "
-        "available price; 'alerts' are automatic flags (injury, weather, back-to-back, market "
-        "moving against); 'move' is line movement since we first saw it; 'recent' is the "
-        "player's hit rate vs this line over recent games.\n"
-        "Use Google Search to check everything that could move each bet RIGHT NOW: latest injury "
-        "and practice reports, confirmed starting lineups / starting pitchers / starting goalies, "
-        "beat-reporter news, line movement and sharp vs public money, recent form (last 5-10 "
-        "games), matchup vs this opponent's defense, pace, minutes/usage changes, rest and travel, "
-        "weather, and referee/umpire tendencies. Prefer sources from the last 48 hours. "
-        "Do not invent stats - if you can't verify something, say so.\n"
-        "For each pick give a one-line verdict (Keep / Caution / Drop) and the reason. Drop picks "
-        "that news makes unreliable, and point out any line that looks stale because news broke "
-        "after books set it. End with your top 3. Be clear these are estimates, not guarantees. "
-        "Keep it concise and use markdown.\n\n"
-        f"VALUE PICKS: {slim(value)}\n\nMOST LIKELY PICKS: {slim(likely)}\n\n"
+        "Below are picks from a betting app with the app's full read on each: 'app_chance' is the "
+        "chance it ships (a stats model built on this season's game logs, a 10,000-run full-roster "
+        "game simulation with tonight's lineups, and the no-vig market, blended and calibrated on "
+        "graded results); 'books_chance' is the sharp-weighted no-vig consensus of the books; "
+        "'model' and 'sim' are those two pieces alone; 'season_vs_line' and 'last10_vs_line' are the "
+        "player's hit rate against tonight's line this season and over the last 10 games; "
+        "'opp_defense_rank' is the opponent's rank allowing this stat (1 = toughest); "
+        "'teammates_out' is who the app already knows is out; 'checks_failed' are the app's own "
+        "checks the pick did not clear (a PLAY cleared every one); 'alerts' and 'line_move' are "
+        "automatic flags.\n"
+        "Do NOT re-derive or second-guess the stats, the model or the sim: they are already in the "
+        "numbers. Your job is what they cannot know. Use Google Search for the last 48 hours: "
+        "injury and practice reports, confirmed starting lineups / goalies / pitchers, minutes or "
+        "role changes, beat-reporter news, lines that moved after news broke, rest and travel, "
+        "weather. Say explicitly when a report contradicts what the app assumed (a starter it "
+        "counts as in who is out or questionable, a teammate back that it still lists as out, a "
+        "goalie change) because that is exactly what breaks the sim's lineup. If you cannot "
+        "verify something, say so; never invent a stat or a report.\n"
+        "For each pick: one line, 'Keep' / 'Caution' / 'Drop', then the reason in one sentence, "
+        "news first. Then: (1) the ONE bet you would take tonight and why, (2) for the parlay "
+        "legs, which single leg you would swap out if any and for what, (3) any line that looks "
+        "stale after news. Estimates, not guarantees. Concise markdown.\n\n"
+        + pick_txt + parlay_txt
+        + f"VALUE PICKS: {slim(value)}\n\nMOST LIKELY PICKS: {slim(likely)}\n\n"
         f"GAME CONTEXT: {ctx_text}\n\nINJURIES: {inj[:80]}\n\n"
         f"RECENT HEADLINES: {[h['headline'] + ' - ' + h['summary'] for h in headlines[:15]]}"
     )
@@ -4382,6 +5188,30 @@ def graded_rows(select, extra=None, optional=()):
         mine = _paged("props_picks", {**params, "select": "pick_key," + select},
                       cap=50000)
     rows += [r for r in mine if r["pick_key"] not in have]
+    # Rows saved with the books but no market anchor (null market_prob):
+    # rebuild the anchor from book_probs so the learners, which all need a
+    # market number, keep them instead of skipping them.
+    if "market_prob" in full and "book_probs" in full:
+        bad = 0
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            if _finite_prob(r.get("market_prob")) is None:
+                c = learn_mod.consensus_from_books(r.get("book_probs"))
+                if c is not None:
+                    r["market_prob"] = round(c, 4)
+                    r["market_prob_rebuilt"] = True
+            # Scale-corrupted longshots (a 0.7% board prob read as 70% before
+            # _pct_prob existed): every book under 2% while the shipped chance
+            # is 10x the best book. 7 NCAAB moneylines; each would train the
+            # calibrators as "a 50% chance that lost". Dropped from the sample.
+            top = learn_mod.best_book_prob(r.get("book_probs"))
+            pv = _finite_prob(r.get("prob"))
+            if top is not None and top < 0.02 and pv is not None and pv > 10 * top:
+                r["corrupt_scale"] = True
+                bad += 1
+        if bad:
+            rows = [r for r in rows if not (isinstance(r, dict) and r.get("corrupt_scale"))]
     # Global time sort (newest first). Outcomes and picks were each sorted,
     # but interleaving them unsorted corrupted every oldest-first refit.
     def _when(r):
@@ -4400,7 +5230,7 @@ def tier_picks():
     if not SB_ON:
         return []
     try:
-        return _paged("props_picks", {"select": "verdict,result,prob",
+        return _paged("props_picks", {"select": "verdict,result,prob,sport,market,side,price",
                                       "verdict": "in.(PLAY,HIGH)", "result": "in.(win,loss)",
                                       "order": "commence_time.desc,pick_key.asc"}, cap=20000)
     except Exception as _exc:
@@ -4895,6 +5725,11 @@ def learn(force=False):
         return n
 
 
+def in_scheduled_job():
+    """True inside jobs/pull.py or jobs/grade.py (GitHub Actions or PROPS_JOB=1), not the app."""
+    return bool(os.environ.get("GITHUB_ACTIONS")) or str(os.environ.get("PROPS_JOB") or "") == "1"
+
+
 def _learn_impl():
     """Re-weight books by how accurate their own prices have been, and fit per-market calibration.
 
@@ -4939,6 +5774,66 @@ def _learn_impl():
         _l, LEARN_REPORT["sim_lean"] = learn_mod.fit_sim_lean(oldest)
     except Exception as _exc:
         log_fail("sim lean", _exc)
+    # Sharp tilt of the market anchor (Pinnacle / exchanges vs the full consensus).
+    try:
+        LEARN_REPORT["sharp_anchor"] = {"w": learn_mod.fit_sharp_anchor(oldest),
+                                        "info": dict(learn_mod.LAST_SHARP)}
+    except Exception as _exc:
+        log_fail("sharp anchor", _exc)
+    # The lowest-loss rule that still breaks even (learn.fit_safest).
+    try:
+        learn_mod.fit_safest(oldest)
+        LEARN_REPORT["safest"] = dict(learn_mod.LAST_SAFE)
+    except Exception as _exc:
+        log_fail("safest", _exc)
+    # Which blocking checks earn their place (learn.fit_check_value).
+    try:
+        LEARN_REPORT["check_value"] = {"demoted": {k: sorted(v) for k, v in
+                                                   learn_mod.fit_check_value(oldest).items()},
+                                       "info": dict(learn_mod.LAST_CHECK_VALUE)}
+    except Exception as _exc:
+        log_fail("check value", _exc)
+    # The books' own number, corrected where graded rows show it is off (learn.fit_anchor_cal).
+    try:
+        LEARN_REPORT["anchor_cal"] = {"cal": learn_mod.fit_anchor_cal(oldest),
+                                      "info": dict(learn_mod.LAST_ANCHOR)}
+    except Exception as _exc:
+        log_fail("anchor cal", _exc)
+    # Line moves the books under-react to (learn.fit_move_edge).
+    try:
+        LEARN_REPORT["move_edge"] = {"lambda": learn_mod.fit_move_edge(oldest),
+                                     "info": dict(learn_mod.LAST_MOVE)}
+    except Exception as _exc:
+        log_fail("move edge", _exc)
+    # Share of the shipped chance the full-roster sim takes (learn.fit_sim_share).
+    try:
+        LEARN_REPORT["sim_share"] = {"w": learn_mod.fit_sim_share(oldest),
+                                     "info": dict(learn_mod.LAST_SIM_SHARE)}
+    except Exception as _exc:
+        log_fail("sim share", _exc)
+    # Which context nudges stay in the projection (learn.fit_stack_members).
+    try:
+        LEARN_REPORT["stack_members"] = {"off": sorted(learn_mod.fit_stack_members(oldest)),
+                                         "slopes": dict(learn_mod.LAST_STACK)}
+    except Exception as _exc:
+        log_fail("stack members", _exc)
+    # How much of the app's lean away from the books has been real (validation.edge_realization).
+    try:
+        import validation as _val
+        LEARN_REPORT["edge"] = _val.edge_realization(_val.usable(oldest))
+    except Exception as _exc:
+        log_fail("edge realization", _exc)
+    # Game-script spread of results, home edge, half-life and total level from
+    # three seasons of final scores in the warehouse (weekly refit, else the
+    # stored or shipped fit). Feeds teams.SPORT and sim.SPORT.
+    try:
+        import game_cal
+        # The 40k-row warehouse read belongs in the scheduled jobs, not in a
+        # phone session: the app applies the stored fit and never refits.
+        _how, _specs = game_cal.maybe_refit(sys.modules[__name__], allow_refit=in_scheduled_job())
+        LEARN_REPORT["game_cal"] = {"how": _how, "applied": dict(game_cal.APPLIED)}
+    except Exception as _exc:
+        log_fail("game cal", _exc)
     # Line history: the closing line for each graded bet, and how early moves carried on.
     starts = {}
     for p in oldest:
@@ -4974,6 +5869,41 @@ def _learn_impl():
     weights, _report = learn_mod.walk_forward(oldest, model.BASE_W)
     if weights:
         model.CHECK_W.update(weights)
+    # Per sport as well: the sim helps NBA props and has hurt NHL / NFL props
+    # in the same weeks, so a pooled multiplier nets them out. A sport gets
+    # its own set only when its own held-out slice adopts one.
+    model.CHECK_W_SPORT.clear()
+    LEARN_REPORT["check_w_sport"] = {}
+    _pooled_wf = learn_mod.LAST_WF   # the sidebar reports the pooled fit; per-sport runs must not overwrite it
+    for _sp in sorted({str(r.get("sport")) for r in oldest if r.get("sport")}):
+        try:
+            _w, _rep = learn_mod.walk_forward([r for r in oldest if str(r.get("sport")) == _sp], model.BASE_W)
+        except Exception as _exc:
+            log_fail("walk_forward " + _sp, _exc)
+            continue
+        LEARN_REPORT["check_w_sport"][_sp] = {k: _rep.get(k) for k in ("n", "adopted", "reason", "holdout_brier", "base_brier")}
+        if _w:
+            model.CHECK_W_SPORT[_sp] = dict(_w)
+    # Per market too (sport and pooled sets stay the fallbacks): a market's
+    # own set only when its own held-out slice adopts one. See model.check_w.
+    model.CHECK_W_MKT.clear()
+    LEARN_REPORT["check_w_mkt"] = {}
+    _by_mkt = {}
+    for r in oldest:
+        if r.get("sport") and r.get("market"):
+            _by_mkt.setdefault((str(r["sport"]), str(r["market"])), []).append(r)
+    for _key, _rows in sorted(_by_mkt.items()):
+        if len(_rows) < learn_mod.MIN_TRAIN:
+            continue
+        try:
+            _w, _rep = learn_mod.walk_forward(_rows, model.BASE_W)
+        except Exception as _exc:
+            log_fail("walk_forward " + " ".join(_key), _exc)
+            continue
+        LEARN_REPORT["check_w_mkt"][" ".join(_key)] = {k: _rep.get(k) for k in ("n", "adopted", "reason", "holdout_brier", "base_brier")}
+        if _w and _rep.get("adopted"):
+            model.CHECK_W_MKT[_key] = dict(_w)
+    learn_mod.LAST_WF = _pooled_wf
     # Curve shape and the trial checks: each turns on only when graded picks say it helps.
     model.SKEW_ON.clear()
     skew_on, LEARN_REPORT["skew"] = learn_mod.fit_skew(oldest, set(model.SKEW_SHIFT))
@@ -4981,6 +5911,20 @@ def _learn_impl():
     model.TRIAL_ON.clear()
     trial_on, LEARN_REPORT["trials"] = learn_mod.fit_trials(oldest, model.TRIAL_KEYS, model.TRIAL_SHARE)
     model.TRIAL_ON.update(trial_on)
+    # Per market too: a market with enough of its own graded picks decides
+    # its own trials (on or off); the pooled verdict is the fallback.
+    model.TRIAL_ON_MKT.clear()
+    LEARN_REPORT["trials_mkt"] = {}
+    for _key, _rows in sorted(_by_mkt.items()):
+        try:
+            _on, _rep = learn_mod.fit_trials(_rows, model.TRIAL_KEYS, model.TRIAL_SHARE)
+        except Exception as _exc:
+            log_fail("trials " + " ".join(_key), _exc)
+            continue
+        decided = {k for k, v in _rep.items() if isinstance(v, dict) and "need" not in (v.get("reason") or "")}
+        if decided:
+            model.TRIAL_ON_MKT[_key] = set(_on) | {k for k in model.TRIAL_ON if k not in decided}
+            LEARN_REPORT["trials_mkt"][" ".join(_key)] = {k: _rep[k].get("adopted") for k in decided}
     # Scorecard against the closing line: raise the bar in markets whose plays keep losing to it.
     plays = []
     for p in oldest:
@@ -5257,6 +6201,107 @@ def learn_summary():
             f"{s} {m if m != '*' else 'all stats'}"
             f"{' (full-roster sim)' if src == 'full' else ''}: Overs moved {d * 100:+.1f} pts"
             for (s, m, src), d in sorted(lean.items())) + ". The sim had been off by that much."))
+    # Sharp anchor: Pinnacle / exchanges vs the full consensus.
+    sw = dict(learn_mod.SHARP_W or {})
+    if sw:
+        out.append(("Sharp books", "; ".join(f"{k}: anchor {round(v * 100)}% Pinnacle/exchanges"
+                                            for k, v in sorted(sw.items())) + ". Learned on your graded bets."))
+    else:
+        out.append(("Sharp books", f"The market anchor is {round(learn_mod.SHARP_PRIOR_W * 100)}% the sharp books "
+                    "(Pinnacle, exchanges) when they price the line; a learned share per sport turns on once "
+                    "graded bets pick one."))
+    # The lowest-loss rule.
+    sf = dict(learn_mod.LAST_SAFE or {})
+    if sf.get("adopted"):
+        t, h = sf["train"], sf["holdout"]
+        out.append(("Lowest-loss rule", f"{learn_mod.safe_rule_text()}: lost {t['loss']:.0%} of {t['n']} bets on older "
+                    f"nights ({t['roi']:+.0%} ROI) and {h['loss']:.0%} of {h['n']} on the newest ({h['roi']:+.0%}). "
+                    "Its bets are listed on the board."))
+    elif sf.get("rule"):
+        t, h = sf["train"], sf["holdout"]
+        out.append(("Lowest-loss rule", f"Best candidate — {learn_mod.safe_rule_text(sf['rule'])} — lost {t['loss']:.0%} "
+                    f"of {t['n']} older bets ({t['roi']:+.0%} ROI) but "
+                    + (f"{h['loss']:.0%} of {h['n']} on the newest nights ({h['roi']:+.0%})"
+                       if h.get("loss") is not None else "picked none on the newest nights")
+                    + f": {sf.get('reason')}. Not surfaced yet."))
+    else:
+        out.append(("Lowest-loss rule", "Searching for the rule that loses least often without losing money; "
+                    + (sf.get("reason") or "needs graded nights") + "."))
+    # Blocking checks that graded bets say add nothing.
+    cd = {k: sorted(v) for k, v in (learn_mod.CHECK_DEMOTE or {}).items()}
+    if cd:
+        out.append(("Checks demoted", "; ".join(f"{'all sports' if k == '*' else k}: {', '.join(v)}"
+                                                for k, v in sorted(cd.items()))
+                    + ". Passing these did no better against the books than failing them, across "
+                    "several nights held out — shown on the card, no longer blocking a PLAY."))
+    else:
+        out.append(("Checks demoted", "Every blocking check still blocks. Each one's pass/fail is saved with "
+                    "every graded bet; a check is shown-only once passes stop beating fails across nights."))
+    # The books' number, corrected per market where the record says it is off.
+    ac = {k: v for k, v in (learn_mod.ANCHOR_CAL or {}).items() if v != (0.0, 1.0)}
+    if ac:
+        out.append(("Books corrected", "; ".join(
+            f"{k.replace('|', ' ')}: " + ("stretched" if v[1] > 1 else "shrunk") + f" x{v[1]:.2f}"
+            + (f", tilted {v[0] * 100:+.0f}% toward the Over" if abs(v[0]) >= 0.02 else "")
+            for k, v in sorted(ac.items())) + ". The books' own number was off there on your graded bets; "
+            "the model is shrunk toward the corrected number."))
+    else:
+        out.append(("Books corrected", "The model is shrunk toward the books' own number as is; a per-market "
+                    "correction turns on where graded bets show the books are off."))
+    # Line moves: how much of a move since the opener the books left on the table.
+    ml = dict(learn_mod.MOVE_LAMBDA or {})
+    if ml:
+        out.append(("Line moves", "; ".join(f"{k}: {round(v * 100)}% of a move since the opener is added "
+                                            f"(capped at {learn_mod.MOVE_CAP_PP:g} pts)" for k, v in sorted(ml.items()))
+                    + ". The books under-react to their own moves on your graded bets."))
+    else:
+        out.append(("Line moves", "A move since the opener is shown but not counted; a learned share per sport "
+                    "turns on once graded bets show the books under-react to it."))
+    # Full-roster sim share of the shipped chance.
+    ss = dict(learn_mod.SIM_SHARE or {})
+    ssm = dict(learn_mod.SIM_SHARE_MKT or {})
+    if ss or ssm:
+        bits = [f"{k}: {round(v * 100)}%" for k, v in sorted(ss.items())]
+        bits += [f"{k[0]} {k[1]}: {round(v * 100)}%" for k, v in sorted(ssm.items())]
+        out.append(("Sim share", "Share of the shipped chance that is the full-roster sim — "
+                    + "; ".join(bits) + ". Chosen on older graded props, kept because the newest ones agreed; "
+                    "a market with its own share overrides its sport's."))
+    else:
+        out.append(("Sim share", "The full-roster sim feeds the stats model as one check; a learned share of the "
+                    "shipped chance per sport turns on once graded props show the sim beats it held out."))
+    # Game script: the team model's spread of results and priors from the warehouse.
+    gc = LEARN_REPORT.get("game_cal") or {}
+    try:
+        import game_cal as _gc
+        pri = {lg: len(v) for lg, v in _gc.TEAM_PRIORS.items() if v}
+    except Exception:
+        pri = {}
+    if gc.get("how"):
+        how = {"refit": "refit this week from", "stored": "from this week's fit of",
+               "shipped": "from the shipped fit of"}.get(gc["how"], gc["how"])
+        out.append(("Game script", f"Spread of results, home edge and half-life per league {how} three seasons of "
+                    f"final scores" + (f"; last-season ratings seed {', '.join(f'{k} ({n} teams)' for k, n in sorted(pri.items()))}"
+                                      if pri else "") + ". The sim's game leans on the books' spread and total "
+                    f"({round(__import__('sim').MARKET_PRIOR_W * 100)}% market unless a learned weight says otherwise)."))
+    # Edge realization: how much of the app's lean away from the books has been real.
+    er = (LEARN_REPORT.get("edge") or {}).get("app") or {}
+    if er.get("slope") is not None:
+        ci = er.get("ci95") or [None, None]
+        out.append(("Edge realized", f"{er['slope']:.2f} of the app's lean away from the books has shown up in results "
+                    f"(95% CI {ci[0]:.2f} to {ci[1]:.2f}, n={er['n']}). 1.0 = fully real, 0 = none."))
+    sm = LEARN_REPORT.get("stack_members") or {}
+    off = sm.get("off") if sm else sorted(model.STACK_OFF)
+    if off:
+        names_ = model.CHECK_NAMES
+        per = "; ".join(f"{sp}: {', '.join(names_.get(k, k) for k in sorted(v)) or 'none'}"
+                        for sp, v in sorted(model.STACK_OFF_BY_SPORT.items()) if v != set(off))
+        out.append(("Context nudges shown only", ", ".join(names_.get(k, k) for k in off)
+                    + (f" (own sets -- {per})" if per else "")
+                    + ". On your graded bets these moved the number away from what happened, so they no "
+                    "longer move the projection; a nudge comes back once its slope turns positive."))
+    out.append(("Books must clear the price", "A PLAY needs the books' own no-vig chance at or above what the price "
+                "needs (Kalshi after fees, or the best book's implied odds). Picks the books did not back hit 46% "
+                "against a 52% break-even; the ones they backed hit 55% vs 54%."))
     return out
 
 
@@ -5471,6 +6516,11 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
     g = dict(g, _start=ts(g["commence_time"]))
     if isinstance(ev, dict) and not ev.get("commence_time"):
         ev = {**ev, "commence_time": g["commence_time"]}
+    try:  # Underdog's lines ride along as a low-weight line source (underdog_feed)
+        import underdog_feed
+        ev = underdog_feed.inject(ev, sport)
+    except Exception as _exc:
+        log_fail("underdog lines", _exc, optional=True)
     got, stale = analyze(ev, sport, stale_min)
     base = {"game": f"{g['away_team']} @ {g['home_team']}",
             "time": g["_start"].astimezone(LOCAL_TZ).strftime("%a %-I:%M %p"),

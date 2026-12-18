@@ -33,6 +33,19 @@ SPORT = {
     "MLB":   {"hca": 0.15, "sd": 4.2, "tsd": 4.4,  "half": 20, "b2b": 0.0, "regress": 35},
 }
 MIN_GAMES = 5
+# History-fitted hca / sd / tsd / half-life / total level per league (game_cal.py):
+# the shipped three-season walk-forward fit at import, refreshed weekly from
+# the warehouse by core.learn via game_cal.maybe_refit. See SIM_REVIEW.md.
+try:
+    import game_cal as _game_cal
+    for _lg, _spec in _game_cal.fit_defaults().items():
+        if _lg in SPORT:
+            SPORT[_lg].update({k: _spec[k] for k in ("hca", "sd", "tsd", "half", "total_bias")
+                               if _spec.get(k) is not None})
+        if isinstance(_spec.get("team_priors"), dict):
+            _game_cal.TEAM_PRIORS[_lg] = dict(_spec["team_priors"])
+except Exception:
+    pass
 
 
 def phi(x):
@@ -155,7 +168,15 @@ def rating(sport, team_id):
     # How sure the rating is: the noise of one game over (games played + the games of average
     # it started from). It widens the range of margins for teams with little to go on.
     se = cfg["sd"] / math.sqrt(n_eff + k)
-    return {**me, "sos": sos, "rating": (me["margin"] + sos) * shrink, "shrink": shrink, "league_total": league_total,
+    # Early in a season the rating is pulled toward last season's (carry x its
+    # end rating from the warehouse, game_cal) instead of the league average.
+    try:
+        import game_cal
+        prior = game_cal.prior_rating(sport, team_id)
+    except Exception:
+        prior = 0.0
+    return {**me, "sos": sos, "rating": (me["margin"] + sos) * shrink + (1 - shrink) * prior,
+            "shrink": shrink, "prior": prior, "league_total": league_total,
             "last": games[0]["date"] if games else "", "se": se, "regress": k}
 
 
@@ -503,6 +524,14 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
         tot = 0.5 * (hp + ap) + 0.5 * env_total
         how = f"points for/against {hp + ap:.1f}, scoring environment {env_total:.1f}"
     tot -= 0.5 * (lh + la) + 0.5 * cfg["b2b"] * (b2b_home + b2b_away)   # missing players, tired legs
+    # Level correction from three seasons of the warehouse (game_cal): only
+    # set when every season's walk-forward totals leaned the same way.
+    bias = cfg.get("total_bias") or 0.0
+    if bias:
+        tot += bias
+        checks.append({"key": "level", "label": "Total level", "prob": None, "n": 0,
+                       "detail": f"{bias:+.2f}: the model's totals have read "
+                                 f"{'high' if bias < 0 else 'low'} by that much in every season on record"})
     # Tonight's goalie or pitcher vs the team's usual: what each side allows moves the margin and total.
     sh_h = (ga_home or {}).get("shift") or 0.0
     sh_a = (ga_away or {}).get("shift") or 0.0

@@ -252,3 +252,560 @@ NHL points went through the normal curve for smooth stats (with a 1-point floor 
 - **Book weights** compare each book with the other books on the same bets (3+ books priced it), shrink toward 1 under about 300 shared bets, need 150 shared bets per book, and are kept only when the weighted consensus beats equal weights on the newest 30% of bets. Before, each book's Brier was compared on whatever bets it happened to price, in-sample.
 - **Stats model vs market mix** is picked per sport on older bets and kept only when the newest 30% agree (`learn.pick_blend`, starting from market only). Before, one mix for every sport was picked on all bets at once. It uses the saved market chance when there is one, not the already-mixed chance.
 - **Saved with each pick**: the market chance, the game simulation's chance and its run count, so the sim's own record can be scored on your picks too, not only on whole boards. An older database without those columns still saves the rest.
+
+## Round: market-anchored game script, warehouse-fitted spreads, sharp anchor, Underdog (Dec 17 2026)
+
+### The game script leans on the books (sim.py, adopted)
+
+`sim.game_params` played every game from the pure team-rating margin and total. The full-roster
+sim already blended its total 0.8 toward the posted line; the light sim, which prices every
+team prop, every NCAAB / NCAAF / MLB prop, the blowout and elasticity effects on NBA / NHL / NFL
+props and every same-game parlay, did not. It now reads the market's implied margin and total
+off the main lines (line + spread-of-results × z of the no-vig chance, so a -4.5 priced at 60%
+counts as more than 4.5) and blends the model toward them with `bsim.engine.market_weight`
+(the learned per-sport BLEND from `learn.pick_blend`, prior 0.8). The anchor prefers the sharp
+consensus (`prob_sharp`: Pinnacle, the other sharp books, the exchanges) when one priced the
+line, then Kalshi's de-vigged quote when it is attached, then the full consensus. SDs are not
+changed by the anchor. `sim_game` carries `model_margin`, `mkt_margin`, `w_margin` and the
+same for the total, so a saved board shows what moved it.
+
+### Spread of results from three seasons of final scores (game_cal.py, adopted)
+
+`teams.SPORT` carried prior values for the home edge, the margin and total SD and the recency
+half-life. `game_cal.py` replays the rating formula over `props_game_results` (2023-24 to the
+current season, regular season, NHL shootout goals removed), each game predicted from earlier
+games only, and fits per league. The half-life is picked on the older seasons and kept only when
+the newest full season agrees; a total level term is adopted only when every season leaned the
+same way. Fits are shrunk n / (n + 300) toward the priors. Walk-forward residuals, Dec 17 2026:
+
+| League | Games | hca prior → fit | Margin SD prior → fit (after ratings' se) | Total SD prior → fit | Half-life | Total level |
+|---|---|---|---|---|---|---|
+| NBA | 3,616 | 2.3 → 1.93 | 12.5 → 13.84 | 19.0 → 18.89 | 20 | 0 (seasons disagree) |
+| NCAAB | 15,056 | 3.0 → 3.34 | 11.0 → 11.18 | 17.0 → 17.26 | 15 → 45 | −1.25 (high in all three) |
+| NFL | 570 | 1.5 → 2.12 | 13.5 → 12.35 | 13.5 → 13.64 | 6 | 0 |
+| NCAAF | 1,394 | 2.5 → 3.27 | 16.0 → 14.70 | 16.0 → 16.05 | 5 → 16 | −0.22 |
+| NHL | 3,857 | 0.2 → 0.24 | 2.4 → 2.53 | 2.3 → 2.30 | 25 | 0 |
+| MLB | 5,885 | 0.15 → 0.08 | 4.2 → 4.43 | 4.4 → 4.48 | 20 → 45 | 0 |
+
+The shipped fit is applied at import; `core.learn` refits from the warehouse weekly
+(`props_settings` key `game_cal_v1`) and falls back to the stored or shipped fit. The NBA margin
+SD was the biggest miss: the ratings' misses are 14.3 points raw, 13.9 after their own standard
+error, not 12.5, which had every alt spread and derived moneyline too confident. With the market
+anchor on, the level terms matter mostly for `teams.evaluate`'s own number; they are small.
+
+### Last season as the regression target (game_cal.py + teams.rating, adopted where it helped)
+
+`teams.rating` shrinks a team's margin toward the league average by n_eff / (n_eff + k). The
+warehouse has every team's previous season, so `game_cal` now also measures the carryover of
+end-of-season ratings into the next season (slope through the origin over every team in both
+seasons) and replays the fit shrinking toward carry × last season's end rating instead. It is
+adopted per league only when the judge season's margin MSE improves. NBA carry 0.38 (MSE
+211.6 → 210.8), NCAAB 0.83 (188.4 → 169.4 on the current season, where it matters most), NCAAF
+0.62 (250.3 → 245.6), NHL 0.27 and MLB 0.52 (ties). NFL (carry 0.22) did not improve the judge
+season and stays at the league average. The per-team priors ship with the fit and refresh weekly;
+MLB's warehouse ids are statsapi ids, so its priors do not match ESPN ids and read as 0.
+
+### Line-conversion spreads from player logs (core.SIGMA_K, adopted)
+
+`analyze` converts a book's line to the consensus line (27.5 vs 28.5) with sd = k × √line per
+market, and the market projection reads off the same k. Five weeks of `props_player_game_logs`
+(within-player SD / √mean: 259 NBA players, 639 NHL, 752 NFL) said the priors were off: NBA points
+1.3 → 1.6, rebounds 1.3 → 1.1, assists 1.2 → 1.05, combos 1.3 → 1.55, NHL saves 1.1 → 1.5, shots
+0.9 → 1.0, NFL pass yards 4.0 → 4.4, rush yards 2.6 → 3.4, receiving yards 3.0 → 3.6 (NFL moved
+halfway, five weeks is thin). `scripts/sigma_fit.sql` reruns it. The per-player ladder fit
+(`ladder_spread`) still overrides these when a book hangs three or more lines.
+
+### Sharp anchor (core.py / learn.py, adopted at the prior, learnable)
+
+`analyze` now stamps `prob_sharp` and `sharp_books` (Pinnacle, betonline, lowvig, the exchanges;
+Justin's rows leave Kalshi out, same rule as the anchor) next to the full consensus, kept as
+`prob_consensus`. The market anchor the calibration shrinks toward is now half the consensus and
+half the sharp number when a sharp book priced the line (`learn.SHARP_PRIOR_W`). For Standard
+profile rows with no exchange in the odds feed, Kalshi's own de-vigged quote
+(`kalshi_client.fair_prob`, yes ask over yes + no asks) joins the sharp side. Both numbers are
+saved with every graded board bet (`_meta_consensus_prob`, `_meta_sharp_prob`,
+`_meta_kalshi_fair`), and `learn.fit_sharp_anchor` picks the tilt per sport with the same
+held-out rule as every other blend (80 training groups, newest 30% must beat the prior). As of
+this round no graded row has both numbers yet, so the prior is what ships.
+
+### Underdog lines (underdog_feed.py, adopted at weight 0.5)
+
+Underdog's pick'em lines enter `analyze` as a synthetic bookmaker: both sides priced from the
+payout multipliers (1×/1× is a coin flip at that line, a 0.8× Higher says Over). It moves the
+market projection and the consensus at `BOOK_WEIGHT` 0.5 and is graded by the learned book
+weights like any book. It is never the best price, never counts toward the three real books a
+market needs, and only players the real books already list on that event are matched. `UD_LINES=0`
+turns it off.
+
+### Not changed
+
+The sim's SDs are not tightened for the market blend. Blending two estimates should narrow the
+residual a little; without boards that store both the model and the market numbers next to a
+final score, the size of that is a guess, so the warehouse-fitted model SDs stay. Boards now save
+both numbers, so a later round can fit it.
+
+### What the graded record says so far (Dec 12-17 2026, props_outcomes)
+
+Same-row comparison on 4,944 NBA prop rows that saved every stage: market 0.2397, shipped
+number 0.2393, before the market guard 0.2388, raw stats model 0.2405 (Brier). The blend beats
+the books by a hair; the guard costs a hair; the learner tunes the guard on exactly these rows.
+Pinnacle alone vs the full consensus: a tie on NBA props (0.2369 vs 0.2370), Pinnacle better on
+NCAAB / NHL / NFL team markets, worse on NBA team markets -- the half-and-half sharp anchor prior
+stays. Where it matters for PLAYs, the app was over-confident: NBA props the app put at 70%+ (n=150)
+were 68% at the books and hit 64%; NFL 60-69% hit 53%. Over all 10,308 NBA prop rows the slope of
+(result - books) on (app - books) was -0.08, and -0.24 where the app strayed 3+ points, while the raw
+stats model's lean carried about 0.18 of real signal -- which is the 20% model share the
+calibration starts from. `validation.edge_realization` now reports that slope (with a CI, by sport)
+on the Record screen, so a drift back toward over-confidence shows up as a number, not a hunch.
+`learn.fit_sharp_anchor` rebuilds the sharp number from saved per-book probabilities on rows graded
+before the tilt existed, so it is learning from this record already.
+
+The exchange pull (`PULL_EXCHANGES`) now defaults on in `jobs/pull.py`, so Kalshi and the other
+exchanges enter the consensus, the sharp anchor and the game script on every scheduled board.
+
+### Books must clear the price (core.books_clear_price, gates "books", adopted)
+
+The pick record split the same way in every slice: HIGH picks (the books also like the side) hit
+what they said (61-65% at ~64%); PLAY picks (app +EV, books not) hit 24-33% while rating ~55%.
+Over every graded board prop with a best book price: app +EV and the books' own no-vig chance
+at or above the price's break-even -- 55.0% hit vs 54.1% needed (n=149, the only bucket that paid);
+books within 3 points under -- 46.5% vs 52.4% (n=564); books further under -- 45.2% vs 48.3%
+(n=197). Team props: 37% vs 53% when the books were neutral (n=83). So the Price gate (Standard)
+and a blocking "Books clear the price" check (Justin) now require the market's chance -- the
+sharp-tilted consensus, without Kalshi on Justin's rows -- to clear what the price needs: the
+Kalshi cost after fees for a contract, else the best price's implied chance, push-adjusted.
+`_meta_books_clear` / `_meta_books_need` are saved so the rule can be re-scored later.
+
+### Model weights reset
+
+Settings -> Model weights had every check at 1.2-1.6x, which cancels in the weighted average
+except where it does not: the sim's share of the stats model's number went from 25% to ~38%, and
+the full-roster sim scored worse than both the books and the model on NBA points this week (Brier
+0.245 vs 0.239). The stored weights were reset to the defaults; the learned CHECK_W still applies.
+
+### Dispersion shapes left alone
+
+Five weeks of this season's player logs give method-of-moments negative-binomial shapes near the
+shipped ones for rebounds (11.1 vs 11.5) and lower for threes / steals / blocks, but a third of
+players are under-dispersed on 10-game samples and the estimator runs low at that length. The
+shapes fitted on full past seasons (`model.NB_SHAPE`, `bsim.nba.DEFAULTS`) stay; `sim_cal` refits
+the full-roster sim's curve once its buckets reach 250 effective rows (ast is at 156 as of Dec 17).
+
+### Training the stats model's curve on this season's props (scripts/prop_curve_fit.py)
+
+5,423 graded NBA Over props (Dec 12-17) scored with `model.model_prob` fed only the player's
+earlier games this season (the warehouse logs). The bare projection curve scored 0.251 Brier
+against the books' 0.220 at the same lines, and every market kept improving as the curve was
+widened (1.0x 0.2485 -> 2.5x 0.2438 on a Dec 15+ holdout), i.e. on its own the projection has
+little skill at the market's line -- which is what the 20% model share and the per-market Platt
+layer in `learn.fit` already assume. Half-life 30 vs 45 days was a wash. Nothing was changed from
+this; the script stays so the check can be rerun as the warehouse fills with past seasons.
+
+### Books you can bet at (core.my_books, adopted)
+
+Bovada was the headline "best price" on 7,000 of ~12,000 graded prop rows; its books-clear picks
+ran -4.5% while FanDuel / BetRivers / Coolbet / Circa books-clear picks ran +9% to +13%, and the
+losing PLAY list was mostly Bovada plus-money Unders. Offshore outliers you cannot take are
+noise in the headline, so only books on your list (Settings -> Books you can bet at; Justin's
+default is the Massachusetts books) can headline a price. Every book still feeds the consensus.
+A row whose line none of your books price shows the best anywhere with `book_bettable` False,
+and the Standard Price gate fails it.
+
+### Checked, not adopted
+
+Book disagreement ("Books disagree" alert) does not predict losses on the whole board: app-+EV
+picks lose at every agreement level, and the books-clear rule is what brings them to break-even.
+Not made a gate.
+
+### Three archived seasons, player props (scripts/archive_fit.py, Dec 17 2026)
+
+The history archive release (`history-archive-2026-12-17`: the old-season rows the free database
+could not hold) has 2023-24 to 2025-26 player box scores. `archive_fit.py` prices lines at each
+player's recency-weighted average, two below and two or three above, from his earlier games that
+season (10+), with `model.model_prob` fed exactly as the app feeds it, and scores every season.
+
+NBA, 69,226 player-games (12+ minutes), 150,000 priced lines: half-life 20 vs 45 days was a wash
+(45 better in 2024-25, 20 better by 0.0004 in the others) and 120 worse in every season; curve
+width 1.0 vs 1.2 was a tie and 0.85 worse. The stats model's curve is calibrated as shipped once
+a player has a real history; the "widen it" reading from five weeks of this season's logs was thin
+histories, not the curve. Full-season method-of-moments shapes came out higher (narrower) than
+`model.NB_SHAPE` (rebounds 17.6 vs 11.5, assists 14.3 vs 11.6, threes 14.0 vs 8.6) but narrowing
+the curve scored worse at the lines, so the per-player fit plus prior stays.
+
+NHL, 159,765 skater-games, points / assists / goals: half-life 60 -> 120 improved Brier and log
+loss in all three seasons (2025-26: 0.0747 -> 0.0737 Brier, 0.249 -> 0.2435 log loss) and was flat
+from 120 to 365. `model.RECENCY_HALF_LIFE["nhl"]` is 120. Width was flat. The archive's
+`shotsOnGoal` key is now read as Shots on Goal next to the live feed's `shotsTotal`.
+
+### Line shopping at the books you can use (checked, nothing to add)
+
+At the Massachusetts books, prices above the no-vig fair line are rare (218 NBA prop rows at 0-2
+points, none at 2+) and ran about break-even; the US consensus is efficient. The realistic edges
+left are Kalshi asks under the sharp fair (now pulled every board) and information the stats model
+has before the books move, which is what the calibration's model share is for.
+
+NFL, 37,065 priced lines (players with a real role: 20+ receiving / rushing yards a game, 120+
+passing, 2+ receptions; 5+ earlier games): half-life 120 holds (365 was a tie); the yards curves
+were a shade narrow (1.2x beat 1.0x by 0.0002-0.0004 Brier in each season, peaking there and
+worse by 1.4x), receptions flat. Inside season-to-season noise, so nothing was changed. The
+nflverse stat names in the archive (`receiving_yards`, `rushing_yards`, `passing_yards`,
+`passing_tds`, `rushing_tds`, `receiving_tds`) are now read next to ESPN's.
+
+The weekly warehouse refit of the game script runs only in the scheduled jobs (`PROPS_JOB=1`,
+GitHub Actions); the app applies the stored or shipped fit. The "What it learned" card now shows
+the sharp-anchor share, the game-script fit and its priors, the edge-realized slope and the
+books-must-clear rule.
+
+NCAAB, 250,000 player-games (12+ minutes), 120,000 priced lines: 45-day half-life beat 20 and
+120 in every season; width 1.0 vs 1.2 a tie. The NBA settings the college model uses hold.
+
+### Which context checks carry information (graded NBA props, adopted)
+
+Every graded board row saves each check's own probability. On ~10,000 NBA prop rows (Dec 12-17),
+the slope of (result - books) on (check - books):
+
+| Check | n | Slope | | Check | n | Slope |
+|---|---|---|---|---|---|---|
+| Game simulation | 10,230 | +0.35 | | Projection | 10,308 | +0.06 |
+| Blowout risk | 990 | +0.27 | | Season hit rate | 10,308 | +0.03 |
+| Teammate returning | 312 | +0.24 | | Game environment | 8,460 | +0.01 |
+| Defense vs position | 10,308 | +0.18 | | Home / away split | 10,290 | −0.03 |
+| Opponent-adjusted (trial) | 5,680 | +0.14 | | vs this opponent | 7,740 | −0.03 |
+| Minutes trend | 10,308 | +0.12 | | Last 5 | 9,924 | −0.06 |
+| Last 10 | 10,268 | +0.08 | | Rest & travel | 4,716 | −0.12 |
+| | | | | Pace | 2,330 | −0.16 |
+| | | | | Shooting luck | 3,588 | −0.18 |
+
+The combined context stack read −0.07 with the bottom three in it. The stack is the one place the
+learner could not reach (its multipliers skip stack members), so membership is now evidence-driven:
+`model.STACK_OFF` starts as {shooting luck, rest, pace} -- computed and shown on the card, no longer
+moving the projection or the blend -- and `learn.fit_stack_members` re-measures every key's slope
+with a 95% CI on each refit, switching a member off when its CI sits below zero and back on when
+it sits above. Last 5, home/away and head-to-head start at half their old blend weight (0.06, 0.08,
+0.06); `learn.walk_forward` tunes multipliers on top as before.
+
+Per sport: NFL's first week (538 prop rows) put target share at +0.98 (CI low +0.60, real) and its
+defense / environment / weather nudges below zero; NHL was noise apart from game environment
+(+0.33). Too thin to switch anything by hand (a week of NFL is ~13 correlated games), so
+`fit_stack_members` now decides per sport as well as pooled: a sport gets its own off-set
+(`model.STACK_OFF_BY_SPORT`, read by `model.stack_off(sport)`) once one of its checks clears
+1,000 rows with a CI on one side of zero; until then it uses the shared set.
+
+### Check weights per sport (adopted)
+
+The sim check's slope was +0.35 on NBA props and about -0.20 on NHL and NFL props in the same
+week, and `learn.walk_forward` fitted one multiplier set for every sport. It now also runs per
+sport (`model.CHECK_W_SPORT`, read through `model.check_w(sport)`; the sim's mix in
+`core.apply_checks` reads the same), adopting a sport's own set only when that sport's held-out
+slice improves; the pooled set stays the fallback.
+
+`learn.walk_forward` now tries a second candidate next to its Brier-ranked weights: each check
+weighted 1 + 3 x the slope of (result - books) on (check - books) on the training slice, clipped
+to 0.4-2.0. The candidate that scores better on the training slice goes to the held-out test;
+adoption rules are unchanged.
+
+### Plays wait for the game to get close (core.early_board_note, adopted)
+
+Graded NBA props by how long before tip the board was pulled: inside an hour the app's lean away
+from the books was real (slope +0.40; app 0.2404 vs books 0.2402 Brier) and the books-clear picks
+hit 64% (n=44); 1-3 hours out the app beat the books (0.2381 vs 0.2388, slope positive); 6-12 hours
+out the lean pointed the wrong way (slope -0.41; app 0.2479 vs books 0.2435) and the same picks hit
+49% (n=61); 12+ hours out worse again. An early edge is mostly news the market has not priced yet.
+A board pulled more than `PLAY_WINDOW_H` (3 h; `play_window_hours` in both profiles) before tip
+now cannot make a PLAY: the Lineup gate reads pending with the wait message and Justin's checks
+carry a "Close to tip" wait. The scheduled pre-game pull (75 minutes out) is inside the window, so
+alerts fire then, with settled lineups and prices.
+
+## Round 13 (Dec 17): the record counts one bet per ladder; price alone is not an edge
+
+### Graded record: one PLAY/HIGH per ladder (adopted)
+
+`grade_boards` wrote every board row's raw verdict, so a player's adjacent alt lines (Over 24.5 and
+Over 25.5, both HIGH) sat in `props_outcomes` as two plays. The board and `props_picks` already
+headline one line per player/market/side (`combine_cards`); grading now matches: a PLAY/HIGH on a
+non-headline line is stored as NO. 23 historical rows (all time) were affected; new grades are
+clean. The 23 old rows still carry the duplicate verdict (a one-line UPDATE, listed in the PR).
+
+### Learning keeps rows that saved the books but not the anchor (adopted)
+
+One Dec 12 build shipped the raw model as canonical with no market number (~1,200 graded rows,
+42 of them HIGH; those claimed 77% and hit 63%). Every learner needs a market number and skipped
+them. `graded_rows` now rebuilds `market_prob` from the saved per-book chances
+(`learn.consensus_from_books`: >= 3 real books, Pinnacle x3, Underdog x0.5, meta keys skipped)
+and flags the row `market_prob_rebuilt`.
+
+### Edge over the market: a new PLAY rule (adopted)
+
+60 days of graded boards, every row with EV >= 2.5% at the shipped price, bucketed by how far the
+shipped chance sat over the no-vig market:
+
+| lean over market | rows | hit | ROI |
+|---|---|---|---|
+| under 1 pt | 233 | 48.5% | -11% |
+| 1 to 2.5 | 116 | 44.8% | -6% |
+| 2.5 to 4 | 50 | 66.0% | +26% |
+| 4 to 6 | 49 | 55.1% | +16% |
+| 6 to 9 | 21 | 33.3% | -27% |
+| 9+ | 13 | 53.8% | -9% |
+
+Same shape inside NBA and NHL alone. EV that comes only from a soft book's price (Bovada, Coolbet,
+1xBet off-market numbers with the app's chance sitting on the market) loses; EV that comes from
+the model disagreeing with the market by 2.5-6 points pays. The 6+ bucket is the big-gap fade's
+territory and stays with it. Of the recent PLAYs, 14 of 33 had under 2.5 points of lean and hit 21%.
+
+A PLAY now needs the shipped chance >= 2.5 points over the market anchor: `core.lean_short` in the
+core Price gate (Standard PLAY) and the "Edge over the market" check in `gates.evaluate` (Justin).
+`min_lean_pp` in both profiles; 0 turns it off. HIGH is untouched on purpose: it is a hit-chance
+label, not an edge claim, and the low-lean HIGH rows hit 81% (heavy favourites at -200).
+
+### Longshot scale bug (fixed)
+
+`core._finite_prob` guessed a number's scale by magnitude (over 1 = percent). A board row whose
+market chance is under 1% (Alcorn St +9900, books 0.7%) stored `prob 0.7`, which the anchor
+resolution in `_stamp_profile` read as 70% and shipped as the market anchor: EV +6900%, and seven
+NCAAB moneylines went into the graded record as "a 50-80% chance that lost". Board percent fields
+(`prob`, `prob_market`, `market_prob`, `prob_consensus`, `prob_sharp`, `model.prob`) now go
+through `_pct_prob`, which always divides by 100. `graded_rows` drops the seven old rows from the
+learning sample (every book under 2% while the shipped chance is 10x the best book).
+
+### Pick of the night and the best 5-leg parlay (new, Dec 17)
+
+`core.pick_of_the_night(rows)`: always one answer. A PLAY is the pick when there is one; otherwise
+every headline card the sim and the stats model both looked at (model on >= 5 of this season's
+games, sim prob present) is scored on this season's record -- lean over the market (capped at 6
+pts), model and sim against the price break-even, season and last-10 hit rate against the live
+line, checks short -- and the best is shown as a forced pick (badge "PICK · not a play") with its
+reasons and the checks it missed. Game view when nothing is a PLAY; Scan across every game.
+
+`core.best_parlay_of_night(rows, n=5)`: the best five-leg slips across every league's saved boards
+tonight. One leg per game and per player (independent legs, so the book pays legs multiplied),
+PLAYs first, HIGHs next, then the strongest reads; the top 14 legs give 2,002 five-leg slips, each
+priced push-correct at one book that offers every leg; ranked by fewest read-only legs, then EV,
+then chance. Shown at the top of Parlay with "Load into slip". Both have demo previews
+(`?demo=1` for the parlay, `?demo=forced` for the forced pick).
+
+## Round 14 (Dec 17): the sim earns a share of the shipped chance
+
+### Sim CAL residual fit was blind to a one-way lean (fixed)
+
+`sim_cal.samples()` fed the residual fit each row's own side (Over rows p_over, Under rows
+p_under). Both sides of every prop are graded, so an Over bias and its Under mirror cancelled and
+alpha came out exactly 0.0 every run (the stored report shows `alpha: 0.0`): the fit could only
+learn a slope, never a lean. CAL itself is Over-space, so the samples are now Over-space too (an
+Under row's probability and result are flipped). Rows with no Over/Under side are skipped.
+
+### The current sim is calibrated and beats the books on NBA props
+
+By whether the row carries the Dec 14 engine stamp (`_meta_cal_bucket`, i.e. the current
+full-roster sim), NBA Over/Under rows, last 45 days:
+
+| rows | n | sim said | market | hit | Brier sim | Brier market |
+|---|---|---|---|---|---|---|
+| old sim (unstamped) | 2,711 x 2 | 45.1 / 54.9 | 49.8 | 50.6 / 49.4 | 0.2552 | 0.2431 |
+| current sim (stamped) | 2,662 x 2 | 45.4 / 54.6 | 49.7 | 46.5 / 53.5 | **0.2357** | 0.2395 |
+
+The old sim leaned ~5 points to the Under and was worse than the books; the current one is
+calibrated and better than the books. Event-blocked split, oldest 70% / newest 30%, same rows:
+
+| | shipped number | market | model | sim | 50/50 shipped+sim |
+|---|---|---|---|---|---|
+| train (3,726) | 0.2382 | 0.2388 | 0.2415 | 0.2382 | 0.2363 |
+| holdout (1,598) | 0.2405 | 0.2411 | 0.2362 | 0.2298 | 0.2331 |
+
+### Sim share (adopted, learned)
+
+`learn.fit_sim_share`: per sport, `pick_blend` over (shipped number, sim, result) with the prior
+all on the shipped number, held out like every other blend; only rows the current sim priced count,
+and the shipped number is read from `_meta_p_pre_sim_share` so the fit never trains on its own
+output. Applied in `_stamp_profile` after the guard and fade, full-roster sim only:
+`p = (1 - w) p + w sim`. On the live rows NBA adopts **w = 0.40** (holdout Brier 0.2324 vs 0.2378,
+log-loss 0.657 vs 0.668); NHL does not (its sim is a shade worse than the books there). Cap 0.6.
+
+Per market (same rows, same gate), because the sim's edge is not even: Rebounds 0.2209 vs the
+books' 0.2301, Pts+Reb+Ast 0.2392 vs 0.2476, Points level (0.2371 vs 0.2363), Assists and 3PM
+nothing. `fit_sim_share` now also fits (sport, market): a market with enough of its own rows uses
+its own share -- adopted or an explicit 0 when the sim added nothing -- and only thin markets
+inherit the sport's. Live rows: Rebounds 60%, Pts+Reb+Ast 60%, Points 10%, Assists 0, 3PM 0,
+other NBA markets the sport's 40%.
+
+### Market guard per market (adopted as machinery; the gate kept the default)
+
+The sim's disagreements with the books are not equal across markets. NBA Over rows, current sim,
+by how far the sim sits from the books:
+
+| market | sim 10+ under the books | sim said | books | Over hit |
+|---|---|---|---|---|
+| Rebounds | 80 | 44.9% | 58.8% | **41.3%** |
+| Pts+Reb+Ast | 230 | 43.8% | 58.1% | **43.9%** |
+| Points | 280 | 46.1% | 61.4% | 55.0% |
+
+On rebounds and combos the sim's big calls are right and the books are 15 points off; on points
+they are half right. So `fit_guard` now also fits (sport, market) with the sport and pooled fits as
+fallbacks (`guard_spec(sport, market)`), and the cap grid reaches 15 points. Replayed on the live
+rows with the sim share in place, the held-out gate kept the 5-point default on every NBA market:
+the shared number inside 5 points scores as well as a wider cap. NHL tightens to 2 points, NHL
+assists temper 0.4. The wider cap turns on by itself if the newest games ever say so.
+
+### Sim CAL refit: why it has not moved yet, and why that is right
+
+With `samples()` in Over-space the fit can see a lean. On the live stamped rows the unweighted
+logistic fit says the shipped CAL over-shrinks by about 1.5x (post-CAL residual beta 1.52; points
+1.70, rebounds 1.61, combos 1.53: a 36% sim call hits 28%, a 64% call hits 72%). But the stamp
+covers only two board nights so far -- 14 games, 10 in the training slice and 4 held out -- and
+the slices fit beta 0.94 and 1.93: one blowout flips every Under on a slate. The event-blocked gate
+is right to wait. Nothing was forced. The sim share adopted above rests on the same 14 games; it
+passed its own held-out gate and is re-learned on every learn() run, so it self-corrects as nights
+accrue. Worth re-reading in a week.
+
+### AI breakdown gets the app's whole read (adopted)
+
+Gemini used to see only the market side of a pick (consensus %, EV, flags). `core.ai_pick_brief`
+now hands it the chance the app ships vs the books, the stats model and how many of this season's
+games it rests on, the full-roster sim, this season's and the last-10 hit rate against the live line,
+the opponent's defensive rank for the stat, the teammates the app already counts out, and the checks
+the pick failed -- plus the pick of the night and the best 5-leg parlay's legs. The prompt tells it
+not to re-derive the numbers and to search the last 48 hours for what the sim cannot know, saying
+explicitly when a report contradicts the app's lineup assumptions (that is what breaks the sim), to
+name the one bet it would take, and which parlay leg it would swap.
+
+### Line moves the books leave on the table (learner adopted; share 0 so far)
+
+30 days of graded NBA props: when the no-vig chance had moved 3+ points toward a side since the
+opener, that side hit 53.9% against a 50.3% market (n=245; the mirror 46.1% moved against). The
+existing momentum learner predicts further movement from snapshots; this is the direct question,
+result against the market plus a share of the move. `learn.fit_move_edge`: per sport, lambda 0..1
+chosen on the older 70%, kept only when the newest 30% beats the market; `move_adjust` adds the
+share of the move, capped at 3 points, before the guard, with `_meta_p_pre_move` saved. On the live
+rows the training slice picks 0.7 but the held-out slice does not beat the market, and 195 of the
+245 moved lines are from the last two nights -- the gate holds at 0 and will adopt when the newest
+nights confirm it. The sidebar says so.
+
+### Every highlighted card shows how its kind has done
+
+`experience.kind_record`: W-L, hit rate and ROI at the pick's own price per (sport, market, side,
+verdict) over the graded picks. On the live record: NBA Points Unders rated HIGH 26-11 (+7% ROI);
+NBA Points Overs rated HIGH 24-15 (-7%); NBA Pts+Reb+Ast Overs rated HIGH 14-12 (-17%); NHL Assists
+Unders rated HIGH 12-0 (+49%). Shown on the card footer and in the pick of the night's reasons.
+
+## Round 15 (Dec 17): the books' own number, corrected
+
+45 days of graded NBA props, the books' no-vig chance against what hit:
+
+| market | books said | hit | n |
+|---|---|---|---|
+| Points / PRA / Assists / 3PM | 36.0% | 39.3% | 1,675 |
+| Points / PRA / Assists / 3PM | 64.0% | 60.7% | 1,698 |
+| Rebounds | 35.4% | 29.4% | 401 |
+| Rebounds | 64.6% | 70.4% | 402 |
+
+The books are over-confident on most props and under-confident on rebounds, and the app inherits
+both by anchoring to them. `learn.fit_anchor_cal`: an Over-space logit correction a + b*logit(m) per
+(sport, market) and per sport, fitted on the oldest 70% (event-blocked, game-weighted), adopted only
+when the newest 30% beats the raw books' Brier by max(0.0005, 2 paired SE) without losing log-loss; a
+market with enough rows that shows nothing is pinned to identity so it never inherits the sport's.
+Applied in `_stamp_profile` to the anchor the model is shrunk toward (`anchor_cal`); "Books say", the
+lean rule, the guard and every learner keep the raw books' number.
+
+On the live rows: Rebounds fits a -0.12, b 1.11 (holdout 0.2294 vs 0.2332) but the paired margin is
+0.0058 on 114 effective held-out rows, so nothing is adopted yet; the other-props shrink (b 0.89)
+does not hold on the newest slice at all. A calibration gain is small in Brier terms (~0.001 for a
+1.5x stretch over 30-70% lines) and needs ~1,500 held-out rows to clear 2 SE; NBA grades ~1,000 rows
+a night. Sidebar line "Books corrected" reports whatever is in force.
+
+Also this round: the board's hero block is gone (its matchup and counts were the game header and
+the strip right under it); the sim's part picker and the market chips swipe in one row on phones;
+the Record section shows every highlighted kind with W-L, hit, said and ROI.
+
+### Guard gate judged where the cap bites (adopted)
+
+On the stamped rows 8+ points from the books (the sim's big calls), widening the cap improves
+every number: Rebounds (190 rows) Brier 0.2397 / 0.2335 / 0.2303 at caps 5 / 10 / 15 and the bets
+at -110 go +9% / +29% / +39% ROI; Pts+Reb+Ast (278 rows) 0.2422 / 0.2324 / 0.2285 and +7% / +32% /
++44%; Points (16 rows) the other way. `fit_guard`'s gate compared mean Brier over all held-out rows,
+where the rows inside both caps contribute zeros that bury that gain. It now compares on the rows
+where the candidate and the default differ (n_binding, at least 20 effective). On the live rows the
+rebounds cap still does not clear on the newest slice (4 games of binding rows: 0.2258 vs 0.2253):
+in-sample it is the strongest thing in the record, out of sample there is not enough yet. The gate
+now asks the right question and opens on its own.
+
+Pipeline check: on Dec 17 every NBA (13/13) and NHL (4/4) game had a board inside 3 h of tip, so
+the play window is being met by the pre-game pull; Dec 15 missed it (1 of 11), a night with no
+plays by design.
+
+## Round 16 (Dec 17): check weights per market (adopted)
+
+The slope of (result - books) on (check - books), 45 days of graded NBA props, per market:
+
+| check | Points (n~3,900) | Pts+Reb+Ast (n~2,900) | Rebounds (n~1,850) |
+|---|---|---|---|
+| sim | +0.26 (t 3.5) | **+0.46 (t 5.1)** | **+0.49 (t 4.0)** |
+| per-minute trial | **+0.46 (t 4.7)** | +0.16 | -0.09 |
+| defense | +0.27 (t 4.2) | +0.07 | +0.29 (t 3.1) |
+| last 10 | +0.22 (t 3.9) | -0.13 (t -2.0) | +0.20 |
+| last 5 | +0.06 | **-0.32 (t -5.1)** | +0.03 |
+| luck | +0.01 | **-0.44 (t -3.9)** | -- |
+| projection | +0.13 | -0.21 (t -2.4) | +0.36 (t 3.2) |
+
+The checks mean different things by stat, and the per-sport walk-forward averaged Points' signal
+with PRA's noise. `learn.walk_forward` now also runs per (sport, market) with 80+ rows
+(`model.CHECK_W_MKT`, read through `model.check_w(sport, market)`; sport and pooled sets stay the
+fallbacks), adopted only when that market's own held-out slice improves. Live rows: Pts+Reb+Ast
+adopts (sim x2.0, projection x0.4, last-5 x0.4, last-10 x0.6; held-out Brier 0.2478 vs 0.2536),
+Points adopts (last-10 x1.44, season x1.32, sim x1.53, head-to-head x0.4; 0.2424 vs 0.2446),
+Assists adopts (projection x1.5, last-10 x1.4, sim x1.7); Rebounds and 3PM keep the sport's set.
+
+## Round 17 (Dec 18): every blocking check has to earn its place
+
+Merged main (#120-#126) first: the base stylesheet moved to app_style.py on main, so this branch's
+CSS was three-way merged into app_style.BASE_CSS; one `_pct_prob` (main's); the anchor is the
+consensus first, then main's `market_anchor`, then the sharp tilt; the calibration nudge's guard
+cap is read per market. 780 tests passed after the merge.
+
+Justin's PLAY needs every blocking check to pass, but nothing ever measured whether passing a
+check means a bet does better. Joining saved boards to graded outcomes (NBA props), pass vs fail,
+result minus the books:
+
+| check | passes | fails |
+|---|---|---|
+| Opponent defense | -2.3 pts (n=3,228) | **+4.0 (n=1,803)** |
+| Season vs line | -2.6 (n=1,973) | +1.3 (n=4,049) |
+| Last 10 | **+2.3** (n=1,923) | -1.1 (n=4,099) |
+| Head to head | **+2.4** (n=1,882) | -1.6 (n=2,870) |
+
+So the defense check looked backwards, which would mean it blocks the better bets. But nearly all of
+those rows are one night (Dec 17, 13 games), and one game's props move together; by night the
+defense gap is -0.6 on Dec 15 and -6.5 on Dec 17. Not proof. So nothing is hard-coded; the
+app now tracks it:
+
+- Every graded bet saves its blocking checks' pass/fail (`_meta_checks`, via `prob_meta`).
+- `learn.fit_check_value`: per sport and pooled, the pass-minus-fail residual must be below -1 pt
+  on the older 70% AND the newest 30% (event-blocked, game-weighted), the held-out gap 2 SE below
+  zero, 80+ effective rows each side in training and 40+ held out, across 3+ nights. Safety checks
+  (freshness, Kalshi ask, floor, model/sim agree, edge ceiling, timing, books-clear, lean) are
+  never demoted.
+- `gates.evaluate` marks a demoted check `demoted`, still shown, no longer blocking; the card's
+  "why" panel stops listing it as a risk. Sidebar line "Checks demoted" says what is in force.
+
+Cohort tables (market band x lean x sim gap, residual vs the books) were also tested out of
+sample: 0.2378-0.2397 held-out Brier vs the app's 0.2385. No gain, not adopted.
+
+## Round 18 (Dec 18): the lowest-loss rule, honestly
+
+Asked for the lowest loss rate. A low loss rate alone is easy (only bet -500 favourites) and
+still loses money, so the target is the fewest losses among bets that at least break even at
+their own prices. Only six graded nights exist (Dec 13-18, 13,220 Over/Under props). Rule search
+on Dec 13-16, judged on Dec 17-18:
+
+| rule | older nights lost | ROI | newest nights lost | ROI |
+|---|---|---|---|---|
+| 65%+, 4+ pts over the books, model and sim clear the price, last-10 60%+ (NBA) | 25.8% of 66 | +17% | 1 of 3 | 0% |
+| 70%+, model and sim clear the price | 28.4% of 67 | +8% | 50% of 12 | -32% |
+| 70%+, last-10 60%+ | 29.4% of 109 | +1% | 31.5% of 73 | -6.5% |
+| every prop | 50% | -5% | 50% | -5% |
+
+So the in-sample winners don't survive, and the steady one (lose about 3 in 10) is break-even to
+slightly losing at the juice those favourites carry. `learn.fit_safest` re-runs that search on
+every learn (older 70% of nights by date, newest 30% held out), and a rule is surfaced only when its
+held-out bets number 30+ and don't lose money. Then the board gets a "🛡️ Lowest-loss bets" section
+with tonight's matches and the rule's held-out record; until then the Record section and sidebar
+say what the best candidate did and why it isn't on the board.

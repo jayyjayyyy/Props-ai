@@ -1,3 +1,4 @@
+import re
 """Experience helpers: tonight snapshot, plain-English why, copy-slip,
 line shopping, parlay correlation summary, loss autopsy, tendencies.
 
@@ -102,6 +103,8 @@ def why_pick(r, limit=3):
     for c in r.get("profile_checks") or []:
         label, detail = c.get("label") or "", (c.get("detail") or "").strip()
         text = f"{label}: {detail}" if detail else label
+        if c.get("demoted"):
+            continue   # learned to add nothing: shown on the checks list, not a reason or a risk
         if c.get("status") == "pass" and text:
             reasons.append(text)
         elif c.get("status") in ("fail", "pending", "caution") and text:
@@ -123,8 +126,27 @@ def why_pick(r, limit=3):
             reasons.append(f"Hit in {hits} of the last {n} games.")
         else:
             risks.append(f"Only hit in {hits} of the last {n} games.")
+    # Where the number came from, when a learned piece moved it: the
+    # full-roster sim's share, the books' correction, a line-move share.
+    ws = _num(r.get("sim_share_w"))
+    sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+    sp = _num(sm.get("prob"))
+    if ws and sp is not None:
+        pre = _share(r.get("p_pre_sim_share"))
+        now = _share(r.get("p_cal"))
+        moved = f" ({pre * 100:.0f}% → {now * 100:.0f}%)" if pre is not None and now is not None \
+            and abs(now - pre) >= 0.005 else ""
+        reasons.append(f"Full-roster sim says {sp:.0f}% and carries {ws:.0%} of the number{moved}.")
+    ac = _num(r.get("anchor_cal"))
+    mk = _num(r.get("prob_market"))
+    if ac is not None and mk is not None and abs(ac - mk) >= 0.5:
+        reasons.append(f"Books say {mk:.0f}%, but on this stat their number has run "
+                       f"{'low' if ac > mk else 'high'} this season — read as {ac:.0f}%.")
+    mw = _num(r.get("move_edge_w"))
     mv = _num(r.get("move_pp")) or 0
-    if mv >= 3:
+    if mw and mv:
+        reasons.append(f"Line moved {mv:+.1f} pts this way since it opened; {mw:.0%} of that is counted.")
+    elif mv >= 3:
         reasons.append("Line has moved toward this side — money agrees.")
     elif mv <= -3:
         risks.append("Line has moved against this side since it opened.")
@@ -592,6 +614,63 @@ def tier_record(rows):
     return out
 
 
+def kind_record(rows, min_n=8):
+    """Track record of each KIND of highlighted bet: {(sport, market, side-kind,
+    verdict): {"w", "l", "n", "hit", "roi"}} over graded picks, ROI at the
+    pick's own price per unit. side-kind is Over/Under for props and 'side'
+    for team markets, so one team's spread picks pool with every other's.
+    Only kinds with min_n decided picks; the rest are too few to say."""
+    acc = {}
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("verdict") not in ("PLAY", "HIGH") \
+                or r.get("result") not in ("win", "loss"):
+            continue
+        side = r.get("side")
+        sk = side if side in ("Over", "Under", "Yes", "No") else "side"
+        key = (str(r.get("sport") or ""), str(r.get("market") or ""), sk, r["verdict"])
+        price = _num(r.get("price"))
+        if price is None or not math.isfinite(price) or price == 0 or abs(price) < 100:
+            ret = 1.0 if r["result"] == "win" else -1.0   # unpriced: even money
+        elif r["result"] == "win":
+            ret = price / 100.0 if price > 0 else 100.0 / -price
+        else:
+            ret = -1.0
+        a = acc.setdefault(key, [0, 0, 0.0, 0.0, 0])
+        a[0] += r["result"] == "win"
+        a[1] += r["result"] == "loss"
+        a[2] += ret
+        sp = _share(r.get("prob_db", r.get("prob")))
+        if sp is not None and 0 < sp < 1:
+            a[3] += sp
+            a[4] += 1
+    out = {}
+    for key, (w, l, ret, psum, pn) in acc.items():
+        n = w + l
+        if n >= max(1, int(_num(min_n) or 8)):
+            out[key] = {"w": w, "l": l, "n": n, "hit": w / n, "roi": ret / n,
+                        "said": psum / pn if pn else None}
+    return out
+
+
+def kind_line(rec, r):
+    """'📒 NBA Rebounds Unders rated HIGH: 14-9 this season (61%, +7% ROI)' for
+    this card's kind, or '' when the record has too few of them."""
+    if not isinstance(rec, dict) or not isinstance(r, dict):
+        return ""
+    v = r.get("verdict")
+    if v not in ("PLAY", "HIGH"):
+        return ""
+    side = r.get("side")
+    sk = side if side in ("Over", "Under", "Yes", "No") else "side"
+    x = rec.get((str(r.get("sport") or ""), str(r.get("market") or ""), sk, v))
+    if not isinstance(x, dict):
+        return ""
+    what = f"{r.get('sport', '')} {r.get('market', '')}".strip()
+    what += {"Over": " Overs", "Under": " Unders", "Yes": " Yes", "No": " No"}.get(sk, "")
+    return (f"📒 {what} rated {v}: {x['w']}-{x['l']} this season "
+            f"({x['hit']:.0%}, {x['roi']:+.0%} ROI)")
+
+
 def tier_line(rec, min_n=10):
     min_n = _num(min_n)
     min_n = max(1, int(min_n)) if min_n is not None else 10
@@ -687,3 +766,126 @@ def nightly_accuracy(rows, tz=None, changes=ACCURACY_CHANGES, last=10):
     before = pool(k for k in by if since is None or k < since)
     after = pool(k for k in by if since is not None and k >= since)
     return {"nights": nights[:last], "before": before, "after": after, "since": since}
+
+
+def _breakeven_pct(price):
+    """Hit rate an American price needs to break even, in percent."""
+    p = _num(price)
+    if p is None or p == 0 or abs(p) < 100:
+        return None
+    return 100.0 * -p / (-p + 100) if p < 0 else 100.0 * 100 / (p + 100)
+
+
+def _needs_pct(r):
+    """What the bet you'd actually place needs to hit: the Kalshi ask after
+    fees when the card's buy is a Kalshi contract, else the book price."""
+    k = r.get("kalshi") if isinstance(r.get("kalshi"), dict) else None
+    ask = _num(k.get("ask_cents")) if k else None
+    if ask is not None and 0 < ask < 100:
+        try:
+            from pricing import cost_per_contract
+            return cost_per_contract(ask / 100.0) * 100.0
+        except Exception:
+            return ask
+    return _breakeven_pct(r.get("price"))
+
+
+def _clip(text, n=90):
+    """First clause of a gate detail, at most n characters, cut at a word."""
+    t = " ".join(str(text or "").split())
+    t = t.split(" · ")[0].strip(" .;")
+    if len(t) > n:
+        t = t[:n].rsplit(" ", 1)[0].rstrip(" ,;:(") + "…"
+    return t
+
+
+def _problem_text(label, detail):
+    label = str(label or "").strip()
+    d = _clip(detail)
+    low = d.lower()
+    if label.lower().startswith("kalshi"):
+        if low.startswith("no kalshi"):
+            return "no Kalshi price for this line"
+        m = re.search(r"costs (\d+)% after fees", str(detail or ""))
+        return (f"the Kalshi price is too high (costs {m.group(1)}% after fees)" if m
+                else "the Kalshi price doesn't work")
+    if label.lower() == "lineup" and ":" in str(detail or ""):
+        status, rest = str(detail).split(":", 1)
+        # "Day-To-Day: <a news blurb>" -> just the status; a list of
+        # names ("Questionable: A (Spurs), B (Heat)") keeps the names.
+        names = re.match(r"\s*[A-Z][\w.'-]*(?: [A-Z][\w.'-]*)* \([^)]{2,30}\)(?:,|$)", rest)
+        if not names:
+            return "Lineup: " + status.strip()
+    if not d:
+        return label
+    if not label or low.startswith(label.lower()) or label.lower() in low[:len(label) + 12]:
+        return d
+    return f"{label}: {d}"
+
+
+def _first_problem(r):
+    """The one thing keeping this bet from being a play, in plain words."""
+    gates = r.get("gates") if isinstance(r.get("gates"), dict) else {}
+    for g in ("Lineup",):
+        v = gates.get(g)
+        if isinstance(v, (list, tuple)) and v and v[0] in ("fail", "pending"):
+            return _problem_text(g, v[1] if len(v) > 1 else "")
+    for c in r.get("profile_checks") or []:
+        if isinstance(c, dict) and c.get("blocks", True) and not c.get("demoted") \
+                and c.get("status") in ("fail", "pending"):
+            return _problem_text(c.get("label"), c.get("detail"))
+    for g in ("Price", "Matchup", "Situation", "Risk"):
+        v = gates.get(g)
+        if isinstance(v, (list, tuple)) and v and v[0] in ("fail", "pending"):
+            return _problem_text(g, v[1] if len(v) > 1 else "")
+    return ""
+
+
+def _sent(t):
+    """End a reason with one period (a clipped reason already ends in …)."""
+    t = str(t or "").rstrip()
+    return t if t.endswith(("…", ".", "!", "?")) else t + "."
+
+
+def bottom_line(r, unit_dollars=None):
+    """One plain-English sentence: what to do with this bet and the one reason why.
+
+    PLAY  -> "Bet it: 71% to hit, and this price only needs 48%. Every check passed. 1.5 units ($15)."
+    HIGH  -> "Likely (66%), but not at this price: it needs 68%. Worth it at -150 or better."
+    NO    -> "Skip: <the first check it failed>."
+    PENDING -> "Wait: <the news it's waiting on>."
+    OUT   -> "Off: <why>."
+    """
+    r = r or {}
+    from signals import effective_verdict
+    v = effective_verdict(r)
+    p = _prob_pct(r)
+    be = _needs_pct(r)
+    prob_s = f"{p:.0f}%" if p is not None else "this"
+    problem = _first_problem(r)
+    if v == "PLAY":
+        units = _num(r.get("units") or r.get("tier_units"))
+        stake = ""
+        if units:
+            ud = _num(unit_dollars)
+            usd = units * ud if ud else None
+            money = "" if usd is None else (f" (${usd:,.0f})" if usd >= 10 or usd == int(usd) else f" (${usd:,.2f})")
+            stake = f" {units:g} unit{'s' if units != 1 else ''}{money}."
+        need = f", and this price only needs {be:.0f}%" if be is not None else ""
+        return f"Bet it: {prob_s} to hit{need}. Every check passed.{stake}"
+    if v == "HIGH":
+        # Only blame the price when the price is what's short.
+        if be is not None and p is not None and p < be + 0.5:
+            better = f" Worth it at {r['price_needed']} or better." if r.get("price_needed") else ""
+            return f"Likely ({prob_s}), but not at this price: it needs {be:.0f}%.{better}"
+        why = problem or "it missed one of the play checks"
+        return "Likely (" + prob_s + "), but not a play: " + _sent(why)
+    if v == "PENDING":
+        return "Wait: " + _sent(problem or "news that could change it") + " Check back closer to tip."
+    if v == "OUT":
+        return "Off: " + _sent(problem or "the player is out")
+    if problem:
+        return "Skip: " + _sent(problem)
+    if be is not None and p is not None and p < be:
+        return f"Skip: {prob_s} to hit, but this price needs {be:.0f}%."
+    return "Skip: not enough edge at this price."
