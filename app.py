@@ -2424,6 +2424,13 @@ def kinds_section():
     rec = kind_record_cached()
     if not rec:
         return
+    _sf = core.learn_mod.LAST_SAFE or {}
+    if _sf.get("rule"):
+        _t, _h = _sf["train"], _sf["holdout"]
+        st.caption(f"🛡️ Lowest-loss search: {core.learn_mod.safe_rule_text(_sf['rule'])} — older nights "
+                   f"{_t['loss']:.0%} lost of {_t['n']} ({_t['roi']:+.0%} ROI), newest "
+                   + (f"{_h['loss']:.0%} of {_h['n']} ({_h['roi']:+.0%})" if _h.get("loss") is not None else "none")
+                   + (". On the board." if _sf.get("adopted") else f". Not on the board yet: {_sf.get('reason')}."))
     st.subheader("📒 What's been working")
     st.caption("Every kind of bet the app has highlighted this season, graded. 'Said' is the average "
                "chance the app gave them; a kind that hits under what it said is one to size down.")
@@ -3159,6 +3166,15 @@ def game_view(gv, min_prob):
         if _tl:
             st.caption(_tl)
     st.caption(f"✅ PLAY = every check passed. 🔥 HIGH = {min_prob}%+ to hit, but the price is short of +2.5% EV.")
+    # Lowest-loss bets: only when the learned rule held up on the newest nights.
+    _safe = core.safest_bets([r for r in cards if keep(r)])
+    if _safe:
+        _sf = core.learn_mod.LAST_SAFE
+        st.subheader("🛡️ Lowest-loss bets")
+        st.caption(f"{core.learn_mod.safe_rule_text()}. On your graded bets this kind lost "
+                   f"{_sf['holdout']['loss']:.0%} of the time on the newest nights at "
+                   f"{_sf['holdout']['roi']:+.0%} ROI. Fewer losses, not bigger wins.")
+        show(_safe[:4], "gate", "safe", limit=4)
     if hl:
         show(hl, "gate", "g")
     _forced = None

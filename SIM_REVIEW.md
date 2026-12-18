@@ -788,3 +788,24 @@ app now tracks it:
 
 Cohort tables (market band x lean x sim gap, residual vs the books) were also tested out of
 sample: 0.2378-0.2397 held-out Brier vs the app's 0.2385. No gain, not adopted.
+
+## Round 18 (Dec 18): the lowest-loss rule, honestly
+
+Asked for the lowest loss rate. A low loss rate alone is easy (only bet -500 favourites) and
+still loses money, so the target is the fewest losses among bets that at least break even at
+their own prices. Only six graded nights exist (Dec 13-18, 13,220 Over/Under props). Rule search
+on Dec 13-16, judged on Dec 17-18:
+
+| rule | older nights lost | ROI | newest nights lost | ROI |
+|---|---|---|---|---|
+| 65%+, 4+ pts over the books, model and sim clear the price, last-10 60%+ (NBA) | 25.8% of 66 | +17% | 1 of 3 | 0% |
+| 70%+, model and sim clear the price | 28.4% of 67 | +8% | 50% of 12 | -32% |
+| 70%+, last-10 60%+ | 29.4% of 109 | +1% | 31.5% of 73 | -6.5% |
+| every prop | 50% | -5% | 50% | -5% |
+
+So the in-sample winners don't survive, and the steady one (lose about 3 in 10) is break-even to
+slightly losing at the juice those favourites carry. `learn.fit_safest` re-runs that search on
+every learn (older 70% of nights by date, newest 30% held out), and a rule is surfaced only when its
+held-out bets number 30+ and don't lose money. Then the board gets a "🛡️ Lowest-loss bets" section
+with tonight's matches and the rule's held-out record; until then the Record section and sidebar
+say what the best candidate did and why it isn't on the board.

@@ -4161,6 +4161,34 @@ def kind_residual(r, rec=None):
     return max(-0.15, min(0.15, float(x["hit"]) - float(x["said"])))
 
 
+def safe_features_board(r):
+    """learn.fit_safest's features from a live board row (percent fields)."""
+    if not isinstance(r, dict) or r.get("side") not in ("Over", "Under"):
+        return None
+    price = _num(r.get("price"))
+    if price is None or price == 0 or abs(price) < 100:
+        return None
+    dec = price / 100.0 if price > 0 else 100.0 / -price
+    m = r.get("model") if isinstance(r.get("model"), dict) else {}
+    sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+    l10 = None
+    for c in m.get("checks") or []:
+        if isinstance(c, dict) and c.get("key") == "l10":
+            l10 = _pct_prob(c.get("prob"))
+    return {"p": canonical_prob(r), "m": _pct_prob(r.get("prob_market")), "mdl": _pct_prob(m.get("prob")),
+            "sim": _pct_prob(sm.get("prob")), "price": price, "be": 1 / (1 + dec), "dec": dec, "l10": l10}
+
+
+def safest_bets(rows):
+    """Tonight's headline cards that pass the adopted lowest-loss rule, best
+    chance first; [] while no rule is adopted."""
+    if not learn_mod.SAFE_RULE:
+        return []
+    out = [r for r in combine_cards(rows or [])
+           if r.get("verdict") not in ("OUT", "PENDING") and learn_mod.safe_rule_ok(safe_features_board(r))]
+    return sorted(out, key=lambda r: -(canonical_prob(r) or 0))
+
+
 PICK_MIN_GAMES = 5      # the stats model must rest on this many of this season's games
 PICK_MAX_LEAN = 6.0     # lean over the market counts up to here (past it is fade territory)
 
@@ -5632,6 +5660,12 @@ def _learn_impl():
                                         "info": dict(learn_mod.LAST_SHARP)}
     except Exception as _exc:
         log_fail("sharp anchor", _exc)
+    # The lowest-loss rule that still breaks even (learn.fit_safest).
+    try:
+        learn_mod.fit_safest(oldest)
+        LEARN_REPORT["safest"] = dict(learn_mod.LAST_SAFE)
+    except Exception as _exc:
+        log_fail("safest", _exc)
     # Which blocking checks earn their place (learn.fit_check_value).
     try:
         LEARN_REPORT["check_value"] = {"demoted": {k: sorted(v) for k, v in
@@ -6056,6 +6090,23 @@ def learn_summary():
         out.append(("Sharp books", f"The market anchor is {round(learn_mod.SHARP_PRIOR_W * 100)}% the sharp books "
                     "(Pinnacle, exchanges) when they price the line; a learned share per sport turns on once "
                     "graded bets pick one."))
+    # The lowest-loss rule.
+    sf = dict(learn_mod.LAST_SAFE or {})
+    if sf.get("adopted"):
+        t, h = sf["train"], sf["holdout"]
+        out.append(("Lowest-loss rule", f"{learn_mod.safe_rule_text()}: lost {t['loss']:.0%} of {t['n']} bets on older "
+                    f"nights ({t['roi']:+.0%} ROI) and {h['loss']:.0%} of {h['n']} on the newest ({h['roi']:+.0%}). "
+                    "Its bets are listed on the board."))
+    elif sf.get("rule"):
+        t, h = sf["train"], sf["holdout"]
+        out.append(("Lowest-loss rule", f"Best candidate — {learn_mod.safe_rule_text(sf['rule'])} — lost {t['loss']:.0%} "
+                    f"of {t['n']} older bets ({t['roi']:+.0%} ROI) but "
+                    + (f"{h['loss']:.0%} of {h['n']} on the newest nights ({h['roi']:+.0%})"
+                       if h.get("loss") is not None else "picked none on the newest nights")
+                    + f": {sf.get('reason')}. Not surfaced yet."))
+    else:
+        out.append(("Lowest-loss rule", "Searching for the rule that loses least often without losing money; "
+                    + (sf.get("reason") or "needs graded nights") + "."))
     # Blocking checks that graded bets say add nothing.
     cd = {k: sorted(v) for k, v in (learn_mod.CHECK_DEMOTE or {}).items()}
     if cd:

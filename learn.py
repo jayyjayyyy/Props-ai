@@ -786,6 +786,133 @@ def fit_check_value(rows):
     return out
 
 
+# ---------- the lowest-loss rule ----------
+# Which bets lose least often without losing money at their price? Searched
+# on the older 70% of graded nights, judged on the newest 30%. On the first
+# six graded nights the in-sample winners (26-30% losses, +8% to +17% ROI)
+# fell to a handful of bets or a loss on the newest two; the steadiest
+# (70%+ chance, last-10 check 60%+) lost 29% then 32% at about break-even.
+# So the rule is only surfaced on the board once the newest nights confirm it.
+SAFE_GRID = {"minp": (0.55, 0.6, 0.65, 0.7, 0.75), "lean": (None, 0.0, 0.02, 0.04),
+             "agree": (False, True), "minprice": (-1000, -250, -180), "l10": (None, 0.5, 0.6)}
+SAFE_MIN_TRAIN = 60       # bets the rule must pick in the training nights
+SAFE_MIN_HOLD = 30        # ...and in the held-out nights
+SAFE_RULE = {}            # the adopted rule, or {} (nothing surfaced)
+LAST_SAFE = {}
+
+
+def _safe_ok(rule, f):
+    """Does a bet with features f (p, m, mdl, sim, price, l10, be) pass the rule?"""
+    if f.get("p") is None or f.get("price") is None or f["p"] < rule["minp"]:
+        return False
+    if f["price"] < rule["minprice"]:
+        return False
+    if rule.get("lean") is not None and (f.get("m") is None or f["p"] - f["m"] < rule["lean"]):
+        return False
+    if rule.get("agree"):
+        be = f.get("be")
+        if be is None or f.get("mdl") is None or f.get("sim") is None or f["mdl"] < be or f["sim"] < be:
+            return False
+    if rule.get("l10") is not None and (f.get("l10") is None or f["l10"] < rule["l10"]):
+        return False
+    return True
+
+
+def safe_features_graded(r):
+    """Rule features from a graded outcome row (fractions as stored)."""
+    price = _finite(r.get("price"))
+    if price is None or price == 0 or abs(price) < 100:
+        return None
+    dec = price / 100.0 if price > 0 else 100.0 / -price
+    mc = r.get("model_checks") if isinstance(r.get("model_checks"), dict) else {}
+    return {"p": _prob(r.get("prob")), "m": _prob(r.get("market_prob")), "mdl": _prob(r.get("model_prob")),
+            "sim": _prob(r.get("sim_prob")), "price": price, "be": 1 / (1 + dec), "dec": dec,
+            "l10": _prob(mc.get("l10"))}
+
+
+def safe_rule_ok(features):
+    """True when tonight's bet passes the adopted lowest-loss rule."""
+    return bool(SAFE_RULE) and features is not None and _safe_ok(SAFE_RULE, features)
+
+
+def fit_safest(rows):
+    """Search SAFE_GRID for the rule with the fewest losses whose bets did not
+    lose money on the older 70% of nights (by date, so no night is split),
+    then judge it on the newest 30%: adopted only if it still picks
+    SAFE_MIN_HOLD bets there and their ROI at their own prices is >= 0.
+    Rows: graded Over/Under props, oldest first. Returns the rule or {}."""
+    import itertools
+    xs = []
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("result") not in ("win", "loss") or r.get("side") not in OU_SIDES:
+            continue
+        f = safe_features_graded(r)
+        if f is None or f["p"] is None:
+            continue
+        xs.append((str(r.get("commence_time") or "")[:10], f, 1 if r["result"] == "win" else 0))
+    nights = sorted({d for d, _, _ in xs if d})
+    report = {"nights": len(nights), "rows": len(xs)}
+    if len(nights) < 4:
+        LAST_SAFE.clear(); LAST_SAFE.update({**report, "reason": "need 4+ graded nights"})
+        SAFE_RULE.clear()
+        return {}
+    cut = nights[int(len(nights) * 0.7)]
+    tr = [(f, y) for d, f, y in xs if d < cut]
+    ho = [(f, y) for d, f, y in xs if d >= cut]
+
+    def score(rule, sample):
+        hits = [(f, y) for f, y in sample if _safe_ok(rule, f)]
+        n = len(hits)
+        if not n:
+            return 0, None, None
+        loss = 1 - sum(y for _, y in hits) / n
+        roi = sum((f["dec"] if y else -1.0) for f, y in hits) / n
+        return n, loss, roi
+    best = None
+    for vals in itertools.product(*SAFE_GRID.values()):
+        rule = dict(zip(SAFE_GRID, vals))
+        n, loss, roi = score(rule, tr)
+        if n < SAFE_MIN_TRAIN or roi < 0:
+            continue
+        if best is None or (loss, -roi) < (best[1], -best[2]):
+            best = (rule, loss, roi, n)
+    if best is None:
+        LAST_SAFE.clear(); LAST_SAFE.update({**report, "reason": "no rule broke even on the older nights"})
+        SAFE_RULE.clear()
+        return {}
+    rule, loss, roi, n = best
+    n2, loss2, roi2 = score(rule, ho)
+    report.update({"rule": rule, "train": {"n": n, "loss": round(loss, 4), "roi": round(roi, 4)},
+                   "holdout": {"n": n2, "loss": round(loss2, 4) if loss2 is not None else None,
+                               "roi": round(roi2, 4) if roi2 is not None else None}})
+    ok = n2 >= SAFE_MIN_HOLD and roi2 is not None and roi2 >= 0
+    report["adopted"] = ok
+    if not ok:
+        report["reason"] = ("too few bets on the newest nights" if n2 < SAFE_MIN_HOLD
+                            else "lost money on the newest nights")
+    SAFE_RULE.clear()
+    if ok:
+        SAFE_RULE.update(rule)
+    LAST_SAFE.clear(); LAST_SAFE.update(report)
+    return dict(SAFE_RULE)
+
+
+def safe_rule_text(rule=None):
+    rule = rule or SAFE_RULE or LAST_SAFE.get("rule") or {}
+    if not rule:
+        return ""
+    bits = [f"{rule['minp']:.0%}+ chance"]
+    if rule.get("lean") is not None:
+        bits.append(f"{rule['lean'] * 100:+.0f} pts or more over the books")
+    if rule.get("agree"):
+        bits.append("model and sim both clear the price")
+    if rule.get("minprice", -1000) > -1000:
+        bits.append(f"no worse than {rule['minprice']}")
+    if rule.get("l10") is not None:
+        bits.append(f"last-10 check {rule['l10']:.0%}+")
+    return ", ".join(bits)
+
+
 MOVE_LAMBDA = {}      # sport -> share of a line move (open -> board) added to the chance
 MOVE_CAP_PP = 3.0     # most a move can add, in points
 LAST_MOVE = {}
