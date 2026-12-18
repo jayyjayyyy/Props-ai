@@ -710,17 +710,19 @@ def gates_html(r, detail=True):
         st_ = {g: gates.get(g, ("na", ""))[0] for g in GATES}
         passed = sum(1 for g in GATES if st_[g] == "pass")
         not_ok = [g for g in GATES if st_[g] != "pass"]
-        chips = (f'<span class="gt g-pass">✅ All {len(GATES)} checks</span>' if not not_ok else
+        chips = (f'<span class="gt g-pass">✅ {len(GATES)} gates</span>' if not not_ok else
                  (f'<span class="gt g-pass">✅ {passed} of {len(GATES)}</span>' if passed else "")
                  + "".join(f'<span class="gt g-{st_[g]}">{GATE_ICON.get(st_[g], "➖")} {g}</span>'
                            for g in not_ok))
         # Compact: chips only, but failed/pending profile checks stay
         # visible — compact must never hide why a bet is not a play.
-        bad = "".join(f'<span class="pill p-warn">{ICON_FALLBACK.get(c.get("status"), "⚠️")} '
+        # Profile checks that failed sit on the same line as the gates, so a
+        # "No bet" card shows its reason right beside "✅ 5 gates".
+        bad = "".join(f'<span class="gt g-{c.get("status")} g-prof">{ICON_FALLBACK.get(c.get("status"), "⚠️")} '
                       f'{_esc(c.get("label"))}</span>'
                       for c in (r.get("profile_checks") or [])
-                      if c.get("status") in ("fail", "pending"))
-        return f'<div class="gates">{chips}</div>{bad}'
+                      if c.get("status") in ("fail", "pending") and not c.get("demoted"))
+        return f'<div class="gates">{chips}{bad}</div>'
     why = "".join(
         f'<div class="gw"><b>{GATE_ICON.get(gates.get(g, ("na", ""))[0], "➖")} {g}</b> '
         f'{_esc(gates.get(g, ("na", ""))[1])}</div>' for g in GATES)
@@ -1154,7 +1156,9 @@ def placed_it(r, key):
             st.success("Already saved in Props-ai — saving again would duplicate it.")
             if not st.checkbox("Add another (same bet twice)", key=f"again_{key}"):
                 return
-        st.caption(f"{r['player/team']} — {r['pick']} ({r['market']})")
+        _who, _pick = str(r.get("player/team") or ""), str(r.get("pick") or "")
+        st.markdown(f"**{_esc(_pick if _pick.startswith(_who) else (_who + ' ' + _pick).strip())}** · "
+                    f"{_esc(r.get('market') or '')}")
         cfg = bankroll_cfg()
         sugg, capped = bankroll.stake_for_units(
             r.get("units") or r.get("tier_units") or 1.0, cfg,
@@ -1167,11 +1171,12 @@ def placed_it(r, key):
             value=ui_guard.clamp(sugg, 1.0, 10 ** 9, 10.0),
             step=5.0, key=f"stk_{key}")
         exposure_candidate_warnings([r], stake)
-        st.caption(f"App saw {r['best odds']} at {r['book']}. If your book "
-                   "moved, fix the odds/book below — your ROI uses what "
-                   "you actually got.")
-        odds = st.text_input("Odds you got", value=r["best odds"], key=f"odd_{key}")
-        book = st.text_input("Where", value=r["book"], key=f"bk_{key}")
+        # Odds and book side by side so Save stays in view without scrolling the menu.
+        _oa, _ob = button_row(f"plc_{key}")
+        odds = _oa.text_input("Odds you got", value=r["best odds"], key=f"odd_{key}",
+                              help=f"The app saw {r['best odds']} at {r['book']}. If your book moved, "
+                                   "put what you actually got: your ROI uses it.")
+        book = _ob.text_input("Where", value=r["book"], key=f"bk_{key}")
         if st.button("Save bet", key=f"sv_{key}", type="primary", width="stretch"):
             price = parse_odds(odds)
             if price is None:
@@ -1565,6 +1570,23 @@ def show(picks, highlight, tab, limit=8, compact=False):
                     st.divider()
                     st.caption("⭐ Watch this price")
                     _watch_form(r, f"{tab}_{k}")
+                    # News check on any card: same one-call AI vet as the pick of the night.
+                    if core.GEMINI_KEY and not DEMO:
+                        st.divider()
+                        _vk = f"ai_vet_{pk(r)}"
+                        if _vk not in st.session_state:
+                            if st.button("🤖 Check the news with AI", key=f"vet_{tab}_{k}", width="stretch",
+                                         help="Searches the last 48 hours for lineup, minutes or line news "
+                                              "that would break this read. One call per bet."):
+                                with st.spinner("Checking the last 48 hours…"):
+                                    try:
+                                        st.session_state[_vk] = core.ai_vet_pick(
+                                            r, experience.why_pick(r, limit=4).get("reasons"),
+                                            r.get("verdict") != "PLAY")
+                                    except Exception as e:
+                                        st.session_state[_vk] = f"AI check failed: {redact(e)}"
+                        if isinstance(st.session_state.get(_vk), str):
+                            st.markdown(st.session_state[_vk])
                     st.divider()
                     share_button(r, f"{tab}_{k}", lazy=True)
                     clip = ui_panels.copy_text(r)

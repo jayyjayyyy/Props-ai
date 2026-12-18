@@ -207,6 +207,9 @@ BASE_CSS = """
       font-weight: 800; font-size: .95rem; letter-spacing: .02em; white-space: nowrap; color: var(--night);}
 
   .gates {display: flex; flex-wrap: wrap; gap: 5px; margin: 10px 0 4px;}
+  .gt.g-prof {border: 1px solid rgba(255,92,108,.35);}
+  .gt.g-prof.g-pending {border-color: rgba(196,181,253,.4);}
+  .tk-more .hist {margin-bottom: 14px;}
   .gt {font-size: .74rem; padding: 3px 8px; border-radius: 6px; font-weight: 700;
       background: rgba(138,155,176,.12); color: var(--fog);}
   .g-pass {background: rgba(43,212,125,.14); color: var(--hit);}

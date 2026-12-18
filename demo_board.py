@@ -81,7 +81,7 @@ def _row(**extra):
         "spread_pp": 1.2,
         "move": "",
         "move_pp": 0,
-        "recent": "22, 31, 29, 18, 34",
+        "recent": "22, 31, 29, 28, 24",
         "recent_n": 10,
         "recent_rate": 0.7,
         "alerts": "",
@@ -110,9 +110,10 @@ def _row(**extra):
         },
         "model": {"prob": 68.0, "n": 45, "kind": "player", "checks": []},
         "sim": {"prob": 66.0, "runs": 10000, "src": "full rosters"},
-        "recent_games": [("Points", [("MIA", 22), ("PHI", 31), ("MIL", 29), ("DET", 18),
-                                     ("NYK", 34), ("CLE", 27), ("ORL", 33), ("ATL", 19),
-                                     ("CHI", 30), ("TOR", 26)])],
+        # newest first; matches l10_marks (oldest first) and recent: 7 of 10, 3 of the last 5
+        "recent_games": [("Points", [("MIA", 22), ("PHI", 31), ("MIL", 29), ("DET", 28),
+                                     ("NYK", 24), ("CLE", 30), ("ORL", 33), ("ATL", 19),
+                                     ("CHI", 30), ("TOR", 29)])],
         "book_lines": [],
         "gates": _gates(),
         "kalshi": {
@@ -124,7 +125,7 @@ def _row(**extra):
         },
         "profile_checks": [
             {"status": "pass", "label": "Model", "detail": "71% beats a 48% ask after fees"},
-            {"status": "pass", "label": "Last 5", "detail": "4 of 5 over 27.5"},
+            {"status": "pass", "label": "Last 5", "detail": "3 of 5 over 27.5"},
             {"status": "pass", "label": "Last 10", "detail": "7 of 10"},
             {"status": "pass", "label": "Season", "detail": "28 of 45"},
             {"status": "pass", "label": "Defense", "detail": "Knicks are not a top-10 defense vs forwards"},
