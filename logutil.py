@@ -333,8 +333,11 @@ def pull_health_lines(coverage, feeds, now, clv=None):
         if age is not None and age > 75 and in_window:
             warns.append(f"scheduled pull coverage is {age:.0f} min old")
         if cov.get("skipped_credit"):
-            warns.append(f"{cov['skipped_credit']} board(s) skipped last pull: "
-                         "credits unknown or below the reserve floor")
+            left = cov.get("credits_left")
+            why = (f"only {int(left):,} odds credits left" if isinstance(left, (int, float))
+                   else "odds credits couldn't be read")
+            warns.append(f"{cov['skipped_credit']} game(s) skipped last pull: {why}. "
+                         "Add credits or a new key in ⚙️ Settings")
         if cov.get("failed"):
             warns.append(f"{cov['failed']} board pull(s) failed last run")
         if cov.get("closing_due") and not cov.get("closing_pulled") \

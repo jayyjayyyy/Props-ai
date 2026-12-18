@@ -1129,7 +1129,10 @@ def check_odds_key(key):
     try:
         r = requests.get(BASE, params={"apiKey": key}, timeout=15)
     except Exception as e:
-        return False, None, None, f"Couldn't reach The Odds API: {redact(e)}"
+        # The raw requests error (pool/proxy/tunnel text) filled the
+        # Settings card; the exception type is enough to act on.
+        return False, None, None, (f"Couldn't reach The Odds API right now "
+                                   f"({type(e).__name__}). Try again in a minute.")
     left, used = r.headers.get("x-requests-remaining"), r.headers.get("x-requests-used")
     if r.status_code == 200:
         return True, left, used, "Key works"
