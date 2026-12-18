@@ -979,6 +979,7 @@ def maybe_run(get_setting, save_setting, upsert, budget_s=300,
               fetch_text_fn=fetch_text, fetch_json_fn=fetch_json):
     """Run unfinished units until the budget is spent. Never raises."""
     completed = []
+    consecutive_failures = 0
     try:
         marker = _parse_marker(get_setting(MARKER_KEY))
         deadline = clock() + budget_s
@@ -996,7 +997,16 @@ def maybe_run(get_setting, save_setting, upsert, budget_s=300,
                 marker["failures"][unit] = marker["failures"].get(unit, 0) + 1
                 log(f"history {unit}: failed ({e}); will retry next pull")
                 _save(get_setting, save_setting, marker, log)
+                consecutive_failures += 1
+                if consecutive_failures >= 3:
+                    # Source or Supabase is down: stop instead of
+                    # failing (and saving the marker) once per unit
+                    # for every remaining league-season this pull.
+                    log("history: 3 units failed in a row; stopping "
+                        "until the next pull")
+                    break
                 continue
+            consecutive_failures = 0
             marker["progress"][unit] = progress
             if report is not None:
                 # Keep the fullest report per unit (a resumed slice must

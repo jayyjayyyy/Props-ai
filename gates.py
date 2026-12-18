@@ -438,6 +438,12 @@ def evaluate(r, profile):
     else:
         _add(checks, "goalies", "Starting goalies", "na", "Not an NHL moneyline", blocks=False)
 
+    # Edge ceiling (core._past_edge_ceiling, learned in learn.fit_edge_ceiling):
+    # lately, bets this far over the books lost to them. Off until learned.
+    note = r.get("edge_ceiling_note")
+    if isinstance(note, str) and note:
+        _add(checks, "edge_ceiling", "Edge not too big", "fail", note)
+
     split = model_sim_split(r)
     if split:
         _add(checks, "agree", "Model and sim agree", "fail", split)

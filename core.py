@@ -33,6 +33,9 @@ import usage_feeds
 from logutil import log_fail, classify_db_error, note_success, redact, clear_where
 from pricing import canonical_prob, decimal, devig, fmt_odds, implied
 from names import player_key as _player_key, team_name_key as _team_name_key
+from board_pack import (  # noqa: F401  (moved out of core.py; same names here)
+    _BOARD_CONST_KEYS, _BOOK_LINE_KEYS, _MODEL_CHECK_KEYS, _PROFILE_CHECK_KEYS,
+    _derived_book_probs, _derived_prices, pack_board_rows, unpack_board_rows)
 
 
 import time as _time
@@ -536,21 +539,6 @@ def book_weight(book):
     return BOOK_WEIGHT.get(book, 1.0) * LEARNED_WEIGHT.get(book, 1.0)
 
 
-def _pct_prob(v):
-    """A board-row PERCENT field (prob, prob_market, market_prob,
-    prob_consensus, model.prob) as a fraction, or None. Always divides by
-    100: _finite_prob guesses the scale by magnitude, which read a 0.7%
-    longshot (Alcorn St +9900) as 70% and shipped it as the market anchor."""
-    try:
-        v = float(v)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(v):
-        return None
-    v = v / 100.0
-    return v if 0 < v < 1 else None
-
-
 def _finite_prob(v):
     """Probability (0-1) or None; NaN (pandas NULL) falls through."""
     try:
@@ -560,6 +548,33 @@ def _finite_prob(v):
     if not math.isfinite(v):
         return None
     v = v / 100.0 if v > 1 else v
+    return v if 0 < v < 1 else None
+
+
+def market_anchor(r):
+    """The no-vig market chance (0-1) a board row is calibrated against.
+    prob_market / market_prob / prob are PERCENT fields on board rows."""
+    for k in ("prob_market", "market_prob", "prob"):
+        p = _pct_prob(r.get(k))
+        if p is not None:
+            return p
+    return None
+
+
+def _pct_prob(v):
+    """Probability (0-1) from a field stored in PERCENT (prob, prob_market,
+    market_prob, model/sim "prob"), or None.
+
+    _finite_prob guesses the unit (above 1 means percent), so a long shot
+    whose percent is under 1 (0.7% at +9900) was read as a 70% chance and
+    shipped EVs like +6,900%. Percent fields always divide by 100."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v):
+        return None
+    v = v / 100.0
     return v if 0 < v < 1 else None
 
 
@@ -576,7 +591,7 @@ def prob_meta(r):
     # probs are a different simulator and would contaminate the curve.
     if sim.get("src") != "full rosters":
         sim = {}
-    sim_p = _finite_prob(sim.get("prob"))
+    sim_p = _pct_prob(sim.get("prob"))
     meta = {
         "_meta_p_canonical": _finite_prob(r.get("p_canonical")),
         "_meta_p_cal": _finite_prob(r.get("p_cal")),
@@ -589,6 +604,8 @@ def prob_meta(r):
         "_meta_anchor_cal": _pct_prob(r.get("anchor_cal")),
         "_meta_move_edge_w": _num(r.get("move_edge_w")),
         "_meta_sim_share_w": _num(r.get("sim_share_w")),
+        # Before the calibration nudge (learn.nudge): what fit_nudge learns from.
+        "_meta_p_pre_nudge": _finite_prob(r.get("p_pre_nudge")),
         # The test model's pre-game chance (shadow_trainer.board_shadow_prob).
         "_meta_shadow_prob": _finite_prob(r.get("shadow_prob")),
         # Post-CAL sim prob (the refit learns a residual on this; see sim_cal.py).
@@ -2180,7 +2197,7 @@ def _pick_payload(r, now_iso):
                            "kalshi_ticker": r["kalshi"]["ticker"]} if r.get("kalshi") else {})},
         "p_canonical": _finite_prob(r.get("p_canonical")),
         "p_cal": _finite_prob(r.get("p_cal")),
-        "raw_sim_prob": _finite_prob((r.get("sim") or {}).get("prob")),
+        "raw_sim_prob": _pct_prob((r.get("sim") or {}).get("prob")),
         "cal_key": f"{r.get('sport') or ''}|{r.get('market') or ''}|{r.get('side') or ''}",
         # When this read was pulled, for the leakage guards and the
         # latest-read-wins comparison. Never fabricate it: re-logging a
@@ -3624,13 +3641,9 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
     raw = _pct_prob((r.get("model") or {}).get("prob"))
     # Pure market anchor: prob_market is set before any model blend and, for
     # Justin rows, excludes Kalshi. Never anchor to blended r["prob"].
-    anchor_p = _pct_prob(r.get("prob_consensus"))
+    anchor_p = _pct_prob(r.get("prob_consensus"))   # the all-book consensus first
     if anchor_p is None:
-        anchor_p = _pct_prob(r.get("prob_market"))
-    if anchor_p is None:
-        anchor_p = _pct_prob(r.get("market_prob"))
-    if anchor_p is None:
-        anchor_p = _pct_prob(r.get("prob"))
+        anchor_p = market_anchor(r)
     r["prob_consensus"] = round(anchor_p * 100, 1) if anchor_p is not None else r.get("prob_consensus")
     # Sharp tilt: when Pinnacle / the sharp books / the exchanges priced this
     # line, the anchor moves toward their number (learn.sharp_anchor_w: prior
@@ -3695,6 +3708,19 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         # toward the books. Learned on the number before the fade.
         r["p_pre_fade"] = r["p_cal"]
         r["p_cal"] = learn_mod.fade(r["p_cal"], anchor_p, raw, sport, r["market"])
+        # Calibration nudge: a small learned Over-space shift (3 points at
+        # most, off until the newest games agree), kept inside the guard's
+        # distance from the books. Learned on the number before the nudge.
+        r["p_pre_nudge"] = r["p_cal"]
+        _nudged = learn_mod.nudge(r["p_cal"], r.get("side"), sport, r["market"])
+        if _nudged is not None and _nudged != r["p_cal"]:
+            if anchor_p is not None:
+                _cap = learn_mod.guard_spec(sport, r.get("market"))[0]
+                _lo, _hi = anchor_p - _cap, anchor_p + _cap
+                # Never pushed past the guard; a number already outside it
+                # (none should be) is only allowed to come back toward the books.
+                _nudged = min(max(_nudged, min(_lo, r["p_cal"])), max(_hi, r["p_cal"]))
+            r["p_cal"] = round(_nudged, 4)
     # Test model (shadow_trainer.py): its pre-game chance rides along in the
     # saved metadata so every graded board bet grades it too. Display and
     # grading only; nothing here reads it back into the live chance.
@@ -4437,6 +4463,28 @@ def order_ladders(rows):
                     r["sim"]["prob"] = new
 
 
+def _past_edge_ceiling(r):
+    """True when this bet's edge over the no-vig market is at or past its
+    sport's learned ceiling (learn.fit_edge_ceiling): lately, edges that big
+    lost to the books, so it can't be a PLAY. Leaves a note on the row. The
+    chance itself is never touched."""
+    r.pop("edge_ceiling_note", None)
+    c = learn_mod.edge_ceiling(r.get("sport"))
+    if c is None:
+        return False
+    p = _num(r.get("prob"))
+    m = _num(r.get("prob_market", r.get("market_prob")))
+    if p is None or m is None:
+        return False
+    edge = (p - m) / 100.0
+    if edge < c - 1e-9:
+        return False
+    r["edge_ceiling_note"] = (f"Not a PLAY: {edge * 100:.1f} pts over the books, and lately "
+                              f"{r.get('sport') or 'this sport'} bets {c * 100:g}+ pts over "
+                              f"won less than the books said")
+    return True
+
+
 def set_verdict(r, min_prob):
     """Standard-profile verdict from the 5 gates. Missing/corrupt gate
     entries are NO, never a KeyError and never a PLAY/HIGH by default:
@@ -4446,13 +4494,16 @@ def set_verdict(r, min_prob):
     for k, v in gates.items():
         st_[k] = v[0] if isinstance(v, (list, tuple)) and v else None
     prob, min_prob = _num(r.get("prob")), _num(min_prob)
+    # Stamped on every row (Justin's profile reads the note as a check).
+    past_ceiling = _past_edge_ceiling(r)
     if st_.get("Lineup") == "pending":
         r["verdict"] = "PENDING"
     elif st_.get("Lineup") == "fail":
         r["verdict"] = "OUT"
     elif all(st_.get(k) == "pass" for k in GATES[:4]) \
             and st_.get("Risk") in ("pass", "caution") \
-            and not gate_rules.model_sim_split(r):
+            and not gate_rules.model_sim_split(r) \
+            and not past_ceiling:
         r["verdict"] = "PLAY"
     elif prob is not None and min_prob is not None and prob >= min_prob \
             and st_.get("Lineup") == "pass" \
@@ -5562,6 +5613,10 @@ def _learn_impl():
     except Exception as _exc:
         log_fail("big-gap fade", _exc)
     try:
+        _n, LEARN_REPORT["nudge"] = learn_mod.fit_nudge(oldest)
+    except Exception as _exc:
+        log_fail("calibration nudge", _exc)
+    try:
         _l, LEARN_REPORT["sim_lean"] = learn_mod.fit_sim_lean(oldest)
     except Exception as _exc:
         log_fail("sim lean", _exc)
@@ -5723,6 +5778,10 @@ def _learn_impl():
         PLAY_BUMP.update(_pb)
     except Exception as _exc:
         log_fail("PLAY results check", _exc)
+    try:
+        _ec, LEARN_REPORT["edge_ceiling"] = learn_mod.fit_edge_ceiling(oldest)
+    except Exception as _exc:
+        log_fail("edge ceiling", _exc)
     LEARN_REPORT["clv"] = {f"{s} {m}": v for (s, m), v in MARKET_CLV.items()}
     # How much should the stats model move the market number? Picked per sport on older
     # bets and kept only when the newest bets agree (learn.pick_blend, prior = market only).
@@ -6322,213 +6381,7 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
 
 
 # ---------- board payload compaction (stored rows v2) ----------
-# A saved NBA board is ~1-1.6 MB of row JSON: every row repeats the
-# game's identity fields, every book_lines entry repeats its six keys,
-# and prices/book_probs repeat book names as dict keys. save_board now
-# stores a compact v2 envelope in the same jsonb column:
-#   {"v": 2, "c": {per-board constants}, "r": [compact rows]}
-# Constants are hoisted only when EVERY row carries the identical
-# value; book_lines/prices/book_probs/profile+model checks become
-# positional arrays; fields that exactly duplicate a derivable value
-# (player/team == selection, best odds == fmt(price), prob mirrors,
-# prices/book_probs fully derivable from book_lines) are dropped and
-# recorded in a one-char-per-field "_d" code so rehydration is exact,
-# never guessed. unpack_board_rows() restores the exact row dicts
-# every consumer (cards, grading, alerts, learning) already expects,
-# and passes old-format list boards through untouched, so boards saved
-# before this change load and grade exactly as before. The live gv
-# rows are never mutated: packing works on the JSON round-tripped copy.
-_BOARD_CONST_KEYS = ("game", "time", "sport", "event_id", "home", "away",
-                     "commence", "_board_pulled_at", "_injury_at")
-_BOOK_LINE_KEYS = ("book", "line", "price", "fair", "converted", "sharp")
-_PROFILE_CHECK_KEYS = ("status", "label", "detail")
-_MODEL_CHECK_KEYS = ("key", "label", "prob", "n", "detail")
-
-
-def _derived_prices(book_lines, point):
-    """prices dict exactly as analyze() built it, from exact book_lines."""
-    out = {}
-    for b in book_lines or []:
-        if not isinstance(b, dict) or b.get("converted"):
-            continue
-        if b.get("line") != point:
-            continue
-        book = b.get("book")
-        if not isinstance(book, str) or book.lower() in EXCHANGES:
-            continue
-        out[book] = b.get("price")
-    return out
-
-
-def _derived_book_probs(book_lines):
-    out = {}
-    for b in book_lines or []:
-        if isinstance(b, dict) and isinstance(b.get("book"), str) \
-                and isinstance(b.get("fair"), (int, float)):
-            out[b["book"].lower()] = round(b["fair"] / 100, 4)
-    return out
-
-
-def pack_board_rows(rows):
-    """Compact JSON-safe board rows for storage. Input must already be
-    JSON round-tripped (save_board does that); returns the v2 envelope,
-    or the rows unchanged when they are not a list of dicts."""
-    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
-        return rows
-    const = {}
-    if rows:
-        for k in _BOARD_CONST_KEYS:
-            if all(k in r for r in rows) \
-                    and all(r[k] == rows[0][k] for r in rows):
-                const[k] = rows[0][k]
-    packed = []
-    pc_table, pc_index = [], {}
-    for r in rows:
-        out = {k: v for k, v in r.items() if k not in const}
-        dropped = ""
-        bl = out.get("book_lines")
-        if isinstance(bl, list) and bl and all(
-                isinstance(b, dict) and set(b) == set(_BOOK_LINE_KEYS)
-                for b in bl):
-            # prices/book_probs are dropped only when they are EXACTLY
-            # what book_lines re-derives; otherwise they ride as arrays.
-            if isinstance(out.get("prices"), dict) \
-                    and out["prices"] == _derived_prices(bl, out.get("point")):
-                del out["prices"]
-                dropped += "P"
-            if isinstance(out.get("book_probs"), dict) and out["book_probs"] \
-                    and out["book_probs"] == _derived_book_probs(bl):
-                del out["book_probs"]
-                dropped += "B"
-            out["book_lines"] = [[b["book"], b["line"], b["price"], b["fair"],
-                                  (1 if b["converted"] else 0)
-                                  + (2 if b["sharp"] else 0)] for b in bl]
-        if isinstance(out.get("prices"), dict):
-            out["prices"] = [[k, v] for k, v in out["prices"].items()]
-        if isinstance(out.get("book_probs"), dict):
-            out["book_probs"] = [[k, v] for k, v in out["book_probs"].items()]
-        pc = out.get("profile_checks")
-        if isinstance(pc, list) and pc and all(isinstance(c, dict) for c in pc):
-            # The same check (Kalshi ask, data freshness, ...) repeats on
-            # most rows of a board: keep each distinct one once in the
-            # board's table and point to it.
-            idx = []
-            for c in pc:
-                key = json.dumps(c, sort_keys=True)
-                if key not in pc_index:
-                    pc_index[key] = len(pc_table)
-                    pc_table.append(c)
-                idx.append(pc_index[key])
-            del out["profile_checks"]
-            out["_pc"] = idx
-        model = out.get("model")
-        if isinstance(model, dict):
-            checks = model.get("checks")
-            if isinstance(checks, list) and checks and all(
-                    isinstance(c, dict) and set(c) == set(_MODEL_CHECK_KEYS)
-                    for c in checks):
-                out["model"] = {**model, "checks": [
-                    [c[k] for k in _MODEL_CHECK_KEYS] for c in checks]}
-        if out.get("player/team") is not None \
-                and out.get("player/team") == out.get("selection"):
-            del out["player/team"]
-            dropped += "p"
-        if isinstance(out.get("price"), (int, float)) \
-                and out.get("best odds") == fmt_odds(out["price"]):
-            del out["best odds"]
-            dropped += "b"
-        if "prob_market" in out and out.get("prob_market") == out.get("market_prob") \
-                and "market_prob" in out:
-            del out["prob_market"]
-            dropped += "m"
-        if "true_prob" in out and out.get("true_prob") == out.get("prob") \
-                and "prob" in out:
-            del out["true_prob"]
-            dropped += "t"
-        if "prob_canonical" in out \
-                and out.get("prob_canonical") == out.get("prob") \
-                and "prob" in out:
-            del out["prob_canonical"]
-            dropped += "c"
-        if dropped:
-            out["_d"] = dropped
-        packed.append(out)
-    env = {"v": 2, "c": const, "r": packed}
-    if pc_table:
-        env["pc"] = pc_table
-    return env
-
-
-def unpack_board_rows(stored):
-    """Exact inverse of pack_board_rows. Old-format boards (a plain
-    list of row dicts) pass through untouched; malformed payloads
-    degrade to an empty board instead of crashing a load or a grade."""
-    if isinstance(stored, list):
-        return stored
-    if not isinstance(stored, dict) or stored.get("v") != 2 \
-            or not isinstance(stored.get("r"), list):
-        return []
-    const = stored.get("c") if isinstance(stored.get("c"), dict) else {}
-    pc_table = stored.get("pc") if isinstance(stored.get("pc"), list) else []
-    rows = []
-    for packed in stored["r"]:
-        if not isinstance(packed, dict):
-            continue
-        r = {**const, **packed}
-        dropped = r.pop("_d", "") or ""
-        if "_pc" in r:
-            ix = r.pop("_pc")
-            if isinstance(ix, list) and all(isinstance(i, int) and 0 <= i < len(pc_table)
-                                            for i in ix):
-                r["profile_checks"] = [copy.deepcopy(pc_table[i]) for i in ix]
-        bl = r.get("book_lines")
-        if isinstance(bl, list) and bl and all(
-                isinstance(b, list) and len(b) == 5 for b in bl):
-            r["book_lines"] = [
-                {"book": b[0], "line": b[1], "price": b[2], "fair": b[3],
-                 "converted": bool(b[4] & 1) if isinstance(b[4], int) else False,
-                 "sharp": bool(b[4] & 2) if isinstance(b[4], int) else False}
-                for b in bl]
-        if isinstance(r.get("prices"), list):
-            r["prices"] = {k: v for k, v in r["prices"]
-                           if isinstance(k, str)} \
-                if all(isinstance(p, list) and len(p) == 2
-                       for p in r["prices"]) else {}
-        if isinstance(r.get("book_probs"), list):
-            r["book_probs"] = {k: v for k, v in r["book_probs"]
-                               if isinstance(k, str)} \
-                if all(isinstance(p, list) and len(p) == 2
-                       for p in r["book_probs"]) else {}
-        pc = r.get("profile_checks")
-        if isinstance(pc, list) and pc and all(
-                isinstance(c, list) and len(c) == len(_PROFILE_CHECK_KEYS)
-                for c in pc):
-            r["profile_checks"] = [dict(zip(_PROFILE_CHECK_KEYS, c))
-                                   for c in pc]
-        model = r.get("model")
-        if isinstance(model, dict):
-            checks = model.get("checks")
-            if isinstance(checks, list) and checks and all(
-                    isinstance(c, list) and len(c) == len(_MODEL_CHECK_KEYS)
-                    for c in checks):
-                r["model"] = {**model, "checks": [
-                    dict(zip(_MODEL_CHECK_KEYS, c)) for c in checks]}
-        if "P" in dropped:
-            r["prices"] = _derived_prices(r.get("book_lines"), r.get("point"))
-        if "B" in dropped:
-            r["book_probs"] = _derived_book_probs(r.get("book_lines"))
-        if "p" in dropped:
-            r["player/team"] = r.get("selection")
-        if "b" in dropped:
-            r["best odds"] = fmt_odds(r.get("price"))
-        if "m" in dropped:
-            r["prob_market"] = r.get("market_prob")
-        if "t" in dropped:
-            r["true_prob"] = r.get("prob")
-        if "c" in dropped:
-            r["prob_canonical"] = r.get("prob")
-        rows.append(r)
-    return rows
+# Lives in board_pack.py; imported at the top of this file.
 
 
 BOARD_SAVE_TRIES = 2      # each payload (with raw, then without) gets a second try

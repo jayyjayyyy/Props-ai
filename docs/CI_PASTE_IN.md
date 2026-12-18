@@ -24,7 +24,7 @@ In `tests.yml`, replace the last two lines:
 
 ```yaml
       - run: python tests/run_all.py
-      - run: python -m py_compile app.py appearance.py auto_backfill.py backfill_5wk.py backtest.py bankroll.py core.py demo_board.py ease.py experience.py feeds.py freshen.py gates.py grading.py kalshi_client.py league_priors.py learn.py logutil.py model.py moneypuck.py names.py nba_prior.py nfl_team_stats.py pricing.py profiles.py quickadd.py share.py signals.py sim.py sim_cal.py sim_dist.py slip.py teams.py ui_auth.py ui_panels.py usage_feeds.py validation.py watchlist.py jobs/*.py bsim/*.py scripts/*.py tests/*.py
+      - run: python -m py_compile app.py appearance.py auto_backfill.py backfill_5wk.py backtest.py bankroll.py core.py credit_pace.py demo_board.py ease.py experience.py feeds.py freshen.py gates.py grading.py kalshi_client.py league_priors.py learn.py logutil.py model.py moneypuck.py names.py nba_prior.py nfl_team_stats.py pricing.py profiles.py quickadd.py share.py signals.py sim.py sim_cal.py sim_dist.py slip.py teams.py ui_auth.py ui_panels.py usage_feeds.py validation.py watchlist.py jobs/*.py bsim/*.py scripts/*.py tests/*.py
 ```
 
 with this consolidated block (one line runs every test and compiles
@@ -32,7 +32,7 @@ every module; the second line is the complete explicit list):
 
 ```yaml
       - run: python tests/run_all.py
-      - run: python -m py_compile app.py appearance.py auto_backfill.py backfill_5wk.py backtest.py bankroll.py core.py demo_board.py ease.py experience.py feeds.py freshen.py game_cal.py gates.py grading.py history_backtest.py history_warehouse.py kalshi_client.py league_priors.py learn.py logutil.py model.py moneypuck.py names.py nba_prior.py nfl_team_stats.py pricing.py profiles.py quickadd.py shadow_trainer.py share.py signals.py sim.py sim_cal.py sim_dist.py slip.py teams.py ui_auth.py ui_guard.py ui_panels.py underdog_feed.py usage_feeds.py validation.py watchlist.py jobs/*.py bsim/*.py scripts/*.py tools/*.py tests/*.py
+      - run: python -m py_compile app.py app_style.py appearance.py auto_backfill.py backfill_5wk.py backtest.py bankroll.py board_pack.py bsim/*.py core.py credit_pace.py demo_board.py ease.py experience.py feeds.py freshen.py game_cal.py gates.py grading.py history_backtest.py history_warehouse.py jobs/*.py kalshi_client.py league_priors.py learn.py logutil.py model.py moneypuck.py names.py nba_prior.py nfl_team_stats.py pricing.py profiles.py quickadd.py scripts/*.py shadow_trainer.py share.py signals.py sim.py sim_cal.py sim_dist.py slip.py teams.py tests/*.py tools/*.py ui_auth.py ui_guard.py ui_panels.py underdog_feed.py usage_feeds.py validation.py watchlist.py
 ```
 
 Notes:

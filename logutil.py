@@ -212,6 +212,79 @@ def _age_min(iso, now):
         return None
 
 
+def _when(v):
+    """ISO text or datetime -> aware UTC datetime, or None."""
+    from datetime import datetime, timezone
+    if isinstance(v, datetime):
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+    try:
+        t = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def _int(v):
+    if v in (None, "", "—") or isinstance(v, bool):
+        return None
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def credit_line(coverage, credits_left=None, floor=1500, credits_at=None, now=None):
+    """One Tonight line on odds credits: what's left, today's paced budget
+    and whether the scheduled pull is paused under its floor. Pure; ""
+    when there is nothing to say. coverage is the pull_coverage setting
+    (dict or JSON text, stamped "at" when saved); credits_left is the live
+    board's count, read at credits_at. The newer of the two balances wins.
+    The budget figures are shown only when the pull saved them today
+    (Eastern), and "used" is only shown next to the balance it came from."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    cov = _as_dict(coverage)
+    try:  # the scheduled pull saves its own floor (MIN_CREDITS)
+        floor = int(cov.get("min_credits", floor))
+    except (TypeError, ValueError):
+        pass
+    cov_at, live_at = _when(cov.get("at")), _when(credits_at)
+    live, saved = _int(credits_left), _int(cov.get("credits_left"))
+    if live is not None and not (saved is not None and cov_at and live_at and cov_at > live_at):
+        left, from_pull = live, False
+    else:
+        left, from_pull = saved, saved is not None
+    et = ZoneInfo("America/New_York")
+    now = _when(now) or datetime.now(timezone.utc)
+    today_ok = cov_at is None or cov_at.astimezone(et).date() == now.astimezone(et).date()
+    bits = []
+    if left is not None:
+        bits.append(f"{left:,} left")
+    pace = _as_dict(cov.get("pace"))
+    budget, spent = pace.get("budget"), pace.get("spent")
+    has_budget = today_ok and isinstance(budget, (int, float)) and not isinstance(budget, bool)
+    if has_budget:
+        used = ""
+        if isinstance(spent, (int, float)) and not isinstance(spent, bool):
+            used = (f", {int(spent):,} used" if from_pull
+                    else f", {int(spent):,} used by the last scheduled pull")
+        bits.append(f"today's budget {int(budget):,}{used}")
+    if not bits:
+        return ""
+    line = "🎟️ Odds credits: " + " · ".join(bits)
+    if left is not None and floor and left < floor:
+        line += (f". Scheduled pulls are paused under {int(floor):,} until "
+                 "your plan refills")
+        if pace.get("resets"):
+            line += f" ({_fmt_day(pace['resets'])}"
+            line += ")" if pace.get("reset_day_known") else ", assumed)"
+        line += "."
+    elif has_budget:
+        line += (". Games starting within 90 minutes skip the daily budget but still "
+                 f"need credits above the {int(floor):,} reserve.")
+    return line
+
+
 def pull_health_lines(coverage, feeds, now, clv=None):
     """(info, warnings) plain-English lines from the scheduled pull's
     pull_coverage / feeds_snapshot settings. These were write-only: the
@@ -243,6 +316,19 @@ def pull_health_lines(coverage, feeds, now, clv=None):
                 pass
         if bits:
             info.append("Auto-pull: " + " · ".join(bits))
+        pace = _as_dict(cov.get("pace"))
+        if isinstance(pace.get("budget"), (int, float)):
+            line = f"Today's odds credit budget: {int(pace['budget']):,}"
+            if isinstance(pace.get("spent"), (int, float)):
+                line += f", {int(pace['spent']):,} used"
+            if pace.get("resets"):
+                line += f" · plan resets {_fmt_day(pace['resets'])}"
+                if not pace.get("reset_day_known"):
+                    line += " (assumed)"
+            info.append(line + " · last-minute lines always pull")
+        if cov.get("skipped_paced"):
+            info.append(f"{cov['skipped_paced']} board(s) held for tomorrow's "
+                        "credit budget")
         in_window = now.hour >= 13 or now.hour <= 5
         if age is not None and age > 75 and in_window:
             warns.append(f"scheduled pull coverage is {age:.0f} min old")

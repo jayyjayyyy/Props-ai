@@ -222,7 +222,7 @@ def _src(name):
 
 
 def test_phone_compact_css_wins_and_auto_is_compact():
-    app = _src("app.py")
+    app = _src("app.py") + _src("app_style.py")  # base CSS lives in app_style.py
     media = app[app.rindex("@media (max-width: 640px)"):]
     assert ".tk.tk-compact .sb.rg, .tk.tk-compact .sb.rg .ring" in media
     assert "width: 72px !important; height: 72px !important" in media

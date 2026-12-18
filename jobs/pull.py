@@ -27,10 +27,12 @@ Settings (GitHub repo -> Settings -> Secrets and variables -> Actions):
 import os
 os.environ.setdefault("PROPS_JOB", "1")  # scheduled job: learners may do their heavy refits here
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import core  # noqa: E402
+import credit_pace  # noqa: E402
 from logutil import redact  # noqa: E402
 import ease  # noqa: E402
 import watchlist  # noqa: E402
@@ -60,6 +62,11 @@ def _env_int(k, d, lo=None, hi=None):
 PROPS_EVERY_MIN = _env_int("PROPS_EVERY_MIN", 240, 30, 1440)
 PREGAME_MIN = _env_int("PREGAME_MIN", 75, 0, 720)
 MIN_CREDITS = _env_int("MIN_CREDITS", 1500, 0, 10**9)
+# Daily credit pacing (credit_pace.py): on unless PACE_CREDITS is "0".
+# CREDIT_RESET_DAY is the day of the month the Odds API plan refills;
+# blank = learned from the first refill (the 1st until then).
+PACE = env("PACE_CREDITS", "1") != "0"
+RESET_DAY = _env_int("CREDIT_RESET_DAY", 0, 0, 31) or None
 MIN_PROB = _env_int("MIN_PROB", 60, 0, 100)
 ALERT_HIGH = env("ALERT_HIGH", "1") == "1"
 SHARP = env("PULL_SHARP", "1") == "1"
@@ -310,7 +317,7 @@ def order_due(jobs, now):
 
 def run_due(jobs, handler, now_fn=None):
     """Run due board pulls in closing-first order. handler(job, mins) ->
-    "pulled" | "credit" | "failed". Pure orchestration (testable):
+    "pulled" | "credit" | "paced" | "failed". Pure orchestration (testable):
 
     - now is recomputed before every job; a game that started while
       earlier boards pulled is skipped, never pulled late;
@@ -323,7 +330,7 @@ def run_due(jobs, handler, now_fn=None):
     now_fn = now_fn or (lambda: datetime.now(timezone.utc))
     counters = {"due": len(jobs), "closing_due": 0, "pulled": 0,
                 "closing_pulled": 0, "skipped_started": 0,
-                "skipped_credit": 0, "failed": 0}
+                "skipped_credit": 0, "skipped_paced": 0, "failed": 0}
     jobs = order_due(jobs, now_fn())
     counters["closing_due"] = sum(tier_of(_mins(j, now_fn())) == 0 for j in jobs)
     closing_credit_blocked = False
@@ -344,6 +351,8 @@ def run_due(jobs, handler, now_fn=None):
             counters["skipped_credit"] += 1
             if tier == 0:
                 closing_credit_blocked = True
+        elif status == "paced":
+            counters["skipped_paced"] += 1
         else:
             counters["failed"] += 1
     return counters
@@ -406,7 +415,22 @@ def main_lines_due(mins_list, now, all_boards_due=False, last_at=None):
     return now.hour % 4 == 0 and now.minute < 30
 
 
+def load_main_last(fresh=False):
+    """{sport: ISO of the last saved main-lines snapshot}. Saved as JSON
+    text: reading it back as a dict only (as before Dec 18 2026) always
+    saw {}, so every sport looked never snapshotted and main lines were
+    pulled every run (about 1,000 credits a day) instead of on
+    main_lines_due's cadence."""
+    try:
+        raw = core.setting_fresh("main_lines_last") if fresh \
+            else core.setting("main_lines_last")
+        return credit_pace.as_dict(raw)
+    except Exception:
+        return {}
+
+
 def main():
+    _pull_started = time.monotonic()
     if not (core.odds_key() and core.SB_ON):
         print("Missing ODDS_API_KEY / SUPABASE_URL / SUPABASE_KEY secrets — nothing to do.")
         core.notify("Odds pull did not run", "Missing ODDS_API_KEY or Supabase secrets.", tags="warning")
@@ -448,11 +472,29 @@ def main():
     due_jobs, not_due = [], 0
     main_pulled = main_skipped = 0
     games_seen = main_line_games = snapshot_rows_saved = 0
+    main_last = load_main_last()
+    # Daily pacing: start today's tally (or re-base after a refill).
+    today = now.astimezone(core.LOCAL_TZ).date()
     try:
-        main_last = core.setting("main_lines_last")
-        main_last = dict(main_last) if isinstance(main_last, dict) else {}
+        pace = credit_pace.as_dict(core.setting_fresh(credit_pace.STATE_KEY))
     except Exception:
-        main_last = {}
+        pace = {}
+    pace, pace_changed = credit_pace.roll(pace, today, left)
+    if pace_changed:
+        try:
+            core.save_setting(credit_pace.STATE_KEY, pace)
+        except Exception as e:
+            print("credit pace save failed (non-fatal):", redact(e))
+
+    def paced(est, mins_to_start):
+        """Today's pace allows this spend (last-minute work always does)."""
+        return not PACE or credit_pace.allows(
+            pace, today, left, est, MIN_CREDITS, mins_to_start, RESET_DAY)
+    if PACE and left is not None:
+        _p = credit_pace.summary(pace, today, left, MIN_CREDITS, RESET_DAY)
+        print(f"credit pace: {_p['budget']} for today, {_p['spent']} used, "
+              f"plan resets {_p['resets']}"
+              + ("" if _p["reset_day_known"] else " (assumed; set CREDIT_RESET_DAY)"))
     for sport in SPORTS:
         if sport not in core.SPORTS:
             failures.append(f"unknown PULL_SPORTS entry: {sport}"); continue
@@ -538,7 +580,10 @@ def main():
             closing_reserve = sum(
                 j["est"] for j in due_here
                 if (core.ts(j["game"]["commence_time"]) - now).total_seconds() <= 90 * 60)
-            if credits_ok(left, main_est + closing_reserve):
+            if not paced(main_est, min(m for m in mins_list if m > 0)):
+                main_skipped += 1
+                print(sport, "main lines held: today's credit budget is used")
+            elif credits_ok(left, main_est + closing_reserve):
                 try:
                     games, left = core.get(f"{core.BASE}/{key}/odds", apiKey=core.odds_key(),
                                            regions=core.regions_for(SHARP, EXCH),
@@ -584,6 +629,10 @@ def main():
             print(sport, g["id"], "skipped: credits unknown/below floor", MIN_CREDITS,
                   f"({mins_to_start:.0f}m to start)")
             return "credit"
+        if not paced(job["est"], mins_to_start):
+            print(sport, g["id"], "held: today's credit budget is used",
+                  f"({mins_to_start:.0f}m to start)")
+            return "paced"
         before = known_verdicts(g["id"])
         try:
             fn = core.refresh_game if b is not None else core.load_game
@@ -623,22 +672,26 @@ def main():
     coverage = run_due(due_jobs, pull_one)
     coverage["not_due"] = not_due
     coverage["credits_left"] = left
+    coverage["min_credits"] = MIN_CREDITS
     coverage["main_lines_pulled"] = main_pulled
     coverage["main_lines_skipped"] = main_skipped
     coverage["games_seen"] = games_seen
     coverage["main_line_games"] = main_line_games
     coverage["snapshot_rows_saved"] = snapshot_rows_saved
+    if PACE and left is not None:
+        coverage["pace"] = credit_pace.summary(pace, today, left,
+                                               MIN_CREDITS, RESET_DAY)
     try:
         # Merge over a fresh read (newest stamp per sport wins): saving
         # this run's stale dict whole would clobber a concurrent run's
         # newer per-sport stamps and re-spend main-line credits.
-        fresh = core.setting_fresh("main_lines_last")
-        merged = dict(fresh) if isinstance(fresh, dict) else {}
+        fresh = load_main_last(fresh=True)
+        merged = dict(fresh)
         for sport_, stamp in main_last.items():
             cur = merged.get(sport_)
             if not cur or str(stamp) > str(cur):
                 merged[sport_] = stamp
-        if merged != (fresh if isinstance(fresh, dict) else {}):
+        if merged != fresh:
             core.save_setting("main_lines_last", merged)
     except Exception as e:
         print("main-lines last-success save failed (non-fatal):", redact(e))
@@ -771,22 +824,36 @@ def main():
     # do not read it until the walk-forward gate passes. Off unless the
     # HISTORY_WAREHOUSE variable is "on": its rows filled the free
     # database on Dec 17 2026.
-    try:
-        if not db_space.get("paused"):
-            import history_warehouse
-            history_warehouse.run_from_pull(core)
-    except Exception as e:
-        print("history warehouse failed (will retry next pull):", redact(e))
+    # Elapsed guard: warehouse (5m) + shadow (4m) budgets stack on
+    # top of board work inside a 20-minute workflow timeout. If the
+    # odds work already ran long, skip the training steps this pull
+    # so the heartbeat below always saves and the next scheduled
+    # pull is not queued behind a killed run. Boards/alerts/grading
+    # above are already saved either way.
+    if time.monotonic() - _pull_started > 600:
+        print("history warehouse skipped this pull "
+              "(odds work already took over 10 minutes; resumes next pull)")
+    else:
+        try:
+            if not db_space.get("paused"):
+                import history_warehouse
+                history_warehouse.run_from_pull(core)
+        except Exception as e:
+            print("history warehouse failed (will retry next pull):", redact(e))
     # 8. Shadow trainer (shadow_trainer.py): refits history-trained
     # challengers as warehouse chunks land, shadow-scores upcoming
     # picks, grades them when finals land. Bounded budget, zero odds
     # credits, never fatal, and live probabilities never read it --
     # promotion needs the walk-forward gate plus Justin's approval.
-    try:
-        import shadow_trainer
-        shadow_trainer.run_from_pull(core)
-    except Exception as e:
-        print("shadow trainer failed (will retry next pull):", redact(e))
+    if time.monotonic() - _pull_started > 840:
+        print("shadow trainer skipped this pull (over 14 minutes "
+              "elapsed; resumes next pull)")
+    else:
+        try:
+            import shadow_trainer
+            shadow_trainer.run_from_pull(core)
+        except Exception as e:
+            print("shadow trainer failed (will retry next pull):", redact(e))
     if not failures:
         try:
             core.save_setting("pull_ok_at", datetime.now(timezone.utc).isoformat())
