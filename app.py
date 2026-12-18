@@ -705,6 +705,15 @@ def gates_html(r, detail=True):
         f'{GATE_ICON.get(gates.get(g, ("na", ""))[0], "➖")} {g}</span>'
         for g in GATES)
     if not detail:
+        # One line on a phone: the passes collapse to a count, and only the
+        # gates that did not pass are named.
+        st_ = {g: gates.get(g, ("na", ""))[0] for g in GATES}
+        passed = sum(1 for g in GATES if st_[g] == "pass")
+        not_ok = [g for g in GATES if st_[g] != "pass"]
+        chips = (f'<span class="gt g-pass">✅ All {len(GATES)} checks</span>' if not not_ok else
+                 (f'<span class="gt g-pass">✅ {passed} of {len(GATES)}</span>' if passed else "")
+                 + "".join(f'<span class="gt g-{st_[g]}">{GATE_ICON.get(st_[g], "➖")} {g}</span>'
+                           for g in not_ok))
         # Compact: chips only, but failed/pending profile checks stay
         # visible — compact must never hide why a bet is not a play.
         bad = "".join(f'<span class="pill p-warn">{ICON_FALLBACK.get(c.get("status"), "⚠️")} '
@@ -1079,11 +1088,11 @@ def card(r, highlight, compact=False, score=None):
         {ui_panels.options_html(r)}
         {edge}
         {ui_panels.tags_html(r)}
-        {f'<div class="pc-sub">{ui_panels.spark_html(r.get("l10_marks"))}{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
+        {f'<div class="pc-sub">{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
       </div>
     </div>
     <div class="tk-foot">{top_reason(r)}{alt}{good}{warns}{flag_html}{gates_html(r, detail=False)}
-    <details class="bks tk-more"><summary>More: why, stats, charts and books</summary>{read_strip(r)}{detail_bits}</details></div></div>""")
+    <details class="bks tk-more"><summary>Why this bet · stats · books</summary>{read_strip(r)}{detail_bits}</details></div></div>""")
     return H(f"""<div class="tk v-{vcls}{' tc' if tv else ''}" style="{tv}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
     {score_strip_html(score)}
@@ -1098,7 +1107,7 @@ def card(r, highlight, compact=False, score=None):
         {ui_panels.options_html(r)}
         {edge}
         {ui_panels.tags_html(r)}
-        {f'<div class="pc-sub">{ui_panels.spark_html(r.get("l10_marks"))}{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
+        {f'<div class="pc-sub">{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
       </div>
     </div>
     {stat_strip(r)}
@@ -3117,10 +3126,10 @@ def game_view(gv, min_prob):
     _plays = [r for r in cards if r.get("verdict") == "PLAY"]
     _evs = [v for r in _plays if (v := ui_guard.finite(r.get("ev"), None)) is not None]
     _best = f"{max(_evs):+.1f}%" if _evs else "—"
-    tiles = [("✅ Pass every check", count("PLAY"), "#4ade80"),
-             (f"🔥 {min_prob}%+ to hit", count("HIGH"), "#fbbf24"),
-             ("⏳ Pending news", count("PENDING"), "#c4b5fd"),
-             ("Best play edge", _best, "#4ade80" if _evs else "")]
+    tiles = [("✅ Plays", count("PLAY"), "#4ade80"),
+             (f"🔥 {min_prob}%+", count("HIGH"), "#fbbf24"),
+             ("⏳ Pending", count("PENDING"), "#c4b5fd"),
+             ("Best edge", _best, "#4ade80" if _evs else "")]
     st.markdown(H('<div class="tiles">' + "".join(
         f'<div class="tile"><div class="tl">{a}</div><div class="tv" style="color:{col or "#f8fafc"}">{b}</div></div>'
         for a, b, col in tiles) + "</div>"), unsafe_allow_html=True)

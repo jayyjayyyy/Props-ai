@@ -80,7 +80,12 @@ BASE_CSS = """
     .block-container {padding-left: .7rem; padding-right: .7rem;}
     .stButton button, [data-testid="stPopover"] button, [data-baseweb="tab"] {min-height: 44px;}
     .tk-body {grid-template-columns: 108px minmax(0, 1fr) !important; align-items: start;}
-    .tiles, .hero-stats {grid-template-columns: repeat(2, 1fr) !important;}
+    .hero-stats {grid-template-columns: repeat(2, 1fr) !important;}
+    /* board counts: one row of four on a phone, not a 2x2 block */
+    .tiles {grid-template-columns: repeat(4, 1fr) !important;}
+    .tiles .tile {padding: 6px 3px 7px;}
+    .tiles .tv {font-size: 1.35rem;}
+    .tiles .tl {font-size: .6rem; min-height: 2.4em; display: flex; align-items: center; justify-content: center;}
     .mast .wm {font-size: 2.15rem;}
   }
 
@@ -181,7 +186,8 @@ BASE_CSS = """
   .sd .bkp {font-size: .72rem; opacity: .75; margin-top: -2px;}
   .tk-odds b {font-family: var(--display); font-size: 1.25rem; color: var(--chalk); font-weight: 800;
       margin-right: 3px;}
-  .pc-sub {font-size: .8rem; color: var(--fog); margin-top: 4px;}
+  .pc-sub {font-size: .8rem; color: var(--fog); margin-top: 4px;
+           white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
   .tk-foot {margin-top: 10px;}
 
   .pill {display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: .74rem;
@@ -841,7 +847,8 @@ BASE_CSS = """
       background: rgba(11,21,34,.1); color: var(--night);}
   @media (max-width: 640px) {
     .tk-body {grid-template-columns: 108px minmax(0, 1fr) !important; align-items: start !important; gap: 10px !important;}
-    .hero-stats, .tiles {grid-template-columns: repeat(2, minmax(0, 1fr)) !important;}
+    .hero-stats {grid-template-columns: repeat(2, minmax(0, 1fr)) !important;}
+    .tiles {grid-template-columns: repeat(4, minmax(0, 1fr)) !important;}
     .hero-stats b {font-size: 1.35rem;}
     .block-container {padding-left: .7rem !important; padding-right: .7rem !important;}
     .sb.rg, .sb.rg .ring {width: 96px !important; height: 96px !important;}

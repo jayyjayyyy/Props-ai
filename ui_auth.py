@@ -306,9 +306,7 @@ def gate():
         if st.session_state.get("_remember_op"):
             _device_token()   # deliver/ack the queued store or clear
         if st.session_state.pop("_remember_failed", False):
-            st.warning("Keep me signed in could not save on this device "
-                       "(sign-in storage is unavailable), so the passcode "
-                       "will be asked again next visit.")
+            st.caption("⚠️ Couldn't remember this device, so you'll enter the passcode again next visit.")
         return
     if not st.session_state.get("signed_out"):
         # Legacy cookie first (instant when present), then device storage.
