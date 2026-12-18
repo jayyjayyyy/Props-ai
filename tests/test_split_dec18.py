@@ -49,3 +49,40 @@ def test_app_injects_the_moved_stylesheet_once():
     assert "@font-face" in app_style.FONTS
     # Both new modules are reloaded when they change on disk, like the others.
     assert '"board_pack"' in app and '"app_style"' in app
+
+
+def test_changed_helper_reloads_core_so_moved_names_rebind():
+    # core imports pack_board_rows etc. out of board_pack; a board_pack-only update must
+    # make app.py reload core, or core keeps the old function bodies in a warm process.
+    app = _src("app.py")
+    start = app.index('freshen.freshen(("logutil"')
+    line = app[start:app.index("from logutil import redact", start)]
+    assert '"board_pack"' in line and "changed_only=True" in line and "core.LOADED_AT = 0" in line
+
+
+def test_freshen_changed_only_ignores_first_sighting():
+    import importlib
+    import shutil
+    import tempfile
+    import time
+    import freshen
+    tmp = tempfile.mkdtemp()
+    mod_file = os.path.join(tmp, "fresh_probe_mod.py")
+    with open(mod_file, "w") as fh:
+        fh.write("X = 1\n")
+    sys.path.insert(0, tmp)
+    try:
+        importlib.import_module("fresh_probe_mod")
+        assert freshen.freshen(("fresh_probe_mod",), changed_only=True) is False  # first sighting
+        assert freshen.freshen(("fresh_probe_mod",), changed_only=True) is False  # unchanged
+        with open(mod_file, "w") as fh:
+            fh.write("X = 2\n")
+        later = time.time() + 5
+        os.utime(mod_file, (later, later))
+        importlib.invalidate_caches()
+        assert freshen.freshen(("fresh_probe_mod",), changed_only=True) is True
+        assert sys.modules["fresh_probe_mod"].X == 2
+    finally:
+        sys.modules.pop("fresh_probe_mod", None)
+        sys.path.remove(tmp)
+        shutil.rmtree(tmp, ignore_errors=True)
