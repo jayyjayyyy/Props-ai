@@ -1,6 +1,7 @@
 """Scheduled odds pulls (run by .github/workflows/pull-odds.yml every 30 minutes).
 
-Each run, for every sport in PULL_SPORTS (all six leagues by default):
+Each run, for every sport in PULL_SPORTS (NBA, NHL, NFL, MLB by default;
+add NCAAB,NCAAF to pull college too):
   1. Main lines for EVERY game in the next 36h in one cheap flat-cost
      call -> opening/closing line snapshots saved immediately, college
      included (the call costs the same however many games it returns;
@@ -37,7 +38,7 @@ import ease  # noqa: E402
 import watchlist  # noqa: E402
 
 env = lambda k, d: os.environ.get(k) or d
-SPORTS = list(dict.fromkeys(s.strip().upper() for s in env("PULL_SPORTS", "NBA,NHL,NFL,NCAAB,NCAAF,MLB").split(",") if s.strip()))  # dupes would pull/alert twice
+SPORTS = list(dict.fromkeys(s.strip().upper() for s in env("PULL_SPORTS", "NBA,NHL,NFL,MLB").split(",") if s.strip()))  # dupes would pull/alert twice
 # Opening-line window: main lines are snapshotted for every game this far
 # out, so tomorrow's games (and NFL games days ahead once inside it) get a
 # true opening look without Justin clicking anything. Full props boards
