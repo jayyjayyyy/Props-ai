@@ -548,6 +548,8 @@ def prob_meta(r):
         "_meta_p_pre_guard": _finite_prob(r.get("p_pre_guard")),
         # Before the big-gap fade (learn.fade): what fit_fade learns from.
         "_meta_p_pre_fade": _finite_prob(r.get("p_pre_fade")),
+        # Before the calibration nudge (learn.nudge): what fit_nudge learns from.
+        "_meta_p_pre_nudge": _finite_prob(r.get("p_pre_nudge")),
         # The test model's pre-game chance (shadow_trainer.board_shadow_prob).
         "_meta_shadow_prob": _finite_prob(r.get("shadow_prob")),
         # Post-CAL sim prob (the refit learns a residual on this; see sim_cal.py).
@@ -3377,6 +3379,19 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         # toward the books. Learned on the number before the fade.
         r["p_pre_fade"] = r["p_cal"]
         r["p_cal"] = learn_mod.fade(r["p_cal"], anchor_p, raw, sport, r["market"])
+        # Calibration nudge: a small learned Over-space shift (3 points at
+        # most, off until the newest games agree), kept inside the guard's
+        # distance from the books. Learned on the number before the nudge.
+        r["p_pre_nudge"] = r["p_cal"]
+        _nudged = learn_mod.nudge(r["p_cal"], r.get("side"), sport, r["market"])
+        if _nudged is not None and _nudged != r["p_cal"]:
+            if anchor_p is not None:
+                _cap = learn_mod.guard_spec(sport)[0]
+                _lo, _hi = anchor_p - _cap, anchor_p + _cap
+                # Never pushed past the guard; a number already outside it
+                # (none should be) is only allowed to come back toward the books.
+                _nudged = min(max(_nudged, min(_lo, r["p_cal"])), max(_hi, r["p_cal"]))
+            r["p_cal"] = round(_nudged, 4)
     # Test model (shadow_trainer.py): its pre-game chance rides along in the
     # saved metadata so every graded board bet grades it too. Display and
     # grading only; nothing here reads it back into the live chance.
@@ -3858,6 +3873,28 @@ def order_ladders(rows):
                     r["sim"]["prob"] = new
 
 
+def _past_edge_ceiling(r):
+    """True when this bet's edge over the no-vig market is at or past its
+    sport's learned ceiling (learn.fit_edge_ceiling): lately, edges that big
+    lost to the books, so it can't be a PLAY. Leaves a note on the row. The
+    chance itself is never touched."""
+    r.pop("edge_ceiling_note", None)
+    c = learn_mod.edge_ceiling(r.get("sport"))
+    if c is None:
+        return False
+    p = _num(r.get("prob"))
+    m = _num(r.get("prob_market", r.get("market_prob")))
+    if p is None or m is None:
+        return False
+    edge = (p - m) / 100.0
+    if edge < c - 1e-9:
+        return False
+    r["edge_ceiling_note"] = (f"Not a PLAY: {edge * 100:.1f} pts over the books, and lately "
+                              f"{r.get('sport') or 'this sport'} bets {c * 100:g}+ pts over "
+                              f"won less than the books said")
+    return True
+
+
 def set_verdict(r, min_prob):
     """Standard-profile verdict from the 5 gates. Missing/corrupt gate
     entries are NO, never a KeyError and never a PLAY/HIGH by default:
@@ -3867,13 +3904,16 @@ def set_verdict(r, min_prob):
     for k, v in gates.items():
         st_[k] = v[0] if isinstance(v, (list, tuple)) and v else None
     prob, min_prob = _num(r.get("prob")), _num(min_prob)
+    # Stamped on every row (Justin's profile reads the note as a check).
+    past_ceiling = _past_edge_ceiling(r)
     if st_.get("Lineup") == "pending":
         r["verdict"] = "PENDING"
     elif st_.get("Lineup") == "fail":
         r["verdict"] = "OUT"
     elif all(st_.get(k) == "pass" for k in GATES[:4]) \
             and st_.get("Risk") in ("pass", "caution") \
-            and not gate_rules.model_sim_split(r):
+            and not gate_rules.model_sim_split(r) \
+            and not past_ceiling:
         r["verdict"] = "PLAY"
     elif prob is not None and min_prob is not None and prob >= min_prob \
             and st_.get("Lineup") == "pass" \
@@ -4866,6 +4906,10 @@ def _learn_impl():
     except Exception as _exc:
         log_fail("big-gap fade", _exc)
     try:
+        _n, LEARN_REPORT["nudge"] = learn_mod.fit_nudge(oldest)
+    except Exception as _exc:
+        log_fail("calibration nudge", _exc)
+    try:
         _l, LEARN_REPORT["sim_lean"] = learn_mod.fit_sim_lean(oldest)
     except Exception as _exc:
         log_fail("sim lean", _exc)
@@ -4931,6 +4975,10 @@ def _learn_impl():
         PLAY_BUMP.update(_pb)
     except Exception as _exc:
         log_fail("PLAY results check", _exc)
+    try:
+        _ec, LEARN_REPORT["edge_ceiling"] = learn_mod.fit_edge_ceiling(oldest)
+    except Exception as _exc:
+        log_fail("edge ceiling", _exc)
     LEARN_REPORT["clv"] = {f"{s} {m}": v for (s, m), v in MARKET_CLV.items()}
     # How much should the stats model move the market number? Picked per sport on older
     # bets and kept only when the newest bets agree (learn.pick_blend, prior = market only).

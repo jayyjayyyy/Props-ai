@@ -1786,6 +1786,129 @@ def fit_play_check(rows, now=None, days=PLAY_CHECK_DAYS, min_n=PLAY_CHECK_MIN):
     return out, report
 
 
+# ---------- edge ceiling: when a big gap from the books is a warning ----------
+# Graded boards Nov 27 - Dec 17 2026: NBA rows the app shipped 5+ points above
+# the no-vig market won 43% of the time (441 game groups on Overs, 287 on
+# Unders) while the books said 47-48% and the app said 55-56%. Rows 2.5 to 5
+# points above the market won about what the app said. So past a learned edge
+# a sport's bets stop being PLAYs. This only changes the verdict: the saved
+# chances, and everything learned from them, stay exactly as they are.
+EDGE_CEIL_DAYS = 30            # only games from this window count, so a ceiling wears off
+EDGE_CEILS = (0.05, 0.08, 0.10)  # candidate ceilings, smallest first
+EDGE_MID_LO = 0.025            # the band just under a ceiling has to hold up
+MIN_EDGE_CEIL_N = 100          # effective (game, player, stat) groups above the ceiling
+EDGE_CEIL_Z = -2.0             # how far short of the books, in standard errors
+STATE.setdefault("edge_ceiling", {})
+LAST_EDGE_CEIL = {}
+
+
+def _edge_z(items):
+    """(n_eff, won, books' expectation, z) for weighted (p, m, y, w) items.
+    z compares wins with what the books expected, scaled by the effective
+    number of independent bets so twenty alt lines of one game count once."""
+    ws = [w for _p, _m, _y, w in items]
+    tot = sum(ws)
+    if not tot:
+        return 0.0, 0.0, 0.0, 0.0
+    ne = n_eff(ws)
+    won = sum(w * y for _p, _m, y, w in items) / tot
+    exp_ = sum(w * m for _p, m, _y, w in items) / tot
+    var = sum(w * m * (1 - m) for _p, m, _y, w in items) / tot
+    z = (won - exp_) * math.sqrt(ne / var) if var > 0 and ne > 0 else 0.0
+    return ne, won, exp_, z
+
+
+def fit_edge_ceiling(rows, now=None, days=EDGE_CEIL_DAYS, min_n=MIN_EDGE_CEIL_N):
+    """Per sport: the smallest edge (shipped chance minus the no-vig market)
+    past which recent graded bets clearly won less often than the books said,
+    while bets in the band just under it held up. Checked on the whole window
+    and again on its newest games (event-blocked), so one bad night can't set
+    it. Recomputed on every learn. {sport: ceiling} and a report."""
+    from datetime import datetime, timedelta, timezone
+    min_n = _finite(min_n)
+    min_n = max(1.0, min_n) if min_n is not None else MIN_EDGE_CEIL_N
+    now = now or datetime.now(timezone.utc)
+    cut = now - timedelta(days=days)
+    keep = []
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("result") not in ("win", "loss", "hit"):
+            continue
+        p, m = _prob(r.get("prob_db", r.get("prob"))), _prob(r.get("market_prob"))
+        if p is None or m is None or not 0.02 <= m <= 0.98:
+            continue
+        try:
+            ct = datetime.fromisoformat(str(r.get("commence_time")).replace("Z", "+00:00"))
+            if ct.tzinfo is None:
+                ct = ct.replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
+        if ct < cut or ct > now:
+            continue
+        keep.append((r, p, m))
+    by = defaultdict(list)
+    for (r, p, m), gw in zip(keep, group_weights([k[0] for k in keep])):
+        y = 1.0 if r["result"] in ("win", "hit") else 0.0
+        item = ((p, m, y, gw), r.get("event_id") or None)
+        by[_key(r.get("sport"))].append(item)
+        by["*"].append(item)
+    out, report = {}, {}
+    for sport, items in sorted(by.items()):
+        xs = [i[0] for i in items]
+        _tr, ho = blocked_split([i[1] for i in items])
+        ho = set(ho)
+        info = {"adopted": False, "ceiling": None, "checked": []}
+        for c in EDGE_CEILS:
+            above = [x for x in xs if x[0] - x[1] >= c - 1e-9]
+            # The comparison band is the 2.5 points just under this edge, so a
+            # good 3-point band can't vouch for 6- to 8-point bets.
+            mid = [x for x in xs if c - EDGE_MID_LO - 1e-9 <= x[0] - x[1] < c - 1e-9]
+            above_new = [x for i, x in enumerate(xs) if i in ho and x[0] - x[1] >= c - 1e-9]
+            n_a, won_a, exp_a, z_a = _edge_z(above)
+            n_m, _won_m, _exp_m, z_m = _edge_z(mid)
+            _n_h, won_h, exp_h, _z_h = _edge_z(above_new)
+            row = {"edge": c, "n": round(n_a), "won": round(won_a, 3), "books": round(exp_a, 3),
+                   "said": round(sum(x[3] * x[0] for x in above) / (sum(x[3] for x in above) or 1), 3),
+                   "z": round(z_a, 2), "mid_n": round(n_m), "mid_z": round(z_m, 2),
+                   "newest_won": round(won_h, 3), "newest_books": round(exp_h, 3)}
+            info["checked"].append(row)
+            if n_a < min_n:
+                row["reason"] = f"need {int(min_n)} game groups past this edge"
+                continue
+            if n_m < min_n / 2:
+                # Without enough bets just under the edge there is nothing to
+                # show the loss is about edge size, so no ceiling here.
+                row["mid_short"] = True
+                continue
+            if z_a <= EDGE_CEIL_Z and z_m > EDGE_CEIL_Z and above_new and won_h < exp_h:
+                info.update(adopted=True, ceiling=c)
+                out[sport] = c
+                break
+        if not info["adopted"]:
+            # A sport answers for itself only with bets on both sides of an
+            # edge; otherwise it falls back to the pooled ceiling.
+            enough = any(not row.get("reason") and not row.get("mid_short")
+                         for row in info["checked"])
+            info["reason"] = ("big edges did about as well as the books said" if enough
+                              else f"need {int(min_n)} game groups past {EDGE_CEILS[0] * 100:g} pts")
+            if sport != "*" and enough:
+                # Enough games here and big edges held up: no ceiling for this
+                # sport, rather than borrowing the pooled one.
+                out[sport] = 0.0
+        report[sport] = info
+    STATE["edge_ceiling"] = out
+    LAST_EDGE_CEIL.clear()
+    LAST_EDGE_CEIL.update(report)
+    return out, report
+
+
+def edge_ceiling(sport):
+    """The learned edge ceiling for a sport (0-1), or None when it is off."""
+    e = STATE.get("edge_ceiling") if isinstance(STATE.get("edge_ceiling"), dict) else {}
+    c = e.get(_key(sport))
+    c = _finite(e.get("*") if c is None else c)
+    return c if c is not None and 0 < c <= 0.5 else None
+
+
 def kind_scores_by_day(rows, days=7, tz_hours=-5):
     """Player and team props, app vs books, per game day (Eastern by
     default), newest `days` days. {kind: [(YYYY-MM-DD, n, final, market)]}
@@ -1966,3 +2089,137 @@ def correct_sim(p_side, side, sport, market, full):
     po = p if over else 1 - p
     po = min(0.98, max(0.02, po + d))
     return po if over else 1 - po
+
+
+# ---------- calibration nudge on the shipped number ----------
+# Graded picks Nov 27 - Dec 17 2026: NBA HIGH picks said about 70% and won
+# about 65%; NBA Points Overs and NFL receiving-yards Overs ran a few points
+# hot too. The guard and fade work on the distance from the books; this is the
+# last small step, in Over space (an Under is its Over turned around), learned
+# per (sport, market) with a sport-wide fallback, shrunk hard toward no change,
+# never more than 3 points, and kept only when the newest games agree. It is
+# learned on the number before the nudge, saved with every bet, never on its
+# own output.
+NUDGE_K = 200            # a lean measured on n groups keeps n/(n+K) of itself
+NUDGE_MAX = 0.03         # never move the shipped number more than 3 points
+MIN_NUDGE_N = 200        # effective (game, player, stat) groups in the training slice
+NUDGE_Z = 2.0            # how clear the training slice's lean must be, in standard errors
+STATE.setdefault("nudge", {})
+LAST_NUDGE = {}
+
+
+def _pre_nudge(r):
+    """The number before the nudge: saved since the nudge shipped, else the
+    saved prob (older rows had no nudge, so the two were the same)."""
+    bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+    p = _prob(bp.get("_meta_p_pre_nudge"))
+    return p if p is not None else _prob(r.get("prob_db", r.get("prob")))
+
+
+def _shipped(x, d, cap):
+    """What core ships for an Over-space (p, market, hit) bet with shift d:
+    the nudge, then kept inside the guard's distance from the books (a number
+    already outside may only come back toward them), as core does."""
+    p, m = x[0], x[1]
+    q = min(0.99, max(0.01, p + d))
+    if m is not None and cap is not None:
+        q = min(max(q, min(m - cap, p)), max(m + cap, p))
+    return q
+
+
+def _fit_nudge(xs, ws, groups, min_n, cap=None):
+    tr, ho = blocked_split(groups)
+    n_tr, n_ho = n_eff([ws[i] for i in tr]), n_eff([ws[i] for i in ho])
+    info = {"n": round(n_eff(ws)), "n_train": round(n_tr), "n_holdout": round(n_ho)}
+    if n_tr < min_n or n_ho < 30:
+        return None, {**info, "adopted": False, "reason": f"need {int(min_n)} in the training slice"}
+    tw = sum(ws[i] for i in tr)
+    raw = sum(ws[i] * (xs[i][2] - xs[i][0]) for i in tr) / tw if tw else 0.0
+    d = max(-NUDGE_MAX, min(NUDGE_MAX, raw * n_tr / (n_tr + NUDGE_K)))
+    hold, hw = [xs[i] for i in ho], [ws[i] for i in ho]
+
+    def before(x):
+        return x[0]
+
+    def after(x):
+        # Scored on what would ship, guard cap included, not the raw shift.
+        return _shipped(x, d, cap)
+
+    base, new = _wbrier(hold, before, hw), _wbrier(hold, after, hw)
+    base_ll, new_ll = _wlogloss(hold, before, hw), _wlogloss(hold, after, hw)
+    # The newest games have to lean the same way on their own.
+    hwt = sum(hw)
+    lean_ho = sum(w * (x[2] - x[0]) for x, w in zip(hold, hw)) / hwt if hwt else 0.0
+    info.update(shift=round(d, 4), newest_lean=round(lean_ho, 4),
+                holdout=round(new, 5), before=round(base, 5))
+    # A pure lean gains little Brier even when it is real, so the bar is a
+    # clear lean on the training slice (2+ standard errors) that the newest
+    # games share and score better with, not the usual Brier margin.
+    var = sum(ws[i] * xs[i][0] * (1 - xs[i][0]) for i in tr) / tw if tw else 0.0
+    z = raw * math.sqrt(n_tr / var) if var > 0 and n_tr > 0 else 0.0
+    info["z"] = round(z, 2)
+    if abs(d) >= 0.005 and abs(z) >= NUDGE_Z and lean_ho * d > 0 and new < base \
+            and new_ll <= base_ll + LOGLOSS_GUARD:
+        return round(d, 4), {**info, "adopted": True}
+    return None, {**info, "adopted": False, "reason": "no steady lean on the newest games"}
+
+
+def fit_nudge(rows, min_n=MIN_NUDGE_N):
+    """Learn the Over-space nudge per (sport, market) and per sport ("*"),
+    from graded rows oldest first. Needs the number before the nudge and the
+    result; Over/Under (and Yes/No) bets only."""
+    min_n = _finite(min_n)
+    min_n = max(0.0, min_n) if min_n is not None else MIN_NUDGE_N
+    rows = [r for r in rows or [] if isinstance(r, dict)
+            and r.get("result") in ("win", "loss", "hit")
+            and r.get("side") in OU_SIDES and _pre_nudge(r) is not None]
+    by = defaultdict(list)
+    for r, gw in zip(rows, group_weights(rows)):
+        y = 1.0 if r["result"] in ("win", "hit") else 0.0
+        mk = r.get("prob_market")
+        mk = _prob(mk if mk is not None else r.get("market_prob"))
+        p, y, m = over_space(_pre_nudge(r), y, mk, r.get("side"))
+        sport = _key(r.get("sport"))
+        item = ((p, m, y), gw, r.get("event_id") or None)
+        by[(sport, _key(r.get("market")))].append(item)
+        by[(sport, "*")].append(item)
+    out, report = {}, {}
+    for key, items in by.items():
+        d, info = _fit_nudge([i[0] for i in items], [i[1] for i in items],
+                             [i[2] for i in items], min_n, guard_spec(key[0])[0])
+        report["|".join(key)] = info
+        if d is not None:
+            out[key] = d
+        elif key[1] != "*" and "need" not in (info.get("reason") or ""):
+            # Enough bets here and no steady lean: no nudge for this market,
+            # rather than borrowing the sport-wide one.
+            out[key] = 0.0
+    STATE["nudge"] = out
+    LAST_NUDGE.clear()
+    LAST_NUDGE.update(report)
+    return out, report
+
+
+def nudge_shift(sport, market):
+    """Over-space shift learned for this sport and market, or 0.0."""
+    n = STATE.get("nudge") if isinstance(STATE.get("nudge"), dict) else {}
+    d = n.get((_key(sport), _key(market)))
+    if d is None:
+        d = n.get((_key(sport), "*"))
+    d = _finite(d)
+    return max(-NUDGE_MAX, min(NUDGE_MAX, d)) if d is not None else 0.0
+
+
+def nudge(p, side, sport, market):
+    """The shipped chance after the nudge. Only Over/Under and Yes/No bets
+    move; None in, None out."""
+    p = _prob(p)
+    if p is None:
+        return None
+    d = nudge_shift(sport, market)
+    if not d or side not in OU_SIDES:
+        return round(p, 4)
+    over = side not in UNDER_SIDES
+    po = p if over else 1 - p
+    po = min(0.99, max(0.01, po + d))
+    return round(po if over else 1 - po, 4)
