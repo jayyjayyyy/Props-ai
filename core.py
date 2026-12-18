@@ -4671,16 +4671,42 @@ def add_flags(rows, inj, ctx):
         r["alerts"] = " · ".join(flags)
 
 
+# The 10 books that actually post player props (Supabase props_board, Dec 13-18
+# 2026: every prop row came from these). The Odds API bills every 10 named
+# bookmakers as ONE region, so naming them costs half of regions="us,eu",
+# which only added EU books that carry main lines and nothing else.
+PROP_BOOKS = ("draftkings", "fanduel", "betmgm", "williamhill_us", "fanatics",
+              "betrivers", "bovada", "betonlineag", "pinnacle", "circasports")
+EXCHANGE_BOOKS = ("kalshi", "novig", "prophetx", "betopenly", "limitless", "polymarket")
+BY_BOOKS = os.environ.get("ODDS_BY_BOOKS", "1") != "0"   # "0" = old regions behaviour
+
+
 def regions_for(sharp, exchanges):
+    """Odds scope tag: plain regions ("us", "us,eu,us_ex") or "books:a,b,..."
+    when the named-bookmaker list is cheaper. Saved with each board so a
+    scope change forces one full pull instead of mixing book sets. Turn it
+    into request params with scope_params()."""
+    if BY_BOOKS and sharp:
+        return "books:" + ",".join(PROP_BOOKS + (EXCHANGE_BOOKS if exchanges else ()))
     return ",".join(["us"] + (["eu"] if sharp else []) + (["us_ex"] if exchanges else []))
 
 
+def scope_params(tag):
+    """{"bookmakers": ...} or {"regions": ...} for a regions_for() tag."""
+    tag = tag or "us"
+    if tag.startswith("books:"):
+        return {"bookmakers": tag[6:]}
+    return {"regions": tag}
+
+
 def region_count(sharp, exchanges):
-    """How many regions regions_for() names. Credit cost is markets x
-    regions; len(regions_for(...)) counts CHARACTERS ("us,eu" -> 5, not 2),
-    which inflated every scheduled-pull estimate ~2.5x and made the credit
-    floor block board pulls far earlier than the real balance required."""
-    return 1 + bool(sharp) + bool(exchanges)
+    """Credit multiplier for regions_for(): markets x regions, or markets x
+    ceil(named books / 10). (len() of the tag counts CHARACTERS, the old
+    bug that inflated every estimate ~2.5x.)"""
+    tag = regions_for(sharp, exchanges)
+    if tag.startswith("books:"):
+        return -(-len(tag[6:].split(",")) // 10)
+    return len(tag.split(","))
 
 
 REUSE_CHOICES = {"45 min": 45, "2 hours": 120, "6 hours": 360, "All day (until the game)": 10 ** 6}
@@ -6306,8 +6332,12 @@ def tonight_games(events, now=None):
 
 
 def team_props_on():
+    """Off unless turned on in Settings: over Nov 27-Dec 18 2026 the 1H/1Q/
+    team-total markets made 6 picks and 0 PLAYs, yet were 6 of the 14
+    markets (and credits) on every NBA/NFL board. The sim's game script
+    anchors on the main spread/total, not these."""
     v = setting("team_props")
-    return v is None or str(v) not in ("0", "false", "False")
+    return v is not None and str(v) in ("1", "true", "True")
 
 
 def load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=False, save=True, team_props=None):
@@ -6317,7 +6347,7 @@ def load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=Fal
     mk = wanted_markets(sport, markets, alts, team_props)
     regions = regions_for(sharp, exchanges)
     ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=odds_key(),
-                      regions=regions, markets=",".join(mk), oddsFormat="american")
+                      **scope_params(regions), markets=",".join(mk), oddsFormat="american")
     raw = slim_raw(ev, regions)
     return process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw)
 
@@ -6365,14 +6395,14 @@ def refresh_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=
         return gv
     raw, pulled_at = saved
     since = ts(pulled_at) - timedelta(minutes=1)
-    info, credits = get(f"{BASE}/{key}/events/{g['id']}/markets", apiKey=odds_key(), regions=regions)
+    info, credits = get(f"{BASE}/{key}/events/{g['id']}/markets", apiKey=odds_key(), **scope_params(regions))
     moved = {m["key"] for b in (info or {}).get("bookmakers", []) for m in b.get("markets", [])
              if m.get("last_update") and ts(m["last_update"]) > since}
     have = {m["key"] for b in raw["bookmakers"] for m in b["markets"]}
     offered = {m["key"] for b in (info or {}).get("bookmakers", []) for m in b.get("markets", [])}
     changed = [m for m in mk if m in moved or (m not in have and m in offered)]
     if changed:
-        ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=odds_key(), regions=regions,
+        ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=odds_key(), **scope_params(regions),
                           markets=",".join(changed), oddsFormat="american")
         new = slim_raw(ev, regions)
         books = {b["key"]: dict(b, markets=[m for m in b["markets"] if m["key"] not in changed])
@@ -7905,7 +7935,7 @@ def hist_get(path, **params):
 
 
 def n_regions(sharp, exchanges):
-    return 1 + int(bool(sharp)) + int(bool(exchanges))
+    return region_count(sharp, exchanges)
 
 
 def save_snapshots(rows, taken_at):
@@ -7940,7 +7970,7 @@ def opening_lines(sport, g, markets, sharp, exchanges):
     plan = [(["h2h", "spreads", "totals"], 18)] + ([(list(markets), 6)] if markets else [])
     for mk, hrs in plan:
         try:
-            data, left, last = hist_get(f"{key}/events/{g['id']}/odds", regions=regions, markets=",".join(mk),
+            data, left, last = hist_get(f"{key}/events/{g['id']}/odds", **scope_params(regions), markets=",".join(mk),
                                         oddsFormat="american", date=iso(start - timedelta(hours=hrs)))
         except requests.HTTPError as e:
             if e.response is not None and e.response.status_code in (401, 403):
@@ -8037,7 +8067,7 @@ def line_history(sport, name, team_name, market, games, n=8, sharp=False):
                 found = None
                 if ev:
                     data, _, last = hist_get(f"{key}/events/{ev['id']}/odds", markets=mkey,
-                                             regions="us,eu" if sharp else "us", oddsFormat="american",
+                                             **scope_params(regions_for(sharp, False)), oddsFormat="american",
                                              date=iso(ts(ev["commence_time"]) - timedelta(minutes=10)))
                     used += int(float(last or 0))
                     found = _closing_line(data.get("data") or {}, name, mkey)
@@ -8077,7 +8107,7 @@ def backfill_game(sport, ev, markets, sharp, exchanges):
     """Closing prices for one finished game, saved as training picks (verdict HIST, one side per
     line) for grading. Returns (rows saved, credits used)."""
     key = SPORTS[sport][0]
-    data, _, last = hist_get(f"{key}/events/{ev['id']}/odds", regions=regions_for(sharp, exchanges),
+    data, _, last = hist_get(f"{key}/events/{ev['id']}/odds", **scope_params(regions_for(sharp, exchanges)),
                              markets=",".join(markets), oddsFormat="american",
                              date=iso(ts(ev["commence_time"]) - timedelta(minutes=10)))
     used = int(float(last or 0))
