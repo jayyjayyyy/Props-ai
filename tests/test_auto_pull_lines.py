@@ -25,8 +25,8 @@ from logutil import pull_health_lines  # noqa: E402
 
 NOW = datetime(2026, 12, 16, 15, 30, tzinfo=timezone.utc)
 
-# --- all leagues pull by default; opening window wider than boards ---
-assert set(pull.SPORTS) == {"NBA", "NHL", "NFL", "NCAAB", "NCAAF", "MLB"}, pull.SPORTS
+# --- the four leagues Justin bets pull by default (college opt-in via PULL_SPORTS) ---
+assert set(pull.SPORTS) == {"NBA", "NHL", "NFL", "MLB"}, pull.SPORTS
 assert pull.OPENING_WINDOW_H == 36 and pull.BOARD_WINDOW_H == 14
 
 # --- main_lines_due catch-up (last_at) ---
