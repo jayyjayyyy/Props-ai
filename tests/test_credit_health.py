@@ -23,9 +23,20 @@ from logutil import pull_health_lines  # noqa: E402
 
 # --- region_count ---
 assert core.region_count(False, False) == 1
-assert core.region_count(True, False) == 2
+# Sharp on: the 10 prop books are named, which bills as ONE region (was 2 for "us,eu")
+assert core.regions_for(True, False).startswith("books:")
+assert len(core.PROP_BOOKS) == 10 and "pinnacle" in core.PROP_BOOKS
+assert core.region_count(True, False) == 1
+assert core.region_count(True, True) == 2       # 16 books -> 2 groups (was 3 regions)
+assert core.scope_params(core.regions_for(True, False)) == {"bookmakers": ",".join(core.PROP_BOOKS)}
+assert core.scope_params("us") == {"regions": "us"}
+assert "regions" not in core.scope_params(core.regions_for(True, True))
+# Kill switch restores the old regions behaviour
+core.BY_BOOKS = False
+assert core.regions_for(True, False) == "us,eu" and core.region_count(True, False) == 2
 assert core.region_count(True, True) == 3
-assert len(core.regions_for(True, False)) == 5  # the old bug's number
+assert core.scope_params(core.regions_for(True, False)) == {"regions": "us,eu"}
+core.BY_BOOKS = True
 
 # --- main_lines_due ---
 def at(hour, minute):
