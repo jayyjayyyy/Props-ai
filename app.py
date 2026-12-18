@@ -7364,12 +7364,14 @@ with st.sidebar:
                                  help="Hit rate vs this opponent, once there are 2+ games. "
                                       "55% means he has beaten them more often than not. "
                                       "The old bar was 34%, which a 1-for-3 clears.")
-        st.caption("Justin: model must beat the Kalshi ask after fees, the books' own number must clear "
-                   "the price too, the model must sit 2.5+ points over the market (price alone is not an "
-                   "edge), the board must be pulled inside 3h of tip, 70% floor on player props, "
-                   "strong L5 and L10 vs the live line, no NBA threes, no 0.5 lines, "
-                   "NHL player props off, NHL moneylines need starting goalies. Only books you can bet at "
-                   "(Settings) can be the headline price.")
+        with st.expander("What a PLAY needs on this profile"):
+            st.markdown(
+                "- Beats the Kalshi ask after fees, and the books' own number clears the price\n"
+                "- 2.5+ pts over the market (price alone isn't an edge)\n"
+                "- 70%+ on player props; strong last 5 and last 10 vs the line\n"
+                "- Board pulled inside 3h of tip\n"
+                "- No NBA threes, no 0.5 lines, no NHL player props; NHL moneylines need starting goalies\n"
+                "- Only books you can bet at (Settings) can be the headline price")
     else:
         core.H2H_MIN = None
     _min_prob_default = ui_guard.int_slider(
