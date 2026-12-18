@@ -993,6 +993,20 @@ def scores_for_games(sport, games):
         return {}
 
 
+def short_game(r):
+    """'GSW @ TOR' for the card header: full names ran past a phone's
+    width and were cut off mid-team ('Golden State Warriors @ Toronto Ra...')."""
+    game = str(r.get("game") or "")
+    try:
+        ab = core._team_abbr(r.get("sport")) or {}
+    except Exception:
+        ab = {}
+    away, home = r.get("away"), r.get("home")
+    if away in ab and home in ab:
+        return f"{ab[away]} @ {ab[home]}"
+    return game
+
+
 def card(r, highlight, compact=False, score=None):
     r = ui_guard.render_row(r)
     if r is None:
@@ -1003,6 +1017,13 @@ def card(r, highlight, compact=False, score=None):
     player = r["market"] not in TEAM_MARKETS
     pick = r["pick"][len(r["player/team"]):].strip() if r["pick"].startswith(r["player/team"]) else r["pick"]
     name = r["player/team"] if player else r["market"]
+    if not player:
+        # Team markets: the pick text starts with the team, so stripping
+        # it left a bare "Moneyline" / "+1.5" with no team anywhere on
+        # the card face. Lead with the team and put the market under it.
+        team = str(r.get("player/team") or "")
+        if team and team in (r.get("home"), r.get("away")):
+            name, pick = team, f"{r['market']} {pick}".strip()
     sub = " · ".join(x for x in (f"📈 {r['move']}" if r.get("move") else "",
                                  ui_panels.recent_label(r.get("recent"))) if x)
     good = '<span class="pill p-good">Market backing it</span>' if r.get("move_pp", 0) >= 3 else ""
@@ -1013,6 +1034,7 @@ def card(r, highlight, compact=False, score=None):
     extra = "".join(f'<div class="xl">{x}</div>' for x in extra_lines(r))
     when = r["time"].split(" ", 1)[-1] if r.get("time") else ""
     mk = f"{r['market']} " if player else ""
+    gm = short_game(r)
     tv = team_vars(r)
     vcls = (ui_panels.effective_verdict(r) or "no").lower()
     edge = ui_panels.edge_html(r, label=compact or r.get("conviction") is None)
@@ -1026,7 +1048,7 @@ def card(r, highlight, compact=False, score=None):
                        + model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))
                        + ui_panels.options_html(r, limit=None) + books_html(r))
         return H(f"""<div class="tk tk-compact v-{vcls}{' tc' if tv else ''}" style="{tv}">
-    <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
+    <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{gm} · {when}</span>{pill}</div>
     {score_strip_html(score)}
     <div class="tk-body">
       <div class="sb rg">{ring(r['prob'], sub="to hit", size=72, big=True)}</div>
@@ -1045,7 +1067,7 @@ def card(r, highlight, compact=False, score=None):
     <div class="tk-foot">{top_reason(r)}{alt}{good}{warns}{flag_html}{gates_html(r, detail=False)}
     <details class="bks tk-more"><summary>More: why, stats, charts and books</summary>{read_strip(r)}{detail_bits}</details></div></div>""")
     return H(f"""<div class="tk v-{vcls}{' tc' if tv else ''}" style="{tv}">
-    <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{r['game']} · {when}</span>{pill}</div>
+    <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{gm} · {when}</span>{pill}</div>
     {score_strip_html(score)}
     <div class="tk-body">
       <div class="sb rg">{ring(r['prob'], sub="to hit", size=112, big=True)}</div>
@@ -2111,17 +2133,19 @@ def recap_tab():
                "finished games also read from your stored game memory.")
     today = feeds.recap_sports_date(datetime.now(timezone.utc))
     day = ui_guard.safe_date(st.session_state.get("recap_day"), today)
-    c1, c2, c3, c4 = st.columns([1, 1.4, 1, 1])
+    # One row of buttons (stays one row on a phone), date picker under it:
+    # mixed with the date input, all four stacked full-width on a phone.
+    c1, c2, c3 = st.columns(3)
     if c1.button("← Prev night", width="stretch"):
         day = day - timedelta(days=1)
-    if c3.button("Next night →", width="stretch", disabled=day >= today):
+    if c2.button("Next night →", width="stretch", disabled=day >= today):
         day = day + timedelta(days=1)
-    picked = c2.date_input("Night", value=day, max_value=today,
+    if c3.button("🔄 Refresh", width="stretch"):
+        _recap_fetch.clear()
+    picked = st.date_input("Night", value=day, max_value=today,
                            label_visibility="collapsed")
     if picked != day:
         day = picked
-    if c4.button("🔄 Refresh", width="stretch"):
-        _recap_fetch.clear()
     st.session_state.recap_day = day
     st.markdown(f"**{day:%A, %B %-d}**" + (" — tonight" if day == today else ""))
     with st.spinner("Loading scores…"):
@@ -2230,7 +2254,9 @@ def shadow_likeliest_section():
 
 
 def track_record():
-    ui_panels.import_picks(core.save_imported_picks if core.SB_ON else None)
+    # Rarely used: folded so the record itself is the first thing on the page.
+    with st.expander("📥 Import a picks log (CSV)"):
+        ui_panels.import_picks(core.save_imported_picks if core.SB_ON else None)
     if st.session_state.get("imported_picks") and not core.SB_ON:
         pass  # the importer already drew the ROI panel
     if not SB_ON:
@@ -2428,7 +2454,7 @@ def track_record():
             pass
         accuracy_check_panel()
         st.subheader("Calibration")
-        st.caption("If the probabilities are accurate, each bar pair should be about equal.")
+        st.caption("If the chances are accurate, the dots sit on the green line.")
         done["bucket"] = _pd().cut(done["prob"], [0, .4, .5, .55, .6, .65, .7, .75, .8, 1.0])
         cal = done.groupby("bucket", observed=True).agg(
             picks=("hit", "size"), predicted=("prob", "mean"), actual=("hit", "mean"))
@@ -2437,7 +2463,6 @@ def track_record():
             list(cal.index.astype(str)),
             [float(x) for x in cal["predicted"]],
             [float(x) for x in cal["actual"]]), unsafe_allow_html=True)
-        st.bar_chart(cal[["predicted", "actual"]], stack=False)
 
         st.subheader("By market")
         done["market"] = done["market"].fillna("Unknown").astype(str)
@@ -3125,9 +3150,10 @@ def close_game():
 
 
 def credits_per_game(markets, sharp, exchanges, alts):
-    regions = 1 + int(sharp) + int(exchanges)
+    # Same multiplier the pull bills (named-book groups or regions).
+    regions = core.region_count(sharp, exchanges)
     n = 3 + len(with_alts(markets) if alts else markets)
-    if st.session_state.get("team_props", True):
+    if st.session_state.get("team_props", core.team_props_on()):
         n += len(core.TEAM_PROPS.get(st.session_state.get("sport", ""), []))
     return n * regions
 
@@ -3464,16 +3490,16 @@ def bankroll_panel(compact=False):
         return
     cols = st.columns(4)
     cols[0].metric("💰 Bankroll" + ("" if bankroll_saved() else " (default)"),
-                   f"${cfg['bankroll']:,.0f}", f"1u = ${cfg['unit_dollars']:g}")
+                   f"${cfg['bankroll']:,.0f}", f"1u = ${cfg['unit_dollars']:g}", delta_color="off", delta_arrow="off")
     if default_note:
         st.caption("Bankroll/unit are defaults — set yours below / in ⚙️ Settings.")
     cols[1].metric("Open exposure", f"${exp['total']:,.0f}",
-                   f"{exp['count']} open · {100 * exp['total'] / cfg['bankroll']:.0f}% of bankroll")
+                   f"{exp['count']} open · {100 * exp['total'] / cfg['bankroll']:.0f}% of bankroll", delta_color="off", delta_arrow="off")
     cols[2].metric("Max bet", f"${cfg['bankroll'] * cfg['max_bet_pct'] / 100:,.0f}",
-                   f"{cfg['max_bet_pct']:g}% cap")
+                   f"{cfg['max_bet_pct']:g}% cap", delta_color="off", delta_arrow="off")
     cols[3].metric("Day cap left",
                    f"${max(0.0, cfg['bankroll'] * cfg['max_day_pct'] / 100 - exp['total']):,.0f}",
-                   f"{cfg['max_day_pct']:g}% cap")
+                   f"{cfg['max_day_pct']:g}% cap", delta_color="off", delta_arrow="off")
     for w in bankroll.overlap_warnings(items, cfg)[:8]:
         st.caption(w)
     if exp["total"]:
@@ -3916,7 +3942,7 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
                "only games without one get pulled.")
     a_, b_ = st.columns(2)
     go = a_.button("🔍 Scan games", type="primary", width="stretch")
-    force = b_.button("🔄 Re-pull all", width="stretch", help="Ignore saved pulls and spend credits on fresh odds")
+    force = b_.button("🔄 Re-pull all (credits)", width="stretch", help="Ignore saved pulls and spend credits on fresh odds for every game scanned")
     if go or force:
         _skel = skeleton("Scanning games — loading saved pulls, "
                          "pulling only what's missing…")
@@ -7001,8 +7027,11 @@ def sport_chip(sp):
 
 ui_guard.repair_choice_state(st.session_state, "sport_pills",
                              list(SPORTS), st.session_state.sport)
+# default= only on first render: passing it while repair_choice_state has
+# already set the key made Streamlit warn on every rerun.
+_pill_kw = {} if "sport_pills" in st.session_state else {"default": st.session_state.sport}
 picked = st.pills("Sport", list(SPORTS), format_func=sport_chip, key="sport_pills",
-                  default=st.session_state.sport, label_visibility="collapsed")
+                  label_visibility="collapsed", **_pill_kw)
 if picked in SPORTS and picked != st.session_state.sport:
     st.session_state.sport = picked
     save_ui_prefs(sport=picked)

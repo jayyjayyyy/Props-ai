@@ -905,6 +905,40 @@ BASE_CSS = """
   /* 11. spinner in gold to match the board */
   [data-testid="stSpinner"] {color: var(--gold);}
 
+
+  /* 12. phone polish (Dec 18 2026) */
+  /* Team glow sits behind the ring only: anchored at 10% 50% of the
+     card body it stretched into a tall colored column on long cards. */
+  .tk.tc .tk-body {background: radial-gradient(150px 150px at 58px 50%, var(--tcg), transparent 72%) !important;}
+  @media (max-width: 639.98px) {
+    .tk.tc .tk-body {background: radial-gradient(130px 130px at 40px 40px, var(--tcg), transparent 72%) !important;}}
+  /* Rows of 2-3 buttons (card Parlay / Placed / More, Recap prev/next)
+     stay on one row on a phone instead of stacking full-width. */
+  @media (max-width: 639.98px) {
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(2)):not(:has(> [data-testid="stColumn"]:nth-child(4))):has([data-testid="stButton"], [data-testid="stPopover"]):not(:has(input, textarea, [data-baseweb="select"], [data-testid="stMetric"])) {
+        flex-wrap: nowrap !important; gap: 6px !important;}
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(2)):not(:has(> [data-testid="stColumn"]:nth-child(4))):has([data-testid="stButton"], [data-testid="stPopover"]):not(:has(input, textarea, [data-baseweb="select"], [data-testid="stMetric"])) > [data-testid="stColumn"] {
+        min-width: 0 !important; width: auto !important; flex: 1 1 0 !important;}
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(2)):not(:has(> [data-testid="stColumn"]:nth-child(4))):has([data-testid="stButton"], [data-testid="stPopover"]):not(:has(input, textarea, [data-baseweb="select"], [data-testid="stMetric"])) button {
+        padding-left: 4px !important; padding-right: 4px !important; min-height: 40px;}
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(2)):not(:has(> [data-testid="stColumn"]:nth-child(4))):has([data-testid="stButton"], [data-testid="stPopover"]):not(:has(input, textarea, [data-baseweb="select"], [data-testid="stMetric"])) button p {
+        font-size: .82rem !important; white-space: nowrap;}
+    /* Pill rows (league, section, market filters) scroll sideways as
+       one row instead of wrapping into 3-4 rows above the content. */
+    [data-testid="stButtonGroup"] > div {flex-wrap: nowrap !important; overflow-x: auto;
+        scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px;
+        mask-image: linear-gradient(90deg, #000 88%, transparent);}
+    [data-testid="stButtonGroup"] > div::-webkit-scrollbar {display: none;}
+    [data-testid="stButtonGroup"] button {flex: 0 0 auto !important; white-space: nowrap;}
+    /* Rows of numbers (st.metric) go two per row instead of one tall
+       stack of 4 full-width tiles. */
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [data-testid="stMetric"]):not(:has([data-testid="stButton"])) {
+        flex-wrap: wrap !important; gap: 8px 12px !important;}
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [data-testid="stMetric"]):not(:has([data-testid="stButton"])) > [data-testid="stColumn"] {
+        min-width: calc(50% - 6px) !important; width: calc(50% - 6px) !important; flex: 1 1 calc(50% - 6px) !important;}
+    [data-testid="stMetricValue"] {font-size: 1.6rem !important;}
+  }
+
   /* reduced motion, re-asserted last so no layer above escapes it */
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {animation: none !important; transition: none !important;}
