@@ -992,6 +992,39 @@ BASE_CSS = """
   /* 11. spinner in gold to match the board */
   [data-testid="stSpinner"] {color: var(--gold);}
 
+
+  /* 12. phone polish (Dec 18 2026) */
+  /* Team glow sits behind the ring only: anchored at 10% 50% of the
+     card body it stretched into a tall colored column on long cards. */
+  .tk.tc .tk-body {background: radial-gradient(150px 150px at 58px 50%, var(--tcg), transparent 72%) !important;}
+  @media (max-width: 639.98px) {
+    .tk.tc .tk-body {background: radial-gradient(130px 130px at 40px 40px, var(--tcg), transparent 72%) !important;}
+    /* Card actions: three to a row need tighter buttons so "💵 Placed"
+       isn't cut to "Plac…"; the stake ladder shows its $ / units /
+       profit lines stacked instead of one cut-off line. */
+    [class*="st-key-row_card_"] button {padding-left: 4px !important; padding-right: 4px !important;}
+    [class*="st-key-row_card_"] button p {font-size: .84rem !important;}
+    [class*="st-key-row_ladder_"] button {min-height: 58px !important; padding: 4px 2px !important; border-radius: 12px !important;}
+    [class*="st-key-row_ladder_"] button p {white-space: pre-line !important; overflow: visible !important;
+        text-overflow: clip !important; line-height: 1.2 !important; font-size: .82rem !important;}
+    /* Parlay legs: text and the ✕ stay on one line. */
+    [class*="st-key-legrow"] [data-testid="stHorizontalBlock"] {flex-wrap: nowrap !important; gap: 6px !important;}
+    [class*="st-key-legrow"] [data-testid="stColumn"]:first-child {min-width: 0 !important; flex: 1 1 auto !important; width: auto !important;}
+    [class*="st-key-legrow"] [data-testid="stColumn"]:last-child {min-width: 44px !important; flex: 0 0 44px !important; width: 44px !important;}
+    /* Rows of numbers (st.container(key="metricrow_...")) go two per row
+       instead of one tall stack of full-width tiles. */
+    [class*="st-key-metricrow"] [data-testid="stHorizontalBlock"] {flex-wrap: wrap !important; gap: 8px 12px !important;}
+    [class*="st-key-metricrow"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        min-width: calc(50% - 6px) !important; width: calc(50% - 6px) !important; flex: 1 1 calc(50% - 6px) !important;}
+    [class*="st-key-metricrow"] [data-testid="stMetricValue"] {font-size: 1.6rem !important;}
+    /* Every other pill row (market filters, Show, Scope, card density)
+       scrolls sideways as one row instead of wrapping 3-4 rows deep. */
+    [data-testid="stButtonGroup"] > div {flex-wrap: nowrap !important; overflow-x: auto;
+        scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px;}
+    [data-testid="stButtonGroup"] > div::-webkit-scrollbar {display: none;}
+    [data-testid="stButtonGroup"] button {flex: 0 0 auto !important; white-space: nowrap;}
+  }
+
   /* reduced motion, re-asserted last so no layer above escapes it */
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {animation: none !important; transition: none !important;}

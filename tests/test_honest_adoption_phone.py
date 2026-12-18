@@ -252,7 +252,7 @@ def test_phone_first_card_consolidation():
 def test_card_actions_primary_plus_more_with_lazy_share():
     app = _src("app.py")
     show = app[app.index("def show(picks"):app.index("def links_html")]
-    assert "st.columns(3)" in show
+    assert "button_row(f\"card_{tab}_" in show   # one row of 3 on a phone
     assert '"⋯ More"' in show and "_watch_form" in show
     assert "lazy=True" in show and "copy_text" in show
     assert "watch_button(r" not in show                    # no nested popovers

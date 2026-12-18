@@ -204,12 +204,18 @@ def options_html(r, limit=3):
                   if isinstance(b, dict) and b.get("book")
                   and ui_guard.finite(b.get("price"), None) is not None
                   and abs(ui_guard.finite(b.get("price"))) >= 100][:12]
+        # Card face: 3 books then "+N more" (13 books ran 6 lines on a
+        # phone); the More area (limit=None) keeps the full list.
+        more_books = 0
+        if limit is not None and len(others) > 3:
+            more_books, others = len(others) - 3, others[:3]
         if others:
             line += ('<span class="opt-books"> · also '
                      + " · ".join(f"{_esc(b['book'])} "
                                   f"{'+' if int(float(b['price'])) > 0 else ''}"
                                   f"{int(float(b['price']))}"
-                                  for b in others) + "</span>")
+                                  for b in others)
+                     + (f" · +{more_books} more" if more_books else "") + "</span>")
         kq = kalshi_quote(o)
         if kq and o.get("price") is not None:
             depth_n = ui_guard.finite(kq.get("depth"), None)
