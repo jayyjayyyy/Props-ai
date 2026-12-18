@@ -252,6 +252,9 @@ def test_edge_ceiling_needs_bets_just_under_the_edge():
         out, rep = learn.fit_edge_ceiling(rows, now=NOW)
         assert not rep["NBA"]["adopted"] and learn.edge_ceiling("NBA") is None, rep
         assert rep["NBA"]["checked"][0].get("mid_short")
+        # ...and it doesn't count as an answer for the sport, so the pooled
+        # ceiling still applies rather than a stored "off".
+        assert "NBA" not in out
     finally:
         _restore(saved)
 

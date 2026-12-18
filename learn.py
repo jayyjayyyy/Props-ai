@@ -1884,7 +1884,10 @@ def fit_edge_ceiling(rows, now=None, days=EDGE_CEIL_DAYS, min_n=MIN_EDGE_CEIL_N)
                 out[sport] = c
                 break
         if not info["adopted"]:
-            enough = any(not row.get("reason") for row in info["checked"])
+            # A sport answers for itself only with bets on both sides of an
+            # edge; otherwise it falls back to the pooled ceiling.
+            enough = any(not row.get("reason") and not row.get("mid_short")
+                         for row in info["checked"])
             info["reason"] = ("big edges did about as well as the books said" if enough
                               else f"need {int(min_n)} game groups past {EDGE_CEILS[0] * 100:g} pts")
             if sport != "*" and enough:
