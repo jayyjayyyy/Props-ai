@@ -243,6 +243,19 @@ def pull_health_lines(coverage, feeds, now, clv=None):
                 pass
         if bits:
             info.append("Auto-pull: " + " · ".join(bits))
+        pace = _as_dict(cov.get("pace"))
+        if isinstance(pace.get("budget"), (int, float)):
+            line = f"Today's odds credit budget: {int(pace['budget']):,}"
+            if isinstance(pace.get("spent"), (int, float)):
+                line += f", {int(pace['spent']):,} used"
+            if pace.get("resets"):
+                line += f" · plan resets {_fmt_day(pace['resets'])}"
+                if not pace.get("reset_day_known"):
+                    line += " (assumed)"
+            info.append(line + " · last-minute lines always pull")
+        if cov.get("skipped_paced"):
+            info.append(f"{cov['skipped_paced']} board(s) held for tomorrow's "
+                        "credit budget")
         in_window = now.hour >= 13 or now.hour <= 5
         if age is not None and age > 75 and in_window:
             warns.append(f"scheduled pull coverage is {age:.0f} min old")
