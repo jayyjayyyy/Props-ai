@@ -668,6 +668,7 @@ def main():
     coverage = run_due(due_jobs, pull_one)
     coverage["not_due"] = not_due
     coverage["credits_left"] = left
+    coverage["min_credits"] = MIN_CREDITS
     coverage["main_lines_pulled"] = main_pulled
     coverage["main_lines_skipped"] = main_skipped
     coverage["games_seen"] = games_seen

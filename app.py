@@ -2421,6 +2421,12 @@ def parlay_tab(rows, n_games):
         return
     detail = core.parlay_detail(legs)
     prob, book, dec, indep = detail["prob"], detail["book"], detail["dec"], detail["indep"]
+    # The slip bar's 📝 Place bet button lands here: show the save form
+    # first instead of below the gauge, legs and copy slip.
+    place_first = bool(st.session_state.pop("place_bet_first", False))
+    if place_first:
+        place_bet_ui(legs, dec, book)
+        st.divider()
     g, m = st.columns([1.1, 1])
     with g:
         st.markdown(H(f'<div style="text-align:center">{gauge(prob * 100, width=300, sub=f"{len(legs)}-leg parlay hits", big=True)}</div>'),
@@ -2493,7 +2499,8 @@ def parlay_tab(rows, n_games):
         st.code(experience.slip_text(legs, dec=dec, book=book, prob=prob, indep=indep,
                                      detail=detail),
                 language=None)
-    place_bet_ui(legs, dec, book)
+    if not place_first:
+        place_bet_ui(legs, dec, book)
     hedge_ui(dec)
     price = f"{american(dec)} at {book}" if book else "no single book offers every leg"
     summary = (f"{len(legs)} legs; app's chance all hit outright {prob:.1%} "
@@ -2704,8 +2711,21 @@ def slip_bar():
                   f'<span><b>{prob:.0%}</b> to hit{noloss}{price}</span>{pay}'
                   f'<span class="chips">{chips}{more}</span></div>'), unsafe_allow_html=True)
     if st.session_state.get("section") != "🎰 Parlay":
-        st.button(f"🎰 Open Parlay ({len(legs)} leg{'s' if len(legs) > 1 else ''})",
-                  key="slip_open_parlay", on_click=_open_parlay, width="stretch")
+        a, b = st.columns(2)
+        a.button(f"🎰 Open Parlay ({len(legs)} leg{'s' if len(legs) > 1 else ''})",
+                 key="slip_open_parlay", on_click=_open_parlay, width="stretch")
+        b.button("📝 Place bet", key="slip_place_bet", on_click=_open_place_bet,
+                 width="stretch", type="primary",
+                 help="Save this slip as a bet you're placing. It's graded after "
+                      "the games and feeds the learning. Nothing is sent to a book.")
+
+
+def _open_place_bet():
+    """Slip bar 📝 Place bet: open Parlay with the save form on top."""
+    _open_parlay()
+    st.session_state.place_bet_first = True
+
+
 CHECK_NAMES = {
     "proj": "Weighted projection", "l5": "Last 5 games", "l10": "Last 10 games",
     "season": "Season + last season", "venue_home": "Home games", "venue_away": "Away games",
@@ -3262,6 +3282,22 @@ def track_record():
                 picks=("hit", "size"), hit_rate=("hit", "mean"), roi=("profit", "mean"))
             st.caption("By highlight")
             st.dataframe(byv.style.format({"hit_rate": "{:.0%}", "roi": "{:+.1%}"}), width="stretch")
+        try:
+            # Running profit: 1 unit on every graded highlighted pick
+            # (PLAY/HIGH), by sport. The whole board is learning data,
+            # not bets, so it stays out of the money line.
+            _hl = done[done["verdict"].isin(["PLAY", "HIGH"])] if "verdict" in done else done
+            _days, _series = ui_panels.profit_by_day(_hl.to_dict("records"), days=60)
+            if _days and len(_days) >= 2:
+                st.subheader("📈 Profit over time")
+                st.caption("1 unit on every graded PLAY and HIGH pick at the price the app saw, "
+                           "last 60 days, by sport.")
+                _pf = _pd().DataFrame(_series, index=_pd().to_datetime(_days))
+                st.line_chart(_pf, y_label="Units", height=260)
+                _tot = sum(v[-1] for v in _series.values())
+                st.caption(f"All sports together: {_tot:+.1f} units in the last 60 days.")
+        except Exception:
+            pass
 
         clv = cached_clv(done.head(400).to_dict("records"))
         if clv and clv.get("n"):
@@ -4846,6 +4882,15 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
         for a, b, c in tiles) + "</div>"), unsafe_allow_html=True)
     if res.get("stale"):
         st.caption(f"Dropped {res['stale']} stale price(s) older than {stale_min} min.")
+    try:
+        _cov = core.setting("pull_coverage") if core.SB_ON else None
+        import logutil as _lu
+        _cline = _lu.credit_line(_cov, res.get("credits"),
+                                 credits_at=st.session_state.get("res_at"))
+        if _cline:
+            st.caption(_cline)
+    except Exception:
+        pass
 
     t1, t2, t3, t4, t5 = st.tabs(["💰 Value bets", "🎯 Most likely", "🤖 AI breakdown",
                                   "🏟️ Game info", "🩹 Injuries & news"])

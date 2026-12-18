@@ -497,6 +497,33 @@ def _finite_prob(v):
     return v if 0 < v < 1 else None
 
 
+def market_anchor(r):
+    """The no-vig market chance (0-1) a board row is calibrated against.
+    prob_market / market_prob / prob are PERCENT fields on board rows."""
+    for k in ("prob_market", "market_prob", "prob"):
+        p = _pct_prob(r.get(k))
+        if p is not None:
+            return p
+    return None
+
+
+def _pct_prob(v):
+    """Probability (0-1) from a field stored in PERCENT (prob, prob_market,
+    market_prob, model/sim "prob"), or None.
+
+    _finite_prob guesses the unit (above 1 means percent), so a long shot
+    whose percent is under 1 (0.7% at +9900) was read as a 70% chance and
+    shipped EVs like +6,900%. Percent fields always divide by 100."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v):
+        return None
+    v = v / 100.0
+    return v if 0 < v < 1 else None
+
+
 
 
 def prob_meta(r):
@@ -510,7 +537,7 @@ def prob_meta(r):
     # probs are a different simulator and would contaminate the curve.
     if sim.get("src") != "full rosters":
         sim = {}
-    sim_p = _finite_prob(sim.get("prob"))
+    sim_p = _pct_prob(sim.get("prob"))
     meta = {
         "_meta_p_canonical": _finite_prob(r.get("p_canonical")),
         "_meta_p_cal": _finite_prob(r.get("p_cal")),
@@ -648,7 +675,7 @@ def stamp_canonical(r):
     p = canonical_prob(r)
     if p is not None:
         pct = round(p * 100, 1)
-        old = _finite_prob(r.get("prob"))
+        old = _pct_prob(r.get("prob"))
         if old is not None and abs(old - p) > 0.0005 and "prob_blend" not in r:
             r["prob_blend"] = round(old * 100, 1)
         if r.get("model_only") and r.get("p_cal") is None:
@@ -2078,7 +2105,7 @@ def _pick_payload(r, now_iso):
                            "kalshi_ticker": r["kalshi"]["ticker"]} if r.get("kalshi") else {})},
         "p_canonical": _finite_prob(r.get("p_canonical")),
         "p_cal": _finite_prob(r.get("p_cal")),
-        "raw_sim_prob": _finite_prob((r.get("sim") or {}).get("prob")),
+        "raw_sim_prob": _pct_prob((r.get("sim") or {}).get("prob")),
         "cal_key": f"{r.get('sport') or ''}|{r.get('market') or ''}|{r.get('side') or ''}",
         # When this read was pulled, for the leakage guards and the
         # latest-read-wins comparison. Never fabricate it: re-logging a
@@ -3322,14 +3349,10 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         r["_goalies"] = len(c.get("probables") or {}) >= 2
     else:
         r["_goalies"] = None
-    raw = _finite_prob((r.get("model") or {}).get("prob"))
+    raw = _pct_prob((r.get("model") or {}).get("prob"))
     # Pure market anchor: prob_market is set before any model blend and, for
     # Justin rows, excludes Kalshi. Never anchor to blended r["prob"].
-    anchor_p = _finite_prob(r.get("prob_market"))
-    if anchor_p is None:
-        anchor_p = _finite_prob(r.get("market_prob"))
-    if anchor_p is None:
-        anchor_p = _finite_prob(r.get("prob"))
+    anchor_p = market_anchor(r)
     anchor = round(anchor_p * 100, 1) if anchor_p is not None else r.get("prob")
     r["prob_market"] = anchor
     r["market_prob"] = anchor
