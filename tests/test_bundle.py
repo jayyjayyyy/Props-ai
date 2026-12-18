@@ -144,7 +144,9 @@ for t in tables:
     assert f"revoke all on public.{t} from anon, authenticated" in sql, t
     assert f"grant all on public.{t} to service_role" in sql, t
 assert "PREFLIGHT" in sql and "having count(*) > 1" in sql
-assert "create unique index if not exists props_picks_pick_key_uidx" in sql
+# The on_conflict unique keys are made only when no unique index covers them yet.
+assert "('props_picks', 'props_picks_pick_key_uidx', 'pick_key')" in sql
+assert "create unique index if not exists %I on public.%I (%s)" in sql
 assert "ev real" in sql  # grade_boards ev column
 
 # --- memo counting: learn + blend + DvP rows fetch once
