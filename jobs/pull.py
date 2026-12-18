@@ -582,7 +582,7 @@ def main():
             elif credits_ok(left, main_est + closing_reserve):
                 try:
                     games, left = core.get(f"{core.BASE}/{key}/odds", apiKey=core.odds_key(),
-                                           regions=core.regions_for(SHARP, EXCH),
+                                           **core.scope_params(core.regions_for(SHARP, EXCH)),
                                            markets="h2h,spreads,totals", oddsFormat="american")
                     rows = []
                     upcoming_ids = {e["id"] for e in upcoming}
