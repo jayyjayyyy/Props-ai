@@ -6,7 +6,8 @@ so the curve can be refit on what actually happened -- but carefully:
 
 - The saved sim prob for full-roster rows is POST-CAL (engine prices with
   dfs.calibrate). So the refit learns a residual logit correction
-  logit(p') = alpha + beta*logit(p_post), shrunk hard toward identity
+  logit(p') = alpha + beta*logit(p_post) on the OVER's chance (Unders
+  are flipped first, see samples()), shrunk hard toward identity
   (alpha=0, beta=1), then composes it into new CAL coefficients
   a' = alpha + beta*a, b' = beta*b (exact outside the alt-tail taper).
   Rows saved after this change also carry the true pre-CAL raw prob;
@@ -163,9 +164,20 @@ def bucket_of(row):
 
 
 def samples(rows):
-    """[(bucket, sport, p_post_cal_side, y, commence_time, group_weight)]
-    oldest first. Only rows whose board was pulled before tip (when the
-    timestamp is saved) count -- post-tip rows would leak the result."""
+    """[(bucket, sport, p_post_cal_over, y_over, commence_time, group_weight,
+    event_id)] oldest first. Only rows whose board was pulled before tip
+    (when the timestamp is saved) count -- post-tip rows would leak the
+    result.
+
+    Over space: an Under (or No) row is turned into its Over -- chance
+    1-p, hit 1-y -- before the fit. A graded board saves both sides of
+    every line, and in the bet's own space those two rows are mirror
+    images (p, y) and (1-p, 1-y), so their pulls on the intercept cancel
+    exactly: alpha came out 0.0 on every refit no matter how far the sim
+    leaned to one side (NBA, Dec 18 2026: alpha 0.0 on 9,794 rows). CAL's
+    intercept is an Over-space number (dfs.calibrate), so that is also
+    the only space where composing alpha into it is right. Sides that are
+    not Over/Under/Yes/No are left as saved."""
     rows = [r for r in rows or [] if isinstance(r, dict)
             and r.get("result") in ("win", "loss", "hit")]
     out = []
@@ -182,8 +194,10 @@ def samples(rows):
         start = r.get("commence_time")
         if post_tip(r.get("board_pulled_at"), start):
             continue  # leakage guard
-        out.append((b, str(r.get("sport") or ""), p,
-                    1.0 if r["result"] in ("win", "hit") else 0.0,
+        y = 1.0 if r["result"] in ("win", "hit") else 0.0
+        if r.get("side") in learn_mod.UNDER_SIDES:
+            p, y = 1.0 - p, 1.0 - y
+        out.append((b, str(r.get("sport") or ""), p, y,
                     str(start or ""), gw, str(r.get("event_id") or "")))
     out.sort(key=lambda s: time_key(s[4]))
     return out

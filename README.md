@@ -39,8 +39,9 @@ Betting AI built with Streamlit.
   target share / air yards (nflverse weekly stats). The Matchup gate needs the model to clear break-even too.
 - **Learning**: every pick stores each check's number. Check weights are chosen on older picks
   and kept only when they improve a held-out slice (80+ training picks). Probabilities are
-  calibrated per sport and per market as results come in, and shrunk toward the market while
-  the sample is small. **Check a prop** runs it on any player and line.
+  calibrated per sport and per market as results come in, then mixed 20% model / 80% books.
+  That share does not grow with the number of graded bets; it moves only when a held-out
+  slice of results shows a different mix scores better. **Check a prop** runs it on any player and line.
 - **Justin's profile** (the default) is a set of hard checks on every card: the model has to
   beat the Kalshi ask after fees, player props need a 70% model, last-5 / last-10 / season
   have to clear the live line, head-to-head defaults to 55%, a top-10 defense fails an over,
@@ -60,6 +61,9 @@ Optional **Variables**: `PULL_SPORTS` (default `NBA,NHL,NFL,NCAAB,NCAAF`), `PROP
 - **Power no-vig** – removes the books' cut the way books actually charge it (more on longshots).
 - **Sharp weighting** – Pinnacle and exchanges count more in the consensus.
 - **Stale filter** – drops any book price that hasn't updated in N minutes.
+- **Off-market feeds** – a book whose numbers sit 8+ points from the other books on six or more
+  lines of one board (a mismatched or broken feed, not an opinion) is left out of that board's
+  fair chances, separately for player props and team lines.
 - **Line matching** – books hanging different lines (265.5 vs 270.5) are converted to the same line, so every book counts.
 - **EV** – fair probability vs the best available sportsbook price.
 - **Alt lines** (toggle) – every line books hang feeds one market projection per player.

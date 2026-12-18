@@ -1096,6 +1096,92 @@ def one_sided_quotes(one_sided, quotes):
     return out
 
 
+# A book whose whole feed is off: its number sits far from every other book on
+# line after line of the same board. That is a mapping problem (a different
+# line or contract, a one-sided or stale price), not an opinion -- no real
+# market stays 20 points from ten sportsbooks across fifty players. Graded
+# boards, Dec 2026: of 2,451 book x board x market-kind groups with 6+ lines,
+# the typical gap from the other books was 0.7 points and 99.5% were under 4.2.
+# Polymarket's player props on two NBA boards (Dec 17, 291 Over lines) sat 20
+# points under everyone (0.28 where the other books said 0.49), which pulled
+# those fair chances down 1.7 points on average and up to 10, and made the
+# Under look like value. Its team lines on the same boards matched the books
+# to a point. One stale sportsbook board was the only other group past 8.
+# Single odd quotes are left alone: dropping those made the fair chance less
+# accurate on the same boards.
+OFF_MARKET_GAP = 0.08        # median distance from the other books, as a chance
+OFF_MARKET_MIN_LINES = 6     # distinct lines the book must be that far off on
+LAST_OFF_MARKET = {}         # {(book, kind): [median gap, lines]} from the last analyze()
+
+
+def off_market_books(quotes):
+    """{(book, kind): (median gap, lines)} for books to leave out of this board's fair
+    chances, where kind is "prop" (player lines) or "team". A book is out for a kind
+    when, over at least OFF_MARKET_MIN_LINES distinct lines that three or more books
+    quote at the same number, its chance is typically OFF_MARKET_GAP or more from the
+    middle book's. The middle book (the median) is used, not the average, so the odd
+    book cannot drag the yardstick toward itself and get its neighbours thrown out."""
+    gaps = defaultdict(dict)
+    for (mk, desc, side), qs in (quotes or {}).items():
+        kind = "prop" if desc else "team"
+        by_point = defaultdict(dict)
+        for q in qs:
+            p = q.get("p")
+            if not isinstance(p, (int, float)) or not math.isfinite(p):
+                continue
+            by_point[q.get("point")].setdefault(q.get("book"), p)
+        for point, at in by_point.items():
+            if len(at) < 3:
+                continue
+            vals = sorted(at.values())
+            mid = len(vals) // 2
+            med = vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2
+            for book, p in at.items():
+                # The Over and the Under of one line are mirror images: count the line once.
+                line = (mk, desc, point)
+                gaps[(book, kind)][line] = max(gaps[(book, kind)].get(line, 0.0), abs(p - med))
+    out = {}
+    for key, per_line in gaps.items():
+        if len(per_line) < OFF_MARKET_MIN_LINES:
+            continue
+        ds = sorted(per_line.values())
+        mid = len(ds) // 2
+        med = ds[mid] if len(ds) % 2 else (ds[mid - 1] + ds[mid]) / 2
+        if med >= OFF_MARKET_GAP:
+            out[key] = (round(med, 4), len(ds))
+    return out
+
+
+def drop_off_market(quotes):
+    """quotes without the books off_market_books() flags, each only for the kind of
+    market it is off on (Polymarket's team lines matched the books; its props did not).
+    The dropped set is kept in LAST_OFF_MARKET for the pull log and the tests."""
+    LAST_OFF_MARKET.clear()
+    try:
+        off = off_market_books(quotes)
+    except Exception as _exc:
+        log_fail("off-market book check", _exc, optional=True)
+        return quotes
+    if not off:
+        return quotes
+    LAST_OFF_MARKET.update(off)
+    try:
+        import logging
+        logging.getLogger("propsai").info(
+            "off-market feed left out of the fair chance: %s",
+            ", ".join(f"{b} {kind} lines ({gap * 100:.0f} pts from the other books on {n} lines)"
+                      for (b, kind), (gap, n) in sorted(off.items())))
+    except Exception:
+        pass
+    out = defaultdict(list)
+    for key, qs in quotes.items():
+        kind = "prop" if key[1] else "team"
+        kept = [q for q in qs if (q.get("book"), kind) not in off]
+        if kept:
+            out[key] = kept
+    return out
+
+
 LADDER_PRIOR = 3      # lines' worth of the standard spread a ladder's own reading starts from
 
 
@@ -1205,6 +1291,8 @@ def analyze(event, sport, stale_min):
                          "stamp": stamp(bk, m)})
     for q in one_sided_quotes(one_sided, quotes):
         quotes[q.pop("_key")].append(q)
+    # A feed that is off on the whole board never reaches the fair chance.
+    quotes = drop_off_market(quotes)
 
     # How far the market thinks this player's stat spreads: read off the books' own ladder of
     # lines (the Over chance falls faster across lines when the spread is narrow).
