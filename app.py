@@ -1041,6 +1041,25 @@ def scores_for_games(sport, games):
         return {}
 
 
+def card_title(r):
+    """(big title, line under it). Players: name / "Points Over 27.5".
+    Team bets lead with the team so the card says who you're backing:
+    "Boston Celtics" / "to win" or "Spread -3.5". Totals keep the market
+    as the title: "Game Total" / "Over 220.5"."""
+    who, full, mkt = r.get("player/team") or "", r.get("pick") or "", r.get("market") or ""
+    rest = full[len(who):].strip() if who and full.startswith(who) else full
+    if mkt not in TEAM_MARKETS:
+        return who, rest
+    team = who if who and who.split(" ")[0] not in ("Over", "Under") else ""
+    if not team:
+        return mkt, full
+    if mkt == "Moneyline":
+        return team, "to win"
+    if mkt.startswith("Moneyline"):
+        return team, "to win " + mkt[len("Moneyline"):].strip(" ·()")
+    return team, f"{mkt} {rest}".strip()
+
+
 def card(r, highlight, compact=False, score=None):
     r = ui_guard.render_row(r)
     if r is None:
@@ -1049,8 +1068,7 @@ def card(r, highlight, compact=False, score=None):
             else f'<span class="vd" style="background:#2BD47D">+{r["ev"]}% EV</span>' if highlight == "ev"
             else f'<span class="vd" style="background:#F2EFE6">{r["agreement"]} agreement</span>')
     player = r["market"] not in TEAM_MARKETS
-    pick = r["pick"][len(r["player/team"]):].strip() if r["pick"].startswith(r["player/team"]) else r["pick"]
-    name = r["player/team"] if player else r["market"]
+    name, pick = card_title(r)
     sub = " · ".join(x for x in (f"📈 {r['move']}" if r.get("move") else "",
                                  ui_panels.recent_label(r.get("recent"))) if x)
     good = '<span class="pill p-good">Market backing it</span>' if r.get("move_pp", 0) >= 3 else ""
@@ -3219,9 +3237,9 @@ def game_view(gv, min_prob):
         missed.sort(key=lambda r: (ui_panels.fails_short(r), -(ui_guard.finite(r.get("prob"), 0) or 0)))
         st.subheader("Didn't clear a check" if hl else "Closest to a play")
         n1 = sum(1 for r in missed if ui_panels.fails_short(r) == 1)
-        st.caption(("One of the checks failed, so this is not a play." if hl else
-                    "Nothing cleared every check tonight. These came closest, nearest first.")
-                   + (f" {n1} {'is' if n1 == 1 else 'are'} one check short." if n1 else "."))
+        st.caption(("Each of these failed a check, so it isn't a play. The ❌ chip names the check."
+                    if hl else "Nothing cleared every check tonight. These came closest, nearest first.")
+                   + (f" {n1} missed by just one." if n1 else ""))
         show(missed, "gate", "no", limit=4, compact=True)
     with st.expander("ℹ️ What the gates and numbers mean"):
         st.markdown(GATE_LEGEND + LEGEND)

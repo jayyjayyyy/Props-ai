@@ -3913,6 +3913,9 @@ def _card_option(bucket):
                   "ev": float(kev) if isinstance(kev, (int, float))
                   and math.isfinite(kev) else None,
                   "action": str(kq.get("action") or "YES")[:10],
+                  # The contract's own team: a NO buy is on the other
+                  # team's "to win", and the card names it.
+                  "team": str(kq.get("team") or "")[:60],
                   "thin": bool(kq.get("thin"))}
     p = canonical_prob(rep)
     q = push_prob(rep) or 0.0

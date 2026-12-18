@@ -351,9 +351,38 @@ def kalshi_line(r):
     fair = ui_guard.finite(kq.get("fair"), None)
     fair_txt = (f" · Kalshi's own line {fair * 100:.0f}¢ with the spread out"
                 if fair is not None and 0 < fair < 1 else "")
+    label = kalshi_label(r)
+    meaning = ""
+    if action == "NO":
+        label, meaning = kalshi_no_label(r, kq)
+    meaning_html = f'<div class="kx-mean">{_esc(meaning)}</div>' if meaning else ""
     return (f'<div class="kx"><div class="kx-top"><span class="kx-badge {cls}">{_esc(action)}</span>'
             f'<div class="kx-ask">{kq.get("ask_cents")}¢<small>per contract</small></div></div>'
-            f'<div class="kx-label">{_esc(kalshi_label(r))} · {depth}{fair_txt}</div></div>')
+            f'{meaning_html}'
+            f'<div class="kx-label">{_esc(label)} · {depth}{fair_txt}</div></div>')
+
+
+def kalshi_no_label(r, kq):
+    """A NO buy is on the other side's contract. Name that contract, and say
+    in plain words why NO is your bet, so a red NO next to your team never
+    reads as betting against it. Returns (label, meaning)."""
+    market = str(r.get("market") or "")
+    sel = str(r.get("selection") or r.get("player/team") or "")
+    side = str(r.get("side") or "")
+    other = str(kq.get("team") or "")
+    if market in ("Moneyline", "Spread") and sel:
+        if other and other.lower() not in sel.lower():
+            return (f"Kalshi · {other} to win",
+                    f"NO on {other} wins if {sel} wins. That's your bet.")
+        return (f"Kalshi · {sel} to win", f"NO is the other side of this contract.")
+    if side.lower() == "under":
+        point = ui_guard.finite(r.get("point"), None)
+        line = f" {point:g}" if point is not None else ""
+        who = sel if sel and sel.lower() not in ("over", "under") else "the game"
+        mk = market.lower() if market and market != "Game Total" else "total"
+        return (f"Kalshi · {who} {mk} over{line}",
+                f"NO on the over wins if it stays under{line}. That's your bet.")
+    return kalshi_label(r), "NO is the other side of this contract."
 
 
 def copy_text(r):
@@ -485,7 +514,7 @@ def health_banner():
     except Exception:
         info = []
     if bits:
-        st.warning("Data stale or failed — " + " · ".join(bits))
+        st.warning("⚠️ Some data didn't update, so prices may be out of date: " + " · ".join(bits))
     if info:
         # Quiet status (pull health + game memory) collapsed: two long
         # lines atop every section pushed Tonight's cards down the phone.

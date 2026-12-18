@@ -33,7 +33,7 @@ def test_quiet_banner_status_is_collapsed_warnings_visible():
     src = _src("ui_panels.py")
     banner = src[src.index("def health_banner"):]
     banner = banner[:banner.index("\ndef ", 10)]
-    assert 'st.warning("Data stale or failed' in banner
+    assert 'st.warning("⚠️ Some data didn\'t update' in banner
     assert 'st.expander("🩺 Pull & game-memory status")' in banner
     # No bare caption loop outside the expander anymore.
     assert 'st.caption("🩺 " + line)' not in banner

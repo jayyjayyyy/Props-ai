@@ -170,8 +170,9 @@ def sample_rows():
         "head": "",
         "gates": _gates(),
         "kalshi": {
-            "ticker": "KXNBAGAME-26DEC14BOSNYK-BOS",
+            "ticker": "KXNBAGAME-26DEC14BOSNYK-NYK",
             "action": "NO",
+            "team": "New York Knicks",
             "ask_cents": 61,
             "depth": 420,
             "thin": False,
