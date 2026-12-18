@@ -254,13 +254,14 @@ def test_samples_are_in_over_space():
     over = next(r for r in rows if r["side"] == "Over")
     p_saved = over["book_probs"]["_meta_raw_sim_prob"]
     assert any(abs(p - p_saved) < 1e-9 for _b, _s, p, _y, _t, _w, e in xs if e == over["event_id"])
-    # Yes/No props flip the same way; other sides are kept as saved.
+    # Yes/No props flip the same way; a row with no Over/Under side has no Over
+    # to turn into and stays out of the fit.
     no = dict(rows[1], side="No")
     yes = dict(rows[0], side="Yes")
     spread = dict(rows[1], side="Boston Celtics")
     a, b, c = sim_cal.samples([no]), sim_cal.samples([yes]), sim_cal.samples([spread])
     assert abs(a[0][2] - b[0][2]) < 1e-9 and a[0][3] == b[0][3]
-    assert abs(c[0][2] - rows[1]["book_probs"]["_meta_raw_sim_prob"]) < 1e-9
+    assert c == []
 
 
 def test_refit_learns_the_over_lean_it_could_not_see():
