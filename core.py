@@ -5689,6 +5689,20 @@ def _learn_impl():
     model.TRIAL_ON.clear()
     trial_on, LEARN_REPORT["trials"] = learn_mod.fit_trials(oldest, model.TRIAL_KEYS, model.TRIAL_SHARE)
     model.TRIAL_ON.update(trial_on)
+    # Per market too: a market with enough of its own graded picks decides
+    # its own trials (on or off); the pooled verdict is the fallback.
+    model.TRIAL_ON_MKT.clear()
+    LEARN_REPORT["trials_mkt"] = {}
+    for _key, _rows in sorted(_by_mkt.items()):
+        try:
+            _on, _rep = learn_mod.fit_trials(_rows, model.TRIAL_KEYS, model.TRIAL_SHARE)
+        except Exception as _exc:
+            log_fail("trials " + " ".join(_key), _exc)
+            continue
+        decided = {k for k, v in _rep.items() if isinstance(v, dict) and "need" not in (v.get("reason") or "")}
+        if decided:
+            model.TRIAL_ON_MKT[_key] = set(_on) | {k for k in model.TRIAL_ON if k not in decided}
+            LEARN_REPORT["trials_mkt"][" ".join(_key)] = {k: _rep[k].get("adopted") for k in decided}
     # Scorecard against the closing line: raise the bar in markets whose plays keep losing to it.
     plays = []
     for p in oldest:

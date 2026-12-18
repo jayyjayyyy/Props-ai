@@ -109,6 +109,17 @@ SEASON_GAP_DAYS = 75  # a gap this long between two of his games is an off-seaso
 # his prop voided, so the tag only moves the projection, it never cuts both sides.
 TAG_SCALE = {"doubtful": 0.85, "pending": 0.95}
 TRIAL_ON = set()
+TRIAL_ON_MKT = {}   # (sport, market) -> set of trial keys that market's own graded picks back
+
+
+def trial_on(key, sport=None, market=None):
+    """Whether a trial check counts for this sport and market: the market's
+    own verdict when its graded picks have decided (on or off), else the
+    pooled one. The per-minute trial is the strongest Points signal and
+    noise on Rebounds, so the pooled switch was never right for both."""
+    if sport and market and (sport, market) in TRIAL_ON_MKT:
+        return key in TRIAL_ON_MKT[(sport, market)]
+    return key in TRIAL_ON
 # Each check's default weight in the blend, and its name in Settings → Model weights.
 # l5 / venue / h2h start at half their old weight: on the same graded rows their
 # slopes were -0.06, -0.03 and -0.03 (the books already know a player's last five
@@ -1571,7 +1582,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         """A new check that only counts once graded results back it (TRIAL_ON). Until then its
         number is saved with the pick, under key_trial, so learning can score it."""
         p_x, _ = model_prob(vals[:20], line, side, market, scale, sport=sport, **mp_kw)
-        on = key in TRIAL_ON
+        on = trial_on(key, sport, market)
         if on:
             trial_mix.append(p_x)
         checks.append({"key": key if on else f"{key}_trial", "label": label if on else f"{label} (trial)",
