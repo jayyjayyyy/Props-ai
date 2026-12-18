@@ -192,6 +192,11 @@ def run_adaptive(sport, D, g, L=None, **kw):
     return run(sport, D, g, L, n=GAME_RUNS, **kw)
 
 
+# Which generation of each sport's simulator priced a row (saved with the bet, so the
+# calibration refit can leave out results graded on an older generation).
+SIM_VERSION = {"NBA": getattr(nba, "VERSION", 1), "NHL": getattr(nhl, "VERSION", 1)}
+
+
 # ---- Better Bets: the full-roster sim as a check on every player prop the board has
 def prop_checks(sport, rows, home_name, away_name, n=FIRST_RUNS, deep=DEEP_RUNS):
     """Adds r['rsim'] = {prob (this bet's side, %), median, runs} for player props the sim covers.
@@ -243,7 +248,7 @@ def prop_checks(sport, rows, home_name, away_name, n=FIRST_RUNS, deep=DEEP_RUNS)
                          "src": "full rosters",
                          "raw_prob": round(raw_side * 100, 2),
                          "raw_over_prob": round(float(raw_over), 4),
-                         "cal_bucket": k}
+                         "cal_bucket": k, "v": SIM_VERSION.get(sport, 1)}
             priced.append(r)
         return priced
 

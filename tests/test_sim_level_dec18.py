@@ -1,0 +1,245 @@
+"""Dec 18 2026: the full-roster sims were low on every player stat because minutes
+(NBA) and shots (NHL) were shared with players who did not get into the game.
+
+Walk-forward on real box scores (scripts/sim_walkforward.py): NBA 477 games, NHL 245.
+These tests pin the mechanisms with small made-up rosters and no network."""
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import sim_cal  # noqa: E402
+from bsim import engine, nba, nhl  # noqa: E402
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+
+
+# ---------- NBA: who gets into the game ----------
+
+def test_play_rate_counts_recent_team_games():
+    team = [f"2026-11-{d:02d}" for d in range(1, 21)]            # 20 team games
+    # A rotation regular is in whenever he is active, whatever his record says.
+    assert nba.play_rate(team[:3], team, 24.0) == 1.0
+    # Bench player in 5 of the last 10 team games up to his last one.
+    half = nba.play_rate(team[10:20:2], team, 8.0)
+    assert 0.5 < half < 0.62
+    # ...and one who plays every night at 12 minutes is close to a regular.
+    assert nba.play_rate(team, team, 12.0) > 0.9
+    # A current absence is the injury report's job, not a coach's decision: games
+    # after the last one he played are not counted against him.
+    hurt = nba.play_rate(team[:10], team, 12.0)
+    assert hurt == nba.play_rate(team[:10], team[:10], 12.0) and hurt > 0.9
+    # Neither are games before he joined the team.
+    assert nba.play_rate(team[12:], team, 12.0) == nba.play_rate(team[12:], team[12:], 12.0)
+    # No games yet: the minutes-based starting rate, lower for a deep-bench player.
+    assert nba.play_rate([], team, 5.0) < nba.play_rate([], team, 16.0) < 1.0
+    assert 0.0 < nba.play_rate(None, None, None) < 1.0
+
+
+def _nba_data(n_fringe=4, pr_fringe=0.4):
+    rate = {"pts": 0.5, "reb": 0.2, "ast": 0.12, "fg3m": 0.05, "stl": 0.03, "blk": 0.02, "tov": 0.06}
+
+    def player(i, mins, pr):
+        return {"id": f"p{i}", "n": f"P{i}", "pos": "GFC"[i % 3], "min": mins, "mins": 900.0, "missed": 0,
+                "out": False, "st": 1 if mins >= 28 else 0, "rate": dict(rate), "rrate": dict(rate), "pr": pr}
+
+    def roster(base):
+        reg = [player(base + i, m, 1.0) for i, m in enumerate([34, 33, 31, 29, 27, 24, 21, 20])]
+        return reg + [player(base + 8 + i, 9.0, pr_fringe) for i in range(n_fringe)]
+    team = {"off": 0.0, "def": 0.0, "pace": 99.0}
+    D = {"lg": {"poss": 99.0, "ppp": 1.14}, "teams": {"H": dict(team), "A": dict(team)},
+         "players": {"H": roster(0), "A": roster(100)}, "posAvg": {p: dict(rate) for p in "GFC"}}
+    return D, {"id": "g1", "home": "H", "away": "A", "day": "2026-12-15", "hrest": 2, "arest": 2}
+
+
+def _side_minutes(R, i=0):
+    s = R["sides"][i]
+    return s, [float(np.mean(st["min"])) for st in s["stats"]]
+
+
+def test_rotation_gets_the_minutes_the_bench_does_not_use():
+    D, g = _nba_data()
+    old = nba.simulate(D, g, n=6000, seed=5, **nba.OLD_SHAPE)
+    new = nba.simulate(D, g, n=6000, seed=5)
+    so, mo = _side_minutes(old)
+    sn, mn = _side_minutes(new)
+    # Old: four 9-minute men who sit most nights were handed 36 minutes every game,
+    # so the regulars (219 minutes of averages) were cut to share the other 204.
+    assert sum(mo[:8]) < 208 and abs(sum(mo) - 240) < 3
+    assert all(m is None for m in so["played"])
+    # New: each regular plays about his own average.
+    for got, avg in zip(mn[:8], [34, 33, 31, 29, 27, 24, 21, 20]):
+        assert abs(got - avg) / avg < 0.06, (got, avg)
+    assert sum(mn[:8]) > sum(mo[:8]) + 8
+    # A bench player's numbers are for the nights he plays (as the books settle them),
+    # and he is in about pr of the runs.
+    for j in range(8, 12):
+        mask = sn["played"][j]
+        assert mask is not None and abs(mask.mean() - 0.4) < 0.03
+        assert len(sn["stats"][j]["pts"]) == int(mask.sum())
+        assert float(np.min(sn["stats"][j]["min"])) > 0
+    # The minutes actually played by listed players add up to their share of 240.
+    played_min = sum(m * (1.0 if sn["played"][j] is None else sn["played"][j].mean()) for j, m in enumerate(mn))
+    assert abs(played_min - nba.ROT_LISTED) < 4
+    # The team's score is drawn at team level and does not move with the rotation.
+    assert abs(float(new["total"].mean()) - float(old["total"].mean())) < 1.0
+    # More minutes at the same per-minute rate: regulars' rebounds and assists rise...
+    for k in ("reb", "ast", "fg3m"):
+        a = float(np.mean(sn["stats"][0][k]))
+        b = float(np.mean(so["stats"][0][k]))
+        assert a > b * 1.04, (k, a, b)
+    # ...and the listed players score their share of the team's points, not all of it.
+    pts = sum(float(np.mean(st["pts"])) * (1.0 if sn["played"][j] is None else sn["played"][j].mean())
+              for j, st in enumerate(sn["stats"]))
+    team_pts = float(np.mean(sn["score"]))
+    assert 0.95 < pts / team_pts < 1.01
+
+
+def test_full_rotation_is_unchanged_by_the_bench_rule():
+    # Everyone plays every night: the rule has nothing to move.
+    D, g = _nba_data(n_fringe=2, pr_fringe=1.0)
+    R = nba.simulate(D, g, n=4000, seed=2)
+    s, mins = _side_minutes(R)
+    assert all(m is None for m in s["played"])
+    assert abs(sum(mins) - nba.ROT_LISTED) < 3
+
+
+def test_questionable_player_keeps_his_own_play_chance():
+    D, g = _nba_data()
+    D["players"]["H"][8].update({"q": True, "pp": 0.75})
+    R = nba.simulate(D, g, n=6000, seed=4)
+    assert abs(R["sides"][0]["played"][8].mean() - 0.75) < 0.03      # the report's number, not pr
+
+
+def test_minutes_spread_is_wider_and_even():
+    D, g = _nba_data(n_fringe=0)
+    old = nba.simulate(D, g, n=20000, seed=9, **nba.OLD_SHAPE)["sides"][0]["stats"][2]["min"].astype(float)
+    new = nba.simulate(D, g, n=20000, seed=9)["sides"][0]["stats"][2]["min"].astype(float)
+    spread = lambda a: float(np.quantile(a, 0.9) - np.quantile(a, 0.1))
+    assert spread(new) > 1.3 * spread(old)
+    # A bell curve: the middle sits on the average (the log curve's sat under it).
+    assert abs(float(np.median(new)) - float(new.mean())) < 0.8
+    assert nba.DEFAULTS["minSd"] == 0.22 and nba.OLD_SHAPE["minSd"] == 0.13
+
+
+def test_scoring_night_is_a_bell_not_a_right_lean():
+    rng = np.random.default_rng(1)
+    bell = nba._hot(rng, 11.0, 200000, True)
+    gam = nba._hot(rng, 6.1, 200000, False)
+    skew = lambda x: float(np.mean((x - x.mean()) ** 3) / x.std() ** 3)
+    assert abs(bell.mean() - 1) < 0.005 and abs(gam.mean() - 1) < 0.01
+    assert abs(skew(bell)) < 0.1 < 0.6 < skew(gam)
+    assert bell.min() > 0
+
+
+# ---------- NHL: who dresses ----------
+
+def test_dress_rate():
+    team = [f"2026-11-{d:02d}" for d in range(1, 21)]
+    assert nhl.dress_rate(team, team) > 0.95
+    assert 0.5 < nhl.dress_rate(team[10:20:2], team) < 0.65            # in and out of the lineup
+    assert nhl.dress_rate(team[:10], team) == nhl.dress_rate(team[:10], team[:10])   # absence not counted
+    assert nhl.dress_rate([], team) == nhl.DRESS_PRIOR[0]
+
+
+def _nhl_data(pr_extra=0.3):
+    def player(i, pos, toi, pr=1.0):
+        return {"id": f"s{i}", "n": f"S{i}", "pos": pos, "toi": float(toi), "mins": 900.0, "missed": 0, "out": False,
+                "shp": 0.10, "raw_g": 10, "raw_sog": 100, "pr": pr,
+                "rate": {"sog": 0.10, "g": 0.01, "a": 0.02, "blk": 0.04, "hit": 0.06}}
+
+    def roster(base):
+        reg = ([player(base + i, "F", 18 if i < 6 else 12) for i in range(12)]
+               + [player(base + 12 + i, "D", 22 if i < 4 else 16) for i in range(6)])
+        # A 13th forward and a 7th defenseman who dress now and then.
+        extra = [player(base + 18, "F", 11.5, pr_extra), player(base + 19, "D", 15.5, pr_extra)]
+        return sorted(reg + extra, key=lambda p: -p["toi"])
+    pa = {k: 0.1 for k in ("sog", "g", "a", "blk", "hit")}
+    D = {"lg": {"sog": 30, "sh": 0.10, "eng": 0.4, "so": 0.09},
+         "teams": {t: {"sf": 1.0, "sa": 1.0, "sh": 0.10} for t in ("H", "A")},
+         "goalies": {t: [{"id": f"g{t}", "recent": 8, "svp": 0.91}] for t in ("H", "A")},
+         "players": {"H": roster(0), "A": roster(100)}, "posAvg": {"F": dict(pa), "D": dict(pa)}}
+    return D, {"id": "g1", "home": "H", "away": "A", "day": "2026-12-15"}
+
+
+def test_part_time_skaters_no_longer_take_a_full_share():
+    D, g = _nhl_data()
+    old = nhl.simulate(D, g, n=8000, seed=3, dress=False)["sides"][0]
+    new = nhl.simulate(D, g, n=8000, seed=3)["sides"][0]
+    assert len(old["act"]) == 18 and len(new["act"]) == 20
+    # The spare skaters are in for about their dress rate, and priced on those nights.
+    spare = [j for j, p in enumerate(new["act"]) if p["pr"] < 1]
+    assert len(spare) == 2
+    for j in spare:
+        assert abs(new["played"][j].mean() - 0.3) < 0.03
+        assert len(new["stats"][j]["hsog"]) == int(new["played"][j].sum())
+    # A regular plays his own ice time...
+    j_new = next(j for j, p in enumerate(new["act"]) if p["id"] == "s0")
+    assert abs(float(np.mean(new["stats"][j_new]["toi"])) - 18.0) < 0.9
+    # ...and the listed skaters' shots add up to their share of the team's, with the
+    # rest still reaching the goalie.
+    listed = sum(float(np.mean(st["hsog"])) * (1.0 if new["played"][j] is None else new["played"][j].mean())
+                 for j, st in enumerate(new["stats"]))
+    assert abs(listed / float(new["shots"]) - nhl.DRESS_LISTED) < 0.03
+    assert abs(float(np.mean(new["shotsI"])) - float(new["shots"])) / float(new["shots"]) < 0.03
+    assert abs(float(np.mean(new["shotsI"])) - float(np.mean(old["shotsI"]))) < 0.6
+    # Team goals do not move.
+    assert abs(float(np.mean(new["score"])) - float(np.mean(old["score"]))) < 0.08
+
+
+def test_a_spare_gets_only_his_nights_worth_of_the_teams_shots():
+    # The same roster with a spare who dresses 30% of nights or every night: his
+    # expected shots across all games scale with how often he is in.
+    def spare_share(pr):
+        D, g = _nhl_data(pr_extra=pr)
+        s = nhl.simulate(D, g, n=8000, seed=6)["sides"][0]
+        j = next(j for j, p in enumerate(s["act"]) if p["id"] == "s18")
+        in_ = 1.0 if s["played"][j] is None else float(s["played"][j].mean())
+        return float(np.mean(s["stats"][j]["hsog"])) * in_ / float(s["shots"])
+    lo, hi = spare_share(0.3), spare_share(1.0)
+    assert 0.2 < lo / hi < 0.45
+
+
+# ---------- the calibration refit leaves the old generation out ----------
+
+def _row(sport="NBA", market="Points", pulled="2026-12-16T18:00:00+00:00", v=None):
+    bp = {"_meta_raw_sim_prob": 0.55, "_meta_cal_bucket": "pts" if sport == "NBA" else "hsog"}
+    if v is not None:
+        bp["_meta_sim_v"] = v
+    return {"sport": sport, "market": market, "side": "Over", "result": "win", "event_id": "e1",
+            "selection": "A", "commence_time": "2026-12-17T00:00:00+00:00", "board_pulled_at": pulled,
+            "book_probs": bp}
+
+
+def test_generation_stamp_and_filter():
+    assert nba.VERSION == 2 and nhl.VERSION == 2
+    assert engine.SIM_VERSION == {"NBA": 2, "NHL": 2}
+    assert sim_cal.MIN_SIM_V == engine.SIM_VERSION
+    with open(os.path.join(ROOT, "core.py"), encoding="utf-8") as fh:
+        assert '"_meta_sim_v": sim.get("v")' in fh.read()
+    with open(os.path.join(ROOT, "bsim", "engine.py"), encoding="utf-8") as fh:
+        assert '"v": SIM_VERSION.get(sport, 1)' in fh.read()
+    old_nba, old_nhl = _row(), _row("NHL", "Shots on Goal")
+    new_nba, v1 = _row(v=2), _row(v=1, pulled="2027-02-01T18:00:00+00:00")
+    nfl = _row("NFL", "Rush Yds")                                   # no new generation: kept
+    before = _row(pulled="2026-11-20T18:00:00+00:00")               # outside the old sim's window
+    later = _row(pulled="2027-02-01T18:00:00+00:00")
+    kept = sim_cal.current_generation([old_nba, old_nhl, new_nba, v1, nfl, before, later, "junk"])
+    assert old_nba not in kept and old_nhl not in kept and v1 not in kept
+    assert new_nba in kept and nfl in kept and before in kept and later in kept and "junk" in kept
+    # refit() itself takes what it is given; the filter sits in the scheduled job.
+    assert len(sim_cal.samples([old_nba])) == 1
+    with open(os.path.join(ROOT, "sim_cal.py"), encoding="utf-8") as fh:
+        src = fh.read()
+    job = src[src.index("def refit_from_core("):src.index("def report_lines(")]
+    assert "rows = current_generation(rows)" in job and job.index("current_generation(rows)") < job.index("refit(rows")
+
+
+if __name__ == "__main__":
+    for name, fn in sorted(list(globals().items())):
+        if name.startswith("test_") and callable(fn):
+            fn()
+            print("ok", name)
+    print("sim level tests passed")

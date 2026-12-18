@@ -142,6 +142,7 @@ def build(csv, today=None, decay=0.97, prior=None):
         p = {"id": pid, "n": last["athlete_display_name"], "pos": pos if pos in ("G", "C") else "F", "team": team,
              "gp": len(pl), "min": r2(wm / ws_, 1), "smin": r2(mins / len(pl), 1), "mins": r2(mins, 0),
              "st": 1 if starts / len(pl) >= 0.5 else 0, "missed": missed, "out": False, "last": last_played, "rate": {}}
+        p["pr"] = play_rate([r["game_date"] for r in pl if r["team_abbreviation"] == team], td, p["min"])
         for s in STATS:
             p["rate"][s] = tot[s] / mins if mins > 0 else 0
         rm = 0.0
@@ -196,16 +197,78 @@ def build(csv, today=None, decay=0.97, prior=None):
 # injM 0.5: with the real list of who sat, cutting the short team's scoring (injF) made totals
 # 4-5 points too low in 2024-25 and 2025-26, while moving the same edge into the margin
 # alone cut margin error (12.66 -> 12.10 and 9.80 -> 9.73 points) and left totals alone.
-DEFAULTS = {"hfa": 2.4, "b2b": 0.75, "mw": 0, "injF": 0, "injM": 0.5, "kShrink": 40, "recW": 0.35, "minSd": 0.13, "exitP": 0.02,
+# Dec 2026 walk-forward on 477 games (2025-26 and 2026-27 to Dec 16), public box scores,
+# each game simulated from what was known that morning (scripts/sim_walkforward.py):
+# - minSd 0.13 -> 0.22 on a bell curve (minBell). A rotation player's minutes landed
+#   outside the sim's middle 80% in 40% of games once the level was right (20% under,
+#   20% over); now 21%.
+# - The spread that used to sit in the per-minute draws moves to the minutes, so those
+#   draws tighten (gk x1.5), and a player's own scoring night is a bell curve with
+#   k 11 (ptsBell) in place of a right-leaning gamma with k 6.1: real scoring had more
+#   bad nights and fewer monster ones than the gamma drew.
+# OLD_SHAPE is the earlier set, kept so scripts can replay it side by side.
+OLD_SHAPE = {"minSd": 0.13, "minBell": False, "ptsBell": False, "rot": False,
+             "gk": {"pts": 6.1, "reb": 11.5, "ast": 11.6, "fg3m": 8.6, "stl": 4.3, "blk": 4.8, "tov": 7.8}}
+DEFAULTS = {"hfa": 2.4, "b2b": 0.75, "mw": 0, "injF": 0, "injM": 0.5, "kShrink": 40, "recW": 0.35, "minSd": 0.22, "exitP": 0.02,
+            "minBell": True, "ptsBell": True, "rot": True,
             "blow": 0.60, "benchBlow": 0.15,
-            "gk": {"pts": 6.1, "reb": 11.5, "ast": 11.6, "fg3m": 8.6, "stl": 4.3, "blk": 4.8, "tov": 7.8},
+            "gk": {"pts": 11.0, "reb": 17.25, "ast": 17.4, "fg3m": 12.9, "stl": 6.45, "blk": 7.2, "tov": 11.7},
             "teamK": 40,
             "ppSd": 0.065, "possSd": 3.5, "oppW": 1, "freshN": 1}
+
+
+# Bumped when the sim's level or spread changes enough that results graded on the old
+# numbers should not train the calibration curve for the new ones (sim_cal.MIN_SIM_V).
+# 2: Dec 2026, bench participation (rot) and the minutes / scoring-night shapes.
+VERSION = 2
+
+# How often a bench player gets into a game. "min" is his minutes in the games he
+# played, so a ten-minute man who sits every other night is not a ten-minute man on
+# an average night. Sharing 240 minutes among everyone on the active list gave about
+# 14 of them per team to players who never checked in (290 games, 2025-26 and
+# 2026-27: 12.2 active, 10.6 played), which left the real rotation 4.7% short of
+# minutes and, with per-minute rates that were right to 2%, every counting stat 3-8%
+# low. Players at ROT_FULL minutes or more play whenever they are active (98-100%).
+ROT_FULL = 20.0     # minutes at which a player is simply in the rotation
+ROT_GAMES = 10      # team games looked back over
+ROT_PRIOR_K = 4     # games' worth of the minutes-based starting rate
+# Minutes the listed players share of each 240. Call-ups and players back from a long
+# absence are not on the sim's list and took about 1.5% (237.8 of 241.5 with overtime).
+ROT_LISTED = 236.5
+
+
+def play_rate(played_dates, team_dates, minutes):
+    """Share of his team's recent games an active player gets into (0-1).
+
+    Counted over the ROT_GAMES team games up to the last one he played, so a current
+    absence (injury, handled by the injury report and `missed`) is not read as a
+    coach's decision. Games before he joined the team are not counted either."""
+    if minutes is not None and minutes >= ROT_FULL:
+        return 1.0
+    # Starting rate from his minutes: a 16-minute man plays most nights, a 5-minute
+    # man about half of them (2025-26: 90% and 45-50%).
+    rate = 0.45 + 0.5 * min(1.0, max(0.0, float(minutes or 0.0)) / ROT_FULL)
+    played = sorted(set(played_dates or []))
+    if not played:
+        return r2(rate, 3)
+    seen = set(played)
+    window = [d for d in (team_dates or []) if played[0] <= d <= played[-1]][-ROT_GAMES:]
+    got = len([d for d in window if d in seen])
+    return r2(min(1.0, (got + rate * ROT_PRIOR_K) / (len(window) + ROT_PRIOR_K)), 3)
 
 
 def _gamma(rng, k, n):
     """Gamma draws with shape k and mean 1."""
     return rng.gamma(k, 1.0 / k, n)
+
+
+def _hot(rng, k, n, bell=True):
+    """A player's own scoring night, mean 1 and spread 1/sqrt(k). bell: a bell curve cut
+    off at 0.05 in place of the gamma, which leans right."""
+    if not bell:
+        return _gamma(rng, k, n)
+    x = np.maximum(0.05, 1.0 + rng.standard_normal(n) / np.sqrt(k))
+    return x / x.mean()
 
 
 def minutes_cap(ot):
@@ -269,10 +332,15 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
                 add = [0.6 * q["min"] * m[i] / tot for i in same]
                 for i, a in zip(same, add):
                     m[i] += a
-        sm = jsum(m) or 1
-        m = [x * 240 / sm for x in m]
+        # Bench players who do not play every night count for the share of nights
+        # they do (rot), so the 240 minutes go to the players who will be on the floor.
+        pr = [float(p.get("pr", 1.0)) if o.get("rot", True) and not p.get("q") else 1.0 for p in act]
+        pr = [min(1.0, max(0.05, x)) for x in pr]
+        sm = jsum(x * q_ for x, q_ in zip(m, pr)) or 1
+        m = [x * ROT_LISTED / sm for x in m]
         m = [min(42, x) for x in m]
         s["mExp"] = np.array(m, dtype=float)
+        s["pr"] = pr
         rate = []
         for p in act:
             ms = p["mins"]
@@ -283,8 +351,10 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
         s["rate"] = rate
         s["env"] = {"reb": (T.get("oreb") or 1) ** 0.7, "ast": (T.get("oast") or 1) ** 0.7,
                     "fg3m": (T.get("o3") or 1) ** 0.7}
-        e_pts = jsum(rate[i]["pts"] * m[i] for i in range(len(act))) or 1
-        s["ptsScale"] = s["e"] / e_pts
+        # Expected points count a part-time player for the nights he plays.
+        e_pts = jsum(rate[i]["pts"] * m[i] * pr[i] for i in range(len(act))) or 1
+        # ...and the listed players score their share of minutes' worth of the team's points.
+        s["ptsScale"] = s["e"] / e_pts * ((ROT_LISTED / 240.0) if o.get("rot", True) else 1.0)
 
     N = n
     pz = rng.standard_normal(N)
@@ -310,9 +380,15 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
         s["teamHot"] = _gamma(rng, o["teamK"], N)
     for s in sides:
         act, P = s["act"], len(s["act"])
-        tm = 240 + 25 * ot
+        # Listed players share ROT_LISTED of each 240 (see above); the old 240 with rot off.
+        tm = (240 + 25 * ot) * ((ROT_LISTED / 240.0) if o.get("rot", True) else 1.0)
         mexp = s["mExp"][:, None]                                    # P x 1
-        x = mexp * np.exp(o["minSd"] * rng.standard_normal((P, N)) - o["minSd"] ** 2 / 2)
+        if o.get("minBell", True):
+            # Minutes miss evenly on both sides (a little more on the low side), which a
+            # log curve gets backwards: it puts the long tail on the high side.
+            x = mexp * np.maximum(0.0, 1.0 + o["minSd"] * rng.standard_normal((P, N)))
+        else:
+            x = mexp * np.exp(o["minSd"] * rng.standard_normal((P, N)) - o["minSd"] ** 2 / 2)
         played = [None] * P
         if o.get("qMix", True):
             for j, p_ in enumerate(act):
@@ -322,6 +398,11 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
                     played[j] = on
                     # If he plays, minutes are usually reduced.
                     x[j] = np.where(on, x[j] * 0.85, 0.0)
+                elif s["pr"][j] < 1.0:
+                    # A coach's-decision night: he sits and the others share his minutes.
+                    on = rng.random(N) < s["pr"][j]
+                    played[j] = on
+                    x[j] = np.where(on, x[j], 0.0)
         s["played"] = played
         x = x - (blow > 0) * (mexp > 26) * (o["blow"] * blow * (mexp - 20) / 15)
         # Rotation players do not gain minutes in blowouts; only a thin garbage-time bump.
@@ -331,12 +412,12 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
         mm = np.maximum(0, x)
         ms = mm.sum(axis=0)
         f = np.where(ms > 0, tm / np.where(ms > 0, ms, 1), 0)
-        sF = s["score"] / np.maximum(60, s["e"] * tm / 240)
+        sF = s["score"] / np.maximum(60, s["e"] * (240 + 25 * ot) / 240)
         stats = []
         for j in range(P):
             mj = np.minimum(minutes_cap(ot), mm[j] * f)
             R, on = s["rate"][j], mj > 0
-            hot = _gamma(rng, o["gk"]["pts"], N)
+            hot = _hot(rng, o["gk"]["pts"], N, o.get("ptsBell", True))
             night = s["teamHot"]
             g_ = lambda k: _gamma(rng, o["gk"][k], N)
             lam = lambda v: np.where(on, np.maximum(v, 0), 0)

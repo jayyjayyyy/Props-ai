@@ -61,9 +61,14 @@ def test_blend_weight_changes_only_when_the_holdout_agrees():
 
 
 def test_dispersion_shapes_match_the_holdout_fit():
+    # The 2025-26 holdout fit (k about 5.3 for points with the shared team night) is
+    # kept as OLD_SHAPE. Since Dec 2026 part of that spread sits in the minutes
+    # (minSd 0.22 on a bell curve), so the per-minute draws are tighter.
+    old = nba.OLD_SHAPE["gk"]
+    assert abs(1 / (1 / old["pts"] + 1 / nba.DEFAULTS["teamK"]) - 5.3) < 0.15
     gk = nba.DEFAULTS["gk"]
-    k_pts = 1 / (1 / gk["pts"] + 1 / nba.DEFAULTS["teamK"])
-    assert abs(k_pts - 5.3) < 0.15
+    assert gk["pts"] == 11.0 and all(abs(gk[k] - 1.5 * old[k]) < 1e-9 for k in old if k != "pts")
+    assert nba.DEFAULTS["minSd"] == 0.22 and nba.DEFAULTS["minBell"] and nba.DEFAULTS["ptsBell"]
     assert nba.DEFAULTS["b2b"] >= 0.6
     assert nba.DEFAULTS["blow"] > 0.35
     assert gk["fg3m"] > 4
