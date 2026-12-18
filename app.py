@@ -584,14 +584,18 @@ def tonight_10s(rows, games):
         best_s = (f'<span class="ss-best">⚡ Best PLAY: '
                   f'<b>{_esc(experience.pick_label(best))}</b>{_esc(prob_s + odds_s)}</span>')
     else:
-        best_s = "⚡ <b>No PLAY yet</b> on the pulled board"
-    strip_bits = [f"<span>{best_s}</span>"]
+        # No PLAY: the empty-state box under the refresh button already
+        # says so ("Nothing passes yet"); saying it here too stacked two
+        # boxes with the same news. The strip keeps the next game.
+        best_s = ""
+    strip_bits = [f"<span>{best_s}</span>"] if best_s else []
     if nxt_s:
-        strip_bits.append(f'<span class="ss-dim">Next: {_esc(nxt_s)}</span>')
+        strip_bits.append(f'<span class="ss-dim">⏱ Next: {_esc(nxt_s)}</span>')
     if snap["exposure"]:
         strip_bits.append(f'<span class="ss-dim">{_esc(exp_s)}</span>')
-    st.markdown(H(f'<div class="status-strip">{"".join(strip_bits)}</div>'),
-                unsafe_allow_html=True)
+    if strip_bits:
+        st.markdown(H(f'<div class="status-strip">{"".join(strip_bits)}</div>'),
+                    unsafe_allow_html=True)
     with st.expander("⚡ Tonight in 10 seconds — safest, biggest edge", expanded=False):
         st.markdown(H(
             '<section class="ten"><div class="ten-g">'
@@ -1462,7 +1466,8 @@ def show(picks, highlight, tab, limit=8, compact=False):
                         unsafe_allow_html=True)
             # Two primary actions on the card; Watch / Share / copy fold
             # into More so each card is one row shorter on a phone.
-            a, b, c = st.columns(3)
+            _row = st.container(key=f"btnrow_{tab}_{zlib.crc32(k.encode())}")
+            a, b, c = _row.columns(3)
             a.button("✓ Parlay" if k in legs else "➕ Parlay", key=f"{tab}_{k}",
                      on_click=toggle_leg, args=(k, r), type="primary" if k in legs else "secondary",
                      width="stretch")
@@ -1493,8 +1498,21 @@ def show(picks, highlight, tab, limit=8, compact=False):
         st.caption(f"{total} more:" + (f" showing the first {len(shown)} "
                    "in this table — open the game or search to narrow it."
                    if total > len(shown) else ""))
-        st.dataframe([{k: r.get(k, "") for k in SHOW_COLS} for r in shown],
+        # Inside one game, "game" and "time" repeat on every row and push
+        # the useful columns off a phone screen: drop them there.
+        one_game = len({r.get("event_id") for r in shown}) == 1
+        cols_ = [k for k in SHOW_COLS if not (one_game and k in ("game", "time"))]
+        st.dataframe([{k: r.get(k, "") for k in cols_} for r in shown],
                      column_config=COLS, hide_index=True, width="stretch")
+
+
+def _has_leg_links(legs):
+    """True when links_html() will explain the leg links itself."""
+    try:
+        return any(not conflict(a, b) and core.leg_link(a, b)
+                   for i, a in enumerate(legs) for b in legs[i + 1:])
+    except Exception:
+        return False
 
 
 def links_html(legs, prob, indep):
@@ -1562,9 +1580,14 @@ def parlay_tab(rows, n_games):
                        + (" Push chance estimated." if detail["push_est"] else "")
                        + (" Push correction is approximate for linked legs."
                           if detail["push_approx"] else ""))
+        has_links = _has_leg_links(legs)
         if abs(prob - indep) >= 0.002:
             how = (" Priced from 10,000 simulated games." if detail["method"] == "sim" else "")
-            st.caption(f"Linked legs: {prob:.1%} together vs {indep:.1%} if they were unrelated.{how}")
+            # With linked pairs, the "How these legs fit together" box below
+            # gives these numbers once; repeating them here made three
+            # boxes in a row saying "5.1% vs 27.6%".
+            st.caption(how.strip() if has_links and how else
+                       f"Linked legs: {prob:.1%} together vs {indep:.1%} if they were unrelated.{how}")
     same_game = len(legs) != len({l["event_id"] for l in legs})
     with m:
         if book:
@@ -1591,7 +1614,7 @@ def parlay_tab(rows, n_games):
                 st.warning(f"{a['player/team']} {a['pick']} and {b['player/team']} {b['pick']} can't both win.")
     try:
         corr = experience.correlation_summary(legs, joint=prob, indep=indep)
-        if corr["warning"]:
+        if corr["warning"] and not _has_leg_links(legs):
             st.warning(corr["warning"])
     except Exception:
         pass
@@ -1606,7 +1629,7 @@ def parlay_tab(rows, n_games):
             dup_sel[k] = dup_sel.get(k, 0) + 1
     st.markdown("**Legs**")
     for l in legs:
-        a, b = st.columns([5, 1])
+        a, b = st.container(key=f"legrow_{zlib.crc32(str(pk(l)).encode())}").columns([5, 1])
         corr = same_game or dup_sel.get((l.get("event_id"), (l.get("selection") or "").lower()), 0) > 1
         tag = '<span class="tag corr">Correlated</span>' if corr else ""
         a.markdown(H(f'<div class="leg"><div>{img(l.get("head"), "hs sm")}<b>{l["player/team"]}</b> '
@@ -1706,7 +1729,10 @@ def place_bet_ui(legs, dec, book):
                    f"(1u = ${cfg['unit_dollars']:g}"
                    + ("" if bankroll_saved() else ", default — set yours in ⚙️ Settings")
                    + "):")
-        cols = st.columns(len(ladder))
+        # Rows of 3: six columns stacked into six full-width buttons on a phone.
+        _lk = zlib.crc32(sig.encode())
+        cols = [c for i in range(0, len(ladder), 3)
+                for c in st.container(key=f"btnrow_ladder_{_lk}_{i}").columns(3)[:len(ladder[i:i + 3])]]
         for col, rung in zip(cols, ladder):
             label = f"${rung['dollars']:,.0f}\n{rung['units']:g}u"
             if rung["profit"] is not None:
@@ -2135,7 +2161,7 @@ def recap_tab():
     day = ui_guard.safe_date(st.session_state.get("recap_day"), today)
     # One row of buttons (stays one row on a phone), date picker under it:
     # mixed with the date input, all four stacked full-width on a phone.
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3 = st.container(key="btnrow_recap").columns(3)
     if c1.button("← Prev night", width="stretch"):
         day = day - timedelta(days=1)
     if c2.button("Next night →", width="stretch", disabled=day >= today):
@@ -2397,7 +2423,7 @@ def track_record():
                 return -1
         done["profit"] = done.apply(_pick_profit, axis=1)
         brier = ((done["prob"] - done["hit"]) ** 2).mean()
-        c1, c2, c3, c4 = st.columns(4)
+        c1, c2, c3, c4 = st.container(key="metricrow_picks").columns(4)
         c1.metric("Graded picks", len(done))
         c2.metric("Hit rate", f"{done['hit'].mean():.0%}", f"expected {done['prob'].mean():.0%}")
         c3.metric("ROI (1u flat)", f"{done['profit'].mean():+.1%}")
@@ -3488,7 +3514,7 @@ def bankroll_panel(compact=False):
         for w in bankroll.overlap_warnings(items, cfg)[:2]:
             st.caption(w)
         return
-    cols = st.columns(4)
+    cols = st.container(key="metricrow_bankroll").columns(4)
     cols[0].metric("💰 Bankroll" + ("" if bankroll_saved() else " (default)"),
                    f"${cfg['bankroll']:,.0f}", f"1u = ${cfg['unit_dollars']:g}", delta_color="off", delta_arrow="off")
     if default_note:
@@ -3524,7 +3550,7 @@ def bankroll_record_section():
         st.caption("Set your bankroll in ⚙️ Settings. The curve starts once tickets/bets "
                    "with a stake are graded.")
         return
-    cols = st.columns(4)
+    cols = st.container(key="metricrow_curve").columns(4)
     cols[0].metric("Bankroll now", f"${curve['current']:,.0f}",
                    f"{curve['profit']:+,.0f} from ${curve['start']:,.0f} start")
     cols[1].metric("ROI on stakes", f"{curve['roi']:+.1%}" if curve["roi"] is not None else "—",
@@ -3940,7 +3966,7 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
                "across all of them. Uses more API credits than opening one game.")
     st.caption("Games you've already pulled today are reused from your saved pulls (no credits); "
                "only games without one get pulled.")
-    a_, b_ = st.columns(2)
+    a_, b_ = st.container(key="btnrow_scan").columns(2)
     go = a_.button("🔍 Scan games", type="primary", width="stretch")
     force = b_.button("🔄 Re-pull all (credits)", width="stretch", help="Ignore saved pulls and spend credits on fresh odds for every game scanned")
     if go or force:

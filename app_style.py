@@ -912,17 +912,23 @@ BASE_CSS = """
   .tk.tc .tk-body {background: radial-gradient(150px 150px at 58px 50%, var(--tcg), transparent 72%) !important;}
   @media (max-width: 639.98px) {
     .tk.tc .tk-body {background: radial-gradient(130px 130px at 40px 40px, var(--tcg), transparent 72%) !important;}}
-  /* Rows of 2-3 buttons (card Parlay / Placed / More, Recap prev/next)
-     stay on one row on a phone instead of stacking full-width. */
+  /* Rows of 2-3 buttons only (card Parlay / Placed / More, Recap
+     prev/next, stake ladder) stay on one row on a phone instead of
+     stacking full-width. Opt-in: the row is wrapped in
+     st.container(key="btnrow_...") (nested :has() is invalid CSS). */
   @media (max-width: 639.98px) {
-    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(2)):not(:has(> [data-testid="stColumn"]:nth-child(4))):has([data-testid="stButton"], [data-testid="stPopover"]):not(:has(input, textarea, [data-baseweb="select"], [data-testid="stMetric"])) {
+    [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] {
         flex-wrap: nowrap !important; gap: 6px !important;}
-    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(2)):not(:has(> [data-testid="stColumn"]:nth-child(4))):has([data-testid="stButton"], [data-testid="stPopover"]):not(:has(input, textarea, [data-baseweb="select"], [data-testid="stMetric"])) > [data-testid="stColumn"] {
+    [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
         min-width: 0 !important; width: auto !important; flex: 1 1 0 !important;}
-    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(2)):not(:has(> [data-testid="stColumn"]:nth-child(4))):has([data-testid="stButton"], [data-testid="stPopover"]):not(:has(input, textarea, [data-baseweb="select"], [data-testid="stMetric"])) button {
+    [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] button {
         padding-left: 4px !important; padding-right: 4px !important; min-height: 40px;}
-    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(2)):not(:has(> [data-testid="stColumn"]:nth-child(4))):has([data-testid="stButton"], [data-testid="stPopover"]):not(:has(input, textarea, [data-baseweb="select"], [data-testid="stMetric"])) button p {
+    [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] button p {
         font-size: .82rem !important; white-space: nowrap;}
+    /* Parlay legs: text and the ✕ stay on one line. */
+    [class*="st-key-legrow"] [data-testid="stHorizontalBlock"] {flex-wrap: nowrap !important; gap: 6px !important;}
+    [class*="st-key-legrow"] [data-testid="stColumn"]:first-child {min-width: 0 !important; flex: 1 1 auto !important; width: auto !important;}
+    [class*="st-key-legrow"] [data-testid="stColumn"]:last-child {min-width: 44px !important; flex: 0 0 44px !important; width: 44px !important;}
     /* Pill rows (league, section, market filters) scroll sideways as
        one row instead of wrapping into 3-4 rows above the content. */
     [data-testid="stButtonGroup"] > div {flex-wrap: nowrap !important; overflow-x: auto;
@@ -930,11 +936,11 @@ BASE_CSS = """
         mask-image: linear-gradient(90deg, #000 88%, transparent);}
     [data-testid="stButtonGroup"] > div::-webkit-scrollbar {display: none;}
     [data-testid="stButtonGroup"] button {flex: 0 0 auto !important; white-space: nowrap;}
-    /* Rows of numbers (st.metric) go two per row instead of one tall
-       stack of 4 full-width tiles. */
-    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [data-testid="stMetric"]):not(:has([data-testid="stButton"])) {
+    /* Rows of numbers (st.container(key="metricrow_...")) go two per row
+       instead of one tall stack of full-width tiles. */
+    [class*="st-key-metricrow"] [data-testid="stHorizontalBlock"] {
         flex-wrap: wrap !important; gap: 8px 12px !important;}
-    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [data-testid="stMetric"]):not(:has([data-testid="stButton"])) > [data-testid="stColumn"] {
+    [class*="st-key-metricrow"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
         min-width: calc(50% - 6px) !important; width: calc(50% - 6px) !important; flex: 1 1 calc(50% - 6px) !important;}
     [data-testid="stMetricValue"] {font-size: 1.6rem !important;}
   }

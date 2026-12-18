@@ -47,7 +47,7 @@ def test_credit_banner_is_actionable():
 def test_phone_rows_css():
     css = _src("app_style.py")
     block = css[css.index("/* 12. phone polish"):]
-    assert "flex-wrap: nowrap" in block and "stPopover" in block
+    assert "flex-wrap: nowrap" in block and "st-key-btnrow" in block and "st-key-metricrow" in block
     assert "radial-gradient(130px 130px at 40px 40px" in block
 
 
@@ -56,3 +56,24 @@ if __name__ == "__main__":
         if _name.startswith("test_") and callable(_fn):
             _fn()
     print("ui polish tests passed")
+
+
+def test_rows_opt_in_and_no_nested_has():
+    css = _src("app_style.py")
+    block = css[css.index("/* 12. phone polish"):]
+    # Nested :has() is invalid CSS: a browser drops the whole rule.
+    for rule in block.split("}"):
+        sel = rule.split("{")[0]
+        if ":has(" in sel:
+            inner = sel[sel.index(":has(") + 5:]
+            assert ":has(" not in inner, sel
+    app = _src("app.py")
+    for key in ('key=f"btnrow_{tab}_', 'key="btnrow_recap"', 'key="btnrow_scan"',
+                'key=f"btnrow_ladder_', 'key="metricrow_bankroll"', 'key="metricrow_picks"'):
+        assert key in app, key
+
+
+def test_no_play_said_once():
+    app = _src("app.py")
+    assert "No PLAY yet</b> on the pulled board" not in app
+    assert "_has_leg_links(legs)" in app
