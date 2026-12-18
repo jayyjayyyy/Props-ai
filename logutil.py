@@ -212,6 +212,46 @@ def _age_min(iso, now):
         return None
 
 
+def credit_line(coverage, credits_left=None, floor=1500):
+    """One Tonight line on odds credits: what's left, today's paced budget
+    and whether the scheduled pull is paused under its floor. Pure; ""
+    when there is nothing to say. coverage is the pull_coverage setting
+    (dict or JSON text); credits_left is the live board's count, which
+    wins over the pull's saved one."""
+    cov = _as_dict(coverage)
+    try:  # the scheduled pull saves its own floor (MIN_CREDITS)
+        floor = int(cov.get("min_credits", floor))
+    except (TypeError, ValueError):
+        pass
+    left = credits_left if credits_left not in (None, "", "—") else cov.get("credits_left")
+    try:
+        left = int(float(left))
+    except (TypeError, ValueError):
+        left = None
+    bits = []
+    if left is not None:
+        bits.append(f"{left:,} left")
+    pace = _as_dict(cov.get("pace"))
+    budget, spent = pace.get("budget"), pace.get("spent")
+    if isinstance(budget, (int, float)) and not isinstance(budget, bool):
+        used = (f", {int(spent):,} used" if isinstance(spent, (int, float))
+                and not isinstance(spent, bool) else "")
+        bits.append(f"today's budget {int(budget):,}{used}")
+    if not bits:
+        return ""
+    line = "🎟️ Odds credits: " + " · ".join(bits)
+    if left is not None and floor and left < floor:
+        line += (f". Scheduled pulls are paused under {int(floor):,} until "
+                 "your plan refills")
+        if pace.get("resets"):
+            line += f" ({_fmt_day(pace['resets'])}"
+            line += ")" if pace.get("reset_day_known") else ", assumed)"
+        line += "."
+    elif isinstance(budget, (int, float)) and not isinstance(budget, bool):
+        line += ". Lines for games starting within 90 minutes always pull."
+    return line
+
+
 def pull_health_lines(coverage, feeds, now, clv=None):
     """(info, warnings) plain-English lines from the scheduled pull's
     pull_coverage / feeds_snapshot settings. These were write-only: the

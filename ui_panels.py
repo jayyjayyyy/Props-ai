@@ -468,6 +468,64 @@ def roi_bars(table):
     return f'<div class="roi-bars">{"".join(bits)}</div>'
 
 
+def _et():
+    """US Eastern (game days are ET days; a 7:30 PM ET tip is 00:30Z next day)."""
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo("America/New_York")
+    except Exception:
+        from datetime import timezone, timedelta
+        return timezone(timedelta(hours=-5))
+
+
+def profit_by_day(rows, days=60):
+    """Running 1-unit flat profit per sport by game day, for the Record
+    chart. Pure. rows: graded picks with result, price (American),
+    sport and commence_time. Returns (days_sorted, {sport: [cum units]})
+    with every sport carried across every day, so lines stay flat on
+    days a sport had no graded pick. Wins pay at the logged price;
+    pushes and voids are skipped; a missing or bad price loses 1u on a
+    loss and is skipped on a win (no made-up payout)."""
+    from datetime import datetime, timedelta, timezone
+    import pricing
+    per = {}
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("result") not in ("win", "loss"):
+            continue
+        t = pricing.instant(r.get("commence_time"))
+        if t is None:
+            continue
+        day = t.astimezone(_et()).date().isoformat()
+        sport = str(r.get("sport") or "Other")
+        if r["result"] == "loss":
+            u = -1.0
+        else:
+            try:
+                d = pricing.decimal(r.get("price"))
+            except Exception:
+                continue
+            if not (isinstance(d, float) and d > 1 and d < 1e6):
+                continue
+            u = d - 1.0
+        per.setdefault(day, {}).setdefault(sport, 0.0)
+        per[day][sport] += u
+    if not per:
+        return [], {}
+    all_days = sorted(per)
+    if days:
+        cutoff = (datetime.now(_et()).date() - timedelta(days=int(days))).isoformat()
+        kept = [d for d in all_days if d >= cutoff]
+        all_days = kept or all_days[-1:]
+    sports = sorted({s for d in all_days for s in per[d]})
+    series = {s: [] for s in sports}
+    for s in sports:
+        run = 0.0
+        for d in all_days:
+            run += per[d].get(s, 0.0)
+            series[s].append(round(run, 2))
+    return all_days, series
+
+
 def calibration_svg(labels, predicted, actual):
     """Calibration curve in a fixed panel. Predicted is the x-axis, actual hits the y-axis."""
     pairs = []
