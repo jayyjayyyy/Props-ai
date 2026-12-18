@@ -5356,20 +5356,19 @@ def settings_tab():
                                      cfg[field])
     if not bankroll_saved():
         st.caption("These are defaults (not saved yet) — set yours and tap Save.")
-    a, b = st.columns(2)
-    br = a.number_input("Bankroll $" + ("" if bankroll_saved() else " (default — set yours)"),
-                        min_value=0.0, value=float(cfg["bankroll"]),
+    # Two to a row on a phone too (button_row keeps columns side by side).
+    a, b = button_row("bk_money")
+    br = a.number_input("Bankroll $", min_value=0.0, value=float(cfg["bankroll"]),
                         step=50.0, key="bk_bankroll")
-    unit = b.number_input("Unit $ (1u)" + ("" if bankroll_saved() else " (default — set yours)"),
-                          min_value=0.0, value=float(cfg["unit_dollars"]),
+    unit = b.number_input("Unit $ (1u)", min_value=0.0, value=float(cfg["unit_dollars"]),
                           step=5.0, key="bk_unit")
-    c, d, e = st.columns(3)
-    max_bet = c.number_input("Max bet % of bankroll", min_value=0.0,
-                             value=float(cfg["max_bet_pct"]), step=0.5, key="bk_max_bet")
-    max_day = d.number_input("Max open/day %", min_value=0.0,
-                             value=float(cfg["max_day_pct"]), step=1.0, key="bk_max_day")
-    max_game = e.number_input("Warn over % on one game/player", min_value=0.0,
-                              value=float(cfg["max_game_pct"]), step=1.0, key="bk_max_game")
+    c, d = button_row("bk_caps")
+    max_bet = c.number_input("Max bet %", min_value=0.0, value=float(cfg["max_bet_pct"]),
+                             step=0.5, key="bk_max_bet", help="Largest single bet, as a % of bankroll")
+    max_day = d.number_input("Max open/day %", min_value=0.0, value=float(cfg["max_day_pct"]),
+                             step=1.0, key="bk_max_day", help="Most of the bankroll open at once in a day")
+    max_game = st.number_input("Warn over % on one game/player", min_value=0.0,
+                               value=float(cfg["max_game_pct"]), step=1.0, key="bk_max_game")
     if st.button("Save bankroll settings", type="primary", disabled=not core.SB_ON):
         new_cfg = {"bankroll": br, "unit_dollars": unit, "max_bet_pct": max_bet,
                    "max_day_pct": max_day, "max_game_pct": max_game,
