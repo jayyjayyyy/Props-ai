@@ -916,6 +916,7 @@ BASE_CSS = """
   .tk.v-no .vd-no {background: #334155 !important; color: var(--chalk) !important;}
   .tk .vd-pick {background: #0ea5e9 !important; color: #06111c !important;}
   .tk-kind {color: var(--fog); font-size: .8rem;}
+  .st-key-js_center_pills {display: none !important;}
   .kx-mean {font-size: .82rem; color: #F5C14A; font-weight: 600; margin: 4px 0 2px;}
   /* the card's bottom line: what to do, in one sentence */
   .tk-bl {font-weight: 600; padding: 7px 10px; border-radius: 9px; margin: 8px 0 2px; line-height: 1.35;

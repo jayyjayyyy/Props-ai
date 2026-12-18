@@ -4199,6 +4199,7 @@ def _check_cards(cards, res, min_prob):
 
 
 def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hide_flagged):
+    st.subheader("🔍 Scan games")
     st.caption("Scans several games at once and ranks the best value and most likely bets "
                "across all of them. Uses more API credits than opening one game.")
     st.caption("Games you've already pulled today are reused from your saved pulls (no credits); "
@@ -7210,6 +7211,7 @@ def sim_game(sport, D):
 
 def sim_tab(sport):
     _load_bsim()
+    st.subheader(f"🎲 {sport} game simulator" if sport in SIM_SPORTS else "🎲 Game simulator")
     if sport not in SIM_SPORTS:
         st.info("The full-roster simulator covers the NFL, NBA and NHL. Pick one of those sports at the top.")
         return
@@ -7567,6 +7569,43 @@ save_ui_prefs(sport=sport, profile=profile_name, min_prob=min_prob,
               markets={**_markets_pref, f"{sport}:{profile_name}": markets})
 # One section at a time. st.tabs runs the code of all 9 tabs on every tap, even the hidden ones,
 # so each tap re-drew the whole app; a picker runs only the section that's open.
+_CENTER_PILLS_JS = """<script>
+(function () {
+  const doc = window.parent && window.parent.document ? window.parent.document : document;
+  const win = doc.defaultView || window;
+  if (win.__bbPillCenter) { win.__bbPillCenter(); return; }
+  function scroller(el) {
+    for (let p = el.parentElement; p && p !== doc.body; p = p.parentElement) {
+      const ox = win.getComputedStyle(p).overflowX;
+      if ((ox === "auto" || ox === "scroll") && p.scrollWidth > p.clientWidth + 2) return p;
+    }
+    return null;
+  }
+  // Center a row only when its picked pill changes, so a swipe isn't undone.
+  const seen = new WeakMap();
+  function center() {
+    doc.querySelectorAll('[data-testid="stButtonGroup"] button[aria-checked="true"]').forEach(function (b) {
+      const sc = scroller(b);
+      if (!sc) return;
+      const label = b.textContent;
+      if (seen.get(sc) === label) return;
+      seen.set(sc, label);
+      const bl = b.getBoundingClientRect(), sl = sc.getBoundingClientRect();
+      if (bl.left >= sl.left && bl.right <= sl.right) return;  // already in view
+      sc.scrollLeft += (bl.left - sl.left) - (sl.width - bl.width) / 2;
+    });
+  }
+  win.__bbPillCenter = center;
+  let queued = false;
+  new win.MutationObserver(function () {
+    if (queued) return;
+    queued = true;
+    win.requestAnimationFrame(function () { queued = false; center(); });
+  }).observe(doc.body, {subtree: true, childList: true, attributes: true, attributeFilter: ["aria-checked"]});
+  center();
+})();
+</script>"""
+
 SECTIONS = ["🏟️ Tonight", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
             "🔍 Scan", "🎰 Parlay", "🏁 Recap", "📈 Record", "⚙️ Settings"]
 # Apply a queued section jump (e.g. Tonight's Best 4 PLAYs -> parlay)
@@ -7651,4 +7690,15 @@ else:
 
 st.divider()
 st.caption("Estimates only, not guarantees. Bet responsibly. 1-800-GAMBLER.")
+# Swipeable rows (section menu, sports, market chips) start scrolled to the
+# left, so on a phone the picked pill (Parlay, Record, Settings...) sat off
+# screen and you couldn't see where you were. Slide each row so its picked
+# pill is in view. Horizontal only: never moves the page.
+try:
+    with st.container(key="js_center_pills"):
+        # Installs once; a MutationObserver re-centers whenever the
+        # picked pill changes, so reruns needn't re-run the script.
+        st.html(_CENTER_PILLS_JS, unsafe_allow_javascript=True)
+except Exception:
+    pass
 slip_bar()
