@@ -89,3 +89,20 @@ info, _ = pull_health_lines({"at": NOW.isoformat(), "pulled": 1}, {}, NOW)
 assert info and "Lines & CLV" not in " | ".join(info)
 
 print("test_auto_pull_lines: OK")
+
+# --- Dec 18 credit trims: only markets that made PLAYs, team props off ---
+assert pull.sched_markets("NBA") == ["player_points", "player_rebounds", "player_assists",
+                                     "player_points_rebounds_assists"]
+assert "player_shots_on_goal" not in pull.sched_markets("NHL")
+assert "player_anytime_td" not in pull.sched_markets("NFL")
+os.environ["PULL_MARKETS_NHL"] = "player_points,player_shots_on_goal"
+assert pull.sched_markets("NHL") == ["player_points", "player_shots_on_goal"]
+del os.environ["PULL_MARKETS_NHL"]
+assert pull.TEAM_PROPS is False and pull.PREGAME_MIN == 45 and pull.PROPS_EVERY_MIN == 360
+_saved_setting = core.setting
+core.setting = lambda k, *a, **kw: None
+assert core.team_props_on() is False          # unset -> off
+core.setting = lambda k, *a, **kw: "1"
+assert core.team_props_on() is True           # turned on in Settings
+core.setting = _saved_setting
+print("credit trims ok")

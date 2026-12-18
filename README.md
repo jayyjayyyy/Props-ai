@@ -51,8 +51,8 @@ Betting AI built with Streamlit.
 GitHub → Settings → Secrets and variables → Actions → **Secrets**:
 `ODDS_API_KEY`, `SUPABASE_URL`, `SUPABASE_KEY` (secret key), `NTFY_TOPIC` (alerts, optional).
 Alerts: install the free **ntfy** app and subscribe to the same topic name.
-Optional **Variables**: `PULL_SPORTS` (default `NBA,NHL,NFL,MLB`; add `NCAAB,NCAAF` for college), `PROPS_EVERY_MIN` (240),
-`PREGAME_MIN` (75), `MIN_CREDITS` (1500 – stops pulling below this), `MIN_PROB` (60),
+Optional **Variables**: `PULL_SPORTS` (default `NBA,NHL,NFL,MLB`; add `NCAAB,NCAAF` for college), `PROPS_EVERY_MIN` (360),
+`PREGAME_MIN` (45), `PULL_TEAM_PROPS` (0), `PULL_MARKETS_<SPORT>`, `MIN_CREDITS` (1500 – stops pulling below this), `MIN_PROB` (60),
 `ALERT_HIGH` (1), `PULL_SHARP` (1), `PULL_EXCHANGES` (0), `PULL_ALTS` (0).
 
 ## How the probabilities are built

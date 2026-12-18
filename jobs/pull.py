@@ -59,8 +59,8 @@ def _env_int(k, d, lo=None, hi=None):
     except (ValueError, OverflowError):
         return d
     return max(lo, min(hi, v)) if lo is not None else v
-PROPS_EVERY_MIN = _env_int("PROPS_EVERY_MIN", 240, 30, 1440)
-PREGAME_MIN = _env_int("PREGAME_MIN", 75, 0, 720)
+PROPS_EVERY_MIN = _env_int("PROPS_EVERY_MIN", 360, 30, 1440)
+PREGAME_MIN = _env_int("PREGAME_MIN", 45, 0, 720)
 MIN_CREDITS = _env_int("MIN_CREDITS", 1500, 0, 10**9)
 # Daily credit pacing (credit_pace.py): on unless PACE_CREDITS is "0".
 # CREDIT_RESET_DAY is the day of the month the Odds API plan refills;
@@ -72,7 +72,25 @@ ALERT_HIGH = env("ALERT_HIGH", "1") == "1"
 SHARP = env("PULL_SHARP", "1") == "1"
 EXCH = env("PULL_EXCHANGES", "0") == "1"
 ALTS = env("PULL_ALTS", "0") == "1"
-TEAM_PROPS = env("PULL_TEAM_PROPS", "1") == "1"
+TEAM_PROPS = env("PULL_TEAM_PROPS", "0") == "1"   # 0 PLAYs in 3 weeks; ~40% of a board's cost
+# Prop markets the scheduled pull asks for. Trimmed Dec 18 2026 to what
+# made PLAYs over the prior 3 weeks: NHL shots on goal (0 of 1,538 picks),
+# NFL anytime TD (0 of 554) and pass yds (0 of 85), NBA threes (1 of 55)
+# cost a credit per game per pull and never played. Override one sport
+# with PULL_MARKETS_<SPORT>="player_points,player_assists".
+SCHED_PROPS = {
+    "NBA": ["player_points", "player_rebounds", "player_assists", "player_points_rebounds_assists"],
+    "NHL": ["player_points", "player_assists"],
+    "NFL": ["player_reception_yds", "player_rush_yds"],
+    "MLB": ["batter_hits", "pitcher_strikeouts", "batter_total_bases"],
+}
+
+
+def sched_markets(sport):
+    raw = os.environ.get(f"PULL_MARKETS_{sport}", "")
+    if raw.strip():
+        return [m.strip() for m in raw.split(",") if m.strip()]
+    return SCHED_PROPS.get(sport) or core.PROP_MARKETS[sport][:core.DEFAULT_PROPS[sport]]
 APP_URL = env("APP_URL", "https://props-ai-justin.streamlit.app")
 
 
@@ -542,7 +560,7 @@ def main():
                 failures.append(f"{sport} load boards: {redact(e)}")
                 boards = None
         every = scheduled_every_min(PROPS_EVERY_MIN, core.reuse_min())
-        markets = core.PROP_MARKETS[sport][:core.DEFAULT_PROPS[sport]]
+        markets = sched_markets(sport)
         due_here = []
         for g in soon if boards is not None else []:
             mins_to_start = (core.ts(g["commence_time"]) - now).total_seconds() / 60

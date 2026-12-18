@@ -5378,8 +5378,12 @@ def tonight_games(events, now=None):
 
 
 def team_props_on():
+    """Off unless turned on in Settings: over Nov 27-Dec 18 2026 the 1H/1Q/
+    team-total markets made 6 picks and 0 PLAYs, yet were 6 of the 14
+    markets (and credits) on every NBA/NFL board. The sim's game script
+    anchors on the main spread/total, not these."""
     v = setting("team_props")
-    return v is None or str(v) not in ("0", "false", "False")
+    return v is not None and str(v) in ("1", "true", "True")
 
 
 def load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=False, save=True, team_props=None):
