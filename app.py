@@ -548,16 +548,20 @@ def top_reason(r):
     reason the ring, odds and edge line don't already say (form, matchup, line
     move), plus how bets of its kind have done this season; anything else
     gets the main thing holding it back."""
+    # The bottom line first: what to do with this bet and the one reason why.
+    v = ui_panels.effective_verdict(r)
     try:
-        w = experience.why_pick(r, limit=50)
+        _ud = (bankroll_cfg() or {}).get("unit_dollars")
     except Exception:
-        return ""
-    if ui_panels.effective_verdict(r) not in ("PLAY", "HIGH"):
-        risk = w.get("risk")
-        return f'<div class="tk-why tk-why-no">⚠️ {_esc(risk)}</div>' if risk else ""
-    pick = next((x for x in w.get("reasons") or []
-                 if not str(x).lower().startswith(_SKIP_REASON)), None)
-    out = f'<div class="tk-why">💡 {_esc(pick)}</div>' if pick else ""
+        _ud = None
+    try:
+        line = experience.bottom_line(r, _ud)
+    except Exception:
+        line = ""
+    cls = {"PLAY": "bl-play", "HIGH": "bl-high", "PENDING": "bl-wait"}.get(v, "bl-skip")
+    out = f'<div class="tk-why tk-bl {cls}">{_esc(line)}</div>' if line else ""
+    if v not in ("PLAY", "HIGH"):
+        return out
     try:
         kl = experience.kind_line(kind_record_cached(), r)
     except Exception:
@@ -649,23 +653,16 @@ def read_strip(r):
     c = r["conviction"]
     col = LEAN_COL.get(lean, "#64748b")
     dots = "".join(f'<i style="background:{col if i < c else "rgba(255,255,255,.14)"}"></i>' for i in range(10))
-    edge, evu = r.get("edge_pp"), r.get("ev_units")
-    true, mkt = r.get("true_prob", r.get("prob")), r.get("market_prob")
+    # The three numbers the bet comes down to, side by side (the card already
+    # shows the edge and EV, so they aren't repeated here).
+    app_p = experience._prob_pct(r)
+    books = ui_panels.books_pct(r)
+    need = experience._needs_pct(r)
     bits = []
-    if edge is not None:
-        vs = (f"{true:.0f}% model vs {mkt:.0f}% market" if r.get("edge_kind") == "model" and mkt is not None
-              else f"{(mkt or true):.0f}% fair vs {r['implied']:.0f}% at this price" if r.get("implied") is not None
-              else f"{true:.0f}% model vs {r.get('implied', 0):.0f}% implied")
-        bits.append(f'Edge <b style="color:{"#2BD47D" if edge > 0 else "#FF5A5F"}">{edge:+.1f} pts</b>'
-                    f' <span class="vr-s">({vs})</span>')
-    if evu is not None:
-        bits.append(f'EV <b style="color:{"#2BD47D" if evu > 0 else "#FF5A5F"}">{evu:+.2f}u</b>'
-                    f' <span class="vr-s">per 1u</span>')
-    if r.get("worth"):
-        worth = r["worth"]
-        if ui_panels.kalshi_quote(r) and worth == "Plus money":
-            worth = "Above the ask"
-        bits.append(f'Worth <b>{worth}</b> <span class="vr-s">vs {ui_panels.price_vs(r)}</span>')
+    for lab, val, col in (("App", app_p, "#2BD47D" if (app_p or 0) >= (need or 101) else "#F4F1E8"),
+                          ("Books", books, "#F4F1E8"), ("Price needs", need, "#F5C14A")):
+        if val is not None:
+            bits.append(f'{lab} <b style="color:{col}">{val:.0f}%</b>')
     stake = r.get("tier_units")
     stake = f" · {stake:g} units" if stake and v == "PLAY" else ""
     lean_cls = " lean-pass" if lean == "Pass" else ""

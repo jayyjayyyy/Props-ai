@@ -765,3 +765,80 @@ def nightly_accuracy(rows, tz=None, changes=ACCURACY_CHANGES, last=10):
     before = pool(k for k in by if since is None or k < since)
     after = pool(k for k in by if since is not None and k >= since)
     return {"nights": nights[:last], "before": before, "after": after, "since": since}
+
+
+def _breakeven_pct(price):
+    """Hit rate an American price needs to break even, in percent."""
+    p = _num(price)
+    if p is None or p == 0 or abs(p) < 100:
+        return None
+    return 100.0 * -p / (-p + 100) if p < 0 else 100.0 * 100 / (p + 100)
+
+
+def _needs_pct(r):
+    """What the bet you'd actually place needs to hit: the Kalshi ask after
+    fees when the card's buy is a Kalshi contract, else the book price."""
+    k = r.get("kalshi") if isinstance(r.get("kalshi"), dict) else None
+    ask = _num(k.get("ask_cents")) if k else None
+    if ask is not None and 0 < ask < 100:
+        try:
+            from pricing import cost_per_contract
+            return cost_per_contract(ask / 100.0) * 100.0
+        except Exception:
+            return ask
+    return _breakeven_pct(r.get("price"))
+
+
+def _first_problem(r):
+    """The one thing keeping this bet from being a play, in plain words."""
+    gates = r.get("gates") if isinstance(r.get("gates"), dict) else {}
+    for c in r.get("profile_checks") or []:
+        if isinstance(c, dict) and c.get("blocks", True) and not c.get("demoted") \
+                and c.get("status") in ("fail", "pending"):
+            d = str(c.get("detail") or "").strip()
+            return f"{c.get('label')}: {d}" if d else str(c.get("label") or "")
+    for g in ("Lineup", "Price", "Matchup", "Situation", "Risk"):
+        v = gates.get(g)
+        if isinstance(v, (list, tuple)) and v and v[0] in ("fail", "pending"):
+            d = str(v[1]).strip() if len(v) > 1 else ""
+            return f"{g}: {d}" if d else g
+    return ""
+
+
+def bottom_line(r, unit_dollars=None):
+    """One plain-English sentence: what to do with this bet and the one reason why.
+
+    PLAY  -> "Bet it: 71% to hit, and this price only needs 48%. Every check passed. 1.5 units ($15)."
+    HIGH  -> "Likely (66%), but not at this price: it needs 68%. Worth it at -150 or better."
+    NO    -> "Skip: <the first check it failed>."
+    PENDING -> "Wait: <the news it's waiting on>."
+    OUT   -> "Off: <why>."
+    """
+    r = r or {}
+    from signals import effective_verdict
+    v = effective_verdict(r)
+    p = _prob_pct(r)
+    be = _needs_pct(r)
+    prob_s = f"{p:.0f}%" if p is not None else "this"
+    problem = _first_problem(r)
+    if v == "PLAY":
+        units = _num(r.get("units") or r.get("tier_units"))
+        stake = ""
+        if units:
+            ud = _num(unit_dollars)
+            stake = f" {units:g} unit{'s' if units != 1 else ''}" + (f" (${units * ud:,.0f})" if ud else "") + "."
+        need = f", and this price only needs {be:.0f}%" if be is not None else ""
+        return f"Bet it: {prob_s} to hit{need}. Every check passed.{stake}"
+    if v == "HIGH":
+        need = f": it needs {be:.0f}%" if be is not None else ""
+        better = f" Worth it at {r['price_needed']} or better." if r.get("price_needed") else ""
+        return f"Likely ({prob_s}), but not at this price{need}.{better}"
+    if v == "PENDING":
+        return f"Wait: {problem or 'news that could change it'}. Check back closer to tip."
+    if v == "OUT":
+        return f"Off: {problem or 'the player is out'}."
+    if problem:
+        return f"Skip: {problem}."
+    if be is not None and p is not None and p < be:
+        return f"Skip: {prob_s} to hit, but this price needs {be:.0f}%."
+    return "Skip: not enough edge at this price."

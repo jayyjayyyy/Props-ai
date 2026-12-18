@@ -916,6 +916,13 @@ BASE_CSS = """
   .tk.v-no .vd-no {background: #334155 !important; color: var(--chalk) !important;}
   .tk .vd-pick {background: #0ea5e9 !important; color: #06111c !important;}
   .tk-kind {color: var(--fog); font-size: .8rem;}
+  /* the card's bottom line: what to do, in one sentence */
+  .tk-bl {font-weight: 600; padding: 7px 10px; border-radius: 9px; margin: 8px 0 2px; line-height: 1.35;
+          border-left: 3px solid var(--fog); background: rgba(255,255,255,.04);}
+  .tk-bl.bl-play {border-left-color: var(--hit); color: #CFF7E3; background: rgba(61,220,151,.09);}
+  .tk-bl.bl-high {border-left-color: var(--heat); color: #FBE7B4; background: rgba(245,193,74,.08);}
+  .tk-bl.bl-wait {border-left-color: var(--wait); color: #E2DBFF; background: rgba(196,181,253,.08);}
+  .tk-bl.bl-skip {border-left-color: var(--miss); color: #F3C9CE; background: rgba(255,92,108,.06);}
   /* best 5-leg parlay of the night */
   .night {border: 1px solid rgba(250,204,21,.45); border-radius: 14px; padding: 10px 12px; margin: 6px 0 8px;
           background: linear-gradient(180deg, rgba(250,204,21,.07), rgba(0,0,0,0));}
