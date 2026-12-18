@@ -1859,7 +1859,9 @@ def fit_edge_ceiling(rows, now=None, days=EDGE_CEIL_DAYS, min_n=MIN_EDGE_CEIL_N)
         info = {"adopted": False, "ceiling": None, "checked": []}
         for c in EDGE_CEILS:
             above = [x for x in xs if x[0] - x[1] >= c - 1e-9]
-            mid = [x for x in xs if EDGE_MID_LO - 1e-9 <= x[0] - x[1] < c - 1e-9]
+            # The comparison band is the 2.5 points just under this edge, so a
+            # good 3-point band can't vouch for 6- to 8-point bets.
+            mid = [x for x in xs if c - EDGE_MID_LO - 1e-9 <= x[0] - x[1] < c - 1e-9]
             above_new = [x for i, x in enumerate(xs) if i in ho and x[0] - x[1] >= c - 1e-9]
             n_a, won_a, exp_a, z_a = _edge_z(above)
             n_m, _won_m, _exp_m, z_m = _edge_z(mid)
@@ -1871,6 +1873,11 @@ def fit_edge_ceiling(rows, now=None, days=EDGE_CEIL_DAYS, min_n=MIN_EDGE_CEIL_N)
             info["checked"].append(row)
             if n_a < min_n:
                 row["reason"] = f"need {int(min_n)} game groups past this edge"
+                continue
+            if n_m < min_n / 2:
+                # Without enough bets just under the edge there is nothing to
+                # show the loss is about edge size, so no ceiling here.
+                row["mid_short"] = True
                 continue
             if z_a <= EDGE_CEIL_Z and z_m > EDGE_CEIL_Z and above_new and won_h < exp_h:
                 info.update(adopted=True, ceiling=c)
@@ -2106,22 +2113,40 @@ def _pre_nudge(r):
     return p if p is not None else _prob(r.get("prob_db", r.get("prob")))
 
 
-def _fit_nudge(xs, ws, groups, min_n):
+def _shipped(x, d, cap):
+    """What core ships for an Over-space (p, market, hit) bet with shift d:
+    the nudge, then kept inside the guard's distance from the books (a number
+    already outside may only come back toward them), as core does."""
+    p, m = x[0], x[1]
+    q = min(0.99, max(0.01, p + d))
+    if m is not None and cap is not None:
+        q = min(max(q, min(m - cap, p)), max(m + cap, p))
+    return q
+
+
+def _fit_nudge(xs, ws, groups, min_n, cap=None):
     tr, ho = blocked_split(groups)
     n_tr, n_ho = n_eff([ws[i] for i in tr]), n_eff([ws[i] for i in ho])
     info = {"n": round(n_eff(ws)), "n_train": round(n_tr), "n_holdout": round(n_ho)}
     if n_tr < min_n or n_ho < 30:
         return None, {**info, "adopted": False, "reason": f"need {int(min_n)} in the training slice"}
     tw = sum(ws[i] for i in tr)
-    raw = sum(ws[i] * (xs[i][1] - xs[i][0]) for i in tr) / tw if tw else 0.0
+    raw = sum(ws[i] * (xs[i][2] - xs[i][0]) for i in tr) / tw if tw else 0.0
     d = max(-NUDGE_MAX, min(NUDGE_MAX, raw * n_tr / (n_tr + NUDGE_K)))
     hold, hw = [xs[i] for i in ho], [ws[i] for i in ho]
-    move = lambda x: min(0.99, max(0.01, x[0] + d))
-    base, new = _wbrier(hold, lambda x: x[0], hw), _wbrier(hold, move, hw)
-    base_ll, new_ll = _wlogloss(hold, lambda x: x[0], hw), _wlogloss(hold, move, hw)
+
+    def before(x):
+        return x[0]
+
+    def after(x):
+        # Scored on what would ship, guard cap included, not the raw shift.
+        return _shipped(x, d, cap)
+
+    base, new = _wbrier(hold, before, hw), _wbrier(hold, after, hw)
+    base_ll, new_ll = _wlogloss(hold, before, hw), _wlogloss(hold, after, hw)
     # The newest games have to lean the same way on their own.
     hwt = sum(hw)
-    lean_ho = sum(w * (x[1] - x[0]) for x, w in zip(hold, hw)) / hwt if hwt else 0.0
+    lean_ho = sum(w * (x[2] - x[0]) for x, w in zip(hold, hw)) / hwt if hwt else 0.0
     info.update(shift=round(d, 4), newest_lean=round(lean_ho, 4),
                 holdout=round(new, 5), before=round(base, 5))
     # A pure lean gains little Brier even when it is real, so the bar is a
@@ -2148,15 +2173,17 @@ def fit_nudge(rows, min_n=MIN_NUDGE_N):
     by = defaultdict(list)
     for r, gw in zip(rows, group_weights(rows)):
         y = 1.0 if r["result"] in ("win", "hit") else 0.0
-        p, y, _m = over_space(_pre_nudge(r), y, None, r.get("side"))
+        mk = r.get("prob_market")
+        mk = _prob(mk if mk is not None else r.get("market_prob"))
+        p, y, m = over_space(_pre_nudge(r), y, mk, r.get("side"))
         sport = _key(r.get("sport"))
-        item = ((p, y), gw, r.get("event_id") or None)
+        item = ((p, m, y), gw, r.get("event_id") or None)
         by[(sport, _key(r.get("market")))].append(item)
         by[(sport, "*")].append(item)
     out, report = {}, {}
     for key, items in by.items():
         d, info = _fit_nudge([i[0] for i in items], [i[1] for i in items],
-                             [i[2] for i in items], min_n)
+                             [i[2] for i in items], min_n, guard_spec(key[0])[0])
         report["|".join(key)] = info
         if d is not None:
             out[key] = d

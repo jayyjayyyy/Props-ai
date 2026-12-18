@@ -227,3 +227,51 @@ def test_nudge_stays_inside_the_guard_in_core():
     i = src.index('r["p_pre_nudge"] = r["p_cal"]')
     block = src[i:i + 900]
     assert "learn_mod.guard_spec(sport)[0]" in block and "anchor_p - _cap" in block
+
+
+def test_edge_ceiling_compares_with_the_band_just_under_it():
+    # Each edge is judged against the 2.5 points just under it, so the
+    # 3-point bets can't vouch for an 8-point ceiling.
+    saved = _keep_state("edge_ceiling")
+    try:
+        out, rep = learn.fit_edge_ceiling(_edge_rows(big_win=0.52), now=NOW)
+        rows = {r["edge"]: r for r in rep["NBA"]["checked"]}
+        assert rows[0.05]["mid_n"] >= 250          # the 3-point bets
+        assert 250 <= rows[0.08]["mid_n"] <= 350   # only the 6-point bets
+        assert rows[0.10]["mid_n"] == 0            # nothing between 7.5 and 10
+    finally:
+        _restore(saved)
+
+
+def test_edge_ceiling_needs_bets_just_under_the_edge():
+    # Big edges losing with no bets just under them can't show the loss is
+    # about edge size, so no ceiling.
+    saved = _keep_state("edge_ceiling")
+    try:
+        rows = [r for r in _edge_rows() if r["prob"] > 0.54]
+        out, rep = learn.fit_edge_ceiling(rows, now=NOW)
+        assert not rep["NBA"]["adopted"] and learn.edge_ceiling("NBA") is None, rep
+        assert rep["NBA"]["checked"][0].get("mid_short")
+    finally:
+        _restore(saved)
+
+
+def test_nudge_is_scored_on_what_ships_inside_the_guard():
+    # Held-out bets are scored on the nudged number after the guard's cap,
+    # the number core ships, not on the raw shift.
+    cases = [((0.55, 0.50, 1.0), -0.03, 0.52),
+             ((0.54, 0.50, 1.0), 0.03, 0.55),    # capped at books + 5
+             ((0.57, 0.50, 1.0), 0.03, 0.57),    # already past: no further
+             ((0.57, 0.50, 1.0), -0.03, 0.54),   # may come back toward the books
+             ((0.55, None, 1.0), 0.02, 0.57)]    # no market price: plain shift
+    for x, d, want in cases:
+        assert abs(learn._shipped(x, d, 0.05) - want) < 1e-9, (x, d)
+    saved = _keep_state("nudge")
+    try:
+        rows = _nudge_rows(hit=0.45)
+        for r in rows:
+            r["market_prob"] = 0.50
+        out, rep = learn.fit_nudge(rows)
+        assert out.get(("NBA", "Points")) is not None and out[("NBA", "Points")] < 0, rep
+    finally:
+        _restore(saved)
