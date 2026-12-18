@@ -607,8 +607,8 @@ def test_button_row_keeps_ratios_on_phones():
     body = src[src.index("def button_row"):src.index("def _model")]
     assert "nth-child" in body and "flex-grow" in body
     assert "</style>" not in body  # the tests split app.py on the main style block
-    assert re.search(r'button_row\("recap_nav", spec=\[', src)
-    assert 'button_row("scan_go")' in src
+    # Settings rows use it (Recap and Scan moved to the btnrow_ containers).
+    assert re.search(r'button_row\("bk_money"', src)
 
 
 def test_slate_strip_says_unavailable_when_every_feed_failed():

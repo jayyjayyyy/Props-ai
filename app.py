@@ -4249,7 +4249,7 @@ def scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges, stale_min, hi
                "across all of them. Uses more API credits than opening one game.")
     st.caption("Games you've already pulled today are reused from your saved pulls (no credits); "
                "only games without one get pulled.")
-    a_, b_ = button_row("scan_go")
+    a_, b_ = st.container(key="btnrow_scan").columns(2)
     go = a_.button("🔍 Scan games", type="primary", width="stretch")
     force = b_.button("🔄 Re-pull all (credits)", width="stretch", help="Ignore saved pulls and spend credits on fresh odds for every game scanned")
     if go or force:

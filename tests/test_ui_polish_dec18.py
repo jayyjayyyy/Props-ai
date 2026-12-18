@@ -16,7 +16,8 @@ def _src(name):
 def test_team_cards_lead_with_team():
     app = _src("app.py")
     body = app[app.index("def card(r, highlight"):app.index("SHOW_COLS")]
-    assert 'name, pick = team, f"{r[\'market\']} {pick}".strip()' in body
+    # Team markets lead with the team (card_title; see test_card_title.py).
+    assert "name, pick = card_title(r)" in body
     assert "{gm} · {when}" in body and "{r['game']} · {when}" not in body
 
 
