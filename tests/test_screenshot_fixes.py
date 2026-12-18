@@ -34,7 +34,9 @@ print("tickets optional ok")
 
 # --- Dec 15 card outline + cryptic labels (Panthers @ Bruins screenshot) ---
 # Even outline: no ticket-stub notches, dashed stub line, or inset accent.
-_app = open(os.path.join(os.path.dirname(__file__), "..", "app.py")).read()
+# The base stylesheet moved to app_style.py; it comes first, as it did in app.py.
+_app = open(os.path.join(os.path.dirname(__file__), "..", "app_style.py")).read() \
+    + open(os.path.join(os.path.dirname(__file__), "..", "app.py")).read()
 assert "circle 11px" not in _app, "perforation notch mask is back"
 assert 'class="perf"' not in _app and ".perf {" not in _app, "dashed stub line is back"
 assert "inset 3px 0 0" not in _app, "inset left accent is back"

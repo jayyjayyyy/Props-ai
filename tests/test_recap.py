@@ -115,7 +115,7 @@ def test_markers_play_high_and_bet_outcomes():
 
 def test_app_wiring():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    app = open(os.path.join(root, "app.py")).read()
+    app = open(os.path.join(root, "app.py")).read() + open(os.path.join(root, "app_style.py")).read()
     assert '"🏁 Recap"' in app and "def recap_tab():" in app
     assert "recap_tab()" in app and "_recap_fetch" in app
     assert "props_game_results" in app and "_espn_scoreboard" in app
