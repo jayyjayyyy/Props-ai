@@ -2215,7 +2215,7 @@ def parlay_chat_section(legs, summary):
 
 
 def _open_parlay():
-    # "section" is the nav segmented_control's widget key, already
+    # "section" is the side menu radio's widget key, already
     # instantiated by the time Tonight's Best/Safest buttons run inline,
     # so assigning it here raises StreamlitWidgetAlreadyInstantiatedError
     # (Dec 15 screenshot). Queue the jump instead: the nav block applies
@@ -7715,6 +7715,9 @@ if picked in SPORTS and picked != st.session_state.sport:
 sport = st.session_state.sport
 
 with st.sidebar:
+    # The section menu sits at the top of the side menu (filled in below,
+    # once SECTIONS and any queued jump are known); Settings follow it.
+    _menu_slot = st.container(key="side_menu")
     st.header("Settings")
     _profile_default = (_prefs.get("profile")
                         if _prefs.get("profile") in ("justin", "standard")
@@ -7940,6 +7943,31 @@ _CENTER_PILLS_JS = """<script>
 })();
 </script>"""
 
+# Menu button opens the side menu; picking a section on a phone closes it
+# again so the section shows. Installs once per page.
+_SIDE_MENU_JS = """<script>
+(function () {
+  const doc = window.parent && window.parent.document ? window.parent.document : document;
+  const win = doc.defaultView || window;
+  if (win.__bbSideMenu) return;
+  win.__bbSideMenu = true;
+  function open() {
+    const b = doc.querySelector('[data-testid="stExpandSidebarButton"]');
+    if (b) b.click();
+  }
+  function close() {
+    const b = doc.querySelector('[data-testid="stSidebarCollapseButton"] button')
+           || doc.querySelector('[data-testid="stSidebarCollapseButton"]');
+    if (b) b.click();
+  }
+  doc.addEventListener("click", function (e) {
+    if (e.target.closest && e.target.closest(".bb-menu-open")) { open(); return; }
+    const row = e.target.closest && e.target.closest('.st-key-side_menu [data-testid="stRadioOption"]');
+    if (row && win.innerWidth <= 768) win.setTimeout(close, 250);
+  }, true);
+})();
+</script>"""
+
 SECTIONS = ["🏟️ Tonight", "🎯 Close shots", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
             "🔍 Scan", "🎰 Parlay", "🏁 Recap", "📈 Record", "⚙️ Settings"]
 # Apply a queued section jump (e.g. Tonight's Best 4 PLAYs -> parlay)
@@ -7953,11 +7981,24 @@ if _last_section not in SECTIONS:
     st.session_state.last_section = _last_section
 ui_guard.repair_choice_state(st.session_state, "section",
                              SECTIONS, _last_section)
-with st.container(key="section_nav"):
-    section = st.segmented_control("Section", SECTIONS, key="section", label_visibility="collapsed")
-if section not in SECTIONS:  # tapping the open section again un-picks it; keep showing it
+# Side menu instead of a swipeable pill row: all 10 sections in one list,
+# each a full-width row, so any of them is one tap away (the pill row hid
+# most of them off screen on a phone).
+with _menu_slot:
+    st.markdown("### ☰ Menu")
+    section = st.radio("Section", SECTIONS, key="section", label_visibility="collapsed")
+    st.divider()
+if section not in SECTIONS:
     section = _last_section
 st.session_state.last_section = section
+# Main page: a Menu button that opens the side menu, and where you are.
+st.html(f'<div class="bb-topbar"><button type="button" class="bb-menu-open">☰&nbsp;Menu</button>'
+        f'<span class="bb-where">{_esc(section)}</span></div>')
+try:
+    with st.container(key="js_side_menu"):
+        st.html(_SIDE_MENU_JS, unsafe_allow_javascript=True)
+except Exception:
+    pass
 if section == "🏟️ Tonight":
     # Auto-load only on Tonight: opening Record/Settings/Sim must not
     # block on (or spend credits for) a board pull.
