@@ -97,9 +97,13 @@ def why_pick(r, limit=3):
     reasons, risks = [], []
     p, e = _prob_pct(r), _edge(r)
     if p is not None:
-        reasons.append(f"Model gives it a {p:.0f}% chance to hit.")
+        reasons.append(f"The app gives it a {p:.0f}% chance to hit.")
     if e is not None and e > 0:
-        reasons.append(f"Price is {e:+.1f} pts better than fair — that's the edge.")
+        if r.get("edge_kind") == "model":
+            # edge_pp on a board row is the app against the books' no-vig chance.
+            reasons.append(f"{e:.1f} pts above the books' fair chance.")
+        else:
+            reasons.append(f"Price is {e:+.1f} pts better than fair — that's the edge.")
     for c in r.get("profile_checks") or []:
         label, detail = c.get("label") or "", (c.get("detail") or "").strip()
         text = f"{label}: {detail}" if detail else label
