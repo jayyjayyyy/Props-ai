@@ -14,6 +14,7 @@ curated set of nickname first names. legacy_player_key is the old key,
 kept only so stored Supabase rows written before this change can still be
 found during the transition.
 """
+import functools
 import re
 import unicodedata
 
@@ -39,7 +40,19 @@ def _fold(s):
 
 def player_key(name):
     """Canonical match key: accent-folded, hyphen-split, initials merged,
-    trailing suffix stripped, nickname first names unified."""
+    trailing suffix stripped, nickname first names unified. Remembered per name: a game page
+    asks for the same few dozen names thousands of times."""
+    if isinstance(name, str):
+        return _player_key_str(name)
+    return _player_key_uncached(name)
+
+
+@functools.lru_cache(maxsize=20000)
+def _player_key_str(name):
+    return _player_key_uncached(name)
+
+
+def _player_key_uncached(name):
     s = _fold(name).replace("-", " ").replace("'", "").replace(".", "")
     words = re.sub(r"[^a-z ]", " ", s).split()
     while words and words[-1] in _SUFFIXES:

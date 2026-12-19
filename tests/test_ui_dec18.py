@@ -139,3 +139,11 @@ def test_a_ring_gauge_is_small_and_still_lights_its_ticks():
     assert svg.count('stroke-dasharray="1.5 6.529"') == 2                # dim ticks, then the lit ones
     assert ns["ring"](0, size=86).count('stroke-dasharray="1.5 6.529"') == 2   # the first tick is always lit
     assert ">64%<" in svg
+
+
+def test_lean_panel_reads_graded_rows_through_a_cache():
+    app = _src("app.py")
+    i = app.index("def _cached_over_lean(")
+    assert "@st.cache_data(ttl=600" in app[i - 80:i]
+    panel = app[app.index("def over_lean_panel("):app.index("def side_cell(")]
+    assert "_cached_over_lean() if rows is None" in panel and "core.validation_rows()" not in panel

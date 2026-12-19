@@ -3016,10 +3016,17 @@ def accuracy_check_panel(rows=None):
         for n in acc["nights"]]), width="stretch", hide_index=True)
 
 
+@st.cache_data(ttl=600, show_spinner=False, max_entries=1)
+def _cached_over_lean():
+    """The lean panel's numbers: the graded-board read is ~17k rows, so it is read at most every
+    10 minutes, not on every tap of the Record page."""
+    return experience.over_lean(core.validation_rows())
+
+
 def over_lean_panel(rows=None):
     """Did the Over chances match how often Overs hit? The sim's lean, per sport and market."""
     try:
-        lean = experience.over_lean(core.validation_rows() if rows is None else rows)
+        lean = _cached_over_lean() if rows is None else experience.over_lean(rows)
     except Exception as e:
         core.log_fail("app", e)
         return
