@@ -254,3 +254,19 @@ def test_espn_day_fetches_once_when_many_threads_ask():
     finally:
         core.get = was
         core._ESPN_DAY_MISS.clear()
+
+
+def test_a_lines_model_breakdown_shows_once_not_on_both_sides():
+    ns = _app_fn("_pair_detail", "best_verdict")
+    calls = []
+    ns["side_detail"] = lambda r, breakdown=True, other=None: calls.append((r["side"], breakdown, other and other["side"])) or ""
+    m = {"prob": 60, "checks": [{"label": "x", "prob": 0.6}]}
+    ns["_pair_detail"]({"side": "Over", "model": m}, {"side": "Under", "model": m})
+    assert calls == [("Over", True, None), ("Under", False, "Over")]
+    calls.clear()
+    ns["_pair_detail"]({"side": "Over", "model": None}, {"side": "Under", "model": m})
+    assert calls == [("Over", True, None), ("Under", True, None)]     # no breakdown above: keep it
+    note = _app_fn("_mirror_note", "market_rows", {"side_label": lambda r: "Over 24.5"})["_mirror_note"]
+    out = note({"model": {"prob": 41.6}}, {"side": "Over"})
+    assert "Stats model 42%" in out and "Over 24.5" in out
+    assert note({"model": None}, None) == ""

@@ -3096,7 +3096,10 @@ def side_cell(r, solo=False):
     <div class="od">{dots_html(r.get('l10_marks'))}</div>{model_tag(r)}<div class="od gi">{icons}</div>{tag}</div>""")
 
 
-def side_detail(r):
+def side_detail(r, breakdown=True, other=None):
+    """breakdown False: the stats model's checks are the mirror image of the other side's (the
+    same games, 1 - p), so this side names its model % and points there instead of repeating
+    a dozen rows. Halves Every player's page weight."""
     r = ui_guard.render_row(r)
     if not r:
         return ""
@@ -3104,7 +3107,16 @@ def side_detail(r):
     extra = f" · season {f['season'][1]}/{f['season'][2]}" if f.get("season") and f["season"][2] else ""
     xl = "".join(f'<div class="xl">{x}</div>' for x in extra_lines(r))
     return H(f"""<div class="gw" style="margin-top:6px"><b>{r['pick']} —
-    app {r['prob']:.0f}%{f" · books {ui_panels.books_pct(r):.0f}%" if ui_panels.books_pct(r) is not None else ""} · {r['ev']:+.1f}% EV at {ui_panels.price_vs(r)}</b>{extra}</div>{xl}{gates_html(r)}{model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')), compact=True)}""")
+    app {r['prob']:.0f}%{f" · books {ui_panels.books_pct(r):.0f}%" if ui_panels.books_pct(r) is not None else ""} · {r['ev']:+.1f}% EV at {ui_panels.price_vs(r)}</b>{extra}</div>{xl}{gates_html(r)}{model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')), compact=True) if breakdown else _mirror_note(r, other)}""")
+
+
+def _mirror_note(r, other):
+    m = r.get("model")
+    if not isinstance(m, dict) or ui_guard.finite(m.get("prob"), None) is None:
+        return ""
+    where = _esc(side_label(other)) if other else "the other side"
+    return (f'<div class="xl">Stats model {float(m["prob"]):.0f}% — same checks as {where}, '
+            f'mirrored. Open its breakdown above.</div>')
 
 
 def market_rows(rows):
@@ -3155,7 +3167,16 @@ def market_block(mk, line, sides, alts=None, team_names=None):
     # Only one side priced: it takes both columns instead of sitting beside an empty box.
     cells = side_cell(a or b, solo=True) if bool(a) != bool(b) else side_cell(a) + side_cell(b)
     return H(f"""<details class="pm"><summary><div class="mk">{lab}</div>{cells}</summary>
-    <div class="pmb">{side_detail(a)}{side_detail(b)}{alt_table(mk, alts)}</div></details>""")
+    <div class="pmb">{_pair_detail(a, b)}{alt_table(mk, alts)}</div></details>""")
+
+
+def _pair_detail(a, b):
+    """Both sides' details; the stats model breakdown goes once, under the first side that has
+    one, since the other side's is the same checks mirrored."""
+    has = lambda r: bool(r) and isinstance(r.get("model"), dict) and bool(r["model"].get("checks"))
+    if has(a) and has(b):
+        return side_detail(a) + side_detail(b, breakdown=False, other=a)
+    return side_detail(a) + side_detail(b)
 
 
 def best_verdict(rs):
