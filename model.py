@@ -27,6 +27,18 @@ import usage_feeds
 from core import ESPN, ESPN_WEB, LOCAL_TZ, cache, get, pkey, stat_value
 
 import time as _time
+
+
+def get_obj(url, **params):
+    """This module's get() for ESPN feeds that answer with a JSON object; any other reply is
+    raised so the caller's except path handles it (see core.get_obj). Uses this module's get,
+    so a test that replaces it still applies."""
+    data, remaining = get(url, **params)
+    if not isinstance(data, dict):
+        raise ValueError(f"unexpected reply ({type(data).__name__})")
+    return data, remaining
+
+
 LOADED_AT = _time.time()  # app.py reloads this file when it changes on disk
 
 # Big, smooth stats get a normal curve; small counts (threes, shots, TDs...) get Poisson.
@@ -682,7 +694,7 @@ def group_of(kind, pos):
 def box_lines(espn_path, kind, eid):
     """[(team id, group, stats)] for every player in a finished game."""
     try:
-        s, _ = get(f"{ESPN}/{espn_path}/summary", event=eid)
+        s, _ = get_obj(f"{ESPN}/{espn_path}/summary", event=eid)
     except Exception:
         return []
     out = {}
@@ -1200,7 +1212,7 @@ def starter_check(kind, espn_path, name, pos, market, opp_starter, my_starter, g
 def nba_starters(espn_path, eid):
     """{player key: starter?} once ESPN posts tonight's box score (about 30 min before tip)."""
     try:
-        s, _ = get(f"{ESPN}/{espn_path}/summary", event=eid)
+        s, _ = get_obj(f"{ESPN}/{espn_path}/summary", event=eid)
     except Exception:
         return {}
     out = {}
@@ -1220,7 +1232,7 @@ def nhl_usage(espn_path, team_id):
     per = {}
     for eid in games:
         try:
-            s, _ = get(f"{ESPN}/{espn_path}/summary", event=eid)
+            s, _ = get_obj(f"{ESPN}/{espn_path}/summary", event=eid)
         except Exception:
             continue
         for team in s.get("boxscore", {}).get("players", []):
@@ -2157,7 +2169,7 @@ LEAGUE_SLUG = {"NBA": "nba", "NHL": "nhl", "NFL": "nfl", "MLB": "mlb",
 @cache(3600, max_entries=24, max_bytes=4*1024*1024)
 def search_players(sport, q):
     try:
-        data, _ = get("https://site.web.api.espn.com/apis/common/v3/search", query=q, limit=40, type="player")
+        data, _ = get_obj("https://site.web.api.espn.com/apis/common/v3/search", query=q, limit=40, type="player")
     except Exception:
         return []
     slug = LEAGUE_SLUG[sport]
@@ -2192,7 +2204,7 @@ def profile(sport, pid):
 def next_game(sport, team_id):
     espn_path = core.SPORTS[sport][1]
     try:
-        data, _ = get(f"{ESPN}/{espn_path}/teams/{team_id}/schedule")
+        data, _ = get_obj(f"{ESPN}/{espn_path}/teams/{team_id}/schedule")
     except Exception:
         return None
     today = datetime.now(timezone.utc).isoformat()[:10]
@@ -2217,7 +2229,7 @@ def next_game(sport, team_id):
 def teams(sport):
     espn_path = core.SPORTS[sport][1]
     try:
-        data, _ = get(f"{ESPN}/{espn_path}/teams", limit=400)
+        data, _ = get_obj(f"{ESPN}/{espn_path}/teams", limit=400)
     except Exception:
         return []
     ts = data.get("sports", [{}])[0].get("leagues", [{}])[0].get("teams", [])
