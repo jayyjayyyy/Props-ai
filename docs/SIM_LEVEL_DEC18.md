@@ -558,3 +558,20 @@ NFL first-half and first-quarter lines and the NHL first-period total had the sa
 `learn.GUARD_TIGHT_PERIODS` gives these lines the same 1-point default.
 
 I also re-tuned the NFL team model itself against six seasons of closing lines (half-life, regression and margin/total spread). The best settings got about 0.005 closer to the books but stayed 0.01–0.02 behind them on every line. With the 1-point hold in place that would barely change a shipped number, so the team model's settings are unchanged.
+
+### Team totals and NBA period lines
+
+The same check on NBA and on team totals (graded lines; Brier for books / app / held within 1 pt):
+
+| Lines | Books | App | Held |
+|---|---|---|---|
+| NBA team total (148) | 0.2504 | 0.2532 | 0.2507 |
+| NHL team total (90) | 0.2347 | 0.2361 | 0.2344 |
+| NBA 1H total (88) | 0.2509 | 0.2606 | 0.2511 |
+| NBA 1H spread (80) | 0.2518 | 0.2546 | 0.2526 |
+| NBA 1Q total (82) | 0.2504 | 0.2525 | 0.2506 |
+| NBA 1Q spread (76) | 0.2499 | 0.2519 | 0.2509 |
+
+These get the 1-point default too. NBA full-game spread, total and moneyline keep the 5-point default: the app beat the books on the spread (0.2484 vs 0.2510) and on the game total since Dec 15.
+
+Tried and dropped: a "dud game" share for NFL yards props (any player can have a near-zero game). The stats model is 2–4 points high on alternate lines well below his average. But the best share differed between the 2025 and 2026 seasons, and the gain was under 0.001.

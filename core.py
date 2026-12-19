@@ -6239,8 +6239,8 @@ def learn_summary():
             for k, v in sorted(g.items())) + ". Your graded bets showed it helps."))
     else:
         out.append(("Market guard", f"Every chance stays within {learn_mod.GUARD_CAP * 100:g} pts of the "
-                    "books (1 pt for NHL moneyline, puck line and first-period lines and every NFL game, "
-                    "half and quarter line, where the "
+                    "books (1 pt for team totals, NBA and NFL half and quarter lines, NHL moneyline, puck "
+                    "line and first-period lines, and every NFL game line, where the "
                     "books alone have scored best). A different limit turns on per sport once graded "
                     "games show it helps."))
     lean = {k: v for k, v in (learn_mod.STATE.get("sim_lean") or {}).items() if v}
