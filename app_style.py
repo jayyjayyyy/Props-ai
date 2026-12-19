@@ -218,6 +218,7 @@ BASE_CSS = """
   .g-caution {background: rgba(255,176,32,.14); color: var(--heat);}
   .gw {font-size: .82rem; color: var(--chalk); padding: 3px 0; opacity: .92;}
   .gw b {color: var(--chalk);} .gw ul {margin: 2px 0 0 18px; padding: 0;}
+  .gt.g-more {background: rgba(255,255,255,.06); color: #C5D0DC; border-color: rgba(255,255,255,.14);}
   /* Close shots: what each near-miss still needs, under its card */
   .cs {margin: 6px 0 2px; padding: 8px 10px; border-radius: 10px; border-left: 3px solid #F5A524;
        background: rgba(245,165,36,.08);}

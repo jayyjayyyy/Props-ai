@@ -694,6 +694,7 @@ def verdict_pill(r):
 
 
 ICON_FALLBACK = {"fail": "❌", "pending": "⏳"}
+CHIP_ROOM = 6   # named not-passed chips on a compact card before the rest fold into "+N more"
 
 
 def gates_html(r, detail=True):
@@ -711,6 +712,8 @@ def gates_html(r, detail=True):
         f'<span class="gt g-{gates.get(g, ("na", ""))[0]}">'
         f'{GATE_ICON.get(gates.get(g, ("na", ""))[0], "➖")} {g}</span>'
         for g in GATES)
+    if not detail and isinstance(r.get("_close"), dict):
+        return ""  # Close shots lists every missed check under the card, with what it needs
     if not detail:
         # One line on a phone: the passes collapse to a count, and only the
         # gates that did not pass are named.
@@ -725,10 +728,18 @@ def gates_html(r, detail=True):
         # visible — compact must never hide why a bet is not a play.
         # Profile checks that failed sit on the same line as the gates, so a
         # "No bet" card shows its reason right beside "✅ 5 gates".
+        named = {g.lower() for g in not_ok}
+        prof = [c for c in (r.get("profile_checks") or [])
+                if isinstance(c, dict) and c.get("status") in ("fail", "pending")
+                and not c.get("demoted") and str(c.get("label") or "").lower() not in named]
+        # A dozen red chips took four rows of a phone card. Name the first few (failed before
+        # pending); the rest count into one chip, and "Why this bet" lists them all.
+        prof.sort(key=lambda c: c.get("status") != "fail")
+        room = max(0, CHIP_ROOM - len(not_ok))
         bad = "".join(f'<span class="gt g-{c.get("status")} g-prof">{ICON_FALLBACK.get(c.get("status"), "⚠️")} '
-                      f'{_esc(c.get("label"))}</span>'
-                      for c in (r.get("profile_checks") or [])
-                      if c.get("status") in ("fail", "pending") and not c.get("demoted"))
+                      f'{_esc(c.get("label"))}</span>' for c in prof[:room])
+        if len(prof) > room:
+            bad += f'<span class="gt g-more">+{len(prof) - room} more</span>'
         return f'<div class="gates">{chips}{bad}</div>'
     why = "".join(
         f'<div class="gw"><b>{GATE_ICON.get(gates.get(g, ("na", ""))[0], "➖")} {g}</b> '
@@ -1497,6 +1508,11 @@ def share_button(r, key, lazy=False):
     name = re.sub(r"[^A-Za-z0-9]+", "-", f"{r['player/team']} {r['pick']}").strip("-")[:60] or "pick"
     st.download_button("📤 Share", data=png, file_name=f"{name}.png", mime="image/png", key=f"sh_{key}",
                        width="stretch")
+
+
+def _go_section(name):
+    """Button callback: open another section on the next run (the nav reads this first)."""
+    st.session_state["pending_section"] = name
 
 
 def _close_note(r):
@@ -3874,6 +3890,9 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
             "PLAY checks run closer to game time when prices refresh." if far_only else
             "Nothing passes the checks in tonight's pulled games yet — no forced picks."),
             unsafe_allow_html=True)
+        if not far_only:
+            st.button("🎯 See the close shots — bets nearest to a play", key="to_close_shots",
+                      width="stretch", on_click=_go_section, args=("🎯 Close shots",))
     if books_seen:
         # Below the cards, collapsed: picking your book is a once-ever
         # setting, not something between Justin and the first pick. The
@@ -7506,8 +7525,16 @@ def games_tonight(sp):
     return len(gs) if isinstance(gs, (list, tuple)) else 0, day
 
 
+def slate_night(now=None):
+    """The night whose games are on the board: until 6 AM it is still last night's slate
+    (a 12:30 AM check of Friday's late games read "Saturday night")."""
+    now = now or datetime.now(LOCAL_TZ)
+    return now - timedelta(days=1) if now.hour < 6 else now
+
+
+_night = slate_night()
 st.markdown(H(f"""<div class="mast"><div class="wm">Better Bets <i>AI</i></div>
-<div class="dt"><b>{datetime.now(LOCAL_TZ):%A night}</b>{datetime.now(LOCAL_TZ):%b %-d}</div></div>"""),
+<div class="dt"><b>{_night:%A night}</b>{_night:%b %-d}</div></div>"""),
             unsafe_allow_html=True)
 _mem = core.memory_guard_check()
 ui_panels.health_banner()
