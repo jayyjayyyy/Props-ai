@@ -862,6 +862,22 @@ def test_incomplete_gamma_and_lopsided_curve():
 
 def test_lopsided_curve_is_a_trial_until_results_back_it():
     import model
+    saved_on = set(model.SKEW_ON)
+    model.SKEW_ON.clear()      # NFL yards start on the lopsided curve (SKEW_DEFAULT); test from the bell
+    try:
+        _lopsided_trial(model)
+    finally:
+        model.SKEW_ON.clear()
+        model.SKEW_ON.update(saved_on)
+
+
+def test_nfl_yards_start_on_the_lopsided_curve():
+    import model
+    assert {"Rec Yds", "Rush Yds", "Rush+Rec Yds"} <= model.SKEW_DEFAULT
+    assert "Pass Yds" not in model.SKEW_DEFAULT
+
+
+def _lopsided_trial(model):
     vals = [10, 95, 22, 61, 15, 40, 120, 33, 18, 70, 25, 48]
     bell, _ = model.model_prob(vals, 39.5, "Under", "Rec Yds", sport="NFL")
     skew, _ = model.model_prob(vals, 39.5, "Under", "Rec Yds", sport="NFL", shape="skew")

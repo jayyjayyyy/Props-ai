@@ -5947,6 +5947,11 @@ def _learn_impl():
     # Curve shape and the trial checks: each turns on only when graded picks say it helps.
     model.SKEW_ON.clear()
     skew_on, LEARN_REPORT["skew"] = learn_mod.fit_skew(oldest, set(model.SKEW_SHIFT))
+    for _mk in model.SKEW_DEFAULT:
+        # A starting default stays until the market has enough graded picks to decide itself.
+        _r = LEARN_REPORT["skew"].get(_mk)
+        if not _r or (not _r.get("adopted") and str(_r.get("reason", "")).startswith("need")):
+            skew_on.add(_mk)
     model.SKEW_ON.update(skew_on)
     model.TRIAL_ON.clear()
     trial_on, LEARN_REPORT["trials"] = learn_mod.fit_trials(oldest, model.TRIAL_KEYS, model.TRIAL_SHARE)
