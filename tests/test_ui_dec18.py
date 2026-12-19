@@ -95,3 +95,47 @@ def test_lean_bars_say_which_way_and_by_how_much():
     assert ui_panels.lean_bars([]) == "" and ui_panels.lean_bars(None) == ""
     app = _src("app.py")
     assert "over_lean_panel()" in app and "def over_lean_panel(rows=None):" in app
+
+
+# ---------- page weight: Every player and the gauges ----------
+
+def _app_fn(name, end, extra=None):
+    import html
+    import sys
+    sys.path.insert(0, ROOT)
+    import ui_guard
+    src = _src("app.py")
+    ns = {"ui_guard": ui_guard, "_esc": html.escape, "GAUGE_N": [0], "H": lambda x: x,
+          "level_color": lambda p: "#2BD47D", **(extra or {})}
+    exec(src[src.index(f"def {name}("):src.index(f"def {end}(")], ns)
+    return ns
+
+
+def test_every_player_uses_the_compact_model_breakdown():
+    ns = _app_fn("model_table", "accuracy_check_panel")
+    checks = [{"key": f"k{i}", "label": f"Check {i}", "prob": 0.4 + i / 50, "n": 10,
+               "detail": f"Detail for check {i}"} for i in range(15)]
+    checks.append({"key": "t", "label": "Trial check", "prob": 0.6, "n": 3, "detail": "not counted", "trial": True})
+    m = {"prob": 63.0, "line": 24.5, "side": "Over", "checks": checks, "notes": ["Blowout risk"]}
+    ns["ring"] = lambda pct, size=86, **k: "<svg>" + "x" * 1800 + "</svg>"
+    ns["tap_gauge"] = lambda r, label, why: r
+    ns["check_why"] = lambda c, m, who=None: ""
+    full = ns["model_table"](m, ("P", "Points"))
+    small = ns["model_table"](m, ("P", "Points"), compact=True)
+    assert "Stats model breakdown (63%, 16 checks)" in small and "<svg" not in small
+    assert small.count('class="mcr"') == 16 and small.count('class="mcp"') == 15    # trial row has no %
+    assert "Detail for check 14" in small and "Blowout risk" in small
+    assert len(small) * 5 < len(full)
+    src = _src("app.py")
+    side = src[src.index("def side_detail("):src.index("def market_rows(")]
+    assert "compact=True" in side
+    assert "model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))" in src   # cards keep the rings
+
+
+def test_a_ring_gauge_is_small_and_still_lights_its_ticks():
+    ns = _app_fn("ring", "gauge")
+    svg = ns["ring"](64, size=86)
+    assert len(svg) < 2200 and "<line " not in svg
+    assert svg.count('stroke-dasharray="1.5 6.529"') == 2                # dim ticks, then the lit ones
+    assert ns["ring"](0, size=86).count('stroke-dasharray="1.5 6.529"') == 2   # the first tick is always lit
+    assert ">64%<" in svg
