@@ -55,7 +55,8 @@ def load(data_dir, seasons):
                  "sp": {r["AWAY_TEAM_ID"]: r["AWAY_START_PIT_ID"], r["HOME_TEAM_ID"]: r["HOME_START_PIT_ID"]},
                  "lineups": {r["AWAY_TEAM_ID"]: [r[f"AWAY_LINEUP{i}_BAT_ID"] for i in range(1, 10)],
                              r["HOME_TEAM_ID"]: [r[f"HOME_LINEUP{i}_BAT_ID"] for i in range(1, 10)]},
-                 "score": (int(r["AWAY_SCORE_CT"]), int(r["HOME_SCORE_CT"]))}
+                 "score": (int(r["AWAY_SCORE_CT"]), int(r["HOME_SCORE_CT"])),
+                 "temp": int(r["TEMP_PARK_CT"] or 0) or None}
             games.append(g)
     return bat, pit, hands, box, games
 
