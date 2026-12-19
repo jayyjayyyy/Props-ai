@@ -524,3 +524,24 @@ next to the books instead of 20% scored slightly better on points (0.2394 to 0.2
 Pts+Reb+Ast, and slightly worse on assists and threes, with the best weight changing night to
 night. Too thin to change by hand; the learned blend (`engine.BLEND`) will move it once graded
 results from the new sims come in.
+
+## Dec 19: NHL and NFL game lines held at the books
+
+The app's NHL and NFL game-line chances strayed 1–4 points from the books and lost to them. Graded boards since mid-November, Brier (lower is better):
+
+| Market | Books | App before | Held within 1 pt |
+|---|---|---|---|
+| NHL moneyline (74) | 0.2534 | 0.2584 | 0.2546 |
+| NHL puck line (78) | 0.2047 | 0.2097 | 0.2056 |
+| NHL game total (140) | 0.2467 | 0.2460 | 0.2463 |
+| NHL team total (86) | 0.2358 | 0.2377 | 0.2357 |
+| NFL moneyline (8) | 0.1055 | 0.1219 | 0.1098 |
+| NFL spread (14) | 0.2446 | 0.2613 | 0.2489 |
+| NFL game total (16) | 0.2464 | 0.2657 | 0.2482 |
+| NFL team total (22) | 0.2357 | 0.2715 | 0.2411 |
+
+NFL has few live games, so the team model was also replayed on six seasons (2021–2026 regular season, weeks 6+, 1,070 games, team ratings built only from earlier weeks) against the nflverse closing lines. Books alone: spread 0.2496, total 0.2496, moneyline 0.2044. Every share of the model's number made all three worse (5%: 0.2498 / 0.2500 / 0.2047; 20%: 0.2508 / 0.2517 / 0.2060). The model alone: 0.2649 / 0.2704 / 0.2217.
+
+Change: `learn.GUARD_CAP_MARKET` sets a 1-point default guard for NHL moneyline and spread and for all four NFL game lines. These markets don't borrow a wider sport-level or pooled cap, and the guard learner judges any looser cap against the 1-point default. NHL totals and NBA game lines keep the 5-point default.
+
+Also fixed: tests/test_models.py stubbed `teams.rating` at import time, which broke `test_teams_rating_regresses_toward_last_season` in a full run. The stub is now a per-file fixture.

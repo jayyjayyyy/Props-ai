@@ -9,6 +9,8 @@ import teams  # noqa: E402
 
 H = {"rating": 4.0, "margin": 4.0, "sos": 0.0, "n": 30, "env": 228.0, "league_total": 226.0, "pf": 116.0, "pa": 112.0}
 A = {"rating": -1.0, "margin": -1.0, "sos": 0.0, "n": 30, "env": 224.0, "league_total": 226.0, "pf": 112.0, "pa": 113.0}
+# The real rating function stays reachable for tests in other files collected after this one.
+teams.__dict__.setdefault("_real_rating", teams.rating)
 teams.rating = lambda sport, tid: H if tid == "h" else A
 teams.pace = lambda sport, tid, n=10: None
 

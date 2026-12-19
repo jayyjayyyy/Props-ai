@@ -166,9 +166,9 @@ def test_teams_rating_regresses_toward_last_season():
     teams.season = lambda espn, tid: gl
     try:
         game_cal.TEAM_PRIORS["NBA"] = {}
-        r0 = teams.rating.__wrapped__("NBA", "h")
+        r0 = getattr(teams, "_real_rating", teams.rating).__wrapped__("NBA", "h")
         game_cal.TEAM_PRIORS["NBA"] = {"h": 6.0}
-        r1 = teams.rating.__wrapped__("NBA", "h")
+        r1 = getattr(teams, "_real_rating", teams.rating).__wrapped__("NBA", "h")
         assert abs(r0["rating"]) < 1e-9 and r1["prior"] == 6.0
         assert 0 < r1["rating"] < 6.0 and abs(r1["rating"] - (1 - r1["shrink"]) * 6.0) < 1e-9
     finally:
