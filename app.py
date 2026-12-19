@@ -1737,7 +1737,13 @@ def best_parlay_section(min_prob):
             f"{n_games} game{'s' if n_games != 1 else ''} saved tonight with a usable leg. "
             "Pull more games (Tonight or Scan) and this fills in."), unsafe_allow_html=True)
         return
+    # The runners-up share most legs with the best one: they sit folded under it.
+    more = None
     for i, sl in enumerate(slips):
+        if i == 1:
+            n_more = len(slips) - 1
+            more = st.expander(f"{n_more} more 5-leg option{'s' if n_more != 1 else ''}")
+        box = st if more is None else more
         d, legs = sl["detail"], sl["legs"]
         prob, dec, book = sl["prob"], d.get("dec"), d.get("book")
         t = sl["tiers"]
@@ -1751,7 +1757,7 @@ def best_parlay_section(min_prob):
             f'<span class="nl-c">{(core.canonical_prob(l) or 0):.0%}</span></div>'
             for l in legs)
         ev_s = f"{sl['ev']:+.0%}" if sl.get("ev") is not None else "—"
-        st.markdown(H(
+        box.markdown(H(
             f'<div class="night"><div class="night-h"><span>{head} · {mix}</span>'
             f'<span><b>{prob:.1%}</b> to hit · {american(dec) if dec and dec > 1 else "—"}'
             f'{" at " + _esc(book) if book else ""} · edge <b>{ev_s}</b></span></div>{leg_rows}'
@@ -1759,10 +1765,8 @@ def best_parlay_section(min_prob):
             f'<div class="night"><div class="night-h"><span>{head} · {mix}</span>'
             f'<span><b>{prob:.1%}</b> to hit</span></div>{leg_rows}</div>'),
             unsafe_allow_html=True)
-        st.button("🎰 Load into slip" if i == 0 else f"Load option {i + 1}", key=f"night_load_{i}",
-                  on_click=_load_slip, args=(legs,), width="stretch")
-        if i == 0 and len(slips) > 1:
-            st.caption("Two more 5-leg options below.")
+        box.button("🎰 Load into slip" if i == 0 else f"Load option {i + 1}", key=f"night_load_{i}",
+                   on_click=_load_slip, args=(legs,), width="stretch")
 
 
 def parlay_tab(rows, n_games):
@@ -2994,7 +2998,7 @@ def accuracy_check_panel(rows=None):
         for n in acc["nights"]]), width="stretch", hide_index=True)
 
 
-def side_cell(r):
+def side_cell(r, solo=False):
     if not r:
         return '<div class="sd"><div class="od">—</div></div>'
     cls = {"PLAY": " play", "HIGH": " hi"}.get(r.get("verdict"), "")
@@ -3005,6 +3009,8 @@ def side_cell(r):
                     for g in GATES) if gates else ""
     b = ui_panels.books_pct(r)
     bks = f'<div class="od bkp">books {b:.0f}%</div>' if b is not None else ""
+    if solo:
+        cls += " solo"
     return H(f"""<div class="sd{cls}"><div class="pc" style="color:{level_color(r['prob'])}">{r['prob']:.0f}%</div>{bks}
     <div class="od">{side_label(r)} · <b>{ui_panels.price_vs(r)}</b></div><div class="od">{'Kalshi' if ui_panels.kalshi_quote(r) else r['book']}</div>
     <div class="od">{dots_html(r.get('l10_marks'))}</div>{model_tag(r)}<div class="od gi">{icons}</div>{tag}</div>""")
@@ -3066,7 +3072,9 @@ def market_block(mk, line, sides, alts=None, team_names=None):
     else:
         a, b = sides.get("Over") or sides.get("Yes"), sides.get("Under") or sides.get("No")
     lab = f"<b>{mk.replace('+', '+&#8203;')}</b>" + (f"<br>{fmt_line(line, mk)}" if line is not None and not mk.endswith("Spread") else "")
-    return H(f"""<details class="pm"><summary><div class="mk">{lab}</div>{side_cell(a)}{side_cell(b)}</summary>
+    # Only one side priced: it takes both columns instead of sitting beside an empty box.
+    cells = side_cell(a or b, solo=True) if bool(a) != bool(b) else side_cell(a) + side_cell(b)
+    return H(f"""<details class="pm"><summary><div class="mk">{lab}</div>{cells}</summary>
     <div class="pmb">{side_detail(a)}{side_detail(b)}{alt_table(mk, alts)}</div></details>""")
 
 
@@ -3116,6 +3124,7 @@ def game_header(gv, score=None):
 
 
 VIEW_OPTS = ["All", "🔥 + ✅", "✅ only"]
+VIEW_LABEL = {"All": "All bets", "🔥 + ✅": "🔥 60%+ and ✅", "✅ only": "✅ Plays"}   # what the chips say
 
 
 def openers_button(gv, min_prob):
@@ -3230,6 +3239,7 @@ def game_view(gv, min_prob):
 
     ui_guard.repair_choice_state(st.session_state, "view", VIEW_OPTS, "All")
     view = st.segmented_control("Show", VIEW_OPTS, key="view", label_visibility="collapsed",
+                                format_func=lambda v: VIEW_LABEL.get(v, v),
                                 **({} if "view" in st.session_state else {"default": "All"})) or "All"
     present_set = {r["market"] for r in rows}
     present = [m for m in MARKET_NAMES.values() if m in present_set]

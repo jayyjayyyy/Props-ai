@@ -534,6 +534,11 @@ BASE_CSS = """
   .pm .mk b {overflow-wrap: anywhere; font-size: .98rem;}
   .sd {min-width: 0; overflow: hidden;}
   .sd .dots {display: flex; width: 100%; gap: 2px;}
+  /* One side priced: the cell spans both columns and lays its lines out in two columns. */
+  .sd.solo {grid-column: span 2; display: grid; grid-template-columns: auto minmax(0, 1fr);
+            column-gap: 12px; align-items: center;}
+  .sd.solo .pc {grid-row: 1 / span 7; font-size: 2rem;}
+  .sd.solo > :not(.pc) {grid-column: 2; min-width: 0;}
   .sd .dots i {flex: 1 1 0; max-width: 9px; width: auto; aspect-ratio: 1; height: auto;}
   .sd .od {white-space: nowrap;}
   .mast .wm {font-size: clamp(1.9rem, 9.4vw, 2.6rem); white-space: nowrap;}
@@ -936,6 +941,12 @@ BASE_CSS = """
   .nl-s {font-size: .72rem; color: var(--fog); white-space: nowrap;}
   .nl-w {min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
   .nl-w i {color: var(--fog); font-style: normal; font-size: .78rem;}
+  /* Phones: the pick goes under the name instead of being cut off with "...". */
+  @media screen and (max-width: 640px) {
+    .nl {align-items: start;}
+    .nl-w {white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.3;}
+    .nl-w b {display: block; overflow-wrap: anywhere;}
+  }
   .nl-p {font-variant-numeric: tabular-nums; color: var(--chalk);}
   .nl-c {font-variant-numeric: tabular-nums; color: var(--hit); font-weight: 700;}
   .night-f {margin-top: 6px; font-size: .82rem; color: var(--fog);} .night-f b {color: var(--chalk);}
