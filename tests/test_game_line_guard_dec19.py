@@ -1,13 +1,19 @@
 """NHL moneyline / puck line and every NFL game line sit within 1 point of the books by default."""
 import learn
 
-
-def _fresh(monkeypatch, state=None):
-    monkeypatch.setitem(learn.STATE, "guard", state or {})
+_SAVED = learn.STATE.get("guard")
 
 
-def test_tight_default_for_nhl_and_nfl_game_lines(monkeypatch):
-    _fresh(monkeypatch)
+def _restore():
+    learn.STATE["guard"] = _SAVED if _SAVED is not None else {}
+
+
+def _fresh(state=None):
+    learn.STATE["guard"] = state or {}
+
+
+def test_tight_default_for_nhl_and_nfl_game_lines():
+    _fresh()
     for sp, mk in [("NHL", "Moneyline"), ("NHL", "Spread"), ("NFL", "Moneyline"),
                    ("NFL", "Spread"), ("NFL", "Game Total"), ("NFL", "Team Total")]:
         assert learn.guard_spec(sp, mk) == (0.01, 1.0, "default")
@@ -16,20 +22,22 @@ def test_tight_default_for_nhl_and_nfl_game_lines(monkeypatch):
     # Unchanged elsewhere: NHL totals, NBA game lines, props.
     for sp, mk in [("NHL", "Game Total"), ("NHL", "Team Total"), ("NBA", "Spread"), ("NHL", "Points")]:
         assert learn.guard_spec(sp, mk)[0] == learn.GUARD_CAP
+    _restore()
 
 
-def test_tight_market_does_not_borrow_a_wider_sport_cap(monkeypatch):
-    _fresh(monkeypatch, {"NFL": {"cap": 0.10, "k": 1.0}, "*": {"cap": 0.07, "k": 1.0}})
+def test_tight_market_does_not_borrow_a_wider_sport_cap():
+    _fresh({"NFL": {"cap": 0.10, "k": 1.0}, "*": {"cap": 0.07, "k": 1.0}})
     assert learn.guard_spec("NFL", "Spread")[0] == 0.01
     assert learn.guard_spec("NFL", "Pass Yds")[0] == 0.10
-    _fresh(monkeypatch, {"NFL|Spread": {"cap": 0.03, "k": 0.8}})
+    _fresh({"NFL|Spread": {"cap": 0.03, "k": 0.8}})
     assert learn.guard_spec("NFL", "Spread") == (0.03, 0.8, "learned")
-    _fresh(monkeypatch, {"NHL|Moneyline": {"cap": 0.01, "k": 1.0, "kept": True}})
+    _fresh({"NHL|Moneyline": {"cap": 0.01, "k": 1.0, "kept": True}})
     assert learn.guard_spec("NHL", "Moneyline") == (0.01, 1.0, "default")
+    _restore()
 
 
-def test_fit_guard_judges_a_market_against_its_own_default(monkeypatch):
-    _fresh(monkeypatch)
+def test_fit_guard_judges_a_market_against_its_own_default():
+    _fresh()
     rows = []
     for i in range(400):   # the app strays 6 points and the books are right
         rows.append({"result": "win" if i % 2 else "loss", "sport": "NFL", "market": "Spread",
@@ -39,3 +47,4 @@ def test_fit_guard_judges_a_market_against_its_own_default(monkeypatch):
     assert not rep["NFL|Spread"].get("adopted")
     assert out["NFL|Spread"]["cap"] == 0.01 and out["NFL|Spread"]["kept"]
     assert learn.guard_spec("NFL", "Spread")[0] == 0.01
+    _restore()
