@@ -5809,7 +5809,9 @@ def _learn_impl():
     except Exception as _exc:
         log_fail("calibration nudge", _exc)
     try:
-        _l, LEARN_REPORT["sim_lean"] = learn_mod.fit_sim_lean(oldest)
+        import sim_cal
+        # Only the current full-roster sims' results teach the sim's own lean (see sim_cal).
+        _l, LEARN_REPORT["sim_lean"] = learn_mod.fit_sim_lean([r for r in oldest if sim_cal.keep_for_sim_lean(r)])
     except Exception as _exc:
         log_fail("sim lean", _exc)
     # Sharp tilt of the market anchor (Pinnacle / exchanges vs the full consensus).

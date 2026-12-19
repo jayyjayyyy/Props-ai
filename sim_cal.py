@@ -167,6 +167,21 @@ def _old_generation(row, bp):
         return False
 
 
+def keep_for_sim_lean(row):
+    """False for a full-roster sim row priced by an older generation of its sport's sim.
+
+    learn.fit_sim_lean learns how far the sim's own Over chance runs from what happened and
+    moves the next sim number by that much. Learned on the old NBA/NHL sims (which ran a few
+    points Under) it would lift the fixed sims' Overs that no longer need lifting. Light-sim
+    rows are a different simulator that did not change, so they stay."""
+    if not isinstance(row, dict):
+        return False
+    bp = row.get("book_probs") if isinstance(row.get("book_probs"), dict) else {}
+    if learn_mod._finite(bp.get("_meta_raw_sim_prob")) is None:
+        return True
+    return not _old_generation(row, bp)
+
+
 def current_generation(rows):
     """rows without the ones priced by an older generation of a sport's simulator.
     Applied to the real graded record (refit_from_core); refit() itself takes what
