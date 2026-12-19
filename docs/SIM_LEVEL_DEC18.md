@@ -339,6 +339,66 @@ on top and only uses results priced by the fixed sims.
 
 Not checked: the slopes against real book lines for the fixed sims. That needs graded games.
 
+## Fifth pass: NBA and NHL over/under by role
+
+The level was right on average but not for every kind of player. On the same walk-forward
+games (NBA 6,715 rotation player-games, NHL 13,183 skater-games):
+
+**NBA.** A bench player's minutes miss by more than a starter's (actual spread 6.6 minutes for
+a 12-18 minute player, 5.3 for a 33+ minute one; the sim had 5.3 and 6.2), and a starter rarely
+plays far over his usual minutes. Points did the same: a 6-point scorer landed outside the
+sim's middle 80% 32% of the time, a 20-point scorer 14%. Now: minutes spread by role
+(`minSlope` 0.14 around 26 minutes) with a starter's high side trimmed (`minHi` 0.55); the
+scoring night swings more for a small scorer and less for a big one (`ptsRole` 1.5, and
+`statRole` 2.0 for rebounds, assists and threes); a big scorer's night no longer leans to bad
+nights more than a small one's (`leanRole`); the team's points tilt slightly to its bigger
+scorers (`ptsTilt` 0.03; 20-point scorers were 0.5 points short).
+
+| | CRPS before / after | Over chance (went) before / after |
+|---|---|---|
+| Points | 3.565 / 3.540 | 0.488 / 0.487 (0.493) |
+| Pts+Reb+Ast | 4.506 / 4.479 | 0.496 / 0.497 (0.501) |
+| Assists | 1.051 / 1.049 | 0.462 / 0.461 (0.469) |
+| Threes | 0.689 / 0.688 | 0.394 / 0.392 (0.403) |
+
+Better in both seasons on points and Pts+Reb+Ast; rebounds, assists and threes about level.
+At the season-average lines a 6-point scorer's Over is now 0.427 said, 0.437 went (was 0.449 /
+0.438) and a 20-point scorer's 0.487 / 0.490 (was 0.475 / 0.488).
+
+**NHL.** Goals, assists and points ran 7-8% high, almost all of it in bottom-six forwards and
+third-pair defensemen (a sub-10-minute skater's goals +48%, assists +58%): every skater was
+pulled toward the average skater of his position. He is now pulled toward skaters of his
+position at his ice time (`tierPrior`: four bands each for forwards and defensemen), for shot,
+goal and assist rates and for shooting percentage. That fixed the bottom of the lineup and left
+the team's goals 4% high (3.14 a team-game against 3.01); `goalLvl` 0.93 takes that out of
+skater goals (empty-net goals are not scaled; shots are untouched).
+
+| | Over chance said / went: before | after | Brier before / after |
+|---|---|---|---|
+| Points | 0.385 / 0.369 | 0.368 / 0.369 | 0.2152 / 0.2144 |
+| Goals | 0.167 / 0.160 | 0.160 / 0.160 | 0.1268 / 0.1264 |
+| Assists | 0.271 / 0.259 | 0.259 / 0.259 | 0.1840 / 0.1834 |
+| Shots on goal | 0.435 / 0.436 | 0.436 / 0.436 | 0.2365 / 0.2361 |
+
+Better in both seasons on every row. Tried and dropped: raising the dress chance of skaters
+who sit sometimes (they dress 87-89% of the time with injuries taken out, the sim said 60-85%;
+fixing it pushed shots 2% low).
+
+The sim generation is 3 for both (`VERSION`), and the correction curves were refit on the
+new sims the same way as above (NHL goals keep a lean of -0.13: both seasons say the sim's
+close calls on goals still run high).
+
+**Real lines, Dec 12-17.** Priced again on the 1,741 NBA and 427 NHL props that were graded:
+
+| | Went over | Books said | Old sim + old curve | Now |
+|---|---|---|---|---|
+| NBA | 0.479 | 0.492 | 0.455 | 0.489 |
+| NHL | 0.447 | 0.450 | 0.402 | 0.411 |
+
+NBA now sits next to the books. NHL is 3.6 points under the books on these 10 games (mostly
+points and assists), which the two-season replay does not show; that is about one and a half
+standard errors, so it is left to the scheduled refit, which now takes only generation-3 rows.
+
 ## Calibration curve
 
 `dfs.CAL` was fitted on the old sim's numbers and is left as it is; its slopes were in line

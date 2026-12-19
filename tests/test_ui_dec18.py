@@ -70,7 +70,7 @@ def test_over_lean_reads_both_sides_in_over_space_and_counts_a_prop_once():
     assert abs(line["sim_went"] - 0.5) < 1e-9 and abs(line["books"] - 0.5) < 1e-9
     assert out["new"] == []                                 # nothing priced by the fixed sim yet
     # Rows stamped by the current sim are also shown on their own.
-    new = [_lean_row("NBA", "Points", "Over", 0.49, i < 20, 100 + i, v=2) for i in range(30)]
+    new = [_lean_row("NBA", "Points", "Over", 0.49, i < 20, 100 + i, v=3) for i in range(30)]
     out = experience.over_lean(rows + new)
     assert out["new"][0]["props"] == 30 and abs(out["new"][0]["sim"] - 0.49) < 1e-9
     assert out["all"][0]["props"] == 70
