@@ -219,6 +219,11 @@ BASE_CSS = """
   .gw {font-size: .82rem; color: var(--chalk); padding: 3px 0; opacity: .92;}
   .gw b {color: var(--chalk);} .gw ul {margin: 2px 0 0 18px; padding: 0;}
   .gt.g-more {background: rgba(255,255,255,.06); color: #C5D0DC; border-color: rgba(255,255,255,.14);}
+  .aut {margin: 6px 0; padding: 8px 10px; border-radius: 10px; background: rgba(255,90,95,.07);
+        border-left: 3px solid #FF5A5F;}
+  .aut-h {font-weight: 700; font-size: .86rem; color: var(--chalk);}
+  .aut-w {font-size: .82rem; color: #C5D0DC; margin-top: 2px;}
+  .aut-n {font-size: .8rem; color: var(--chalk); opacity: .85; margin-top: 3px; overflow-wrap: anywhere;}
   /* Close shots: what each near-miss still needs, under its card */
   .cs {margin: 6px 0 2px; padding: 8px 10px; border-radius: 10px; border-left: 3px solid #F5A524;
        background: rgba(245,165,36,.08);}

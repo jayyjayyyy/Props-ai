@@ -1510,6 +1510,24 @@ def share_button(r, key, lazy=False):
                        width="stretch")
 
 
+def _nice_day(v):
+    """'2026-12-19' -> 'Dec 19' (other text passes through, trimmed)."""
+    t = ui_guard.text(v, 60)
+    try:
+        return datetime.strptime(t[:10], "%Y-%m-%d").strftime("%b %-d") if len(t) >= 10 else t
+    except ValueError:
+        return t
+
+
+def _nice_night(v):
+    """'2026-12-18' -> 'Fri Dec 18' for the night-by-night tables."""
+    t = ui_guard.text(v, 60)
+    try:
+        return datetime.strptime(t[:10], "%Y-%m-%d").strftime("%a %b %-d")
+    except ValueError:
+        return t
+
+
 def _go_section(name):
     """Button callback: open another section on the next run (the nav reads this first)."""
     st.session_state["pending_section"] = name
@@ -2812,7 +2830,10 @@ def track_record():
             byv = done[done["verdict"].notna()].groupby("verdict").agg(
                 picks=("hit", "size"), hit_rate=("hit", "mean"), roi=("profit", "mean"))
             st.caption("By highlight")
-            st.dataframe(byv.style.format({"hit_rate": "{:.0%}", "roi": "{:+.1%}"}), width="stretch")
+            byv = byv.reset_index().rename(columns={"verdict": "Rated", "picks": "Picks",
+                                                    "hit_rate": "Hit rate", "roi": "ROI"})
+            st.dataframe(byv.style.format({"Hit rate": "{:.0%}", "ROI": "{:+.1%}"}),
+                         width="stretch", hide_index=True)
         try:
             # Running profit: 1 unit on every graded highlighted pick
             # (PLAY/HIGH), by sport. The whole board is learning data,
@@ -2854,8 +2875,17 @@ def track_record():
                 st.subheader("🔎 Post-game autopsy")
                 st.caption("Why recent losses lost: " + " · ".join(
                     f"{k} ×{v}" for k, v in sorted(aut["counts"].items(), key=lambda x: -x[1])))
-                for it in aut["items"][:8]:
-                    st.caption(f"❌ **{it['label']}** — {it['cause']}: {it['why']}")
+                # One line per cause, not per loss: eight rows of the same two reasons read as noise.
+                by_cause = {}
+                for it in aut["items"][:12]:
+                    if isinstance(it, dict):
+                        by_cause.setdefault((it.get("cause"), it.get("why")), []).append(it.get("label"))
+                for (cause, why), labels in by_cause.items():
+                    names = ", ".join(_esc(str(x)) for x in labels[:5]) + (
+                        f" +{len(labels) - 5} more" if len(labels) > 5 else "")
+                    st.markdown(H(f'<div class="aut"><div class="aut-h">❌ {_esc(str(cause).capitalize())} · '
+                                  f'{len(labels)}</div><div class="aut-w">{_esc(str(why))}</div>'
+                                  f'<div class="aut-n">{names}</div></div>'), unsafe_allow_html=True)
         except Exception:
             pass
         accuracy_check_panel()
@@ -2875,8 +2905,10 @@ def track_record():
         done["market"] = done["market"].fillna("Unknown").astype(str)
         bym = done.groupby("market").agg(picks=("hit", "size"), predicted=("prob", "mean"),
                                          actual=("hit", "mean"), roi=("profit", "mean"))
-        st.dataframe(bym.style.format({"predicted": "{:.0%}", "actual": "{:.0%}", "roi": "{:+.1%}"}),
-                     width="stretch")
+        bym = bym.reset_index().rename(columns={"market": "Market", "picks": "Picks",
+                                                "predicted": "App said", "actual": "Hit", "roi": "ROI"})
+        st.dataframe(bym.style.format({"App said": "{:.0%}", "Hit": "{:.0%}", "ROI": "{:+.1%}"}),
+                     width="stretch", hide_index=True)
 
         check_accuracy(data)
 
@@ -2966,7 +2998,7 @@ def track_record():
         else:
             if core.LEARNED_WEIGHT:
                 st.caption("Book weights from their accuracy on your graded picks (1.0 = unchanged):")
-                st.dataframe(_pd().DataFrame([{"book": b, "weight": round(w, 2)} for b, w in
+                st.dataframe(_pd().DataFrame([{"Book": b, "Weight": round(w, 2)} for b, w in
                                            sorted(core.LEARNED_WEIGHT.items(), key=lambda x: -x[1])]),
                              hide_index=True, width="stretch")
     else:
@@ -3123,16 +3155,16 @@ def accuracy_check_panel(rows=None):
     aft, bef = acc.get("after"), acc.get("before")
     if aft and acc.get("since"):
         word = {"app": "ahead of", "books": "behind", "tie": "even with"}[aft["winner"]]
-        st.markdown(f"Since **{acc['since']}** ({aft['nights']} night{'s' if aft['nights'] != 1 else ''}, "
+        st.markdown(f"Since **{_nice_night(acc['since'])}** ({aft['nights']} night{'s' if aft['nights'] != 1 else ''}, "
                     f"{aft['bets']:,} bets): the app is "
                     f"**{word}** the books, {aft['app']:.4f} vs {aft['books']:.4f}."
                     + (f" Before that it scored {bef['app']:.4f} vs {bef['books']:.4f}." if bef else ""))
     elif acc.get("since"):
-        st.caption(f"No graded nights since the {acc['since']} change yet. They show here after "
+        st.caption(f"No graded nights since the {_nice_night(acc['since'])} change yet. They show here after "
                    "the morning grading run.")
     mark = {"app": "✅ App", "books": "📚 Books", "tie": "➖ Tie"}
     st.dataframe(_pd().DataFrame([{
-        "Night": n["night"], "Bets": n["bets"], "Games": n["games"],
+        "Night": _nice_night(n["night"]), "Bets": n["bets"], "Games": n["games"],
         "App": f"{n['app']:.4f}", "Books": f"{n['books']:.4f}", "Closer": mark[n["winner"]]}
         for n in acc["nights"]]), width="stretch", hide_index=True)
 
@@ -7481,7 +7513,7 @@ def sim_tab(sport):
         week = ui_guard.finite(D.get("through_week"), None)
         thru = f"stats through week {week:g}" if week is not None else "stats loaded"
     else:
-        thru = f"stats through {ui_guard.text(D.get('through'), 60) or 'latest games'}"
+        thru = f"stats through {_nice_day(D.get('through')) or 'latest games'}"
     st.caption(f"{sport} simulator · {thru} · {ui_guard.text(D.get('inj_msg'), 500)}")
     labels = ["📰 Injuries & matchups", "👥 Teammate splits", "🏟️ Game sim", "📊 Totals & moneyline"]
     if ui_guard.repair_bool_state(st.session_state, "show_flex", False):
