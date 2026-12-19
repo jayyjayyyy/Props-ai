@@ -600,6 +600,21 @@ def dispersion_info(vals, market, sport=None, weights=None):
     return fit
 
 
+# A player's recent average runs ahead of his next game when it is high and behind when it is
+# low (some of a hot or cold stretch is luck): his next game lands (share) of the way back
+# toward the average rotation player's (level). Fitted Dec 19 2026 on each player's own
+# earlier games against his next game (NBA 2025-26 and 2026-27 to Dec 17): Brier fell at
+# every line in both seasons (NBA players averaging 18.7 points scored 18.0), and on the
+# app's graded real NBA lines (Dec, 8,010 props) Points 0.2513 to 0.2506, Rebounds 0.2350 to
+# 0.2342, Pts+Reb+Ast 0.2605 to 0.2599. Left out where the real lines disagreed: NBA assists
+# and threes, and NHL points and assists (books post those on stars, whom the pull drags
+# down); NHL shots on goal improved on the real lines too (0.2457 to 0.2449).
+REGRESS_MEAN = {
+    "NBA": {"Points": (0.05, 12.5), "Rebounds": (0.05, 4.8), "Pts+Reb+Ast": (0.05, 20.0),
+            "Turnovers": (0.05, 1.4), "Steals": (0.1, 0.8), "Blocks": (0.1, 0.5)},
+    "NHL": {"Shots on Goal": (0.08, 2.0)},
+}
+
 BINOM_MARKETS = {("MLB", "Hits")}   # counted out of a handful of tries: see model_prob(trials=)
 
 
@@ -641,6 +656,9 @@ def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None,
         return 0.5, mu
     if not math.isfinite(scale) or scale <= 0:
         scale = 1.0  # a corrupt context scale must not flip/erase the projection
+    rg = REGRESS_MEAN.get(sport, {}).get(market)
+    if rg and mu > 0:
+        scale *= 1 - rg[0] * (1 - rg[1] / mu)
     scale = max(0.05, min(3.0, scale))
     whole = line.is_integer()
     if is_continuous(market, sport):
