@@ -595,13 +595,33 @@ def dispersion_info(vals, market, sport=None, weights=None):
     return fit
 
 
+BINOM_MARKETS = {("MLB", "Hits")}   # counted out of a handful of tries: see model_prob(trials=)
+
+
+def _binom_tail(k, n, p):
+    """P(X > k) for X ~ Binomial(n, p)."""
+    if k < 0:
+        return 1.0
+    q, term, cdf = 1 - p, (1 - p) ** n, 0.0
+    for i in range(0, min(k, n) + 1):
+        if i:
+            term *= (n - i + 1) / i * (p / q) if q > 0 else 0.0
+        cdf += term
+    return max(0.0, 1.0 - cdf)
+
+
 def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None,
-               weights=None, minutes_cv=0.0):
+               weights=None, minutes_cv=0.0, trials=None):
     """Recency-weighted mean -> chance of the side. Returns (prob, projected mean).
 
     A whole-number line can push. A push is a refund, not a win for either side, so the
     chance is of winning given the bet doesn't push.
-    shape: "normal" or "skew" to force a curve for a smooth stat; None uses the learned choice."""
+    shape: "normal" or "skew" to force a curve for a smooth stat; None uses the learned choice.
+    trials: his usual tries per game (at-bats) for a stat counted out of them (BINOM_MARKETS).
+    A batter's hits are a few at-bats each hit or not, so they spread less than a Poisson
+    count: with 2025-26 Retrosheet games the Poisson said Over 0.5 hits 55-56% where 60-63%
+    happened; a binomial over his at-bats said 61-62% (Brier 0.2403 to 0.2368 and 0.2400 to
+    0.2384). His at-bats are split between the two whole numbers around his average."""
     vals = [v for v in vals or []
             if isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(v)]
     if not vals:
@@ -633,6 +653,19 @@ def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None,
             p_under = cdf(line - 0.5)
         else:
             p_over = 1 - cdf(line)
+            p_under = 1 - p_over
+    elif (sport, market) in BINOM_MARKETS and isinstance(trials, (int, float)) and math.isfinite(trials) \
+            and trials >= 2:
+        mu = max(mu, 0.0) * scale
+        n0 = int(math.floor(trials))
+        a1 = trials - n0
+        p = min(0.95, mu / trials)
+        tail = lambda k: (1 - a1) * _binom_tail(k, n0, p) + a1 * _binom_tail(k, n0 + 1, p)
+        if whole:
+            p_over = tail(int(line))
+            p_under = 1 - tail(int(line) - 1)
+        else:
+            p_over = tail(int(math.floor(line)))
             p_under = 1 - p_over
     else:
         mu = max(mu, 0.0) * scale
@@ -1552,6 +1585,11 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             var_u = sum((x - mean_u) ** 2 for x in used) / len(used)
             minutes_cv = min(0.35, (var_u ** 0.5) / mean_u) if mean_u else 0.0
     mp_kw = {"weights": rec_w[:20], "minutes_cv": minutes_cv}
+    if (sport, market) in BINOM_MARKETS:
+        abs_ = [g["nums"].get("atBats") for g, _ in rows]
+        pairs = [(w_, a) for w_, a in zip(rec_w, abs_) if isinstance(a, (int, float)) and math.isfinite(a) and a > 0]
+        if len(pairs) >= 3:
+            mp_kw["trials"] = sum(w_ * a for w_, a in pairs) / (sum(w_ for w_, _ in pairs) or 1)
     checks, blend, notes = [], [], []
     _cw = check_w(sport, market)
     W = lambda key, w: w * _cw.get(key, 1.0) * core.USER_W.get(key, 1.0)
