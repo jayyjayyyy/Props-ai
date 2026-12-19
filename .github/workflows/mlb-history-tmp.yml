@@ -1,0 +1,23 @@
+name: MLB history file (temporary)
+# Branch-only: builds bsim/mlb_history_2026.json.gz from ESPN and commits it to this branch.
+on:
+  push:
+    branches: [claude/mlb-history]
+permissions:
+  contents: write
+jobs:
+  build:
+    if: "!contains(github.event.head_commit.message, '[history]')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy
+      - run: python scripts/mlb_espn_season.py 2026 bsim/mlb_history_2026.json.gz
+      - run: |
+          ls -la bsim/mlb_history_2026.json.gz
+          git config user.name "history-bot" && git config user.email "history-bot@users.noreply.github.com"
+          git add bsim/mlb_history_2026.json.gz && git commit -m "MLB 2026 season lines from ESPN [history]" && git push
