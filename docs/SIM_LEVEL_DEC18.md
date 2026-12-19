@@ -545,3 +545,16 @@ NFL has few live games, so the team model was also replayed on six seasons (2021
 Change: `learn.GUARD_CAP_MARKET` sets a 1-point default guard for NHL moneyline and spread and for all four NFL game lines. These markets don't borrow a wider sport-level or pooled cap, and the guard learner judges any looser cap against the 1-point default. NHL totals and NBA game lines keep the 5-point default.
 
 Also fixed: tests/test_models.py stubbed `teams.rating` at import time, which broke `test_teams_rating_regresses_toward_last_season` in a full run. The stub is now a per-file fixture.
+
+### Period lines too
+
+NFL first-half and first-quarter lines and the NHL first-period total had the same problem. Graded so far:
+
+| Lines | Books | App before | Held within 1 pt |
+|---|---|---|---|
+| NFL 1H/1Q (40) | 0.2308 | 0.2446 | 0.2303 |
+| NHL 1P total (60) | 0.2334 | 0.2350 | 0.2327 |
+
+`learn.GUARD_TIGHT_PERIODS` gives these lines the same 1-point default.
+
+I also re-tuned the NFL team model itself against six seasons of closing lines (half-life, regression and margin/total spread). The best settings got about 0.005 closer to the books but stayed 0.01–0.02 behind them on every line. With the 1-point hold in place that would barely change a shipped number, so the team model's settings are unchanged.

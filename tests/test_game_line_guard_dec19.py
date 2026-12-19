@@ -15,12 +15,15 @@ def _fresh(state=None):
 def test_tight_default_for_nhl_and_nfl_game_lines():
     _fresh()
     for sp, mk in [("NHL", "Moneyline"), ("NHL", "Spread"), ("NFL", "Moneyline"),
-                   ("NFL", "Spread"), ("NFL", "Game Total"), ("NFL", "Team Total")]:
+                   ("NFL", "Spread"), ("NFL", "Game Total"), ("NFL", "Team Total"),
+                   ("NFL", "1H Spread"), ("NFL", "1H Moneyline"), ("NFL", "1H Total"),
+                   ("NFL", "1Q Spread"), ("NFL", "1Q Total"), ("NHL", "1P Total")]:
         assert learn.guard_spec(sp, mk) == (0.01, 1.0, "default")
         assert learn.guard(0.60, 0.50, sp, mk) == 0.51
         assert learn.guard(0.40, 0.50, sp, mk) == 0.49
     # Unchanged elsewhere: NHL totals, NBA game lines, props.
-    for sp, mk in [("NHL", "Game Total"), ("NHL", "Team Total"), ("NBA", "Spread"), ("NHL", "Points")]:
+    for sp, mk in [("NHL", "Game Total"), ("NHL", "Team Total"), ("NBA", "Spread"), ("NHL", "Points"),
+                   ("NBA", "1H Spread"), ("NFL", "Pass Yds")]:
         assert learn.guard_spec(sp, mk)[0] == learn.GUARD_CAP
     _restore()
 

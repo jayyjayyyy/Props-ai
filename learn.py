@@ -2254,13 +2254,28 @@ GUARD_CAP_MARKET = {("NHL", "Moneyline"): 0.01, ("NHL", "Spread"): 0.01,
                     ("NFL", "Game Total"): 0.01, ("NFL", "Team Total"): 0.01}
 
 
+# First-half, first-quarter and first-period lines too ("1H Spread", "1Q Total", "1P Total"):
+# on the graded boards the books beat the app on every NFL period line priced so far
+# (1Q total 0.2244 vs 0.2505, 1H total 0.2493 vs 0.2639) and on the NHL first-period
+# total (0.2334 vs 0.2350, 60 lines).
+GUARD_TIGHT_PERIODS = {"NFL": ("1H", "1Q"), "NHL": ("1P",)}
+_PERIOD_BASE = {"Moneyline": "Moneyline", "Spread": "Spread", "Total": "Game Total",
+                "Team Total": "Team Total"}
+
+
 def default_cap(sport, market=None):
-    """The guard's default distance for this market: GUARD_CAP_MARKET, else GUARD_CAP."""
+    """The guard's default distance for this market: GUARD_CAP_MARKET (and the
+    GUARD_TIGHT_PERIODS lines), else GUARD_CAP."""
     if market is None:
         return GUARD_CAP
-    for (sp, mk), cap in GUARD_CAP_MARKET.items():
-        if _key(sp) == _key(sport) and _key(mk) == _key(market):
+    sk, mk = _key(sport), _key(market)
+    for (sp, m), cap in GUARD_CAP_MARKET.items():
+        if _key(sp) == sk and _key(m) == mk:
             return cap
+    head, _, rest = mk.partition(" ")
+    for sp, heads in GUARD_TIGHT_PERIODS.items():
+        if _key(sp) == sk and head in heads and rest in _PERIOD_BASE:
+            return 0.01
     return GUARD_CAP
 
 
