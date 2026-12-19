@@ -801,6 +801,11 @@ BASE_CSS = """
   .roi-row .nm {color: var(--chalk); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
   .roi-track {height: 8px; border-radius: 99px; background: rgba(154,171,188,.15); position: relative;}
   .roi-track i {position: absolute; top: 0; height: 100%; border-radius: 99px;}
+  /* the zero line: without it a short bar read as "small" rather than "which side" */
+  .roi-track::after {content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; width: 2px;
+      margin-left: -1px; border-radius: 1px; background: rgba(242,239,230,.45);}
+  .leg ul.sl {margin: 2px 0 4px; padding-left: 1.1em; color: var(--fog);}
+  .leg ul.sl li {margin: 1px 0; line-height: 1.35;}
   .lean-row {grid-template-columns: minmax(0,1.6fr) minmax(0,1fr) 84px; align-items: start;}
   .lean-row .nm {white-space: normal; line-height: 1.25;}
   .lean-row .roi-track {margin-top: 6px;}

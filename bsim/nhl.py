@@ -226,7 +226,8 @@ DRESS_LIST = 20           # skaters listed; with dress rates about 18 of them pl
 DRESS_LISTED = 0.985      # share of a team's shots taken by listed skaters (17.7 of 18 dressed)
 # Bumped when the sim's level changes enough that results graded on the old numbers
 # should not train the calibration curve (sim_cal.MIN_SIM_V). 2: Dec 2026, dress rates.
-VERSION = 3
+# 4: Dec 19 2026, assists no longer short for a team's top scorers (aOwn).
+VERSION = 4
 
 
 def dress_rate(played_dates, team_dates):
@@ -389,11 +390,12 @@ def empty_net_addons(margin, rng, p_pull=0.65, p_lead=0.16, p_trail=0.06):
 # wider than it is (gamma k 6): with k 30 the chance of going over his usual shots moved
 # from 2 points low to within half a point, with better Brier and CRPS. OLD_SHAPE is the
 # earlier set, for side-by-side replays.
-OLD_SHAPE = {"toiSd": 0.1, "sogK": 6, "dress": False, "tierPrior": False, "prFloor": 0.05, "goalLvl": 1.0}
+OLD_SHAPE = {"toiSd": 0.1, "sogK": 6, "dress": False, "tierPrior": False, "prFloor": 0.05, "goalLvl": 1.0,
+             "aOwn": False}
 DEFAULTS = {"a0": 0.05, "a1": 0.2, "hfa": 0.06, "kShrink": 150, "toiSd": 0.13, "sogK": 30, "gkShot": 15, "astPerGoal": 1.7,
             "shK": 150, "mw": 0, "oppW": 1, "b2b": 0.04,
             "eng": True, "engPull": 0.65, "engLead": 0.16, "engTrail": 0.06,
-            "gkMix": True, "blowToi": 0.04, "prFloor": 0.05, "tierPrior": True, "goalLvl": 0.93}
+            "gkMix": True, "blowToi": 0.04, "prFloor": 0.05, "tierPrior": True, "goalLvl": 0.93, "aOwn": True}
 
 
 def _cat(rng, W, mask):
@@ -615,7 +617,16 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         goals = rng.binomial(sog, np.broadcast_to(pg, sog.shape))
         blk = np.minimum(255, rng.poisson(np.maximum(0, rs("blk") * mj * pace * rng.gamma(4, 1 / 4, (P, N)))))
         hit = np.minimum(255, rng.poisson(np.maximum(0, rs("hit") * mj * rng.gamma(3, 1 / 3, (P, N)))))
-        s["sw"] = (rs("a") * mj).T                               # N x P assist weights (rate x ice time this game)
+        aw = rs("a")
+        if o.get("aOwn", True) and P:
+            # A skater cannot assist his own goals, so his assists come only from the rest of
+            # the team's. His season assist rate was earned the same way, so his weight is
+            # lifted by the share of goals he scores himself; without this a team's top
+            # scorers came out 12-15% short on assists (Dec 2026 walk-forward).
+            gw = rs("g")[:, 0] * s["mExp"]
+            gsh = gw / max(float(gw.sum()), 1e-9)
+            aw = aw / np.maximum(0.5, 1 - gsh)[:, None]
+        s["sw"] = (aw * mj).T                                    # N x P assist weights (rate x ice time this game)
         s["hsog"], s["hg"], s["hblk"], s["hhit"], s["toi"] = sog, goals, blk, hit, mj
         s["shotsI"] = sog.sum(axis=0)
         if o.get("dress", True):

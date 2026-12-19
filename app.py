@@ -252,6 +252,9 @@ def ring(pct, value=None, sub="", size=104, color=None, big=False):
     ticks = [tick_arc(28, "rgba(160,195,240,.22)"), tick_arc(n_lit, col)]
     arc = "M23.13,78.87 A38,38 0 1 1 76.87,78.87"
     fs = 25 if len(head) <= 4 else 20 if len(head) <= 6 else 15
+    # The label under the arc ("to hit") scales with the ring: at 8.5 units a 72px card ring
+    # drew it about 6px tall, too small to read on a phone. Kept near 9-10px on screen.
+    sub_fs = 13 if size < 90 else 10.5 if size < 110 else 8.5
     return H(f"""<svg class="ring" viewBox="0 0 100 100" width="{size}" height="{size}">
       <defs>
         <linearGradient id="{gid}g" x1="0" y1="1" x2="1" y2="0">
@@ -272,7 +275,7 @@ def ring(pct, value=None, sub="", size=104, color=None, big=False):
       <text x="50" y="{58 if not tail else 55}" text-anchor="middle" font-size="{fs}" font-weight="900" fill="{col}"
             font-family="Big Shoulders Display,Arial Narrow,sans-serif" class="rv">{head}</text>
       {f'<text x="50" y="67" text-anchor="middle" font-size="8.5" fill="#C9D6E6" font-family="Barlow,sans-serif">{tail}</text>' if tail else ''}
-      {f'<text x="50" y="94" text-anchor="middle" font-size="8.5" fill="#8A9BB0" font-family="Barlow,sans-serif">{sub}</text>' if sub else ''}
+      {f'<text x="50" y="{95 if size < 90 else 94}" text-anchor="middle" font-size="{sub_fs}" fill="#8A9BB0" font-family="Barlow,sans-serif">{sub}</text>' if sub else ''}
     </svg>""")
 
 
@@ -3218,8 +3221,12 @@ def side_cell(r, solo=False):
     bks = f'<div class="od bkp">books {b:.0f}%</div>' if b is not None else ""
     if solo:
         cls += " solo"
+    where = 'Kalshi' if ui_panels.kalshi_quote(r) else r['book']
+    # A solo cell is twice as wide, so the price and the book share a line there.
+    price = (f'<div class="od">{side_label(r)} · <b>{ui_panels.price_vs(r)}</b> · {where}</div>' if solo else
+             f'<div class="od">{side_label(r)} · <b>{ui_panels.price_vs(r)}</b></div><div class="od">{where}</div>')
     return H(f"""<div class="sd{cls}"><div class="pc" style="color:{level_color(r['prob'])}">{r['prob']:.0f}%</div>{bks}
-    <div class="od">{side_label(r)} · <b>{ui_panels.price_vs(r)}</b></div><div class="od">{'Kalshi' if ui_panels.kalshi_quote(r) else r['book']}</div>
+    {price}
     <div class="od">{dots_html(r.get('l10_marks'))}</div>{model_tag(r)}<div class="od gi">{icons}</div>{tag}</div>""")
 
 
@@ -6703,7 +6710,7 @@ def sim_memo(name, sig, fn):
     return v
 
 
-def _fmt_moves(moves):
+def _fmt_moves(moves, as_list=False):
     out = []
     if not isinstance(moves, (list, tuple)):
         return ""
@@ -6722,7 +6729,16 @@ def _fmt_moves(moves):
                 bits.append(f"{delta:+.1f} {ui_guard.text(change[0], 60)}")
         if bits:
             out.append(f"{name} " + ", ".join(bits))
-    return "; ".join(out)
+    return out if as_list else "; ".join(out)
+
+
+def _bullets(items, intro=""):
+    """A short list, one player per line: the sim notes ran as one long paragraph of
+    semicolons on a phone."""
+    items = [i for i in items if i]
+    if not items:
+        return ""
+    return (f'<span>{intro}</span>' if intro else "") + '<ul class="sl">' + "".join(f"<li>{i}</li>" for i in items) + "</ul>"
 
 
 def _real(x):
@@ -6739,7 +6755,7 @@ def _real(x):
             f'{ui_guard.text(r.get("name"))} {ui_guard.text(r.get("label"))} '
             f'{without:.1f} without vs {with_:.1f} with '
             f'({n_without} game{"s" if n_without != 1 else ""} without)')
-    return f'<br><span>📒 This season, real games: {"; ".join(bits)}</span>' if bits else ""
+    return _bullets(bits, "📒 This season, real games:")
 
 
 def sim_splits(sport, D):
@@ -6905,15 +6921,17 @@ def sim_report(sport, D):
         for x in ui_guard.dict_rows(r.get("inj"))[:20]:
             total = ui_guard.clamp(x.get("total"), -10000, 10000, 0)
             tot = (f' · game total {total:+.1f} {unit}' if abs(total) >= big else "")
-            mv = _fmt_moves(x.get("moves")) or "his minutes spread thin across the lineup (no one moves much)"
+            mv = _fmt_moves(x.get("moves"), as_list=True)
+            mv = (_bullets(mv, "Picks up the slack:") if mv else
+                  "<span>Picks up the slack: his minutes spread thin across the lineup (no one moves much)</span>")
             parts.append(f'<div class="leg"><div>🚑 <b>{ui_guard.text(x.get("name"))}</b> ({ui_guard.text(x.get("team"))}, {ui_guard.text(x.get("status"))}){tot}<br>'
-                         f'<span>Picks up the slack: {mv}</span>{_real(x)}</div></div>')
+                         f'{mv}{_real(x)}</div></div>')
         for x in ui_guard.dict_rows(r.get("q"))[:20]:
             total = ui_guard.clamp(x.get("total"), -10000, 10000, 0)
             tot = (f' · game total {total:+.1f} {unit}' if abs(total) >= big else "")
-            mv = _fmt_moves(x.get("moves")) or "small effect either way"
+            mv = _bullets(_fmt_moves(x.get("moves"), as_list=True)) or "<span>small effect either way</span>"
             parts.append(f'<div class="leg"><div>❓ <b>{ui_guard.text(x.get("name"))}</b> ({ui_guard.text(x.get("team"))}, {ui_guard.text(x.get("status"))}): if he sits{tot}<br>'
-                         f'<span>{mv}</span>{_real(x)}</div></div>')
+                         f'{mv}{_real(x)}</div></div>')
         match_raw = r.get("match")
         match = ([ui_guard.text(x, 500) for x in match_raw
                   if ui_guard.text(x, 500)][:6]
