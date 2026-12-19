@@ -557,6 +557,28 @@ def roi_bars(table):
     return f'<div class="roi-bars">{"".join(bits)}</div>'
 
 
+def lean_bars(lines, who="sim"):
+    """One row per sport and market: how many points the Over chance sat above or below how
+    often the Over hit. Bar to the right (amber) = leaned Over, to the left (blue) = leaned Under."""
+    rows = [ln for ln in ui_guard.dict_rows(lines)
+            if ui_guard.finite(ln.get(who), None) is not None and ui_guard.finite(ln.get(who + "_went"), None) is not None]
+    if not rows:
+        return ""
+    gaps = [100 * (float(ln[who]) - float(ln[who + "_went"])) for ln in rows]
+    span = max(5.0, max(abs(g) for g in gaps))
+    bits = []
+    for ln, gap in zip(rows, gaps):
+        half = 50 * abs(gap) / span
+        style = (f"left:50%;width:{half:.1f}%;background:#FFB020" if gap >= 0
+                 else f"right:50%;width:{half:.1f}%;background:#5AB0FF")
+        word = "even" if abs(gap) < 0.5 else f"{abs(gap):.0f} pt{'s' if round(abs(gap)) != 1 else ''} {'over' if gap > 0 else 'under'}"
+        bits.append(f'<div class="roi-row lean-row"><div class="nm">{_esc(ln.get("sport"))} {_esc(ln.get("market"))}'
+                    f'<span class="lean-n">said {100 * float(ln[who]):.0f}%, went {100 * float(ln[who + "_went"]):.0f}%'
+                    f' · {int(ln.get("props") or 0)} props</span></div>'
+                    f'<div class="roi-track"><i style="{style}"></i></div><div>{word}</div></div>')
+    return f'<div class="roi-bars">{"".join(bits)}</div>'
+
+
 def _et():
     """US Eastern (game days are ET days; a 7:30 PM ET tip is 00:30Z next day)."""
     try:

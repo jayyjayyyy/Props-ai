@@ -40,6 +40,23 @@ def roi_rows():
     ]
 
 
+def lean_rows():
+    """Sample graded props for the Over/under lean panel: (sport, market, sim Over chance,
+    Overs that hit out of 40). The NBA rows lean Under the way the old sim did."""
+    out = []
+    for sport, market, said, hits, v in (("NBA", "Points", 0.45, 20, None), ("NBA", "Rebounds", 0.44, 19, None),
+                                         ("NHL", "Shots on Goal", 0.41, 18, None), ("NFL", "Receptions", 0.47, 15, None),
+                                         ("NBA", "Points", 0.49, 20, 2), ("NHL", "Shots on Goal", 0.44, 18, 2)):
+        for i in range(40):
+            bp = {"_meta_raw_sim_prob": said}
+            if v:
+                bp["_meta_sim_v"] = v
+            out.append({"sport": sport, "market": market, "side": "Over", "result": "win" if i < hits else "loss",
+                        "event_id": f"demo-{sport}-{market}-{v}-{i}", "selection": f"Player {i}",
+                        "prob_db": 0.5 * (said + hits / 40), "market_prob": hits / 40 + 0.005, "book_probs": bp})
+    return out
+
+
 def calibration():
     labels = ["40%", "50%", "60%", "70%", "80%"]
     predicted = [0.42, 0.51, 0.60, 0.71, 0.79]

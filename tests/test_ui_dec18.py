@@ -1,0 +1,97 @@
+"""Phone layout fixes, Dec 18 2026 (source-level, like the other UI tests: no browser in CI)."""
+import os
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+
+
+def _src(name):
+    with open(os.path.join(ROOT, name), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def test_a_market_with_one_side_priced_uses_the_whole_row():
+    app, css = _src("app.py"), _src("app_style.py")
+    # No empty "—" box beside the only price: that cell spans both columns.
+    assert "side_cell(a or b, solo=True) if bool(a) != bool(b) else side_cell(a) + side_cell(b)" in app
+    assert 'cls += " solo"' in app
+    assert ".sd.solo {grid-column: span 2;" in css
+    # Both sides priced, or neither: the two-column row is unchanged.
+    assert "def side_cell(r, solo=False):" in app
+
+
+def test_parlay_legs_wrap_on_phones_instead_of_cutting_the_pick():
+    css = _src("app_style.py")
+    block = css[css.index("@media screen and (max-width: 640px)"):]
+    block = block[:block.index("}\n  }") + 5]
+    assert ".nl-w {white-space: normal;" in block and ".nl-w b {display: block;" in block
+    # The pinned phone-density block must stay the last plain 640px media query.
+    last = css[css.rindex("@media (max-width: 640px)"):]
+    assert ".tk.tk-compact .sb.rg, .tk.tk-compact .sb.rg .ring" in last
+
+
+def test_filter_chips_say_what_they_show():
+    app = _src("app.py")
+    assert 'VIEW_OPTS = ["All", "🔥 + ✅", "✅ only"]' in app          # stored values unchanged
+    assert 'VIEW_LABEL = {"All": "All bets", "🔥 + ✅": "🔥 60%+ and ✅", "✅ only": "✅ Plays"}' in app
+    assert "format_func=lambda v: VIEW_LABEL.get(v, v)" in app
+
+
+def test_runner_up_parlays_fold_under_the_best_one():
+    app = _src("app.py")
+    sec = app[app.index("def best_parlay_section("):app.index("def parlay_tab(")]
+    assert "more = st.expander(" in sec and "box = st if more is None else more" in sec
+    assert "box.button(" in sec and "Two more 5-leg options below." not in sec
+
+
+# ---------- over/under lean panel ----------
+
+def _lean_row(sport, market, side, p_side, won, i, v=None):
+    bp = {"_meta_raw_sim_prob": p_side}
+    if v is not None:
+        bp["_meta_sim_v"] = v
+    return {"sport": sport, "market": market, "side": side, "result": "win" if won else "loss",
+            "event_id": f"g{i}", "selection": f"P{i}", "prob_db": p_side, "market_prob": 0.5, "book_probs": bp}
+
+
+def test_over_lean_reads_both_sides_in_over_space_and_counts_a_prop_once():
+    import sys
+    sys.path.insert(0, ROOT)
+    import experience
+    rows = []
+    for i in range(40):
+        over_hit = i < 20                                   # Overs hit half the time
+        rows.append(_lean_row("NBA", "Points", "Over", 0.45, over_hit, i))
+        rows.append(_lean_row("NBA", "Points", "Under", 0.55, not over_hit, i))   # the same prop's Under
+        rows.append(_lean_row("NBA", "Points", "Under", 0.55, not over_hit, i))   # ...and an alternate line
+    out = experience.over_lean(rows)
+    (line,) = out["all"]
+    assert line["props"] == 40                              # 120 rows, 40 props
+    assert abs(line["sim"] - 0.45) < 1e-9 and abs(line["went"] - 0.5) < 1e-9    # leaning Under by 5
+    assert abs(line["sim_went"] - 0.5) < 1e-9 and abs(line["books"] - 0.5) < 1e-9
+    assert out["new"] == []                                 # nothing priced by the fixed sim yet
+    # Rows stamped by the current sim are also shown on their own.
+    new = [_lean_row("NBA", "Points", "Over", 0.49, i < 20, 100 + i, v=2) for i in range(30)]
+    out = experience.over_lean(rows + new)
+    assert out["new"][0]["props"] == 30 and abs(out["new"][0]["sim"] - 0.49) < 1e-9
+    assert out["all"][0]["props"] == 70
+    # Too few props, sides that are not over/under, and junk rows are left out.
+    few = [_lean_row("NHL", "Goals", "Over", 0.3, False, 500 + i) for i in range(5)]
+    ml = [_lean_row("NBA", "Moneyline", "Home", 0.6, True, 600 + i) for i in range(40)]
+    assert experience.over_lean(few + ml + [None, "x"]) == {"all": [], "new": []}
+
+
+def test_lean_bars_say_which_way_and_by_how_much():
+    import sys
+    sys.path.insert(0, ROOT)
+    import ui_panels
+    html = ui_panels.lean_bars([
+        {"sport": "NBA", "market": "Points", "props": 80, "sim": 0.45, "sim_went": 0.49},
+        {"sport": "NFL", "market": "Receptions", "props": 40, "sim": 0.48, "sim_went": 0.38},
+        {"sport": "NHL", "market": "Goals", "props": 40, "sim": 0.30, "sim_went": 0.302},
+        {"sport": "MLB", "market": "Hits", "props": 40, "sim": None, "sim_went": None}])
+    assert "4 pts under" in html and "10 pts over" in html and ">even<" in html
+    assert "said 45%, went 49%" in html and "80 props" in html and "MLB" not in html
+    assert html.count("right:50%") == 2 and html.count("left:50%") == 1      # under goes left
+    assert ui_panels.lean_bars([]) == "" and ui_panels.lean_bars(None) == ""
+    app = _src("app.py")
+    assert "over_lean_panel()" in app and "def over_lean_panel(rows=None):" in app

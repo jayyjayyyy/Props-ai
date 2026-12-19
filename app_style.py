@@ -534,6 +534,11 @@ BASE_CSS = """
   .pm .mk b {overflow-wrap: anywhere; font-size: .98rem;}
   .sd {min-width: 0; overflow: hidden;}
   .sd .dots {display: flex; width: 100%; gap: 2px;}
+  /* One side priced: the cell spans both columns and lays its lines out in two columns. */
+  .sd.solo {grid-column: span 2; display: grid; grid-template-columns: auto minmax(0, 1fr);
+            column-gap: 12px; align-items: center;}
+  .sd.solo .pc {grid-row: 1 / span 7; font-size: 2rem;}
+  .sd.solo > :not(.pc) {grid-column: 2; min-width: 0;}
   .sd .dots i {flex: 1 1 0; max-width: 9px; width: auto; aspect-ratio: 1; height: auto;}
   .sd .od {white-space: nowrap;}
   .mast .wm {font-size: clamp(1.9rem, 9.4vw, 2.6rem); white-space: nowrap;}
@@ -763,6 +768,10 @@ BASE_CSS = """
   .roi-row .nm {color: var(--chalk); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
   .roi-track {height: 8px; border-radius: 99px; background: rgba(154,171,188,.15); position: relative;}
   .roi-track i {position: absolute; top: 0; height: 100%; border-radius: 99px;}
+  .lean-row {grid-template-columns: minmax(0,1.6fr) minmax(0,1fr) 84px; align-items: start;}
+  .lean-row .nm {white-space: normal; line-height: 1.25;}
+  .lean-row .roi-track {margin-top: 6px;}
+  .lean-n {display: block; color: var(--fog); font-size: .72rem;}
   .cal-panel {background: #101C2C; border: 1px solid rgba(245,193,74,.35); border-radius: 14px;
       padding: 8px 10px 4px; max-width: 520px;}
   .cal-svg {width: 100%; height: auto; max-height: 240px; display: block;}
@@ -936,6 +945,12 @@ BASE_CSS = """
   .nl-s {font-size: .72rem; color: var(--fog); white-space: nowrap;}
   .nl-w {min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
   .nl-w i {color: var(--fog); font-style: normal; font-size: .78rem;}
+  /* Phones: the pick goes under the name instead of being cut off with "...". */
+  @media screen and (max-width: 640px) {
+    .nl {align-items: start;}
+    .nl-w {white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.3;}
+    .nl-w b {display: block; overflow-wrap: anywhere;}
+  }
   .nl-p {font-variant-numeric: tabular-nums; color: var(--chalk);}
   .nl-c {font-variant-numeric: tabular-nums; color: var(--hit); font-weight: 700;}
   .night-f {margin-top: 6px; font-size: .82rem; color: var(--fog);} .night-f b {color: var(--chalk);}
