@@ -27,4 +27,19 @@ def test_assist_weight_lifted_by_own_goal_share():
 def test_nhl_generation_bumped_for_the_assist_fix():
     from bsim import engine, nhl
     import sim_cal
-    assert nhl.VERSION == 4 and sim_cal.MIN_SIM_V["NHL"] == 4 and engine.SIM_VERSION["NHL"] == 4
+    assert nhl.VERSION >= 4 and sim_cal.MIN_SIM_V["NHL"] == nhl.VERSION == engine.SIM_VERSION["NHL"]
+
+
+def test_team_shot_spread_is_light():
+    """Dec 19 2026: team shots were three times as spread out as real games. With the light
+    shared noise a team's shots spread about as a count of independent shots does."""
+    from bsim import nhl
+    assert nhl.DEFAULTS["gkShot"] == 200 and nhl.DEFAULTS["paceK"] == 200
+    assert nhl.OLD_SHAPE["gkShot"] == 15 and nhl.OLD_SHAPE["paceK"] == 30
+    D, g = _nhl_data()
+    new = nhl.simulate(D, g, n=20000, seed=4)
+    old = nhl.simulate(D, g, n=20000, seed=4, gkShot=15, paceK=30)
+    sh = lambda R: R["sides"][0]["shotsI"].astype(float)
+    assert abs(sh(new).mean() / sh(old).mean() - 1) < 0.02
+    assert sh(new).var() < 0.7 * sh(old).var()
+    assert sh(new).var() < 1.8 * sh(new).mean()

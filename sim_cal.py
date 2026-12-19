@@ -69,9 +69,9 @@ DEFAULT_CAL = {"pyds": [0.077, 0.681, 0.681], "ryds": [-0.05, 0.49, 0.623], "rec
                "pts": [0.011, 0.631, 0.601], "pts+ast": [0.037, 0.621, 0.65], "pts+reb": [0.015, 0.645, 0.616],
                "pts+reb+ast": [0.055, 0.619, 0.632], "reb": [0.002, 0.923, 0.754],
                "reb+ast": [0.006, 0.825, 0.792], "stl": [0.076, 0.885, 1.008], "stl+blk": [0.001, 0.89, 0.916],
-               "tov": [0.057, 1.0, 0.995], "ha": [-0.084, 0.914, 0.931], "hblk": [0.1, 0.836, 1.11],
-               "hg": [-0.127, 1, 1], "hhit": [-0.003, 0.682, 0.73], "hpts": [0.015, 0.994, 1.144],
-               "hsog": [0.037, 1.087, 1.129], "hsv": [0.088, 1.294, 1.528]}
+               "tov": [0.057, 1.0, 0.995], "ha": [-0.017, 0.947, 0.964], "hblk": [0.1, 0.836, 1.11],
+               "hg": [-0.127, 1, 1], "hhit": [-0.107, 0.681, 0.728], "hpts": [0.015, 0.994, 1.144],
+               "hsog": [-0.048, 1.129, 1.173], "hsv": [0.088, 1.294, 1.528]}
 
 
 def _prob(v):
@@ -147,7 +147,7 @@ def _full_raw_row(row, bp):
 # the new sim is stamped (_meta_sim_v); the old one never stamped, and its rows all
 # fall in OLD_SIM_WINDOW (first saved raw numbers to the last pulls before the stamp).
 # Mirrors the bsim VERSIONs (sim_cal stays import-light).
-MIN_SIM_V = {"NBA": 3, "NHL": 4, "NFL": 2}
+MIN_SIM_V = {"NBA": 3, "NHL": 5, "NFL": 2}
 OLD_SIM_WINDOW = ("2026-12-12T00:00:00+00:00", "2027-01-05T00:00:00+00:00")
 
 
