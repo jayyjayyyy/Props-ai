@@ -145,6 +145,46 @@ def _full_raw_row(row, bp):
         return False
 
 
+# The NBA and NHL sims' level changed in Dec 2026 (bsim.nba / bsim.nhl VERSION 2: both
+# had been low on the Over, NBA by 4-5 points). Results graded on the old numbers would
+# teach the curve to lift Overs that no longer need lifting, so they stay out. A row priced by
+# the new sim is stamped (_meta_sim_v); the old one never stamped, and its rows all
+# fall in OLD_SIM_WINDOW (first saved raw numbers to the last pulls before the stamp).
+# Mirrors the bsim VERSIONs (sim_cal stays import-light).
+MIN_SIM_V = {"NBA": 2, "NHL": 2, "NFL": 2}
+OLD_SIM_WINDOW = ("2026-12-12T00:00:00+00:00", "2027-01-05T00:00:00+00:00")
+
+
+def _old_generation(row, bp):
+    need = MIN_SIM_V.get(str(row.get("sport") or ""))
+    if not need:
+        return False
+    v = learn_mod._finite(bp.get("_meta_sim_v"))
+    if v is not None:
+        return v < need
+    pulled = row.get("board_pulled_at")
+    if not pulled:
+        return False
+    try:
+        return time_key(OLD_SIM_WINDOW[0]) <= time_key(pulled) < time_key(OLD_SIM_WINDOW[1])
+    except Exception:
+        return False
+
+
+def current_generation(rows):
+    """rows without the ones priced by an older generation of a sport's simulator.
+    Applied to the real graded record (refit_from_core); refit() itself takes what
+    it is given."""
+    out = []
+    for r in rows or []:
+        if isinstance(r, dict):
+            bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+            if _old_generation(r, bp):
+                continue
+        out.append(r)
+    return out
+
+
 def bucket_of(row):
     """dfs CAL bucket for a graded row, or None if the sim doesn't price it."""
     if not isinstance(row, dict):
@@ -631,7 +671,10 @@ def refit_from_core(core):
         except Exception:
             prev = None
         prev_cal = prev.get("cal") if isinstance(prev, dict) else None
+        n_all = len(rows or [])
+        rows = current_generation(rows)
         adopted, report = refit(rows, current_cal=prev_cal)
+        report["old_generation_rows"] = n_all - len(rows)
         if adopted and isinstance(prev_cal, dict):
             # Merge per-bucket: buckets that merely fail today's margin
             # keep their previously adopted curve instead of reverting.

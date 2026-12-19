@@ -42,6 +42,7 @@ import re
 import numpy as np
 
 import core
+from bsim import periods
 import sim_dist
 from core import N, pkey, split_market, tkey
 from bsim.common import DEEP_RUNS, close_call
@@ -692,11 +693,19 @@ class Game:
 
     def period(self, p):
         if p not in self._period:
-            f, k, rho = PERIOD_F[p], PERIOD_SD[p], PERIOD_RHO[p]
+            sport = self.gp.get("sport")
+            sh = periods.shape(sport, p)
             prng = self._rng("period", p)
             e1, e2 = prng.standard_normal(self.runs), prng.standard_normal(self.runs)
-            m = f * self.gp["margin"] + k * self.gp["sd"] * (rho * self.z_m + math.sqrt(1 - rho ** 2) * e1)
-            t = np.maximum(f * self.gp["total"] + k * self.gp["tsd"] * (rho * self.z_t + math.sqrt(1 - rho ** 2) * e2), 0)
+            zm = sh["rm"] * self.z_m + math.sqrt(1 - sh["rm"] ** 2) * e1
+            zt = sh["rt"] * self.z_t + math.sqrt(1 - sh["rt"] ** 2) * e2
+            m = sh["fm"] * self.gp["margin"] + sh["km"] * self.gp["sd"] * zm
+            if periods.is_count(sport, p):
+                # Goals are a count: the same draw, read off a Poisson curve instead of a bell.
+                mu = max(sh["f"] * self.gp["total"], 1e-6)
+                t = np.searchsorted(periods.count_cuts(mu), zt, side="left").astype(float)
+            else:
+                t = np.maximum(sh["f"] * self.gp["total"] + sh["k"] * self.gp["tsd"] * zt, 0)
             self._period[p] = (m, t)
         return self._period[p]
 

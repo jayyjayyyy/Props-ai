@@ -156,6 +156,7 @@ def build(csv, today=None, decay=None, sh_prior=None):
         p = {"id": pid, "n": names.get(pid) or last["player_name"], "pos": pos, "team": team, "gp": len(rows),
              "toi": r2(wtoi / wt, 1), "stoi": r2(t["toi"] / len(rows), 1), "mins": r2(t["toi"], 0), "missed": missed,
              "out": False, "rate": {}, "avg": {}}
+        p["pr"] = dress_rate([r["game_date"] for r in rows if r["team_abbrev"] == team], team_dates.get(team, []))
         for k in _SK:
             p["rate"][k] = t[k] / t["toi"]
             p["avg"][k] = r2(t[k] / len(rows), 2)
@@ -203,6 +204,35 @@ def build(csv, today=None, decay=None, sh_prior=None):
 # Share of NHL games tied after 60 minutes (about 23% in recent seasons). Each one adds exactly one
 # goal to the score books grade: the overtime goal, or the shootout winner, which books count as a goal.
 TIE_RATE = 0.23
+
+
+# How often a skater dresses. A box score only lists the 18 who played, so a 13th
+# forward or 7th defenseman who is in and out of the lineup looks like a regular in
+# the games he has. The sim listed the 18 skaters with the most ice time and gave each
+# a full night; about one of them did not dress (17.1 of 18 on 195 games, 2025-26 and
+# 2026-27, with known injuries already taken out), and his shots, goals and assists
+# came out of everyone else's: skaters who played were 4-8% low on all of them.
+DRESS_GAMES = 10          # team games looked back over
+DRESS_PRIOR = (0.85, 3)   # (rate, games' worth) a thin record starts from
+DRESS_LIST = 20           # skaters listed; with dress rates about 18 of them play
+DRESS_LISTED = 0.985      # share of a team's shots taken by listed skaters (17.7 of 18 dressed)
+# Bumped when the sim's level changes enough that results graded on the old numbers
+# should not train the calibration curve (sim_cal.MIN_SIM_V). 2: Dec 2026, dress rates.
+VERSION = 2
+
+
+def dress_rate(played_dates, team_dates):
+    """Share of his team's recent games a skater dressed for (0-1), counted over the
+    DRESS_GAMES team games up to the last one he played, from when he joined the team.
+    A current absence is not counted: that is the injury report's job."""
+    rate, k = DRESS_PRIOR
+    played = sorted(set(played_dates or []))
+    if not played:
+        return rate
+    seen = set(played)
+    window = [d for d in (team_dates or []) if played[0] <= d <= played[-1]][-DRESS_GAMES:]
+    got = len([d for d in window if d in seen])
+    return r2(min(1.0, (got + rate * k) / (len(window) + k)), 3)
 
 
 def league_extras(sk, gl, tb, games):
@@ -337,7 +367,13 @@ def empty_net_addons(margin, rng, p_pull=0.65, p_lead=0.16, p_trail=0.06):
     return home, away
 
 
-DEFAULTS = {"a0": 0.05, "a1": 0.2, "hfa": 0.06, "kShrink": 150, "toiSd": 0.1, "gkShot": 15, "astPerGoal": 1.7,
+# Dec 2026 walk-forward (245 games): ice time was outside the sim's middle 80% in 31% of
+# skater-games at toiSd 0.10 and 20% at 0.13. A skater's own shot night was drawn far
+# wider than it is (gamma k 6): with k 30 the chance of going over his usual shots moved
+# from 2 points low to within half a point, with better Brier and CRPS. OLD_SHAPE is the
+# earlier set, for side-by-side replays.
+OLD_SHAPE = {"toiSd": 0.1, "sogK": 6, "dress": False}
+DEFAULTS = {"a0": 0.05, "a1": 0.2, "hfa": 0.06, "kShrink": 150, "toiSd": 0.13, "sogK": 30, "gkShot": 15, "astPerGoal": 1.7,
             "shK": 150, "mw": 0, "oppW": 1, "b2b": 0.04,
             "eng": True, "engPull": 0.65, "engLead": 0.16, "engTrail": 0.06,
             "gkMix": True, "blowToi": 0.04}
@@ -373,6 +409,16 @@ def blowout_toi(mj, m_exp, lead, rate):
     return out
 
 
+def _own_night(rng, o, shape):
+    """A skater's own shooting night (mean 1). sogBell: a bell curve with spread
+    1/sqrt(sogK) in place of the right-leaning gamma."""
+    k = float(o.get("sogK", 6) or 6)
+    if not o.get("sogBell"):
+        return rng.gamma(k, 1 / k, shape)
+    x = np.maximum(0.05, 1.0 + rng.standard_normal(shape) / np.sqrt(k))
+    return x / x.mean()
+
+
 def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
     o = {**DEFAULTS, **kw}
     if seed is None:
@@ -403,7 +449,7 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         s["pGoalParts"] = [(min(0.2, T["sh"] * (1 - x["svp"]) / L["sh"]), w) for x, w in opp_mix] if s["gkMix"] else None
         s["eGoals"] = s["shots"] * s["pGoal"]
         roster = [p for p in D["players"].get(s["t"], []) if p["missed"] <= 5]
-        s["act"] = [p for p in roster if not is_out(p)][:18]
+        s["act"] = [p for p in roster if not is_out(p)][:(DRESS_LIST if o.get("dress", True) else 18)]
         # Skater injury shot impact: teammates do not absorb 100% of lost
         # shots. Team shot total falls by ~35% of the lost shot share;
         # questionable skaters count at play probability when qMix is on.
@@ -445,19 +491,30 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
     for s in sides:
         act = s["act"]
         m = [p["toi"] for p in act]
+        # A skater counts for the share of nights he dresses (dress), so the ice time
+        # and the team's shots go to the skaters who will be on the ice.
+        pr = [min(1.0, max(0.05, float(p.get("pr", 1.0)))) if o.get("dress", True) and not p.get("q") else 1.0
+              for p in act]
         for pos in ("F", "D"):
             idx = [i for i, p in enumerate(act) if p["pos"] == pos]
             want = 12 * 15.2 if pos == "F" else 6 * 20.3
-            have = jsum(m[i] for i in idx) or 1
+            have = jsum(m[i] * pr[i] for i in idx) or 1
+            # Skaters who dress play their own ice time: 17.6 minutes against a 17.6
+            # average over those 195 games. Stretching a short or part-time list to fill
+            # the position's minutes put them 10% over, so the fill is held near 1.
+            scale = min(max(want / have, 0.9), 1.0) if o.get("dress", True) else want / have
             for i in idx:
-                m[i] *= want / have
+                m[i] *= scale
         s["mExp"] = np.array(m, dtype=float)
+        s["pr"] = pr
         s["rate"] = []
         for p in act:
             k = p["mins"] / (p["mins"] + o["kShrink"])
             pa = PA[p["pos"]]
             s["rate"].append({st: k * p["rate"][st] + (1 - k) * pa[st] for st in _SK})
-        e_s = jsum(s["rate"][i]["sog"] * m[i] for i in range(len(act))) or 1
+        e_s = jsum(s["rate"][i]["sog"] * m[i] * pr[i] for i in range(len(act))) or 1
+        if o.get("dress", True):
+            e_s /= DRESS_LISTED     # call-ups not on the list take their share of the shots
         s["sScale"] = s["shots"] / e_s
         s["shp"] = np.array([p["shp"] for p in act], dtype=float)
         # Defensemen shoot about 6% and forwards about 12%. A shared 9.5% prior
@@ -471,7 +528,7 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         # the team total. The team total (shots × team shooting, goalie-adjusted) matches
         # the league. Scale the player rates up to that total, leaving the empty-net mean
         # out so the late pull does not get counted twice.
-        sog_exp = s["mExp"] * np.array([r["sog"] for r in s["rate"]], dtype=float) * s["sScale"]
+        sog_exp = s["mExp"] * np.array(pr, dtype=float) * np.array([r["sog"] for r in s["rate"]], dtype=float) * s["sScale"]
         pg_bar = np.minimum(0.35, s["shp"] * s["pGoal"] / (L["sh"] or 1))
         exp_g = float(np.sum(sog_exp * pg_bar))
         # pGoal is goals per shot a goalie faces, so empty-net goals are not in it (they are added
@@ -500,6 +557,11 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
                     on = rng.random(N) < pp
                     played[j] = on
                     mj[j] = np.where(on, mj[j] * 0.88, 0.0)
+        for j in range(P):
+            if played[j] is None and s["pr"][j] < 1.0:
+                on = rng.random(N) < s["pr"][j]      # a healthy-scratch night
+                played[j] = on
+                mj[j] = np.where(on, mj[j], 0.0)
         s["played"] = played
         s["_mj"] = mj
     # Proxy drawn unconditionally so toggling blowToi keeps common random numbers.
@@ -513,7 +575,7 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         tf, mj = s["_tf"], s["_mj"]
         R = s["rate"]
         rs = lambda k: np.array([r[k] for r in R], dtype=float)[:, None]
-        sog = rng.poisson(np.maximum(0, rs("sog") * mj * s["sScale"] * pace * tf * rng.gamma(6, 1 / 6, (P, N))))
+        sog = rng.poisson(np.maximum(0, rs("sog") * mj * s["sScale"] * pace * tf * _own_night(rng, o, (P, N))))
         sog = np.minimum(255, sog)
         if s.get("pGoalParts"):
             u = rng.random(N)
@@ -533,6 +595,9 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         s["sw"] = (rs("a") * mj).T                               # N x P assist weights (rate x ice time this game)
         s["hsog"], s["hg"], s["hblk"], s["hhit"], s["toi"] = sog, goals, blk, hit, mj
         s["shotsI"] = sog.sum(axis=0)
+        if o.get("dress", True):
+            # The shots left for skaters not on the list still reach the other goalie.
+            s["shotsI"] = s["shotsI"] + rng.poisson(np.maximum(0, s["shots"] * (1 - DRESS_LISTED) * pace * tf))
         s["score"] = goals.sum(axis=0)
     # Empty-net goals count for the total, the team total, and the puck line. They are
     # real goals, so one skater on that side is credited. Shootouts are still separate.

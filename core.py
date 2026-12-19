@@ -623,6 +623,8 @@ def prob_meta(r):
         "_meta_sim_raw_true": _finite_prob(sim.get("raw_prob")),
         "_meta_sim_raw_over": _finite_prob(sim.get("raw_over_prob")),
         "_meta_cal_bucket": sim.get("cal_bucket"),
+        # Simulator generation (bsim.engine.SIM_VERSION); sim_cal skips older ones.
+        "_meta_sim_v": sim.get("v"),
         "_meta_cal_key": f"{r.get('sport') or ''}|{r.get('market') or ''}|{r.get('side') or ''}",
         # Market microstructure at log time (display/learning diagnostics;
         # no verdict reads these back). Lets CLV/calibration be sliced by

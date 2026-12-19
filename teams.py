@@ -17,6 +17,7 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 
 import core
+from bsim import periods
 from core import ESPN, cache, get
 
 # per sport: home edge (pts), margin SD, total SD, recency half-life (games), back-to-back cost,
@@ -219,6 +220,10 @@ def lineup_cost(sport, out_players):
             cost += v * share
             notes.append(f"{p['name']} out (−{v * share:.1f})")
     return cost, notes
+
+
+# Share of the missing-player cut that comes off the total (1 = all of it, the default).
+OUT_TOTAL_SHARE = {"NBA": 0.0}
 
 
 # Share of a full game's scoring in each period, and how much the result swings relative to the
@@ -542,6 +547,17 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
         checks.append({"key": "starter", "label": f"Starting {word}s", "prob": None, "n": 0,
                        "detail": "; ".join(f"{side}: {x['detail']}" for side, x in (("Home", ga_home), ("Away", ga_away))
                                            if x and x.get("detail"))})
+    # NBA: players out move the margin, not the total. The cut above took 0.5 x their value
+    # off the total, but the replacements take the shots and the opponent scores more
+    # easily, and recent games already hold any absence that is not new. On the graded
+    # boards of Dec 13-17 2026 (31 games) the cut averaged 1.2 points, turned a model that
+    # sat 0.8 over the books' line into one 0.4 under it, and raised its miss from 10.8 to
+    # 11.2 a game; in the 11 games with the biggest cuts the model was 0.8 under the line
+    # and the games finished 8.5 over it. The full-roster sim found the same over two
+    # seasons (bsim.nba injF 0, injM 0.5: totals 4-5 points low with the cut).
+    back = 0.5 * (lh + la) * (1.0 - OUT_TOTAL_SHARE.get(sport, 1.0))
+    if back:
+        tot += back
     wx = weather_total(sport, weather)
     if wx:
         tot *= wx["scale"]
@@ -559,12 +575,14 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
     grid = score_grid(sport, (tot + margin) / 2, (tot - margin) / 2,
                       math.sqrt(h.get("se", 0) ** 2 + a.get("se", 0) ** 2),
                       counting=(sport == "NHL" and market != "Moneyline")) if counts else None
-    f, k = PERIOD_F.get(period, 1.0), PERIOD_SD.get(period, 1.0)
-    pm, pt_, psd, ptsd = margin * f, tot * f, msd * k, tsd * k
+    shp = periods.shape(sport, period) if period else {"f": 1.0, "fm": 1.0, "k": 1.0, "km": 1.0}
+    f, k = shp["f"], shp["k"]
+    pm, pt_, psd, ptsd = margin * shp["fm"], tot * f, msd * shp["km"], tsd * k
     tag = f" ({period})" if period else ""
     if period:
         checks.append({"key": "period", "label": f"{period} share", "prob": None, "n": 0,
-                       "detail": f"{f:.0%} of the full-game projection ({margin:+.1f} margin, {tot:.1f} total)"})
+                       "detail": f"{f:.0%} of the full-game total ({tot:.1f}) and {shp['fm']:.0%} of the "
+                                 f"margin ({margin:+.1f})"})
     def cond_over(mu, sd, line):
         """(P(over | no push), push chance) for a whole-number line; plain
         (P(over), 0) else. A push refunds, so the shipped chance
@@ -579,7 +597,10 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
     push_prob = 0.0
     if market == "Game Total":
         proj = pt_
-        p_over, push_prob = cond_over(proj, ptsd, point)
+        if periods.is_count(sport, period):
+            p_over, push_prob = periods.count_over(proj, point)
+        else:
+            p_over, push_prob = cond_over(proj, ptsd, point)
         p = p_over if side == "Over" else 1 - p_over
         checks.append({"key": "total", "label": "Projected total" + tag, "prob": p, "n": min(h["n"], a["n"]),
                        "detail": f"{proj:.1f} vs the {point:g} line ({how}"
