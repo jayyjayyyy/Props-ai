@@ -4,10 +4,14 @@ name: ESPN MLB fixtures (temporary)
 on:
   push:
     branches: [claude/mlb-espn-fixtures]
+permissions:
+  contents: write
 jobs:
   fetch:
+    if: "!contains(github.event.head_commit.message, '[fixtures]')"
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - run: |
           mkdir out
           B=https://site.api.espn.com/apis/site/v2/sports/baseball/mlb
@@ -20,7 +24,7 @@ jobs:
           e=$(python3 -c "import json;print(json.load(open('out/scoreboard_20260401.json'))['events'][0]['id'])")
           curl -sf "$B/summary?event=$e" -o out/summary_$e.json
           ls -la out
-      - uses: actions/upload-artifact@v4
-        with:
-          name: espn-mlb
-          path: out
+      - run: |
+          mkdir -p tests/fixtures/espn_mlb && gzip -9 out/*.json && mv out/*.json.gz tests/fixtures/espn_mlb/
+          git config user.name "fixture-bot" && git config user.email "fixture-bot@users.noreply.github.com"
+          git add tests/fixtures/espn_mlb && git commit -m "ESPN MLB fixtures [fixtures]" && git push
