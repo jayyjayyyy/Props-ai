@@ -118,3 +118,13 @@ def test_board_rows_get_a_full_roster_sim_number():
     # No probable starters: nothing is priced, the board keeps its own numbers.
     assert mlb_props.prop_checks([dict(board[0])], {"abbr": ctx["abbr"]}, home, away,
                                  today=date(2026, 9, 16), n=500, data=got) == 0
+
+
+def test_season_history_file_loads_and_has_a_full_season():
+    from bsim import mlb_props
+    rows = mlb_props.history_rows()
+    assert len(rows) > 60000
+    bat, pit, hands = mlb_espn.logs_from_rows(rows)
+    assert len(bat) > 600 and len(pit) > 500
+    pa = sum(x[2]["PA"] for v in bat.values() for x in v)
+    assert 175000 < pa < 190000

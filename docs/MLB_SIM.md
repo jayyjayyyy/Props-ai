@@ -137,11 +137,30 @@ play-by-play has every plate appearance with its batter, pitcher and the batter'
   the probable starters off the scoreboard; `usual_lineup(...)` gives a team's usual nine for nights
   when the real lineup isn't posted; `PARK` maps ESPN abbreviations to the tables' park codes.
 
+### Season history and the board (Dec 19 2026): done
+
+- `bsim/mlb_history_2026.json.gz` (1.6 MB): every 2026 regular-season game from ESPN (2,431
+  games, 70,424 player lines, no failures), built by `scripts/mlb_espn_season.py`. Season totals
+  against Retrosheet's 2026 files: plate appearances 183,956 / 183,849, walks 16,348 / 16,337,
+  strikeouts 40,746 / 40,700, home runs 5,580 / 5,575, hit by pitch 2,121 / 2,118, hits 40,169 /
+  39,849, doubles 7,373 / 7,493 (a few doubles land as singles). Where the play-by-play misses an
+  outcome the box score has, the box score wins (`_reconcile`).
+- `bsim/mlb_props.py`: on the board, MLB Hits, Total Bases and Strikeouts props get the sim's
+  number (`r["rsim"]`, the same slot the NBA/NHL/NFL sims fill, so it enters as the "Game
+  simulation (full rosters)" check). Players come from the history file plus this season's stored
+  rows; the game from the board's ESPN context (team abbreviations, probable starters' ids, the
+  posted lineup or each team's usual nine). No probable starter, no history or a player outside
+  tonight's nine leaves the row on the stats model and light sim. Switch: `core.MLB_FULL_SIM`.
+- Walk-forward on the ESPN-built data alone (no 2025 season), every 10th day from May, real
+  lineups and starters, 3,000 runs a game: Hits Over 0.5 said 0.605 / went 0.617, Brier 0.2336
+  against 0.2363 for the base rate; Total bases Over 1.5 0.346 / 0.359, 0.2264 / 0.2302; starter
+  Strikeouts Over 4.5 0.524 / 0.536, 0.2180 / 0.2487. About a point low on hits and total bases;
+  the learned sim lean (`learn.correct_sim`) corrects that once graded MLB rows come in.
+
 ### Not done yet
 
-- Season history: the backfill keeps about five weeks. On opening day the sim needs last season's
-  lines, so run the backfill once over the 2026 season (about 2,400 summaries, no odds credits)
-  before then, or seed from the Retrosheet files with a name match to ESPN ids.
-- Posted lineups: ESPN summaries carry the lineup once it is out; until then `usual_lineup` stands in.
-- Hooking up: add MLB to `engine.prop_checks` (Hits, Total Bases, Strikeouts) and the Sim tab, then
-  run this walk-forward on the first weeks of captured lines before the sim counts on the board.
+- The 2027 history file: run `scripts/mlb_espn_season.py 2027 ...` after the season; until then
+  this season's stored rows carry 2027.
+- The Sim tab still covers NBA, NHL and NFL only.
+- Check the first spring-training boards: probable starters' ids in the ESPN context and the
+  posted lineup's player keys matching the stored names.
