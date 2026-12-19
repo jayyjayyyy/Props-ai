@@ -625,7 +625,8 @@ def tonight_10s(rows, games):
     edge_sub = ""
     if edge_r is not None:
         e = edge_r.get("edge_pp", edge_r.get("ev"))
-        edge_sub = f"{e:+.1f} pts edge" if isinstance(e, (int, float)) else ""
+        edge_sub = (f"{e:+.1f} pts {'over the books' if edge_r.get('edge_kind') == 'model' else 'edge'}"
+                    if isinstance(e, (int, float)) else "")
     best = snap["best_play"]
     if best:
         prob = best.get("prob")
@@ -898,7 +899,8 @@ def stat_strip(r):
     else:
         tiles.append(("AI chance", f"{r['prob']:.1f}%", "up" if r["prob"] >= be else "dn"))
         e = r.get("edge_pp")
-        tiles.append(("Edge", f"{e:+.1f}" if e is not None else "–", "up" if (e or 0) > 0 else "dn" if e else ""))
+        tiles.append(("vs books" if r.get("edge_kind") == "model" else "Edge",
+                      f"{e:+.1f}" if e is not None else "–", "up" if (e or 0) > 0 else "dn" if e else ""))
     tiles_html = "".join(f'<div class="pt"><span>{lab}</span><b class="{cls}">{val}</b></div>' for lab, val, cls in tiles)
 
     r = ui_guard.render_row(r) or {"prob": 0.0, "market": "Bet"}
@@ -1197,7 +1199,8 @@ COLS = {
     "books": st.column_config.NumberColumn("Books"),
     "lean": st.column_config.TextColumn("Verdict"),
     "conviction": st.column_config.NumberColumn("Conv.", format="%d/10"),
-    "edge_pp": st.column_config.NumberColumn("Edge (pts)", format="%+.1f"),
+    "edge_pp": st.column_config.NumberColumn("vs books (pts)", format="%+.1f",
+                                             help="The app's chance minus the books' no-vig chance"),
     "ev_units": st.column_config.NumberColumn("EV / 1u", format="%+.2f"),
     "worth": st.column_config.TextColumn("Worth"),
 }
@@ -1898,7 +1901,7 @@ def best_parlay_section(min_prob):
         box.markdown(H(
             f'<div class="night"><div class="night-h"><span>{head} · {mix}</span>'
             f'<span><b>{prob:.1%}</b> to hit · {american(dec) if dec and dec > 1 else "—"}'
-            f'{" at " + _esc(book) if book else ""} · edge <b>{ev_s}</b></span></div>{leg_rows}'
+            f'{" at " + _esc(book) if book else ""} · EV <b>{ev_s}</b></span></div>{leg_rows}'
             f'<div class="night-f">&#36;10 pays <b>&#36;{10 * dec:,.2f}</b></div></div>' if dec else
             f'<div class="night"><div class="night-h"><span>{head} · {mix}</span>'
             f'<span><b>{prob:.1%}</b> to hit</span></div>{leg_rows}</div>'),

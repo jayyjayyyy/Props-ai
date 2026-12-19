@@ -145,3 +145,12 @@ assert 'replace("🔴 ", "", 1)' in _app and _app.replace(_recap_pill, "").count
 assert 'class="ss-best"' in _app
 assert '"Nothing passes yet"' in _app and '"No games pulled yet"' in _app
 print("pass 50 slice C ok")
+
+# A board row's edge_pp is app-vs-books; the label "Edge vs price" must use the price.
+_e = ui_panels.edge_html({"edge_kind": "model", "edge_pp": -10.5, "prob": 71.2, "price": -180, "ev": 10.8})
+assert "Edge vs price <b>+6.9 pts</b>" in _e and "-10.5" not in _e, _e
+_e = ui_panels.edge_html({"edge_kind": "model", "edge_pp": 17.0, "prob": 71.0, "price": 100,
+                          "kalshi": {"ask_cents": 42}, "ev_units": 0.12})
+assert "Edge vs price" in _e and "+17.0" not in _e, _e
+_e = ui_panels.edge_html({"edge_kind": "model", "edge_pp": 3.0, "ev": 2.0})   # no price: EV only
+assert "Edge vs price" not in _e and "EV <b>+2.0%</b>" in _e, _e

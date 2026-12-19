@@ -291,6 +291,21 @@ def edge_html(r, label=True):
     def num(key):
         return ui_guard.finite(r.get(key), None)
     edge, evu, ev = num("edge_pp"), num("ev_units"), num("ev")
+    if r.get("edge_kind") == "model":
+        # A board row's edge_pp is the app against the books (the card's
+        # "app +X pts over the books" line already says that), not against
+        # the price: Ryan Conwell's Under showed "Edge vs price -10.5" with
+        # EV +10.8%. Against the price means the chance minus what the bet
+        # you'd place needs to hit (the book price, or the Kalshi ask).
+        edge = None
+        p = num("prob")
+        try:
+            import experience
+            be = experience._needs_pct(r)
+        except Exception:
+            be = None
+        if p is not None and be is not None and ui_guard.finite(be, None) is not None:
+            edge = p - be
     if edge is None and evu is None and ev is None:
         return ""
     # Sign that decides red vs green: EV per unit when we have it.
