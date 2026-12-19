@@ -50,20 +50,22 @@ def side(bat, pit):
 
 
 def away_teams(paths):
-    """GAME_ID -> visiting team, from the cwgame export next to each cwevent file (game_YYYY.csv)."""
+    """GAME_ID -> (visiting team, game-time temperature), from the cwgame export next to each
+    cwevent file (game_YYYY.csv)."""
     import os
     out = {}
     for p in paths:
         g = os.path.join(os.path.dirname(p) or ".", os.path.basename(p).replace("ev_", "game_"))
         if os.path.exists(g):
             for r in csv.DictReader(open(g)):
-                out[r["GAME_ID"]] = r["AWAY_TEAM_ID"]
+                out[r["GAME_ID"]] = (r["AWAY_TEAM_ID"], int(r["TEMP_PARK_CT"] or 0))
     return out
 
 
 def fit(paths):
     away = away_teams(paths)
     road = defaultdict(Counter)
+    ptemp = defaultdict(lambda: [0, 0])
     cnt = Counter()
     plat = defaultdict(Counter)
     pat = defaultdict(Counter)
@@ -80,9 +82,12 @@ def fit(paths):
                         continue
                     cnt[o] += 1
                     park[r["GAME_ID"][:3]][o] += 1
-                    vis = away.get(r["GAME_ID"])
+                    vis, tmp = away.get(r["GAME_ID"], (None, 0))
                     if vis:
                         road[vis][o] += 1
+                    if tmp > 0:
+                        ptemp[r["GAME_ID"][:3]][0] += tmp
+                        ptemp[r["GAME_ID"][:3]][1] += 1
                     plat[side(r["BAT_HAND_CD"], r["PIT_HAND_CD"])][o] += 1
                     key = f"{o}|{b}|{outs}"
                     pat[key][(dest(r["BAT_DEST_ID"]), dest(r["RUN1_DEST_ID"]), dest(r["RUN2_DEST_ID"]),
@@ -119,7 +124,8 @@ def fit(paths):
     nb = {k: {"p": round(nb_n[k] / pa_state[k], 5), "pat": prune(nb_pat[k])}
           for k in nb_n if pa_state[k] >= 200 and nb_n[k] >= 20}
     return {"outcomes": OUTCOMES, "lg": {o: round(v, 5) for o, v in lg.items()}, "plat": pl,
-            "pat": pats, "nb": nb, "park": pk, "n_pa": tot}
+            "pat": pats, "nb": nb, "park": pk, "parkTemp": {t: round(v[0] / v[1], 1) for t, v in ptemp.items() if v[1]},
+            "n_pa": tot}
 
 
 if __name__ == "__main__":

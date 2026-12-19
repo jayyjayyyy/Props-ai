@@ -9,7 +9,7 @@ the live board yet (see "Not done yet" at the end).
 - **Each plate appearance.** The batter's chance of each outcome (strikeout, walk, hit by pitch,
   single, double, triple, home run, reached on an error, out in play) comes from his rates, the
   pitcher's and the league's with the odds-ratio (log5) rule, adjusted for platoon (batter side
-  against pitcher hand), the park and home field. Rates are weighted by age (a game 120 days old
+  against pitcher hand), the park and home field. Rates are weighted by age (a game 240 days old
   counts half, last season's counts 0.6 on top) and pulled toward the league by a set number of
   plate appearances per outcome.
 - **The runners.** After each outcome the runners move the way they really did for that outcome,
@@ -83,6 +83,20 @@ they lowered the game-total CRPS in 2025 from 2.501 to 2.457.
 Still off: walks run a little high for starters in 2025 (1.71 against 1.57), and the starter's
 batters faced runs a little high in 2025 and low in 2026. The two seasons disagree, so only half
 of each fix is in (`lvl`, `spLvl`).
+
+## Second pass (same day)
+
+- **Memory:** a game's weight now halves every 240 days instead of 120. On the same walk-forward
+  this was better or level on nearly everything in both seasons (starter strikeouts CRPS 1.318 to
+  1.308 and 1.248 to 1.239; game totals 2.464 to 2.460 and 2.536 to 2.532). 60 and 400 days, and
+  last season's games at 0.3 or 0.9, were no better.
+- **Shrink:** pulling batters' and pitchers' rates toward the league twice as hard or half as hard
+  moved every score by under 0.0005, so the settings stay.
+- **Temperature:** within the same park, home runs per plate appearance ran 0.79x in the 50s and
+  1.20x in the 90s against the 70s (2024-26). A home-run adjustment for the night's temperature
+  (`tempHR`, per degree from the park's own average, `parkTemp` in the tables) helped 2025 game
+  totals (CRPS 2.461 to 2.456) and hurt 2026 (2.528 to 2.536), with home-run props level, so it
+  is off. The live app will need each night's temperature and roof for it anyway.
 
 ## Not done yet
 

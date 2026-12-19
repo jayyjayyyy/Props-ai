@@ -38,7 +38,7 @@ DEFAULTS = {
     "kBat": {"K": 60, "BB": 120, "HBP": 300, "1B": 400, "2B": 600, "3B": 900, "HR": 250, "OUT": 400},
     "kPit": {"K": 70, "BB": 150, "HBP": 300, "1B": 600, "2B": 900, "3B": 1500, "HR": 600, "OUT": 600},
     "kPen": 400,        # the bullpen's rates are a team aggregate, pulled hard toward the league
-    "half": 120.0,      # days: a game this long ago counts half
+    "half": 240.0,      # days: a game this long ago counts half
     "prior": 0.6,       # a previous season's game counts this much on top of its age
     "spMin": 9,         # a starter faces at least this many batters, short of an injury
     "hookRuns": 5,      # a starter who has given up this many is usually lifted that inning
@@ -58,6 +58,10 @@ DEFAULTS = {
     # actual on predicted strikeouts per start); a power of 1.6 on his rate against the
     # league's takes it to about 1.0. Small level fixes from the 2025 and 2026 walk-forwards.
     "pPow": {"K": 1.6},
+    # Home runs carry further in warm air: within the same park, 2024-26 home runs per plate
+    # appearance ran 0.79x in the 50s and 1.20x in the 90s against the 70s. Per degree away
+    # from the park's own average game temperature (its park factor already has that in it).
+    "tempHR": 0.0,      # off: 0.008 helped 2025 game totals (CRPS 2.461 to 2.456) and hurt 2026 (2.528 to 2.536)
     "lvl": {"K": 1.015},
     "spLvl": {"BB": 0.965},
 }
@@ -109,7 +113,7 @@ def _compile(T):
     lg = np.array([T["lg"][o] for o in OUT])
     plat = {s: np.array([T["plat"][s][o] for o in OUT]) for s in T["plat"]}
     park = {t: np.array([v.get(o, 1.0) for o in OUT]) for t, v in (T.get("park") or {}).items()}
-    return {"raw": T, "cdf": cdf, "dst": dst, "nb_p": nb_p, "nb_cdf": nb_cdf, "nb_dst": nb_dst,
+    return {"parkTemp": T.get("parkTemp") or {}, "raw": T, "cdf": cdf, "dst": dst, "nb_p": nb_p, "nb_cdf": nb_cdf, "nb_dst": nb_dst,
             "lg": lg, "plat": plat, "park": park}
 
 
@@ -287,6 +291,12 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
         sp = D["pit"].get(sp_id) or {"id": sp_id, "t": opp, "h": "R", "r": lg.copy(), "tbfMu": DEFAULTS["tbfPrior"][0]}
         pen = D["pen"].get(opp, lg)
         park = T["park"].get(g.get("park") or g["home"]) if o["park"] else None
+        temp = g.get("temp")
+        if temp and o.get("tempHR"):
+            base_t = T.get("parkTemp", {}).get(g.get("park") or g["home"], 72.0)
+            tf = np.ones(9)
+            tf[HR_] = math.exp(o["tempHR"] * (float(temp) - base_t))
+            park = tf if park is None else park * tf
         P = np.zeros((9, 2, 9))
         pw = np.array([float((o.get("pPow") or {}).get(x, 1.0)) for x in OUT])
         lvl = np.array([float((o.get("lvl") or {}).get(x, 1.0)) for x in OUT])
