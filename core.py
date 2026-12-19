@@ -1588,6 +1588,12 @@ ESPN_DAY_EXTRA = {
 }
 
 
+# A scoreboard day that failed is not asked for again for this long. Without it, an ESPN outage
+# made every game on a page wait out its own request (thousands a page, 30 s timeout each).
+ESPN_DAY_RETRY_S = 60
+_ESPN_DAY_MISS = {}
+
+
 def espn_day(espn_path, day):
     key = (espn_path, day)
     hit = _ESPN_DAY_MEMO.get(key)
@@ -1595,13 +1601,20 @@ def espn_day(espn_path, day):
         with _ESPN_DAY_LOCK:
             _ESPN_DAY_MEMO[key] = _ESPN_DAY_MEMO.pop(key)  # LRU touch
         return hit[1]
+    miss = _ESPN_DAY_MISS.get(key)
+    if miss and time.time() - miss < ESPN_DAY_RETRY_S:
+        return []      # failed a moment ago: don't wait on ESPN again for every game on the page
     try:
         data, _ = get(f"{ESPN}/{espn_path}/scoreboard", dates=day, **ESPN_DAY_EXTRA.get(espn_path, {}))
-        events = data.get("events", [])
+        events = data.get("events", []) if isinstance(data, dict) else []
+        if not isinstance(data, dict):
+            raise ValueError("ESPN scoreboard: unexpected response")
     except Exception as _exc:
         _ESPN_FAILS[0] += 1
+        _ESPN_DAY_MISS[key] = time.time()
         log_fail("core", _exc)
         return []
+    _ESPN_DAY_MISS.pop(key, None)
     with _ESPN_DAY_LOCK:
         _ESPN_DAY_MEMO.pop(key, None)
         _ESPN_DAY_MEMO[key] = (time.time(), events)

@@ -762,8 +762,21 @@ def dots_html(marks):
         f'<i class="{"h" if m else "m"}"></i>' for m in marks) + "</span>"
 
 
-def img(src, cls):
-    """Picture as a background, so a missing headshot/logo just shows the placeholder circle."""
+def initials(name):
+    """'Jayson Tatum' -> 'JT'; 'Shai Gilgeous-Alexander' -> 'SG'. Up to two letters."""
+    words = [w for w in re.split(r"[\s\-]+", str(name or "")) if w and w[0].isalpha()]
+    words = [w for w in words if w.rstrip(".").lower() not in ("jr", "sr", "ii", "iii", "iv")]
+    return "".join(w[0].upper() for w in words[:2])
+
+
+def img(src, cls, name=None):
+    """Picture as a background, so a missing headshot/logo just shows the placeholder circle.
+    A headshot with a name shows the player's initials under the photo: when the photo is
+    missing or fails to load, the circle reads "JT" instead of sitting empty."""
+    if name and "hs" in cls.split():
+        ini = _esc(initials(name))
+        pic = f'<i class="pic" style="background-image:url(\'{src}\')"></i>' if src else ""
+        return f'<span class="im {cls} ini">{f"<b>{ini}</b>" if ini else ""}{pic}</span>'
     return f'<span class="im {cls}" style="background-image:url(\'{src}\')"></span>' if src else ""
 
 
@@ -1121,7 +1134,7 @@ def card(r, highlight, compact=False, score=None):
     <div class="tk-body">
       <div class="sb rg">{ring(r['prob'], sub="to hit", size=72, big=True)}</div>
       <div>
-        <div class="tk-who">{img(r.get('head'), 'hs') if player else ''}<div style="min-width:0">
+        <div class="tk-who">{img(r.get('head'), 'hs', r.get('selection')) if player else ''}<div style="min-width:0">
           <div class="tk-name {fit(name, 16, 21)}">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
         {ui_panels.vs_books_html(r)}
         <div class="tk-odds">{ui_panels.price_line(r)}</div>
@@ -1140,7 +1153,7 @@ def card(r, highlight, compact=False, score=None):
     <div class="tk-body">
       <div class="sb rg">{ring(r['prob'], sub="to hit", size=112, big=True)}</div>
       <div>
-        <div class="tk-who">{img(r.get('head'), 'hs') if player else ''}<div style="min-width:0">
+        <div class="tk-who">{img(r.get('head'), 'hs', r.get('selection')) if player else ''}<div style="min-width:0">
           <div class="tk-name {fit(name, 16, 21)}">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
         {ui_panels.vs_books_html(r)}
         <div class="tk-odds">{ui_panels.price_line(r)}</div>
@@ -1542,7 +1555,7 @@ def pick_of_the_night_section(rows, tab, when_play=False):
     return top
 
 
-def show(picks, highlight, tab, limit=8, compact=False):
+def show(picks, highlight, tab, limit=8, compact=False, rest_note=None):
     # Auto = compact: Justin is phone-only, so the default card is the
     # small-ring one with why/stats folded; Full is the explicit opt-in
     # for charts/books/history on every card.
@@ -1633,7 +1646,11 @@ def show(picks, highlight, tab, limit=8, compact=False):
                     if clip:
                         st.caption("📋 Kalshi code — copy it to find this exact market on Kalshi")
                         st.code(clip, language=None)
-    if len(picks) > limit:
+    if len(picks) > limit and rest_note:
+        # The rest are already listed elsewhere on the page (Every player): say where instead
+        # of repeating them in a long table.
+        st.caption(rest_note.format(n=len(picks) - limit))
+    elif len(picks) > limit:
         rest = picks[limit:]
         shown, total = ui_guard.cap_rows(rest, ui_guard.MAX_CARD_ROWS)
         st.caption(f"{total} more:" + (f" showing the first {len(shown)} "
@@ -1868,7 +1885,7 @@ def parlay_tab(rows, n_games):
         a, b = st.container(key=f"legrow_{zlib.crc32(str(pk(l)).encode())}").columns([5, 1])
         corr = same_game or dup_sel.get((l.get("event_id"), (l.get("selection") or "").lower()), 0) > 1
         tag = '<span class="tag corr">Correlated</span>' if corr else ""
-        a.markdown(H(f'<div class="leg"><div>{img(l.get("head"), "hs sm")}<b>{l["player/team"]}</b> '
+        a.markdown(H(f'<div class="leg"><div>{img(l.get("head"), "hs sm", l.get("player/team"))}<b>{l["player/team"]}</b> '
                      f'{l["pick"] if not l["pick"].startswith(l["player/team"]) else l["pick"][len(l["player/team"]):]} '
                      f'<span>· {l["market"]} · {l["game"]}</span>{tag}</div><div><b>{l["prob"]:.0f}%</b></div></div>'),
                    unsafe_allow_html=True)
@@ -2768,54 +2785,63 @@ def track_record():
 
         check_accuracy(data)
 
-        st.subheader("Walk-forward validation")
-        try:
-            # Whole-board outcomes, not just highlighted picks: scoring
-            # PLAY/HIGH only would measure the selection, not calibration.
-            vrows, vrep, _bt_cached = _cached_validation()
-            if not vrows:
-                vrep = validation.walk_forward(done.to_dict("records"))
-            for line in validation.report_lines(vrep):
-                st.caption(line)
-            if isinstance(vrep, dict) and vrep.get("folds"):
-                st.dataframe(_pd().DataFrame(ui_guard.dict_rows(
-                    vrep["folds"], cap=ui_guard.MAX_TABLE_ROWS)),
-                    hide_index=True, width="stretch")
-            if vrep.get("by_verdict"):
-                st.caption("By verdict (whole board; BOARD = unhighlighted outcomes)")
-                st.dataframe(_pd().DataFrame(
-                    [{"verdict": k, "n": v["n"], "predicted": v.get("predicted"),
-                      "actual": v.get("actual"),
-                      "actual_ci95": (f"{float(v['actual_ci95'][0]):.0%}-{float(v['actual_ci95'][1]):.0%}"
-                                      if isinstance(v.get("actual_ci95"), (list, tuple))
-                                      and len(v["actual_ci95"]) == 2
-                                      and all(ui_guard.finite(x, None) is not None
-                                              for x in v["actual_ci95"]) else None),
-                      "ece": v.get("ece"), "brier": v.get("brier"),
-                      "log_loss": v.get("log_loss")}
-                     for k, v in vrep["by_verdict"].items()]),
-                    hide_index=True, width="stretch")
-            if vrep.get("by_price_bucket"):
-                st.caption("By price bucket")
-                st.dataframe(_pd().DataFrame(
-                    [{"bucket": k, **{kk: vv for kk, vv in v.items() if kk != "reliability"}}
-                     for k, v in vrep["by_price_bucket"].items()]),
-                    hide_index=True, width="stretch")
-        except Exception as e:
-            st.caption(f"Validation unavailable: {redact(e)}")
-        try:
-            import backtest as backtest_mod
-            import model as model_mod
-            import sim_cal as sim_cal_mod
-            for line in sim_cal_mod.report_lines(
-                    sim_cal_mod.load_from_setting(core.setting)):
-                st.caption(line)
-            bt = _bt_cached if vrows else backtest_mod.run(
-                done.to_dict("records"), base_weights=model_mod.BASE_W, gate_ev=2.5)
-            for line in backtest_mod.report_lines(bt):
-                st.caption(line)
-        except Exception as e:
-            st.caption(f"Backtest unavailable: {redact(e)}")
+        # The validation numbers are for checking the model, not for picking bets: they sit in
+        # one closed section instead of a long run of statistics on the Record page.
+        _val_box = st.expander("🔬 Validation details (walk-forward, backtest, calibration fits)")
+        _shown_lines = set()
+
+        def _val_line(text):
+            if text not in _shown_lines:      # the steam/stale line came from two reports
+                _shown_lines.add(text)
+                _val_box.caption(text)
+        with _val_box:
+            try:
+                # Whole-board outcomes, not just highlighted picks: scoring
+                # PLAY/HIGH only would measure the selection, not calibration.
+                vrows, vrep, _bt_cached = _cached_validation()
+                if not vrows:
+                    vrep = validation.walk_forward(done.to_dict("records"))
+                for line in validation.report_lines(vrep):
+                    _val_line(line)
+                if isinstance(vrep, dict) and vrep.get("folds"):
+                    st.dataframe(_pd().DataFrame(ui_guard.dict_rows(
+                        vrep["folds"], cap=ui_guard.MAX_TABLE_ROWS)),
+                        hide_index=True, width="stretch")
+                if vrep.get("by_verdict"):
+                    st.caption("By verdict (whole board; BOARD = unhighlighted outcomes)")
+                    st.dataframe(_pd().DataFrame(
+                        [{"verdict": k, "n": v["n"], "predicted": v.get("predicted"),
+                          "actual": v.get("actual"),
+                          "actual_ci95": (f"{float(v['actual_ci95'][0]):.0%}-{float(v['actual_ci95'][1]):.0%}"
+                                          if isinstance(v.get("actual_ci95"), (list, tuple))
+                                          and len(v["actual_ci95"]) == 2
+                                          and all(ui_guard.finite(x, None) is not None
+                                                  for x in v["actual_ci95"]) else None),
+                          "ece": v.get("ece"), "brier": v.get("brier"),
+                          "log_loss": v.get("log_loss")}
+                         for k, v in vrep["by_verdict"].items()]),
+                        hide_index=True, width="stretch")
+                if vrep.get("by_price_bucket"):
+                    st.caption("By price bucket")
+                    st.dataframe(_pd().DataFrame(
+                        [{"bucket": k, **{kk: vv for kk, vv in v.items() if kk != "reliability"}}
+                         for k, v in vrep["by_price_bucket"].items()]),
+                        hide_index=True, width="stretch")
+            except Exception as e:
+                st.caption(f"Validation unavailable: {redact(e)}")
+            try:
+                import backtest as backtest_mod
+                import model as model_mod
+                import sim_cal as sim_cal_mod
+                for line in sim_cal_mod.report_lines(
+                        sim_cal_mod.load_from_setting(core.setting)):
+                    _val_line(line)
+                bt = _bt_cached if vrows else backtest_mod.run(
+                    done.to_dict("records"), base_weights=model_mod.BASE_W, gate_ev=2.5)
+                for line in backtest_mod.report_lines(bt):
+                    _val_line(line)
+            except Exception as e:
+                st.caption(f"Backtest unavailable: {redact(e)}")
 
         st.subheader("🧠 What the app has learned")
         import time as _t
@@ -3016,10 +3042,17 @@ def accuracy_check_panel(rows=None):
         for n in acc["nights"]]), width="stretch", hide_index=True)
 
 
+@st.cache_data(ttl=600, show_spinner=False, max_entries=1)
+def _cached_over_lean():
+    """The lean panel's numbers: the graded-board read is ~17k rows, so it is read at most every
+    10 minutes, not on every tap of the Record page."""
+    return experience.over_lean(core.validation_rows())
+
+
 def over_lean_panel(rows=None):
     """Did the Over chances match how often Overs hit? The sim's lean, per sport and market."""
     try:
-        lean = experience.over_lean(core.validation_rows() if rows is None else rows)
+        lean = _cached_over_lean() if rows is None else experience.over_lean(rows)
     except Exception as e:
         core.log_fail("app", e)
         return
@@ -3147,7 +3180,7 @@ def player_html(name, rs, open_):
             (f'<span class="ch c-pend">⏳ {pend_n}</span>' if pend else "")
     body = "".join(market_block(mk, line, sides, alts) for mk, line, sides, alts in market_rows(rs))
     return H(f"""<details class="pl"{" open" if open_ else ""}><summary>
-      {img(r0.get('head'), 'hs')}<div class="pn"><b class="{fit(name, 16, 21)}">{name}</b><div>{img(r0.get('logo'), 'lg')}{r0.get('team', '')}
+      {img(r0.get('head'), 'hs', r0.get('selection') or name) if r0.get('market') not in TEAM_MARKETS else img(r0.get('head'), 'hs')}<div class="pn"><b class="{fit(name, 16, 21)}">{name}</b><div>{img(r0.get('logo'), 'lg')}{r0.get('team', '')}
       · best: {top['market']} {top['side']} <span style="color:{level_color(top['prob'])}">{top['prob']:.0f}%</span></div></div>
       <div class="chs">{chips}</div></summary><div class="plb">{body}</div></details>""")
 
@@ -3341,7 +3374,8 @@ def game_view(gv, min_prob):
         st.caption(("Each of these failed a check, so it isn't a play. The ❌ chip names the check."
                     if hl else "Nothing cleared every check tonight. These came closest, nearest first.")
                    + (f" {n1} missed by just one." if n1 else ""))
-        show(missed, "gate", "no", limit=4, compact=True)
+        show(missed, "gate", "no", limit=4, compact=True,
+             rest_note="{n} more below, under each player in Every player.")
     with st.expander("ℹ️ What the gates and numbers mean"):
         st.markdown(GATE_LEGEND + LEGEND)
 
@@ -4518,7 +4552,7 @@ def log_chart(log, line):
 
 
 def check_tab(sport):
-    st.subheader("Check any prop")
+    st.subheader("🧮 Check any prop")
     st.caption("Pick any player, stat and line. The stats model runs every check on his games and, "
                "if tonight's odds are pulled, puts the market's number next to it.")
     check_markets = _model().CHECK_MARKETS if isinstance(
@@ -4585,7 +4619,7 @@ def check_tab(sport):
                  f"{ui_guard.text(nxt.get('opp'))} · {weekday} {when}"
                  if nxt else "No upcoming game found")
     st.markdown(H(f"""<div class="pl" style="padding:10px 12px;display:flex;gap:12px;align-items:center">
-      {img(prof.get('head') or pick.get('head'), 'hs')}<div class="pn"><b>{ui_guard.text(prof.get('name')) or pick['name']}</b>
+      {img(prof.get('head') or pick.get('head'), 'hs', ui_guard.text(prof.get('name')) or pick.get('name'))}<div class="pn"><b>{ui_guard.text(prof.get('name')) or pick['name']}</b>
       <div>{img(prof.get('logo'), 'lg')}{ui_guard.text(prof.get('team_name') or pick.get('team_name', ''))} · {ui_guard.text(prof.get('pos', ''))}{status}</div>
       <div>{game_line}</div></div></div>"""), unsafe_allow_html=True)
 
@@ -5069,7 +5103,7 @@ def leg_card(r):
 
 
 def analyze_tab(sport):
-    st.subheader("Analyze a bet")
+    st.subheader("🧾 Analyze a bet")
     st.caption("Paste a bet or parlay, or upload a slip screenshot. You get a lean, a 1–10 conviction, "
                "the true chance vs what the odds imply, EV per unit, key factors and risks.")
     ui_guard.repair_text_state(st.session_state, "ab_text", "", 20000)
@@ -5601,7 +5635,7 @@ def settings_tab():
     if not (_favs["players"] or _favs["teams"]):
         st.caption("Nothing pinned yet.")
 
-    st.subheader("Odds API key")
+    st.subheader("🔑 Odds API key")
     st.caption("The key from the-odds-api.com that pulls every sportsbook's prices. A key saved here "
                "replaces the one in the server settings for the app and the scheduled pulls.")
     saved = core.setting("odds_api_key")

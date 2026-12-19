@@ -262,6 +262,14 @@ BASE_CSS = """
   .hs {width: 48px; height: 48px; border-radius: 50%; flex: 0 0 auto; background-color: var(--rink2);
       border: 2px solid var(--line);}
   .hs.sm {width: 26px; height: 26px; vertical-align: -8px; margin-right: 6px; border-width: 1px;}
+  /* Headshot with initials underneath: the photo covers them when it loads. */
+  .im.hs.ini {position: relative; display: inline-flex; align-items: center; justify-content: center;
+              overflow: hidden; background: linear-gradient(160deg, #1B2A40, #0E1828);}
+  .im.hs.ini b {font-family: var(--display); font-weight: 900; font-size: 1.05rem; color: #A9BCCF;
+                letter-spacing: .03em; line-height: 1;}
+  .im.hs.sm.ini b {font-size: .62rem;}
+  .im.hs.ini .pic {position: absolute; inset: 0; background-size: cover; background-position: center top;
+                   background-repeat: no-repeat;}
 
 
   /* recap cards: even outline on all sides */
@@ -460,6 +468,12 @@ BASE_CSS = """
   .why li {margin: 2px 0;}
   .rstrip {display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 14px; margin: 2px 0 12px;}
   .rstrip .rt {font-size: .72rem; color: var(--fog); flex: 0 0 auto;}
+  /* Each record cell: the label, the win-loss record big, the ROI under it. */
+  .rstrip .vr {display: flex; flex-direction: column; gap: 1px; margin: 0; flex: 1 1 0; min-width: 0;}
+  .rstrip .vr span {font-size: .74rem; color: var(--fog); white-space: nowrap;}
+  .rstrip .vr b {font-family: var(--display); font-weight: 900; font-size: 1.35rem; line-height: 1.05;
+                 white-space: nowrap; font-variant-numeric: tabular-nums;}
+  .rstrip .vr em {font-style: normal; font-size: .78rem; color: var(--chalk); white-space: nowrap;}
   .rs {flex: 1; display: flex; flex-direction: column; align-items: center; line-height: 1.15;}
   .rs span {font-size: .72rem; color: var(--fog);}
   .rs b {font-family: var(--display); font-size: 1.5rem; font-weight: 900; text-shadow: 0 0 14px currentColor;}

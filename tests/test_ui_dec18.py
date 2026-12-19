@@ -139,3 +139,61 @@ def test_a_ring_gauge_is_small_and_still_lights_its_ticks():
     assert svg.count('stroke-dasharray="1.5 6.529"') == 2                # dim ticks, then the lit ones
     assert ns["ring"](0, size=86).count('stroke-dasharray="1.5 6.529"') == 2   # the first tick is always lit
     assert ">64%<" in svg
+
+
+def test_lean_panel_reads_graded_rows_through_a_cache():
+    app = _src("app.py")
+    i = app.index("def _cached_over_lean(")
+    assert "@st.cache_data(ttl=600" in app[i - 80:i]
+    panel = app[app.index("def over_lean_panel("):app.index("def side_cell(")]
+    assert "_cached_over_lean() if rows is None" in panel and "core.validation_rows()" not in panel
+
+
+def test_a_failed_espn_day_is_not_asked_for_again_right_away():
+    import sys
+    sys.path.insert(0, ROOT)
+    import core
+    calls = []
+
+    def boom(url, **params):
+        calls.append(url)
+        raise RuntimeError("ESPN down")
+    was = core.get
+    core.get = boom
+    core._ESPN_DAY_MISS.clear()
+    core._ESPN_DAY_MEMO.pop(("basketball/nba", "20991231"), None)
+    try:
+        for _ in range(50):
+            assert core.espn_day("basketball/nba", "20991231") == []
+        assert len(calls) == 1                        # one request, not fifty
+        core._ESPN_DAY_MISS[("basketball/nba", "20991231")] -= core.ESPN_DAY_RETRY_S + 1
+        core.espn_day("basketball/nba", "20991231")
+        assert len(calls) == 2                        # tried again once the pause is over
+        core.get = lambda url, **p: ([{"not": "a dict"}], None)
+        core._ESPN_DAY_MISS.clear()
+        assert core.espn_day("basketball/nba", "20991231") == []
+    finally:
+        core.get = was
+        core._ESPN_DAY_MISS.clear()
+
+
+def test_game_page_misses_point_to_every_player_instead_of_a_long_table():
+    app = _src("app.py")
+    assert 'def show(picks, highlight, tab, limit=8, compact=False, rest_note=None):' in app
+    gv = app[app.index("def game_view("):app.index("def _boards_fetch(")]
+    assert 'rest_note="{n} more below, under each player in Every player."' in gv
+    sh = app[app.index("def show(picks"):app.index("def _has_leg_links(")]
+    assert sh.index("if len(picks) > limit and rest_note:") < sh.index("st.dataframe(")
+
+
+def test_headshots_fall_back_to_initials():
+    import html
+    import re
+    src = _src("app.py")
+    ns = {"re": re, "_esc": html.escape}
+    exec(src[src.index("def initials(name)"):src.index("def local_time(")], ns)
+    assert ns["initials"]("Shai Gilgeous-Alexander") == "SG" and ns["initials"]("Jaren Jackson Jr.") == "JJ"
+    with_pic = ns["img"]("https://x/y.png", "hs", "Jayson Tatum")
+    assert "<b>JT</b>" in with_pic and 'class="pic"' in with_pic and with_pic.index("<b>JT</b>") < with_pic.index("pic")
+    assert ns["img"]("", "hs sm", "Jayson Tatum") == '<span class="im hs sm ini"><b>JT</b></span>'
+    assert ns["img"]("", "hs") == "" and 'class="im lg"' in ns["img"]("https://x/l.png", "lg", "Team")
