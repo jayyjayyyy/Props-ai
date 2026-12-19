@@ -147,3 +147,31 @@ def test_lean_panel_reads_graded_rows_through_a_cache():
     assert "@st.cache_data(ttl=600" in app[i - 80:i]
     panel = app[app.index("def over_lean_panel("):app.index("def side_cell(")]
     assert "_cached_over_lean() if rows is None" in panel and "core.validation_rows()" not in panel
+
+
+def test_a_failed_espn_day_is_not_asked_for_again_right_away():
+    import sys
+    sys.path.insert(0, ROOT)
+    import core
+    calls = []
+
+    def boom(url, **params):
+        calls.append(url)
+        raise RuntimeError("ESPN down")
+    was = core.get
+    core.get = boom
+    core._ESPN_DAY_MISS.clear()
+    core._ESPN_DAY_MEMO.pop(("basketball/nba", "20991231"), None)
+    try:
+        for _ in range(50):
+            assert core.espn_day("basketball/nba", "20991231") == []
+        assert len(calls) == 1                        # one request, not fifty
+        core._ESPN_DAY_MISS[("basketball/nba", "20991231")] -= core.ESPN_DAY_RETRY_S + 1
+        core.espn_day("basketball/nba", "20991231")
+        assert len(calls) == 2                        # tried again once the pause is over
+        core.get = lambda url, **p: ([{"not": "a dict"}], None)
+        core._ESPN_DAY_MISS.clear()
+        assert core.espn_day("basketball/nba", "20991231") == []
+    finally:
+        core.get = was
+        core._ESPN_DAY_MISS.clear()

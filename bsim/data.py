@@ -95,6 +95,8 @@ def _injuries(sport):
         j = json.loads(_fetch(ESPN_INJ.format(path=ESPN_PATH[sport]), INJ_TTL))
     except Exception:
         return None
+    if not isinstance(j, dict):     # an odd reply from ESPN: no injury report, not a failed Sim tab
+        return None
     st = {}
     for t in j.get("injuries") or []:
         for x in t.get("injuries") or []:

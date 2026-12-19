@@ -2768,54 +2768,63 @@ def track_record():
 
         check_accuracy(data)
 
-        st.subheader("Walk-forward validation")
-        try:
-            # Whole-board outcomes, not just highlighted picks: scoring
-            # PLAY/HIGH only would measure the selection, not calibration.
-            vrows, vrep, _bt_cached = _cached_validation()
-            if not vrows:
-                vrep = validation.walk_forward(done.to_dict("records"))
-            for line in validation.report_lines(vrep):
-                st.caption(line)
-            if isinstance(vrep, dict) and vrep.get("folds"):
-                st.dataframe(_pd().DataFrame(ui_guard.dict_rows(
-                    vrep["folds"], cap=ui_guard.MAX_TABLE_ROWS)),
-                    hide_index=True, width="stretch")
-            if vrep.get("by_verdict"):
-                st.caption("By verdict (whole board; BOARD = unhighlighted outcomes)")
-                st.dataframe(_pd().DataFrame(
-                    [{"verdict": k, "n": v["n"], "predicted": v.get("predicted"),
-                      "actual": v.get("actual"),
-                      "actual_ci95": (f"{float(v['actual_ci95'][0]):.0%}-{float(v['actual_ci95'][1]):.0%}"
-                                      if isinstance(v.get("actual_ci95"), (list, tuple))
-                                      and len(v["actual_ci95"]) == 2
-                                      and all(ui_guard.finite(x, None) is not None
-                                              for x in v["actual_ci95"]) else None),
-                      "ece": v.get("ece"), "brier": v.get("brier"),
-                      "log_loss": v.get("log_loss")}
-                     for k, v in vrep["by_verdict"].items()]),
-                    hide_index=True, width="stretch")
-            if vrep.get("by_price_bucket"):
-                st.caption("By price bucket")
-                st.dataframe(_pd().DataFrame(
-                    [{"bucket": k, **{kk: vv for kk, vv in v.items() if kk != "reliability"}}
-                     for k, v in vrep["by_price_bucket"].items()]),
-                    hide_index=True, width="stretch")
-        except Exception as e:
-            st.caption(f"Validation unavailable: {redact(e)}")
-        try:
-            import backtest as backtest_mod
-            import model as model_mod
-            import sim_cal as sim_cal_mod
-            for line in sim_cal_mod.report_lines(
-                    sim_cal_mod.load_from_setting(core.setting)):
-                st.caption(line)
-            bt = _bt_cached if vrows else backtest_mod.run(
-                done.to_dict("records"), base_weights=model_mod.BASE_W, gate_ev=2.5)
-            for line in backtest_mod.report_lines(bt):
-                st.caption(line)
-        except Exception as e:
-            st.caption(f"Backtest unavailable: {redact(e)}")
+        # The validation numbers are for checking the model, not for picking bets: they sit in
+        # one closed section instead of a long run of statistics on the Record page.
+        _val_box = st.expander("🔬 Validation details (walk-forward, backtest, calibration fits)")
+        _shown_lines = set()
+
+        def _val_line(text):
+            if text not in _shown_lines:      # the steam/stale line came from two reports
+                _shown_lines.add(text)
+                _val_box.caption(text)
+        with _val_box:
+            try:
+                # Whole-board outcomes, not just highlighted picks: scoring
+                # PLAY/HIGH only would measure the selection, not calibration.
+                vrows, vrep, _bt_cached = _cached_validation()
+                if not vrows:
+                    vrep = validation.walk_forward(done.to_dict("records"))
+                for line in validation.report_lines(vrep):
+                    _val_line(line)
+                if isinstance(vrep, dict) and vrep.get("folds"):
+                    st.dataframe(_pd().DataFrame(ui_guard.dict_rows(
+                        vrep["folds"], cap=ui_guard.MAX_TABLE_ROWS)),
+                        hide_index=True, width="stretch")
+                if vrep.get("by_verdict"):
+                    st.caption("By verdict (whole board; BOARD = unhighlighted outcomes)")
+                    st.dataframe(_pd().DataFrame(
+                        [{"verdict": k, "n": v["n"], "predicted": v.get("predicted"),
+                          "actual": v.get("actual"),
+                          "actual_ci95": (f"{float(v['actual_ci95'][0]):.0%}-{float(v['actual_ci95'][1]):.0%}"
+                                          if isinstance(v.get("actual_ci95"), (list, tuple))
+                                          and len(v["actual_ci95"]) == 2
+                                          and all(ui_guard.finite(x, None) is not None
+                                                  for x in v["actual_ci95"]) else None),
+                          "ece": v.get("ece"), "brier": v.get("brier"),
+                          "log_loss": v.get("log_loss")}
+                         for k, v in vrep["by_verdict"].items()]),
+                        hide_index=True, width="stretch")
+                if vrep.get("by_price_bucket"):
+                    st.caption("By price bucket")
+                    st.dataframe(_pd().DataFrame(
+                        [{"bucket": k, **{kk: vv for kk, vv in v.items() if kk != "reliability"}}
+                         for k, v in vrep["by_price_bucket"].items()]),
+                        hide_index=True, width="stretch")
+            except Exception as e:
+                st.caption(f"Validation unavailable: {redact(e)}")
+            try:
+                import backtest as backtest_mod
+                import model as model_mod
+                import sim_cal as sim_cal_mod
+                for line in sim_cal_mod.report_lines(
+                        sim_cal_mod.load_from_setting(core.setting)):
+                    _val_line(line)
+                bt = _bt_cached if vrows else backtest_mod.run(
+                    done.to_dict("records"), base_weights=model_mod.BASE_W, gate_ev=2.5)
+                for line in backtest_mod.report_lines(bt):
+                    _val_line(line)
+            except Exception as e:
+                st.caption(f"Backtest unavailable: {redact(e)}")
 
         st.subheader("🧠 What the app has learned")
         import time as _t
@@ -4525,7 +4534,7 @@ def log_chart(log, line):
 
 
 def check_tab(sport):
-    st.subheader("Check any prop")
+    st.subheader("🧮 Check any prop")
     st.caption("Pick any player, stat and line. The stats model runs every check on his games and, "
                "if tonight's odds are pulled, puts the market's number next to it.")
     check_markets = _model().CHECK_MARKETS if isinstance(
@@ -5076,7 +5085,7 @@ def leg_card(r):
 
 
 def analyze_tab(sport):
-    st.subheader("Analyze a bet")
+    st.subheader("🧾 Analyze a bet")
     st.caption("Paste a bet or parlay, or upload a slip screenshot. You get a lean, a 1–10 conviction, "
                "the true chance vs what the odds imply, EV per unit, key factors and risks.")
     ui_guard.repair_text_state(st.session_state, "ab_text", "", 20000)
@@ -5608,7 +5617,7 @@ def settings_tab():
     if not (_favs["players"] or _favs["teams"]):
         st.caption("Nothing pinned yet.")
 
-    st.subheader("Odds API key")
+    st.subheader("🔑 Odds API key")
     st.caption("The key from the-odds-api.com that pulls every sportsbook's prices. A key saved here "
                "replaces the one in the server settings for the app and the scheduled pulls.")
     saved = core.setting("odds_api_key")
