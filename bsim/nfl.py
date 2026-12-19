@@ -64,6 +64,14 @@ def context(D, g, side, opts):
     pass_rate = ((T["pass_att"] / T["plays"]) + (O["a_pass_att"] / O["a_plays"])) / 2
     ypa = (T["pass_yds"] / T["pass_att"]) * ((O["a_pass_yds"] / O["a_pass_att"]) / (lg["a_pass_yds"] / lg["a_pass_att"])) ** 0.6
     ypc = (T["rush_yds"] / T["rush_att"]) * ((O["a_rush_yds"] / O["a_rush_att"]) / (lg["a_rush_yds"] / lg["a_rush_att"])) ** 0.6
+    # A team's own passing and rushing efficiency and its pass rate are a few games of noisy
+    # numbers: keep `effW` / `prW` of the gap to the league.
+    ew, pw = float(opts.get("effW", DEFAULTS["effW"])), float(opts.get("prW", DEFAULTS["prW"]))
+    if ew < 1 or pw < 1:
+        l_ypa, l_ypc = lg["a_pass_yds"] / lg["a_pass_att"], lg["a_rush_yds"] / lg["a_rush_att"]
+        l_pr = lg["a_pass_att"] / lg["a_plays"]
+        ypa, ypc = l_ypa + ew * (ypa - l_ypa), l_ypc + ew * (ypc - l_ypc)
+        pass_rate = l_pr + pw * (pass_rate - l_pr)
     pass_td_share = min(0.8, max(0.35, ((T["pass_tds"] / max(T["tds_off"], .1)) + (O["a_pass_tds"] / max(O["a_tds_off"], .1))) / 2))
     q_active = [p for p in qbs if not is_out(p)]
     q = q_active[0] if q_active else None
@@ -142,6 +150,19 @@ def _cat(rng, W, mask):
     return idx, np.minimum(j, W.shape[1] - 1)
 
 
+# Set from a walk-forward on 339 games (2025 weeks 6-18, 2026 weeks 6-15), docs/SIM_LEVEL_DEC18.md:
+# - othT / othC: a team's listed players (2+ targets, 3+ carries or 8+ passes a game) got 87% of
+#   its targets and 91.5% of its carries; the sim gave them all of both.
+# - othTd / othRtd: the same for receiving and rushing touchdowns.
+# - tgtRate: targets per dropback (sacks, scrambles and throwaways are dropbacks with no target).
+# OLD_SHAPE is the set before, kept so scripts can replay it side by side.
+OLD_SHAPE = {"othT": 0.0, "othC": 0.0, "othTd": 0.0, "othRtd": 0.0, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
+             "effW": 1.0, "prW": 1.0, "defTd": 0.0, "catchScale": 1.0}
+DEFAULTS = {"othT": 0.13, "othC": 0.085, "othTd": 0.135, "othRtd": 0.05, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
+            "effW": 1.0, "prW": 0.5, "defTd": 0.10, "catchScale": 0.96}
+OTH_YPR = 0.92          # an unlisted receiver's yards per catch next to the listed ones'
+VERSION = 2             # bumped when the level changes enough that old graded results no longer describe it
+
 RUSH_YDS_FLOOR = -10.0   # a rusher's game total essentially never goes below this
 
 
@@ -165,9 +186,14 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
     UN = opts.get("usageNoise", 0.45)
     RN = opts.get("rushNoise", 6.5)
     BK = opts.get("breakaway", 0.25)
-    QBS = opts.get("qbScale", 1)
+    QBS = opts.get("qbScale", DEFAULTS["qbScale"])
     EX = opts.get("exitP", 0.04)
-    RUSHS, RECS = opts.get("rushScale", 0.95), opts.get("recScale", 1)
+    RUSHS, RECS = opts.get("rushScale", DEFAULTS["rushScale"]), opts.get("recScale", 1)
+    # Players too minor to be listed still catch passes and take carries (see DEFAULTS).
+    OTH_T, OTH_C = float(opts.get("othT", DEFAULTS["othT"])), float(opts.get("othC", DEFAULTS["othC"]))
+    OTH_TD, OTH_RTD = float(opts.get("othTd", DEFAULTS["othTd"])), float(opts.get("othRtd", DEFAULTS["othRtd"]))
+    TGT_RATE = float(opts.get("tgtRate", DEFAULTS["tgtRate"]))
+    DEF_TD, CATCH = float(opts.get("defTd", DEFAULTS["defTd"])), float(opts.get("catchScale", DEFAULTS["catchScale"]))
     H, A = context(D, g, "home", opts), context(D, g, "away", opts)
     wx = weather_fx(weather, g.get("roof"))
     hfa = opts.get("hfa", 1.6)
@@ -250,8 +276,8 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
         s["ypt"] = np.array([(shr(p["recyds"] / p["tgt"], p["tgt"] * p["gp"], KT, e_ypt(p)) if (p.get("tgt") or 0) > 0.5
                               else PA[pk(p)]["ypt"] or 7) * (dvp.get("RB" if p["pos"] == "FB" else p["pos"]) or 1) ** DV
                              for p in act])
-        s["catch"] = np.array([min(0.9, shr(p["rec"] / p["tgt"], p["tgt"] * p["gp"], KT, e_cr(p))) if (p.get("tgt") or 0) > 0.5
-                               else 0.65 for p in act])
+        s["catch"] = CATCH * np.array([min(0.9, shr(p["rec"] / p["tgt"], p["tgt"] * p["gp"], KT, e_cr(p))) if (p.get("tgt") or 0) > 0.5
+                                       else 0.65 for p in act])
         s["pypc"] = np.array([(shr(p["ryds"] / p["car"], p["car"] * p["gp"], KR, None if p["pos"] == "QB" else PA["RB"]["ypc"])
                                if (p.get("car") or 0) > 0.5 else 4.2)
                               * ((dvp.get("RUSH") or 1) ** DVR if p["pos"] in ("RB", "FB") else 1) for p in act])
@@ -332,12 +358,12 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
         sT_ = uT.sum(axis=0); sC_ = uC.sum(axis=0)
         uT = uT / np.where(sT_ > 0, sT_, 1)
         uC = uC / np.where(sC_ > 0, sC_, 1)
-        team_tgt = dropbacks * 0.9
+        team_tgt = dropbacks * TGT_RATE
         team_rec_yds = np.zeros(N)
         team_cmp = np.zeros(N)
         for j in range(P):
             if s["tgtSh"][j] > 0.005:
-                tg = rng.poisson(team_tgt * uT[j])
+                tg = rng.poisson(team_tgt * (1 - OTH_T) * uT[j])
                 rc = rng.binomial(tg, s["catch"][j])
                 per = s["ypt"][j] / s["catch"][j] * s["yptScale"] * RECS * wx["pass"] * score_f
                 M = int(rc.max())
@@ -351,29 +377,40 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
                 team_rec_yds += y
                 team_cmp += rc
             if s["carSh"][j] > 0.005:
-                ca = rng.poisson(carries * uC[j])
+                ca = rng.poisson(carries * (1 - OTH_C) * uC[j])
                 bk = breakaway_prob(ca, BK)
                 y = ca * (s["pypc"][j] * s["ypcScale"] * RUSHS * (0.92 + 0.08 * score_f) - bk * 30 / np.maximum(1, ca)) \
                     + np.sqrt(ca) * RN * rng.standard_normal(N)
                 y = y + np.where((ca > 0) & (rng.random(N) < bk), 15 + 30 * rng.random(N), 0)
                 st["car"][j], st["ryds"][j] = ca, np.maximum(y, RUSH_YDS_FLOOR)
+        if OTH_T > 0 and act:
+            # The unlisted receivers' catches and yards still count for the quarterback.
+            cr_o = float(np.clip(np.sum(s["tgtSh"] * s["catch"]), 0.4, 0.9))
+            per_o = OTH_YPR * (team_ypt / cr_o) * s["yptScale"] * RECS * wx["pass"] * score_f
+            rc_o = rng.binomial(rng.poisson(team_tgt * OTH_T), cr_o)
+            team_rec_yds += np.maximum(0, rc_o * per_o + per_o * 0.87 * np.sqrt(rc_o) * rng.standard_normal(N))
+            team_cmp += rc_o
         if s["qbIdx"] >= 0:
             st["pyds"][s["qbIdx"]] = team_rec_yds * QBS * qbF
-            st["cmp"][s["qbIdx"]] = np.floor(team_cmp * qbF + 0.5)
+            st["cmp"][s["qbIdx"]] = np.floor(team_cmp * QBS * qbF + 0.5)
         # touchdowns: passing (to a receiver, and to the QB if he was still in) or rushing
         pass_share = min(0.85, c["passTdShare"] * wx["pass"])
         ptdA = np.where(on, s["ptdW"][:, None], 0).T            # N x P
         rtdA = np.where(on, s["rtdW"][:, None], 0).T
         td = tds[t] + ot_td[t].astype(int)
         for q in range(int(td.max())):
-            has = td > q
+            # Returns and defensive scores are touchdowns no passer, runner or receiver gets.
+            has = (td > q) & (rng.random(N) >= DEF_TD)
             is_pass = rng.random(N) < pass_share
-            idx, j = _cat(rng, ptdA, has & is_pass)
+            # Some touchdowns go to players who are not listed; a passing one still counts for the QB.
+            other = rng.random(N) < np.where(is_pass, OTH_TD, OTH_RTD)
+            idx, j = _cat(rng, ptdA, has & is_pass & ~other)
             np.add.at(st["td"], (j, idx), 1)
             if s["qbIdx"] >= 0:
+                idx = np.concatenate([idx, np.nonzero(has & is_pass & other)[0]])
                 qb_in = (qbF[idx] >= 1) | (rng.random(len(idx)) < qbF[idx])
                 np.add.at(st["ptd"][s["qbIdx"]], idx[qb_in], 1)
-            idx, j = _cat(rng, rtdA, has & ~is_pass)
+            idx, j = _cat(rng, rtdA, has & ~is_pass & ~other)
             np.add.at(st["td"], (j, idx), 1)
         s["stats"] = [{k: st[k][j] for k in st} for j in range(P)]
         # a player who might not play: his numbers only count in the games he played

@@ -303,7 +303,7 @@ def _row(sport="NBA", market="Points", pulled="2026-12-16T18:00:00+00:00", v=Non
 
 def test_generation_stamp_and_filter():
     assert nba.VERSION == 2 and nhl.VERSION == 2
-    assert engine.SIM_VERSION == {"NBA": 2, "NHL": 2}
+    assert engine.SIM_VERSION == {"NBA": 2, "NHL": 2, "NFL": 2}
     assert sim_cal.MIN_SIM_V == engine.SIM_VERSION
     with open(os.path.join(ROOT, "core.py"), encoding="utf-8") as fh:
         assert '"_meta_sim_v": sim.get("v")' in fh.read()
@@ -311,12 +311,13 @@ def test_generation_stamp_and_filter():
         assert '"v": SIM_VERSION.get(sport, 1)' in fh.read()
     old_nba, old_nhl = _row(), _row("NHL", "Shots on Goal")
     new_nba, v1 = _row(v=2), _row(v=1, pulled="2027-02-01T18:00:00+00:00")
-    nfl = _row("NFL", "Rush Yds")                                   # no new generation: kept
+    old_nfl = _row("NFL", "Rush Yds")                               # the NFL sim changed level too
+    mlb = _row("MLB", "Hits")                                       # no new generation: kept
     before = _row(pulled="2026-11-20T18:00:00+00:00")               # outside the old sim's window
     later = _row(pulled="2027-02-01T18:00:00+00:00")
-    kept = sim_cal.current_generation([old_nba, old_nhl, new_nba, v1, nfl, before, later, "junk"])
-    assert old_nba not in kept and old_nhl not in kept and v1 not in kept
-    assert new_nba in kept and nfl in kept and before in kept and later in kept and "junk" in kept
+    kept = sim_cal.current_generation([old_nba, old_nhl, new_nba, v1, old_nfl, mlb, before, later, "junk"])
+    assert old_nba not in kept and old_nhl not in kept and v1 not in kept and old_nfl not in kept
+    assert new_nba in kept and mlb in kept and before in kept and later in kept and "junk" in kept
     # refit() itself takes what it is given; the filter sits in the scheduled job.
     assert len(sim_cal.samples([old_nba])) == 1
     with open(os.path.join(ROOT, "sim_cal.py"), encoding="utf-8") as fh:
@@ -442,3 +443,62 @@ def test_rates_weight_newer_games():
     # Data built before this change has no such rates: the old blend is used.
     assert abs(_mean_stat(new, 0, 1, "ast") / _mean_stat(old, 0, 1, "ast") - 1.0) < 0.04
     assert nba.RATE_HALF == 20.0 and nba.OLD_SHAPE["rateHalf"] is False
+
+
+# ---------- NFL: the listed players are not the whole offence ----------
+
+def _nfl_fixture():
+    import json
+    with open(os.path.join(os.path.dirname(__file__), "fixtures_nfl_game.json"), encoding="utf-8") as fh:
+        f = json.load(fh)
+    return f["D"], f["g"]
+
+
+def _nfl_sums(**kw):
+    from bsim import nfl
+    D, g = _nfl_fixture()
+    R = nfl.simulate(D, g, n=6000, seed=11, **kw)
+    s = R["sides"][0]
+    tot = lambda k: sum(float(np.mean(x[k])) for x in s["stats"])
+    qb = s["stats"][s["qbIdx"]]
+    return {"rec": tot("rec"), "recyds": tot("recyds"), "car": tot("car"), "td": tot("td"),
+            "cmp": float(np.mean(qb["cmp"])), "pyds": float(np.mean(qb["pyds"])), "ptd": float(np.mean(qb["ptd"])),
+            "total": float(np.mean(R["total"]))}
+
+
+def test_nfl_unlisted_players_take_their_share():
+    from bsim import nfl
+    old = _nfl_sums(**nfl.OLD_SHAPE)
+    # 13% of targets go to receivers who are not listed; the quarterback still throws them.
+    t = _nfl_sums(**{**nfl.OLD_SHAPE, "othT": 0.13})
+    assert abs(t["rec"] / old["rec"] - 0.87) < 0.025 and abs(t["recyds"] / old["recyds"] - 0.87) < 0.03
+    assert abs(t["cmp"] / old["cmp"] - 1.0) < 0.03 and abs(t["pyds"] / old["pyds"] - 1.0) < 0.03
+    # 8.5% of carries likewise.
+    c = _nfl_sums(**{**nfl.OLD_SHAPE, "othC": 0.085})
+    assert abs(c["car"] / old["car"] - 0.915) < 0.02 and abs(c["rec"] / old["rec"] - 1.0) < 0.02
+    # One touchdown in ten is a return or a defensive score; receiving and rushing ones also go to
+    # unlisted players, and a passing one still counts for the quarterback. The score is untouched.
+    d = _nfl_sums(**{**nfl.OLD_SHAPE, "defTd": 0.10})
+    assert abs(d["td"] / old["td"] - 0.90) < 0.03 and abs(d["ptd"] / old["ptd"] - 0.90) < 0.04
+    assert abs(d["total"] - old["total"]) < 1e-9
+    o = _nfl_sums(**{**nfl.OLD_SHAPE, "othTd": 0.135, "othRtd": 0.05})
+    assert 0.86 < o["td"] / old["td"] < 0.93 and abs(o["ptd"] / old["ptd"] - 1.0) < 0.04
+    # Fewer catches per target, the same yards.
+    k = _nfl_sums(**{**nfl.OLD_SHAPE, "catchScale": 0.96})
+    assert abs(k["rec"] / old["rec"] - 0.96) < 0.015 and abs(k["recyds"] / old["recyds"] - 1.0) < 0.03
+
+
+def test_nfl_defaults_and_generation():
+    from bsim import nfl
+    assert nfl.VERSION == 2 and engine.SIM_VERSION["NFL"] == 2
+    assert nfl.OLD_SHAPE["othT"] == 0.0 and nfl.OLD_SHAPE["prW"] == 1.0 and nfl.OLD_SHAPE["catchScale"] == 1.0
+    assert (nfl.DEFAULTS["othT"], nfl.DEFAULTS["othC"], nfl.DEFAULTS["defTd"]) == (0.13, 0.085, 0.10)
+    new, old = _nfl_sums(), _nfl_sums(**nfl.OLD_SHAPE)
+    assert new["rec"] < 0.88 * old["rec"] and new["car"] < 0.95 * old["car"] and new["td"] < 0.85 * old["td"]
+    assert abs(new["total"] - old["total"]) < 1.5              # the game itself barely moves
+    # The pass rate keeps half its gap to the league: a pass-heavy team throws a little less.
+    D, g = _nfl_fixture()
+    lg = D["lg"]["a_pass_att"] / D["lg"]["a_plays"]
+    full = nfl.context(D, g, "home", {"prW": 1.0})["passRate"]
+    half = nfl.context(D, g, "home", {"prW": 0.5})["passRate"]
+    assert abs((half - lg) - 0.5 * (full - lg)) < 1e-9

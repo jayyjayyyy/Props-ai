@@ -218,8 +218,52 @@ Assists and threes improved in both seasons; the rest is unchanged within run-to
 
 Seen and left: a player's points and threes per minute run about 10% low on nights he plays
 under 80% of his minutes and 7% high on nights he plays 20% over (rebounds and assists do
-not). The sim draws minutes and the scoring night separately. Tying them is the next thing
-to try; it changes the width of every points distribution, so it needs its own refit.
+not). The sim draws minutes and the scoring night separately. Tying them was tried next and did
+not help (see the end of the NFL section).
+
+## NFL: the listed players are not the whole offence
+
+The NFL sim had never been checked against results. `scripts/nfl_walkforward.py` does it the
+same way as the NBA and NHL checks: 339 games (2025 weeks 6-18, 2026 weeks 6-15), each week
+rebuilt from earlier weeks only, game-day inactives out, 5,379 player-games.
+
+Every player stat was high. The cause is the NBA one again: a team's roster lists only players
+with a role (2+ targets, 3+ carries or 8+ passes a game) and the sim gave them all of the
+team's targets, carries and touchdowns. In the real games the unlisted players took 13.0% of
+targets, 8.5% of carries, 13.5% of receiving touchdowns and 5% of rushing ones, and one
+touchdown in ten was a return or a defensive score that no passer or receiver gets. Team
+points, passing yards and completions were already right, so nothing was rescaled: the
+unlisted share is set aside (`othT`, `othC`, `othTd`, `othRtd`, `defTd`) and still counts for
+the quarterback. Two smaller changes: catches per target down 4% with the yards kept
+(`catchScale`; receptions and completions ran ahead of yards), and a team's pass rate keeps
+half its gap to the league (`prW`; lower CRPS on passing yards, completions and rushing yards).
+
+Same players before and after (those the old sim projected for a real role):
+
+| | Level: was / now | Actual over the sim's median: was / now | CRPS: was / now |
+|---|---|---|---|
+| Receptions | +26.6% / +5.6% | 0.397 / 0.493 | 1.259 / 1.189 |
+| Receiving yards | +21.6% / +5.9% | 0.422 / 0.489 | 16.54 / 16.15 |
+| Rushing yards | +15.9% / +6.0% | 0.414 / 0.464 | 19.87 / 19.29 |
+| Carries | +11.2% / +1.8% | 0.452 / 0.521 | 3.466 / 3.413 |
+| Completions | +8.0% / +3.6% | 0.433 / 0.488 | 3.795 / 3.698 |
+| Passing yards | +5.7% / +4.9% | 0.519 / 0.517 | 45.08 / 44.88 |
+| Passing TDs | +9.8% / -1.2% | 0.478 / 0.521 | 0.656 / 0.649 |
+| Anytime TD | said 32.4% / 27.3%, went 25.8% | | Brier 0.1888 / 0.1836 |
+
+CRPS improved in both seasons on every row but carries in 2025 (level). Game totals and
+spreads do not change: against the closing lines the sim's total misses by 10.6 points a game
+where the line misses by 10.3, and its Over chance averaged 50.4% with 51.3% going over.
+
+What is left: means still run about 5% over on yards while the medians are right, because the
+sim's top end is too fat (actual lands in its top tenth 9% of the time, bottom tenth 12-14%).
+The biggest projections are still the most overstated (a receiver projected for 84 yards
+averaged 73). Tried and dropped: scaling targets per dropback down (quarterbacks went 11% low),
+pulling passing efficiency toward the league, more usage noise, more early exits.
+
+Also tried on the NBA sim and dropped: tying a player's scoring per minute to how long he
+plays that night (the pattern noted above). It made the Over chance on points worse
+(0.488 to 0.479 against 0.493) with CRPS no better, with or without a tighter scoring night.
 
 ## Calibration curve
 

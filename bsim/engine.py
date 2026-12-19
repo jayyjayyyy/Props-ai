@@ -194,7 +194,8 @@ def run_adaptive(sport, D, g, L=None, **kw):
 
 # Which generation of each sport's simulator priced a row (saved with the bet, so the
 # calibration refit can leave out results graded on an older generation).
-SIM_VERSION = {"NBA": getattr(nba, "VERSION", 1), "NHL": getattr(nhl, "VERSION", 1)}
+SIM_VERSION = {"NBA": getattr(nba, "VERSION", 1), "NHL": getattr(nhl, "VERSION", 1),
+               "NFL": getattr(nfl, "VERSION", 1)}
 
 
 # ---- Better Bets: the full-roster sim as a check on every player prop the board has
