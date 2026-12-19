@@ -147,13 +147,79 @@ already hold any absence that is not new; the roster sim reached the same conclu
 two seasons (`injF` 0). For the NBA the cut now comes off the margin only
 (`teams.OUT_TOTAL_SHARE`). Other sports are unchanged.
 
-Checked and fine: the share of scoring in the first quarter and first half. Over 245 games
-this season they were 24.97% and 49.86% of the final total, against the 25% and 50% the
-model uses, and the spreads the model uses for them (8.6 and 12.5 points) match what those
-games show (8.5 and 12.0).
+The share of an NBA game's points in the first quarter and first half was right as it was
+(25.1% and 50.1% over 4,093 games). The share of the margin was not, and neither were the
+shares in other sports: see "Halves, quarters and periods" below.
 
 Not settled by this: those 38 games ran 2.8 points over the books' own lines (23 Overs).
 That is one week, and the books missed it too.
+
+## Halves, quarters and periods
+
+The team model and the light sim projected a full game and took one share of it for every
+sport: half for a first half, a quarter for a first quarter, a third for a first period, for
+the total and the margin alike. `scripts/period_shares.py` measures the real shares from
+period scores (NBA 4,093 games and NCAAB 20,916 over four seasons, NFL 1,025; NHL 274 and
+NCAAF 126 from this season's warehouse). They now live per sport in `bsim/periods.py`.
+
+| | Share of the total: was | measured | Share of the margin: was | measured |
+|---|---|---|---|---|
+| NBA first half | 50% | 50.1% | 50% | 59% (57% used) |
+| NBA first quarter | 25% | 25.1% | 25% | 31% (30% used) |
+| NCAAB first half | 50% | 47.1% | 50% | 55% |
+| NFL first half | 50% | 50.2% | 50% | 60% |
+| NFL first quarter | 25% | 19.5% | 25% | 22% |
+| NCAAF first half | 50% | 51.5% (51% used) | 50% | 58% used |
+| NHL first period | 33.3% | 30.1% (30.5% used) | | |
+
+What that did to a number: a 148-point college game had a 74.0 first half where the games
+play 69.6; a 45-point NFL game had an 11.3 first quarter where they play 8.8; a 10-point NBA
+favourite was 5.0 ahead at the half where teams that good are 5.7 ahead. The spread of the
+period margin was also too narrow (66% of the game's for a half; measured 79% NBA, 76% NCAAB
+and NFL), which made the model too sure whenever it disagreed with a first-half spread. Shares
+were steady season to season (NCAAB first half 47.0-47.3% in each of four seasons).
+
+The books' own period lines agree: on the graded boards their NCAAB first-half total was
+47.4% of their game total, their NFL first-quarter total 19.3%, their NBA first-half spread
+54% and first-quarter spread 29% of the game spread.
+
+An NHL first period is now a count. Over 1.5 needs two goals: the bell curve around a third
+of the game said 68%, the 274 games say 58.4%, a Poisson count at 30.5% says 57%.
+
+On the 496 graded period bets (65 games; too few to score on results alone) the model's
+distance from the books' no-vig chance fell from 8.6 to 6.6 points: NHL first-period totals
+13.5 to 2.7, NFL first-quarter totals 15.2 to 6.3, NBA first-quarter spreads 5.5 to 4.0.
+NBA first-half and first-quarter totals did not move (their share was already right); what
+is left there is the model's game total itself sitting about 4 points from the books' line.
+
+## Third pass: assists and threes, newer games count more
+
+NBA assists and threes were still about 2% low. Two causes, each measured before the fix:
+
+- Short-handed teams. Points were already rescaled to the team's projection, so the players
+  left score more when teammates sit. Assists and threes were not. With the team's minutes
+  10% or more above normal, assists per minute ran 3.4% over the sim and threes 6.2%. Both now
+  take half of the lift points take (`astUp`, `fg3Up` 0.5; the full lift overshot).
+- Stale rates. A player's rate was 65% whole season and 35% last ten games. Over 19,575
+  player-games, weighting every game by age (half weight 20 games back, `RATE_HALF`) predicted
+  the next game better on all four stats, in both seasons and early or late in the season.
+
+Same 477 games as above, before and after this pass:
+
+| | Level | Over chance (went) | Brier | CRPS |
+|---|---|---|---|---|
+| Points | -0.4% / -0.4% | 0.488 / 0.488 (0.493) | 0.2390 / 0.2390 | 3.568 / 3.566 |
+| Rebounds | +1.1% / +1.2% | 0.465 / 0.465 (0.470) | 0.2414 / 0.2414 | 1.388 / 1.388 |
+| Assists | -2.0% / -0.9% | 0.453 / 0.460 (0.469) | 0.2390 / 0.2384 | 1.055 / 1.051 |
+| Threes | -2.3% / -1.2% | 0.387 / 0.391 (0.403) | 0.2189 / 0.2181 | 0.691 / 0.690 |
+| Pts+Reb+Ast | -0.3% / -0.2% | 0.494 / 0.496 (0.501) | 0.2363 / 0.2363 | 4.508 / 4.507 |
+
+Assists and threes improved in both seasons; the rest is unchanged within run-to-run noise.
+
+Seen and left: a player's points and threes per minute run about 10% low on nights he plays
+under 80% of his minutes and 7% high on nights he plays 20% over (rebounds and assists do
+not). The sim draws minutes and the scoring night separately. Tying them is the next thing
+to try; it changes the width of every points distribution, so it needs its own refit.
 
 ## Calibration curve
 

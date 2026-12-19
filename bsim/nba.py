@@ -155,6 +155,14 @@ def build(csv, today=None, decay=0.97, prior=None):
             for s in STATS:
                 rt[s] += z(num(r[_STAT_COL[s]]))
         p["rrate"] = {s: (rt[s] / rm if rm > 0 else p["rate"][s]) for s in STATS}
+        # The same rates with newer games counting more (a game RATE_HALF games back counts half).
+        hm, ht = 0.0, {s: 0.0 for s in STATS}
+        for i, r in enumerate(pl):
+            wt = 0.5 ** ((len(pl) - 1 - i) / RATE_HALF)
+            hm += wt * num(r["minutes"])
+            for s in STATS:
+                ht[s] += wt * z(num(r[_STAT_COL[s]]))
+        p["hrate"] = {s: (ht[s] / hm if hm > 0 else p["rate"][s]) for s in STATS}
         p["avg"] = {s: r2(tot[s] / len(pl), 2) for s in STATS}
         players.setdefault(team, []).append(p)
         pa = pos_avg.setdefault(p["pos"], {"m": 0.0})
@@ -224,11 +232,11 @@ def build(csv, today=None, decay=0.97, prior=None):
 #   from 2.3 points low to 1.0.
 # OLD_SHAPE is the set before both passes, kept so scripts can replay it side by side.
 OLD_SHAPE = {"minSd": 0.13, "minBell": False, "ptsBell": False, "rot": False,
-             "minAbs": None, "ptsLean": 0.0, "elastic": None, "prLift": 0.0, "outShare": 0.6,
+             "minAbs": None, "ptsLean": 0.0, "elastic": None, "prLift": 0.0, "outShare": 0.6, "astUp": 0.0, "fg3Up": 0.0, "rateHalf": False,
              "gk": {"pts": 6.1, "reb": 11.5, "ast": 11.6, "fg3m": 8.6, "stl": 4.3, "blk": 4.8, "tov": 7.8}}
 DEFAULTS = {"hfa": 2.4, "b2b": 0.75, "mw": 0, "injF": 0, "injM": 0.5, "kShrink": 40, "recW": 0.35, "minSd": 0.22, "exitP": 0.02,
             "minBell": True, "ptsBell": True, "rot": True,
-            "minAbs": 5.2, "ptsLean": 0.2, "elastic": (30.0, 0.7), "prLift": 2.0, "outShare": 0.0,
+            "minAbs": 5.2, "ptsLean": 0.2, "elastic": (30.0, 0.7), "prLift": 2.0, "outShare": 0.0, "astUp": 0.5, "fg3Up": 0.5, "rateHalf": True,
             "blow": 0.60, "benchBlow": 0.15,
             "gk": {"pts": 11.0, "reb": 17.25, "ast": 17.4, "fg3m": 12.9, "stl": 6.45, "blk": 7.2, "tov": 11.7},
             "teamK": 40,
@@ -247,6 +255,7 @@ VERSION = 2
 # 2026-27: 12.2 active, 10.6 played), which left the real rotation 4.7% short of
 # minutes and, with per-minute rates that were right to 2%, every counting stat 3-8%
 # low. Players at ROT_FULL minutes or more play whenever they are active (98-100%).
+RATE_HALF = 20.0
 ROT_FULL = 20.0     # minutes at which a player is simply in the rotation
 ROT_GAMES = 10      # team games looked back over
 ROT_PRIOR_K = 4     # games' worth of the minutes-based starting rate
@@ -422,8 +431,11 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
             ms = p["mins"]
             k = ms / (ms + o["kShrink"])
             pa = PA.get(p["pos"]) or PA["F"]
-            rate.append({st: k * ((1 - o["recW"]) * p["rate"][st] + o["recW"] * p["rrate"][st]) + (1 - k) * pa[st]
-                         for st in STATS})
+            if o.get("rateHalf", True) and p.get("hrate"):
+                own = p["hrate"]
+            else:
+                own = {st: (1 - o["recW"]) * p["rate"][st] + o["recW"] * p["rrate"][st] for st in STATS}
+            rate.append({st: k * own[st] + (1 - k) * pa[st] for st in STATS})
         s["rate"] = rate
         s["env"] = {"reb": (T.get("oreb") or 1) ** 0.7, "ast": (T.get("oast") or 1) ** 0.7,
                     "fg3m": (T.get("o3") or 1) ** 0.7}
@@ -431,6 +443,9 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
         e_pts = jsum(rate[i]["pts"] * m[i] * pr[i] for i in range(len(act))) or 1
         # ...and the listed players score their share of minutes' worth of the team's points.
         s["ptsScale"] = s["e"] / e_pts * ((ROT_LISTED / 240.0) if o.get("rot", True) else 1.0)
+        # Short-handed, the players left also pass and shoot threes more, not only score more.
+        up = min(max(s["e"] / e_pts, 0.8), 1.5)
+        s["astUp"], s["fg3Up"] = up ** float(o.get("astUp", 0) or 0), up ** float(o.get("fg3Up", 0) or 0)
 
     N = n
     pz = rng.standard_normal(N)
@@ -501,9 +516,9 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
             lam = lambda v: np.where(on, np.maximum(v, 0), 0)
             st = {"min": mj.astype(np.float32)}
             st["pts"] = np.minimum(255, rng.poisson(lam(R["pts"] * mj * s["ptsScale"] * sF * night * hot)))
-            st["fg3m"] = np.minimum(255, rng.poisson(lam(R["fg3m"] * mj * s["env"]["fg3m"] * pace_f * night * hot ** 0.8 * g_("fg3m"))))
+            st["fg3m"] = np.minimum(255, rng.poisson(lam(R["fg3m"] * mj * s["env"]["fg3m"] * s["fg3Up"] * pace_f * night * hot ** 0.8 * g_("fg3m"))))
             st["reb"] = np.minimum(255, rng.poisson(lam(R["reb"] * mj * s["env"]["reb"] * pace_f * g_("reb"))))
-            st["ast"] = np.minimum(255, rng.poisson(lam(R["ast"] * mj * s["env"]["ast"] * pace_f * night * g_("ast"))))
+            st["ast"] = np.minimum(255, rng.poisson(lam(R["ast"] * mj * s["env"]["ast"] * s["astUp"] * pace_f * night * g_("ast"))))
             st["stl"] = rng.poisson(lam(R["stl"] * mj * pace_f * g_("stl")))
             st["blk"] = rng.poisson(lam(R["blk"] * mj * pace_f * g_("blk")))
             st["tov"] = rng.poisson(lam(R["tov"] * mj * pace_f * g_("tov")))

@@ -17,6 +17,7 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 
 import core
+from bsim import periods
 from core import ESPN, cache, get
 
 # per sport: home edge (pts), margin SD, total SD, recency half-life (games), back-to-back cost,
@@ -545,12 +546,14 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
     grid = score_grid(sport, (tot + margin) / 2, (tot - margin) / 2,
                       math.sqrt(h.get("se", 0) ** 2 + a.get("se", 0) ** 2),
                       counting=(sport == "NHL" and market != "Moneyline")) if counts else None
-    f, k = PERIOD_F.get(period, 1.0), PERIOD_SD.get(period, 1.0)
-    pm, pt_, psd, ptsd = margin * f, tot * f, msd * k, tsd * k
+    shp = periods.shape(sport, period) if period else {"f": 1.0, "fm": 1.0, "k": 1.0, "km": 1.0}
+    f, k = shp["f"], shp["k"]
+    pm, pt_, psd, ptsd = margin * shp["fm"], tot * f, msd * shp["km"], tsd * k
     tag = f" ({period})" if period else ""
     if period:
         checks.append({"key": "period", "label": f"{period} share", "prob": None, "n": 0,
-                       "detail": f"{f:.0%} of the full-game projection ({margin:+.1f} margin, {tot:.1f} total)"})
+                       "detail": f"{f:.0%} of the full-game total ({tot:.1f}) and {shp['fm']:.0%} of the "
+                                 f"margin ({margin:+.1f})"})
     def cond_over(mu, sd, line):
         """(P(over | no push), push chance) for a whole-number line; plain
         (P(over), 0) else. A push refunds, so the shipped chance
@@ -565,7 +568,10 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
     push_prob = 0.0
     if market == "Game Total":
         proj = pt_
-        p_over, push_prob = cond_over(proj, ptsd, point)
+        if periods.is_count(sport, period):
+            p_over, push_prob = periods.count_over(proj, point)
+        else:
+            p_over, push_prob = cond_over(proj, ptsd, point)
         p = p_over if side == "Over" else 1 - p_over
         checks.append({"key": "total", "label": "Projected total" + tag, "prob": p, "n": min(h["n"], a["n"]),
                        "detail": f"{proj:.1f} vs the {point:g} line ({how}"

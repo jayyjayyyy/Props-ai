@@ -3,6 +3,7 @@
 
 Walk-forward on real box scores (scripts/sim_walkforward.py): NBA 477 games, NHL 245.
 These tests pin the mechanisms with small made-up rosters and no network."""
+import math
 import os
 import sys
 
@@ -330,3 +331,114 @@ if __name__ == "__main__":
             fn()
             print("ok", name)
     print("sim level tests passed")
+
+
+# ---------- halves, quarters and periods use each sport's own shares ----------
+
+def _team_eval(sport, market, side, point, period, edge=6.0, env=224.0):
+    from unittest import mock
+    import teams
+
+    def rat(sp, tid):
+        return {"rating": edge if tid == "H" else 0.0, "margin": 0.0, "sos": 0.0, "n": 30, "n_eff": 20,
+                "league_total": env, "env": env, "pf": env / 2, "pa": env / 2, "se": 0.0}
+    with mock.patch.object(teams, "rating", rat), mock.patch.object(teams, "pace", lambda *a, **k: None):
+        full = teams.project(sport, home_id="H", away_id="A")
+        got = teams.evaluate(sport, market, side, point, home_id="H", away_id="A", side_is_home=True, period=period)
+    return full, got
+
+
+def test_period_shares_are_per_sport():
+    from bsim import periods
+    assert periods.shape("NCAAB", "1H")["f"] == 0.47          # a college first half is not half the points
+    assert periods.shape("NFL", "1Q")["f"] == 0.195           # the first quarter is the lowest scoring
+    assert periods.shape("NHL", "1P")["f"] == 0.305
+    assert periods.shape("NBA", "1H")["f"] == 0.50 and periods.shape("NBA", "1Q")["f"] == 0.25
+    for sport, per in (("NBA", "1H"), ("NBA", "1Q"), ("NCAAB", "1H"), ("NFL", "1H"), ("NFL", "1Q")):
+        s = periods.shape(sport, per)
+        assert s["fm"] > s["f"] and s["km"] > s["k"], (sport, per)   # leads build faster than points
+    # A sport or period with nothing measured keeps the old one-size values.
+    assert periods.shape("MLB", "1H") == {"f": 0.5, "fm": 0.5, "k": 0.66, "km": 0.66, "rt": 0.75, "rm": 0.75}
+
+
+def test_team_model_scales_a_period_by_its_sport():
+    full, got = _team_eval("NCAAB", "Game Total", "Over", 60.5, "1H", env=148.0)
+    assert abs(got["proj"] - 0.47 * full["total"]) < 0.06      # was 0.50 x: 4 points too many
+    full, got = _team_eval("NFL", "Game Total", "Over", 9.5, "1Q", env=45.0)
+    assert abs(got["proj"] - 0.195 * full["total"]) < 0.06
+    # NBA: the total keeps its half, the margin takes 57% with a wider spread.
+    full, got = _team_eval("NBA", "Spread", "Home", -3.5, "1H")
+    m, sd = 0.57 * full["margin"], 0.79 * full["sd"]
+    want = 0.5 * (1 + math.erf((m - 3.5) / sd / math.sqrt(2)))
+    assert abs(got["prob"] / 100 - want) < 0.002
+    full, got = _team_eval("NBA", "Game Total", "Over", 110.5, "1H")
+    assert abs(got["proj"] - 0.5 * full["total"]) < 0.06
+
+
+def test_nhl_first_period_total_is_a_count():
+    from bsim import periods
+    full, got = _team_eval("NHL", "Game Total", "Over", 1.5, "1P", edge=0.2, env=6.2)
+    mu = 0.305 * full["total"]
+    want = 1 - math.exp(-mu) * (1 + mu)                         # two or more goals
+    assert abs(got["prob"] / 100 - want) < 0.002
+    assert 0.5 < want < 0.62                                    # the bell curve at a third said 0.68
+    over, push = periods.count_over(2.0, 2)
+    assert push > 0.2 and abs(over - (1 - periods.poisson_cdf(2, 2.0)) / (1 - push)) < 1e-9
+    assert periods.count_over(1.9, 0.5)[0] == 1 - periods.poisson_cdf(0, 1.9)
+
+
+def test_light_sim_periods_follow_the_same_table():
+    import sim
+    g = sim.Game({"sport": "NBA", "margin": 8.0, "total": 226.0, "sd": 13.0, "tsd": 19.0}, runs=40000, seed=7)
+    m, t = g.period("1H")
+    assert abs(m.mean() - 0.57 * 8.0) < 0.2 and abs(m.std() - 0.79 * 13.0) < 0.2
+    assert abs(t.mean() - 113.0) < 0.3 and abs(t.std() - 0.66 * 19.0) < 0.2
+    assert 0.6 < np.corrcoef(t, g.z_t)[0, 1] < 0.74
+    h = sim.Game({"sport": "NHL", "margin": 0.2, "total": 6.2, "sd": 2.4, "tsd": 2.3}, runs=40000, seed=7)
+    _, t = h.period("1P")
+    assert np.all(t == np.round(t)) and abs(t.mean() - 0.305 * 6.2) < 0.03
+    assert abs((t >= 2).mean() - (1 - periods_cdf(1, 0.305 * 6.2))) < 0.012
+    assert np.corrcoef(t, h.z_t)[0, 1] > 0.4                   # still moves with the game
+
+
+def periods_cdf(n, mu):
+    from bsim import periods
+    return periods.poisson_cdf(n, mu)
+
+
+# ---------- third pass: assists and threes when short, newer games count more ----------
+
+def _mean_stat(R, side, j, k):
+    return float(np.mean(R["sides"][side]["stats"][j][k])) / float(np.mean(R["sides"][side]["stats"][j]["min"]))
+
+
+def test_short_handed_players_pass_and_shoot_threes_more():
+    D, g = _nba_data(n_fringe=0)
+    for star in D["players"]["H"][:2]:                # the two stars carry the offence
+        star["rate"] = {k: 2.2 * v for k, v in star["rate"].items()}
+        star["rrate"] = dict(star["rate"])
+    out = {"p0": True, "p1": True}                    # ...and both are out
+    full = nba.simulate(D, g, n=20000, seed=3)
+    short = nba.simulate(D, g, n=20000, seed=3, out=out)
+    was = nba.simulate(D, g, n=20000, seed=3, out=out, astUp=0.0, fg3Up=0.0)
+    s = short["sides"][0]
+    assert abs(s["astUp"] - s["fg3Up"]) < 1e-9 and abs(s["astUp"] - 1.0) > 0.005
+    assert full["sides"][0]["astUp"] < s["astUp"] - 0.03        # a full team gets no such lift
+    j = [p["id"] for p in s["act"]].index("p2")
+    for k in ("ast", "fg3m"):
+        got = _mean_stat(short, 0, j, k) / _mean_stat(was, 0, j, k)
+        assert abs(got - s["astUp"]) < 0.03, (k, got, s["astUp"])   # per minute, by that factor
+    assert abs(_mean_stat(short, 0, j, "reb") / _mean_stat(was, 0, j, "reb") - 1.0) < 0.03
+    assert nba.OLD_SHAPE["astUp"] == 0.0 and nba.DEFAULTS["astUp"] == 0.5 == nba.DEFAULTS["fg3Up"]
+
+
+def test_rates_weight_newer_games():
+    D, g = _nba_data(n_fringe=0)
+    p = D["players"]["H"][0]
+    p["hrate"] = dict(p["rate"], ast=0.24)             # he has passed twice as much lately
+    new = nba.simulate(D, g, n=20000, seed=5)
+    old = nba.simulate(D, g, n=20000, seed=5, rateHalf=False)
+    assert 1.8 < _mean_stat(new, 0, 0, "ast") / _mean_stat(old, 0, 0, "ast") < 2.1
+    # Data built before this change has no such rates: the old blend is used.
+    assert abs(_mean_stat(new, 0, 1, "ast") / _mean_stat(old, 0, 1, "ast") - 1.0) < 0.04
+    assert nba.RATE_HALF == 20.0 and nba.OLD_SHAPE["rateHalf"] is False
