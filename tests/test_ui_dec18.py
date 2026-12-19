@@ -179,7 +179,7 @@ def test_a_failed_espn_day_is_not_asked_for_again_right_away():
 
 def test_game_page_misses_point_to_every_player_instead_of_a_long_table():
     app = _src("app.py")
-    assert 'def show(picks, highlight, tab, limit=8, compact=False, rest_note=None):' in app
+    assert 'def show(picks, highlight, tab, limit=8, compact=False, rest_note=None' in app
     gv = app[app.index("def game_view("):app.index("def _boards_fetch(")]
     assert 'rest_note="{n} more below, under each player in Every player."' in gv
     sh = app[app.index("def show(picks"):app.index("def _has_leg_links(")]

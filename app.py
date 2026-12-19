@@ -102,7 +102,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -115,6 +115,7 @@ import watchlist  # noqa: E402
 import ui_auth  # noqa: E402
 import ui_guard  # noqa: E402
 import ui_panels  # noqa: E402
+import close_shots  # noqa: E402
 import validation  # noqa: E402
 import experience  # noqa: E402
 import ease  # noqa: E402
@@ -1498,6 +1499,76 @@ def share_button(r, key, lazy=False):
                        width="stretch")
 
 
+def _close_note(r):
+    """Under each close shot: what stands between it and a play, one line per check."""
+    ms = close_shots.misses(r)
+    if not ms:
+        return ""
+    k = close_shots.kind(ms)
+    gap = close_shots.price_gap(r)
+    hard = close_shots.hard(ms)
+    soft = [m for m in ms if m not in hard]
+    lines = "".join(
+        f'<div class="csm"><b>{"⏳" if m in soft else "❌"} {_esc(m[0])}</b> '
+        f'{_esc(close_shots.short_detail(m[2]))}</div>' for m in hard + soft)
+    head = (f"Missed {len(hard)} check{'s' if len(hard) != 1 else ''}" if hard
+            else "Only waiting on tip-off")
+    gap_txt = f" · price {gap:.1f} pts off" if gap and k == "price" else ""
+    return (f'<div class="cs"><div class="csh">{head}{gap_txt}</div>{lines}</div>')
+
+
+def close_shots_tab(sport, min_prob):
+    """Bets that didn't clear every check but came nearest, from the saved boards (free)."""
+    st.subheader("🎯 Close shots")
+    st.caption("Bets that missed a check but came closest to a play: fewest checks in the way first, "
+               "then the ones tonight's news or a better price would clear. These are not plays; "
+               "each card lists the checks it missed.")
+    rows = []
+    try:
+        boards = boards_cached(sport, limit=40)
+    except Exception as e:
+        core.log_fail("app", e)
+        boards = {}
+    for gv in list((boards or {}).values())[:40]:
+        if not isinstance(gv, dict) or not isinstance(gv.get("rows"), list):
+            continue
+        try:
+            judged = rejudge(gv, min_prob)
+        except Exception as e:
+            core.log_fail("app", e)
+            continue
+        for r in ui_guard.render_rows(judged.get("rows") if isinstance(judged, dict) else []):
+            if not r.get("commence_time") and gv.get("commence_time"):
+                r = {**r, "commence_time": gv["commence_time"]}
+            rows.append(r)
+    if not rows:
+        st.markdown(ui_panels.empty_html(
+            "No saved boards yet",
+            "Open 🏟️ Tonight to load tonight's games, then come back here."), unsafe_allow_html=True)
+        return
+    try:
+        cards = core.combine_cards(rows)
+    except Exception:
+        cards = rows
+    shots = close_shots.rank(cards, limit=40)
+    if not shots:
+        st.markdown(ui_panels.empty_html(
+            "No close shots",
+            "Every bet on the board either passed or missed too many checks to be close."), unsafe_allow_html=True)
+        return
+    n1 = sum(1 for r in shots if len(close_shots.hard(r["_close"]["misses"])) <= 1)
+    games = len({r.get("event_id") for r in shots})
+    st.caption(f"{len(shots)} bets across {games} game{'s' if games != 1 else ''}"
+               + (f" · {n1} within one check of a play." if n1 else ".")
+               + " ⏳ checks clear on their own as tip-off nears.")
+    for k in ("wait", "price", "other"):
+        group = [r for r in shots if r["_close"]["kind"] == k]
+        if not group:
+            continue
+        st.markdown(f"#### {close_shots.KIND_LABEL[k]} · {len(group)}")
+        show(group, "gate", f"close_{k}", limit=6, compact=True, note=_close_note)
+
+
 def pick_of_the_night_section(rows, tab, when_play=False):
     """Always one answer. core.pick_of_the_night ranks every headline card
     the sim and the stats model both looked at on this season's record and
@@ -1555,7 +1626,8 @@ def pick_of_the_night_section(rows, tab, when_play=False):
     return top
 
 
-def show(picks, highlight, tab, limit=8, compact=False, rest_note=None):
+def show(picks, highlight, tab, limit=8, compact=False, rest_note=None, note=None):
+    """note: optional fn(row) -> HTML shown inside each card, under it (Close shots: what it missed)."""
     # Auto = compact: Justin is phone-only, so the default card is the
     # small-ring one with why/stats folded; Full is the explicit opt-in
     # for charts/books/history on every card.
@@ -1601,6 +1673,13 @@ def show(picks, highlight, tab, limit=8, compact=False, rest_note=None):
             st.markdown(card(r, highlight, compact,
                              score=scores.get((r.get("sport"), r.get("event_id")))),
                         unsafe_allow_html=True)
+            if note:
+                try:
+                    _nh = note(r)
+                except Exception:
+                    _nh = ""
+                if _nh:
+                    st.markdown(H(_nh), unsafe_allow_html=True)
             # Two primary actions on the card; Watch / Share / copy fold
             # into More so each card is one row shorter on a phone.
             _row = st.container(key=f"btnrow_{tab}_{zlib.crc32(k.encode())}")
@@ -7766,7 +7845,7 @@ _CENTER_PILLS_JS = """<script>
 })();
 </script>"""
 
-SECTIONS = ["🏟️ Tonight", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
+SECTIONS = ["🏟️ Tonight", "🎯 Close shots", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
             "🔍 Scan", "🎰 Parlay", "🏁 Recap", "📈 Record", "⚙️ Settings"]
 # Apply a queued section jump (e.g. Tonight's Best 4 PLAYs -> parlay)
 # BEFORE the nav widget exists; assigning its key afterwards crashes.
@@ -7784,7 +7863,7 @@ with st.container(key="section_nav"):
 if section not in SECTIONS:  # tapping the open section again un-picks it; keep showing it
     section = _last_section
 st.session_state.last_section = section
-if section == SECTIONS[0]:
+if section == "🏟️ Tonight":
     # Auto-load only on Tonight: opening Record/Settings/Sim must not
     # block on (or spend credits for) a board pull.
     auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
@@ -7800,21 +7879,23 @@ for _pool_key in list(pools):
         pools.pop(_pool_key, None)
         continue
     pools[_pool_key] = ui_guard.render_rows(pools.get(_pool_key))[:300]
-if section == SECTIONS[0]:
+if section == "🏟️ Tonight":
     pools[(sport, "tonight")] = ui_guard.render_rows(
         tonight_tab(sport, markets, sharp, exchanges, stale_min,
                     min_prob, alts))[:300]
-elif section == SECTIONS[1]:
+elif section == "🎯 Close shots":
+    close_shots_tab(sport, min_prob)
+elif section == "🎲 Sim":
     sim_tab(sport)
-elif section == SECTIONS[2]:
+elif section == "🧾 Analyze a bet":
     analyze_tab(sport)
-elif section == SECTIONS[3]:
+elif section == "🧮 Check a prop":
     check_tab(sport)
-elif section == SECTIONS[4]:
+elif section == "🔍 Scan":
     pools[(sport, "scan")] = ui_guard.render_rows(
         scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges,
                  stale_min, hide_flagged))[:300]
-elif section == SECTIONS[5]:
+elif section == "🎰 Parlay":
     pool_rows = (pools.get((sport, "tonight"), [])
                  + pools.get((sport, "scan"), []))
     pool = {pk(r): r for r in ui_guard.render_rows(pool_rows)[:2000]}
@@ -7837,9 +7918,9 @@ elif section == SECTIONS[5]:
                    for r in pool.values()
                    if ui_guard.text(r.get("event_id"), 100)}) or 1
     parlay_tab(list(pool.values()), n_games)
-elif section == SECTIONS[6]:
+elif section == "🏁 Recap":
     recap_tab()
-elif section == SECTIONS[7]:
+elif section == "📈 Record":
     track_record()
 else:
     settings_tab()
