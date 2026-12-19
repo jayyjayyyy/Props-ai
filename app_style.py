@@ -262,6 +262,14 @@ BASE_CSS = """
   .hs {width: 48px; height: 48px; border-radius: 50%; flex: 0 0 auto; background-color: var(--rink2);
       border: 2px solid var(--line);}
   .hs.sm {width: 26px; height: 26px; vertical-align: -8px; margin-right: 6px; border-width: 1px;}
+  /* Headshot with initials underneath: the photo covers them when it loads. */
+  .im.hs.ini {position: relative; display: inline-flex; align-items: center; justify-content: center;
+              overflow: hidden; background: linear-gradient(160deg, #1B2A40, #0E1828);}
+  .im.hs.ini b {font-family: var(--display); font-weight: 900; font-size: 1.05rem; color: #A9BCCF;
+                letter-spacing: .03em; line-height: 1;}
+  .im.hs.sm.ini b {font-size: .62rem;}
+  .im.hs.ini .pic {position: absolute; inset: 0; background-size: cover; background-position: center top;
+                   background-repeat: no-repeat;}
 
 
   /* recap cards: even outline on all sides */

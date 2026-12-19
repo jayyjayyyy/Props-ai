@@ -175,3 +175,25 @@ def test_a_failed_espn_day_is_not_asked_for_again_right_away():
     finally:
         core.get = was
         core._ESPN_DAY_MISS.clear()
+
+
+def test_game_page_misses_point_to_every_player_instead_of_a_long_table():
+    app = _src("app.py")
+    assert 'def show(picks, highlight, tab, limit=8, compact=False, rest_note=None):' in app
+    gv = app[app.index("def game_view("):app.index("def _boards_fetch(")]
+    assert 'rest_note="{n} more below, under each player in Every player."' in gv
+    sh = app[app.index("def show(picks"):app.index("def _has_leg_links(")]
+    assert sh.index("if len(picks) > limit and rest_note:") < sh.index("st.dataframe(")
+
+
+def test_headshots_fall_back_to_initials():
+    import html
+    import re
+    src = _src("app.py")
+    ns = {"re": re, "_esc": html.escape}
+    exec(src[src.index("def initials(name)"):src.index("def local_time(")], ns)
+    assert ns["initials"]("Shai Gilgeous-Alexander") == "SG" and ns["initials"]("Jaren Jackson Jr.") == "JJ"
+    with_pic = ns["img"]("https://x/y.png", "hs", "Jayson Tatum")
+    assert "<b>JT</b>" in with_pic and 'class="pic"' in with_pic and with_pic.index("<b>JT</b>") < with_pic.index("pic")
+    assert ns["img"]("", "hs sm", "Jayson Tatum") == '<span class="im hs sm ini"><b>JT</b></span>'
+    assert ns["img"]("", "hs") == "" and 'class="im lg"' in ns["img"]("https://x/l.png", "lg", "Team")

@@ -762,8 +762,21 @@ def dots_html(marks):
         f'<i class="{"h" if m else "m"}"></i>' for m in marks) + "</span>"
 
 
-def img(src, cls):
-    """Picture as a background, so a missing headshot/logo just shows the placeholder circle."""
+def initials(name):
+    """'Jayson Tatum' -> 'JT'; 'Shai Gilgeous-Alexander' -> 'SG'. Up to two letters."""
+    words = [w for w in re.split(r"[\s\-]+", str(name or "")) if w and w[0].isalpha()]
+    words = [w for w in words if w.rstrip(".").lower() not in ("jr", "sr", "ii", "iii", "iv")]
+    return "".join(w[0].upper() for w in words[:2])
+
+
+def img(src, cls, name=None):
+    """Picture as a background, so a missing headshot/logo just shows the placeholder circle.
+    A headshot with a name shows the player's initials under the photo: when the photo is
+    missing or fails to load, the circle reads "JT" instead of sitting empty."""
+    if name and "hs" in cls.split():
+        ini = _esc(initials(name))
+        pic = f'<i class="pic" style="background-image:url(\'{src}\')"></i>' if src else ""
+        return f'<span class="im {cls} ini">{f"<b>{ini}</b>" if ini else ""}{pic}</span>'
     return f'<span class="im {cls}" style="background-image:url(\'{src}\')"></span>' if src else ""
 
 
@@ -1121,7 +1134,7 @@ def card(r, highlight, compact=False, score=None):
     <div class="tk-body">
       <div class="sb rg">{ring(r['prob'], sub="to hit", size=72, big=True)}</div>
       <div>
-        <div class="tk-who">{img(r.get('head'), 'hs') if player else ''}<div style="min-width:0">
+        <div class="tk-who">{img(r.get('head'), 'hs', r.get('selection')) if player else ''}<div style="min-width:0">
           <div class="tk-name {fit(name, 16, 21)}">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
         {ui_panels.vs_books_html(r)}
         <div class="tk-odds">{ui_panels.price_line(r)}</div>
@@ -1140,7 +1153,7 @@ def card(r, highlight, compact=False, score=None):
     <div class="tk-body">
       <div class="sb rg">{ring(r['prob'], sub="to hit", size=112, big=True)}</div>
       <div>
-        <div class="tk-who">{img(r.get('head'), 'hs') if player else ''}<div style="min-width:0">
+        <div class="tk-who">{img(r.get('head'), 'hs', r.get('selection')) if player else ''}<div style="min-width:0">
           <div class="tk-name {fit(name, 16, 21)}">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
         {ui_panels.vs_books_html(r)}
         <div class="tk-odds">{ui_panels.price_line(r)}</div>
@@ -1542,7 +1555,7 @@ def pick_of_the_night_section(rows, tab, when_play=False):
     return top
 
 
-def show(picks, highlight, tab, limit=8, compact=False):
+def show(picks, highlight, tab, limit=8, compact=False, rest_note=None):
     # Auto = compact: Justin is phone-only, so the default card is the
     # small-ring one with why/stats folded; Full is the explicit opt-in
     # for charts/books/history on every card.
@@ -1633,7 +1646,11 @@ def show(picks, highlight, tab, limit=8, compact=False):
                     if clip:
                         st.caption("📋 Kalshi code — copy it to find this exact market on Kalshi")
                         st.code(clip, language=None)
-    if len(picks) > limit:
+    if len(picks) > limit and rest_note:
+        # The rest are already listed elsewhere on the page (Every player): say where instead
+        # of repeating them in a long table.
+        st.caption(rest_note.format(n=len(picks) - limit))
+    elif len(picks) > limit:
         rest = picks[limit:]
         shown, total = ui_guard.cap_rows(rest, ui_guard.MAX_CARD_ROWS)
         st.caption(f"{total} more:" + (f" showing the first {len(shown)} "
@@ -1868,7 +1885,7 @@ def parlay_tab(rows, n_games):
         a, b = st.container(key=f"legrow_{zlib.crc32(str(pk(l)).encode())}").columns([5, 1])
         corr = same_game or dup_sel.get((l.get("event_id"), (l.get("selection") or "").lower()), 0) > 1
         tag = '<span class="tag corr">Correlated</span>' if corr else ""
-        a.markdown(H(f'<div class="leg"><div>{img(l.get("head"), "hs sm")}<b>{l["player/team"]}</b> '
+        a.markdown(H(f'<div class="leg"><div>{img(l.get("head"), "hs sm", l.get("player/team"))}<b>{l["player/team"]}</b> '
                      f'{l["pick"] if not l["pick"].startswith(l["player/team"]) else l["pick"][len(l["player/team"]):]} '
                      f'<span>· {l["market"]} · {l["game"]}</span>{tag}</div><div><b>{l["prob"]:.0f}%</b></div></div>'),
                    unsafe_allow_html=True)
@@ -3163,7 +3180,7 @@ def player_html(name, rs, open_):
             (f'<span class="ch c-pend">⏳ {pend_n}</span>' if pend else "")
     body = "".join(market_block(mk, line, sides, alts) for mk, line, sides, alts in market_rows(rs))
     return H(f"""<details class="pl"{" open" if open_ else ""}><summary>
-      {img(r0.get('head'), 'hs')}<div class="pn"><b class="{fit(name, 16, 21)}">{name}</b><div>{img(r0.get('logo'), 'lg')}{r0.get('team', '')}
+      {img(r0.get('head'), 'hs', r0.get('selection') or name) if r0.get('market') not in TEAM_MARKETS else img(r0.get('head'), 'hs')}<div class="pn"><b class="{fit(name, 16, 21)}">{name}</b><div>{img(r0.get('logo'), 'lg')}{r0.get('team', '')}
       · best: {top['market']} {top['side']} <span style="color:{level_color(top['prob'])}">{top['prob']:.0f}%</span></div></div>
       <div class="chs">{chips}</div></summary><div class="plb">{body}</div></details>""")
 
@@ -3357,7 +3374,8 @@ def game_view(gv, min_prob):
         st.caption(("Each of these failed a check, so it isn't a play. The ❌ chip names the check."
                     if hl else "Nothing cleared every check tonight. These came closest, nearest first.")
                    + (f" {n1} missed by just one." if n1 else ""))
-        show(missed, "gate", "no", limit=4, compact=True)
+        show(missed, "gate", "no", limit=4, compact=True,
+             rest_note="{n} more below, under each player in Every player.")
     with st.expander("ℹ️ What the gates and numbers mean"):
         st.markdown(GATE_LEGEND + LEGEND)
 
@@ -4601,7 +4619,7 @@ def check_tab(sport):
                  f"{ui_guard.text(nxt.get('opp'))} · {weekday} {when}"
                  if nxt else "No upcoming game found")
     st.markdown(H(f"""<div class="pl" style="padding:10px 12px;display:flex;gap:12px;align-items:center">
-      {img(prof.get('head') or pick.get('head'), 'hs')}<div class="pn"><b>{ui_guard.text(prof.get('name')) or pick['name']}</b>
+      {img(prof.get('head') or pick.get('head'), 'hs', ui_guard.text(prof.get('name')) or pick.get('name'))}<div class="pn"><b>{ui_guard.text(prof.get('name')) or pick['name']}</b>
       <div>{img(prof.get('logo'), 'lg')}{ui_guard.text(prof.get('team_name') or pick.get('team_name', ''))} · {ui_guard.text(prof.get('pos', ''))}{status}</div>
       <div>{game_line}</div></div></div>"""), unsafe_allow_html=True)
 
