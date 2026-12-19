@@ -85,8 +85,8 @@ def _matchups(sport, D, g, R):
         O = T.get(op) or {}
         if sport == "NBA":
             if abs(O.get("def", 0)) >= 0.02:
-                notes.append(f"{op}'s defense allows {O['def'] * 100:+.1f} pts per 100 possessions vs average → "
-                             f"{me} scoring {'Overs' if O['def'] > 0 else 'Unders'}")
+                notes.append(f"{op}'s defense gives up {abs(O['def']) * 100:.1f} {'more' if O['def'] > 0 else 'fewer'} "
+                             f"pts per 100 possessions than average → {me} scoring {'Overs' if O['def'] > 0 else 'Unders'}")
             for k, lab in (("oreb", "rebounds"), ("oast", "assists"), ("o3", "3-pointers")):
                 if abs(O.get(k, 1) - 1) >= 0.05:
                     more = O[k] > 1
