@@ -417,6 +417,15 @@ def normal_cdf(x, mu, sd):
 SKEW_SHIFT = {"Pass Yds": 100.0, "Rush Yds": 15.0, "Rec Yds": 5.0, "Rush+Rec Yds": 10.0,
               "Points": 5.0, "Pts+Reb+Ast": 8.0, "Pts+Reb": 6.0, "Pts+Ast": 6.0}
 SKEW_ON = set()
+# Start on the lopsided curve for these until graded picks have a say (core.learn): on each
+# player's own earlier games against his next game (nflverse, 2025 and 2026 seasons), the bell
+# curve said Over 55-56% at the line nearest his usual game on receiving yards where 45-48%
+# happened; the lopsided curve said 47-48%, and its Brier was lower at both the median and the
+# average line in both seasons (Rec Yds 0.2482 to 0.2393 and 0.2522 to 0.2456; Rush Yds 0.2398
+# to 0.2388 and 0.2413 to 0.2330; Rush+Rec Yds 0.2473 to 0.2404 and 0.2457 to 0.2405). Passing
+# yards were no better on it and stay on the bell.
+SKEW_DEFAULT = {"Rec Yds", "Rush Yds", "Rush+Rec Yds"}
+SKEW_ON.update(SKEW_DEFAULT)
 
 
 def gamma_p(a, x):
