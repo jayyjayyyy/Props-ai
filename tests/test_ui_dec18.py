@@ -197,3 +197,60 @@ def test_headshots_fall_back_to_initials():
     assert "<b>JT</b>" in with_pic and 'class="pic"' in with_pic and with_pic.index("<b>JT</b>") < with_pic.index("pic")
     assert ns["img"]("", "hs sm", "Jayson Tatum") == '<span class="im hs sm ini"><b>JT</b></span>'
     assert ns["img"]("", "hs") == "" and 'class="im lg"' in ns["img"]("https://x/l.png", "lg", "Team")
+
+
+def test_odd_espn_replies_are_treated_as_failed_requests():
+    import sys
+    sys.path.insert(0, ROOT)
+    import core
+    import model
+    import teams
+    was = (core.get, teams.get, model.get)
+    try:
+        core.get = teams.get = model.get = lambda url, **p: ([{"odd": "reply"}], None)
+        assert core.news("basketball/nba", ("Celtics",)) == []           # Scan used to crash here
+        assert core.roster_info("basketball/nba", "2") == {}
+        assert core.team_games("basketball/nba", "2") == []
+        assert core.gamelog("basketball/nba", "1") == []
+        assert teams.season("basketball/nba", "2") == []
+        core.get = lambda url, **p: ({"articles": [{"headline": "Celtics star out", "description": ""}]}, None)
+        assert core.get_obj("https://x/news")[0]["articles"]
+    finally:
+        core.get, teams.get, model.get = was
+
+
+def test_player_search_survives_an_odd_reply():
+    import sys
+    sys.path.insert(0, ROOT)
+    import model
+    was = model.get
+    try:
+        model.get = lambda url, **p: (["odd"], None)
+        assert model.search_players("NBA", "zz odd reply") == []
+    finally:
+        model.get = was
+
+
+def test_espn_day_fetches_once_when_many_threads_ask():
+    import sys
+    import threading
+    import time
+    sys.path.insert(0, ROOT)
+    import core
+    calls = []
+    was = core.get
+
+    def slow(url, **p):
+        calls.append(url)
+        time.sleep(0.2)
+        return (["odd"], None)
+    try:
+        core.get = slow
+        core._ESPN_DAY_MISS.clear()
+        ts = [threading.Thread(target=core.espn_day, args=("basketball/zz", "20261218")) for _ in range(12)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        assert len(calls) == 1, len(calls)
+    finally:
+        core.get = was
+        core._ESPN_DAY_MISS.clear()

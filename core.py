@@ -900,6 +900,16 @@ def get(url, **params):
     return data, r.headers.get("x-requests-remaining")
 
 
+def get_obj(url, **params):
+    """get() for feeds that answer with a JSON object (ESPN). An answer of any other shape is
+    raised as an error, so the caller's except path handles it like a failed request instead
+    of a page crashing on data.get (Scan died this way when the news feed answered oddly)."""
+    data, remaining = get(url, **params)
+    if not isinstance(data, dict):
+        raise ValueError(f"unexpected reply ({type(data).__name__}) from {url.split('?')[0][-60:]}")
+    return data, remaining
+
+
 def evict_cached_odds(event_id=None):
     """Drop cached Odds API event quotes (one game's, or all) without
     nuking the whole get() cache. Refresh used to get.clear() before
@@ -1592,6 +1602,7 @@ ESPN_DAY_EXTRA = {
 # made every game on a page wait out its own request (thousands a page, 30 s timeout each).
 ESPN_DAY_RETRY_S = 60
 _ESPN_DAY_MISS = {}
+_ESPN_DAY_INFLIGHT = {}
 
 
 def espn_day(espn_path, day):
@@ -1601,6 +1612,18 @@ def espn_day(espn_path, day):
         with _ESPN_DAY_LOCK:
             _ESPN_DAY_MEMO[key] = _ESPN_DAY_MEMO.pop(key)  # LRU touch
         return hit[1]
+    # One fetch per league-day at a time: the board asks for the same day from many threads at
+    # once, and without this a slow or failing ESPN got the same request dozens of times over.
+    with _ESPN_DAY_LOCK:
+        lock = _ESPN_DAY_INFLIGHT.setdefault(key, threading.Lock())
+    with lock:
+        hit = _ESPN_DAY_MEMO.get(key)
+        if hit and time.time() - hit[0] <= _espn_day_ttl(day):
+            return hit[1]
+        return _espn_day_fetch(espn_path, day, key)
+
+
+def _espn_day_fetch(espn_path, day, key):
     miss = _ESPN_DAY_MISS.get(key)
     if miss and time.time() - miss < ESPN_DAY_RETRY_S:
         return []      # failed a moment ago: don't wait on ESPN again for every game on the page
@@ -1870,7 +1893,7 @@ def game_context(sport, espn_path, games):
 def news(espn_path, words):
     """Latest ESPN headlines that mention a team or player we're betting on."""
     try:
-        data, _ = get(f"{ESPN}/{espn_path}/news", limit=50)
+        data, _ = get_obj(f"{ESPN}/{espn_path}/news", limit=50)
     except Exception as _exc:
         log_fail("core", _exc)
         return []
@@ -1911,7 +1934,7 @@ def stat_value(d, market):
 def roster_info(espn_path, team_id):
     """{player key: {id, pos, head}} for a team (head = ESPN headshot URL)."""
     try:
-        data, _ = get(f"{ESPN}/{espn_path}/teams/{team_id}/roster")
+        data, _ = get_obj(f"{ESPN}/{espn_path}/teams/{team_id}/roster")
     except Exception as _exc:
         log_fail("core", _exc)
         return {}
@@ -1931,7 +1954,7 @@ def roster(espn_path, team_id):
 def gamelog(espn_path, athlete_id):
     """Most recent regular-season games, newest first, as {statName: value} dicts."""
     try:
-        data, _ = get(f"{ESPN_WEB}/{espn_path}/athletes/{athlete_id}/gamelog")
+        data, _ = get_obj(f"{ESPN_WEB}/{espn_path}/athletes/{athlete_id}/gamelog")
     except Exception as _exc:
         log_fail("core", _exc)
         return []
@@ -1962,7 +1985,7 @@ def gamelog(espn_path, athlete_id):
 def team_games(espn_path, team_id):
     """A team's last 10 finished games, newest first: date, opponent, points for/against."""
     try:
-        data, _ = get(f"{ESPN}/{espn_path}/teams/{team_id}/schedule")
+        data, _ = get_obj(f"{ESPN}/{espn_path}/teams/{team_id}/schedule")
     except Exception as _exc:
         log_fail("core", _exc)
         return []
@@ -2466,7 +2489,7 @@ def _save_picks(payload, refresh_keys=()):
 def box_stats(espn_path, espn_event_id):
     """{player key: {statName: value}} from an ESPN box score."""
     try:
-        data, _ = get(f"{ESPN}/{espn_path}/summary", event=espn_event_id)
+        data, _ = get_obj(f"{ESPN}/{espn_path}/summary", event=espn_event_id)
     except Exception as _exc:
         _ESPN_FAILS[0] += 1
         log_fail("core", _exc)
@@ -6454,6 +6477,9 @@ def load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=Fal
     regions = regions_for(sharp, exchanges)
     ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=odds_key(),
                       **scope_params(regions), markets=",".join(mk), oddsFormat="american")
+    if not isinstance(ev, dict):            # an odd reply reads as a game with no prices yet
+        ev = {"id": g["id"], "home_team": g.get("home_team"), "away_team": g.get("away_team"),
+              "commence_time": g.get("commence_time"), "bookmakers": []}
     raw = slim_raw(ev, regions)
     return process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw)
 
@@ -6502,6 +6528,8 @@ def refresh_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=
     raw, pulled_at = saved
     since = ts(pulled_at) - timedelta(minutes=1)
     info, credits = get(f"{BASE}/{key}/events/{g['id']}/markets", apiKey=odds_key(), **scope_params(regions))
+    if not isinstance(info, dict):
+        info = {}
     moved = {m["key"] for b in (info or {}).get("bookmakers", []) for m in b.get("markets", [])
              if m.get("last_update") and ts(m["last_update"]) > since}
     have = {m["key"] for b in raw["bookmakers"] for m in b["markets"]}

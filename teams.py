@@ -20,6 +20,17 @@ import core
 from bsim import periods
 from core import ESPN, cache, get
 
+
+def get_obj(url, **params):
+    """This module's get() for ESPN feeds that answer with a JSON object; any other reply is
+    raised so the caller's except path handles it (see core.get_obj). Uses this module's get,
+    so a test that replaces it still applies."""
+    data, remaining = get(url, **params)
+    if not isinstance(data, dict):
+        raise ValueError(f"unexpected reply ({type(data).__name__})")
+    return data, remaining
+
+
 # per sport: home edge (pts), margin SD, total SD, recency half-life (games), back-to-back cost,
 # and regress: how many games' worth of "an average team" a rating starts from. That is the
 # game-to-game noise over the real spread between teams, squared (noise SD / talent SD) ** 2:
@@ -57,7 +68,7 @@ def phi(x):
 def season(espn_path, team_id):
     """Every finished game this season, newest first: home?, points for / against, opponent id."""
     try:
-        data, _ = get(f"{ESPN}/{espn_path}/teams/{team_id}/schedule")
+        data, _ = get_obj(f"{ESPN}/{espn_path}/teams/{team_id}/schedule")
     except Exception:
         return []
     out = []
@@ -95,7 +106,7 @@ def game_poss(espn_path, event_id):
     """Possessions in one finished game (average of both teams) from the ESPN box score:
     FGA - offensive rebounds + turnovers + 0.44 x FTA."""
     try:
-        data, _ = get(f"{ESPN}/{espn_path}/summary", event=event_id)
+        data, _ = get_obj(f"{ESPN}/{espn_path}/summary", event=event_id)
     except Exception:
         return None
     vals = []
