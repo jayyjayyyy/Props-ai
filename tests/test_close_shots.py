@@ -86,3 +86,35 @@ def test_waiting_checks_do_not_count_against_a_close_shot():
     assert [x["pick"] for x in close_shots.rank([one, r], now=NOW)] == ["early", "one real"]
     many = [_row(f"r{i}", 55 + i / 10, {**ALL, "Price": "fail"}) for i in range(60)]
     assert len(close_shots.rank(many, now=NOW, limit=40)) == 40
+
+
+def test_header_keeps_last_nights_slate_until_6am_and_empty_board_links_close_shots():
+    from zoneinfo import ZoneInfo
+    src = open(os.path.join(ROOT, "app.py")).read()
+    fn = src[src.index("def slate_night("):src.index("_night = slate_night()")]
+    ns = {"datetime": datetime, "timedelta": timedelta, "LOCAL_TZ": ZoneInfo("America/New_York")}
+    exec(fn, ns)
+    et = ZoneInfo("America/New_York")
+    assert ns["slate_night"](datetime(2026, 12, 19, 0, 30, tzinfo=et)).day == 18
+    assert ns["slate_night"](datetime(2026, 12, 19, 7, 0, tzinfo=et)).day == 19
+    assert '_go_section, args=("🎯 Close shots",)' in src
+
+
+def test_compact_cards_name_a_few_missed_checks_and_count_the_rest():
+    import html
+    src = open(os.path.join(ROOT, "app.py")).read()
+    import ui_guard
+    ns = {"ui_guard": ui_guard, "_esc": html.escape, "ui_panels": None}
+    head = src[src.index("ICON_FALLBACK = {"):src.index("def gates_why_html(")]
+    pre = src[src.index("GATES = ") if "GATES = " in src else 0:0]
+    exec("GATES = ['Lineup', 'Price', 'Matchup', 'Situation', 'Risk']\n"
+         "GATE_ICON = {'pass': '✅', 'fail': '❌', 'pending': '⏳', 'caution': '⚠️', 'na': '➖'}\n" + head, ns)
+    ns["ui_guard"].render_row = ns["ui_guard"].render_row
+    r = {"gates": {"Lineup": ["pass", ""], "Price": ["fail", ""], "Matchup": ["fail", ""],
+                   "Situation": ["pass", ""], "Risk": ["fail", ""]},
+         "profile_checks": [{"label": f"Check {i}", "status": "fail"} for i in range(8)]
+         + [{"label": "Price", "status": "fail"}, {"label": "Close to tip", "status": "pending"}],
+         "prob": 60, "pick": "x", "market": "Points"}
+    out = ns["gates_html"](r, detail=False)
+    assert out.count("g-prof") == 3 and "+6 more" in out and ">❌ Price<" not in out.replace("❌ Price</span>", "", 1)
+    assert ns["gates_html"]({**r, "_close": {}}, detail=False) == ""
