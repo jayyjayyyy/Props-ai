@@ -189,6 +189,14 @@ def canonical_prob(r):
     v = _finite(r.get("prob"))
     if v is not None and 0 < v < 1 and _is_db_row(r, bp):
         return v
+    # A board row's own `prob` (percent) is the shipped number: for
+    # model-only rows core drops the canonical mirrors but still updates
+    # prob and EV. Reading the raw stats model first returned its unblended
+    # number (92% on a row whose prob and EV say 62.6%), so Kelly, parlays
+    # and the watchlist disagreed with the card. The raw model is only a
+    # last resort for rows with no prob at all.
+    if v is not None and 0 < v < 100 and not _is_db_row(r, bp):
+        return v / 100.0
     m = _finite((r.get("model") or {}).get("prob")) \
         if isinstance(r.get("model"), dict) else None
     if m is not None and 0 < m < 100:

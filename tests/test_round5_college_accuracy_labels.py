@@ -82,7 +82,9 @@ def test_nightly_accuracy_reads_percents_and_db_fractions():
 
 def test_books_line_shows_the_gap():
     assert ui_panels.books_pct({"prob_market": 64.2}) == 64.2
-    assert ui_panels.books_pct({"market_prob": 0.5}) == 50.0
+    assert ui_panels.books_pct({"market_prob": 50.0}) == 50.0
+    # Percent fields are never rescaled by size: a 0.7% long shot stays 0.7%.
+    assert ui_panels.books_pct({"market_prob": 0.7}) == 0.7
     assert ui_panels.books_pct({}) is None
     h = ui_panels.vs_books_html({"prob": 71.0, "prob_market": 64.0})
     assert "Books say <b>64%</b>" in h and "+7 pts" in h

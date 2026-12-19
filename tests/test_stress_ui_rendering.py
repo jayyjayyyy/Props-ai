@@ -155,7 +155,7 @@ def test_panels_checks_kalshi_books_and_options_survive_junk():
     assert ui_panels.kalshi_quote({"kalshi": {"ask_cents": 0}}) is None
     assert ui_panels.kalshi_quote({"kalshi": {"ask_cents": 100}}) is None
     assert ui_panels.kalshi_quote({"kalshi": {"ask_cents": "42.6"}})["ask_cents"] == 43
-    assert ui_panels.books_pct({"prob_market": 0.55}) == 55.0
+    assert ui_panels.books_pct({"prob_market": 0.55}) == 0.55  # percent, a long shot
     assert ui_panels.books_pct({"prob_market": float("nan")}) is None
     assert ui_panels.books_pct({"prob_market": 140}) is None
     out = ui_panels.options_html({

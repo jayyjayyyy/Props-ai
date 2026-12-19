@@ -181,15 +181,16 @@ def test_model_override_weight_and_prior_hook():
     assert model.nba_prior_mu("NBA", "Marcus Smart", "Points", 12.0, 5, True) == (12.0, None)
     assert model.nba_prior_mu("NBA", "Marcus Smart", "Points", 12.0, 15, False) == (12.0, None)
     assert model.nba_prior_mu("NHL", "Marcus Smart", "Points", 12.0, 5, False) == (12.0, None)
-    # Override survives the stack blend rebuild (pace triggers the stack).
+    # Override survives the stack blend rebuild (a big spread's blowout cut
+    # triggers the stack; pace is shown only since Dec 17 and does not).
     games = [{"id": str(i), "date": f"2026-12-{(20 - i):02d}T00:00Z",
               "home": i % 2 == 0, "opp_id": "9", "opp": "NYK",
               "away": i % 2 == 1, "stats": {"points": str(20 + (i % 5) * 2)},
               "nums": {"minutes": 32.0}} for i in range(15)]
     base = model.evaluate("NBA", "1", "Test Player", "F", "Points", 23.5,
-                          "Over", games=games, pace_ratio=1.05)
+                          "Over", games=games, spread=-20.0, game_time="2026-12-21T00:00Z")
     more = model.evaluate("NBA", "1", "Test Player", "F", "Points", 23.5,
-                          "Over", games=games, pace_ratio=1.05, minutes=40)
+                          "Over", games=games, spread=-20.0, game_time="2026-12-21T00:00Z", minutes=40)
     assert any(c["key"] == "stack" for c in more["checks"])
     assert more["prob"] > base["prob"] + 3  # 0.9 weight, not diluted to 0.12
 

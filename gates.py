@@ -69,7 +69,7 @@ def _pct(v):
     v = _f(v)
     if v is None or v < 0 or v > 100:
         return None
-    return v * 100 if v <= 1 else v
+    return v  # percent fields (prob_market, model/sim prob): never rescale by size
 
 
 def model_sim_split(r):
@@ -249,6 +249,63 @@ def evaluate(r, profile):
         else:
             _add(checks, "staleness", "Data freshness", "na", "No timestamps on this saved row", blocks=False)
 
+    # Early board: wait for a pull inside the play window (core.early_board_note).
+    try:
+        import core as _core
+        _early = _core.early_board_note(r, p.get("play_window_hours"))
+        _h = _core.hours_to_tip(r)
+    except Exception:
+        _early, _h = "", None
+    if _early:
+        _add(checks, "timing", "Close to tip", "pending", _early)
+    elif _h is not None:
+        _add(checks, "timing", "Close to tip", "pass", f"Board pulled {_h:.1f}h before tip")
+    else:
+        _add(checks, "timing", "Close to tip", "na", "No pull or tip time on this row", blocks=False)
+
+    # Books must clear the price: the no-vig market chance (sharp-tilted,
+    # Justin: without Kalshi) at or above what the price needs. See
+    # core.books_clear_price for the graded record behind it.
+    if p.get("books_clear_price", True):
+        try:
+            import core as _core
+            bc = _core.books_clear_price(r)
+        except Exception:
+            bc = None
+        if bc is None:
+            _add(checks, "books", "Books clear the price", "na", "No market chance or price to compare", blocks=False)
+        else:
+            _add(checks, "books", "Books clear the price", "pass" if bc[0] else "fail", bc[1])
+    else:
+        _add(checks, "books", "Books clear the price", "na", "Off in this profile", blocks=False)
+
+    # Edge over the market: the shipped chance must beat the no-vig market
+    # anchor by min_lean_pp. On 60 days of graded boards, bets whose EV
+    # came from the price alone (lean under 2.5 points) hit 47% for -10%
+    # ROI across 349 rows; 2.5-6 points of lean hit 60% for +21% (99 rows).
+    # A soft book's number is not an edge; the model disagreeing with the
+    # market is.
+    _min_lean = _f(p.get("min_lean_pp"))
+    if _min_lean is None:
+        _min_lean = 2.5
+    # Board rows carry the market chance as a PERCENT (0.7 means 0.7%, a
+    # +9900 longshot): always divide, never guess by magnitude.
+    _mkt = _f(r.get("prob_market") if r.get("prob_market") is not None else r.get("market_prob"))
+    _mkt = _prob(_mkt / 100.0) if _mkt is not None else None
+    if _min_lean <= 0:
+        _add(checks, "lean", "Edge over the market", "na", "Off in this profile", blocks=False)
+    elif model_p is None or _mkt is None:
+        _add(checks, "lean", "Edge over the market", "na", "No market chance to compare", blocks=False)
+    else:
+        _lean = (model_p - _mkt) * 100
+        if _lean >= _min_lean:
+            _add(checks, "lean", "Edge over the market", "pass",
+                 f"Model {model_p:.0%} vs market {_mkt:.0%} ({_lean:+.1f} pts)")
+        else:
+            _add(checks, "lean", "Edge over the market", "fail",
+                 f"Only {_lean:+.1f} pts over the market (needs +{_min_lean:g}) — "
+                 "the value here is the price, not the read")
+
     # 70% is a player-prop floor. Team sides, totals, and moneylines are not held to it.
     if not team:
         floor = _threshold(p.get("player_min_prob"), 0.0)
@@ -396,8 +453,28 @@ def evaluate(r, profile):
     else:
         _add(checks, "agree", "Model and sim agree", "na", "No sim on this bet", blocks=False)
 
+    # Checks graded bets say add nothing (learn.fit_check_value): passing
+    # them did no better against the books than failing them, across
+    # several nights held out. Still shown, never blocking.
+    demoted = _demoted_checks(r.get("sport"))
+    if demoted:
+        for c in checks:
+            if c.get("key") in demoted and c.get("blocks"):
+                c["blocks"] = False
+                c["demoted"] = True
+                c["detail"] = (c.get("detail") or "") + \
+                    " · shown only: on your graded bets, passing this did no better than failing it"
     r["profile_checks"] = checks
     return checks
+
+
+def _demoted_checks(sport):
+    """Check keys learn.fit_check_value demoted for this sport (or pooled)."""
+    try:
+        import learn
+        return learn.demoted_checks(sport)
+    except Exception:
+        return set()
 
 
 def justin_verdict(r):

@@ -226,7 +226,7 @@ def test_nudge_stays_inside_the_guard_in_core():
     src = _src("core.py")
     i = src.index('r["p_pre_nudge"] = r["p_cal"]')
     block = src[i:i + 900]
-    assert "learn_mod.guard_spec(sport)[0]" in block and "anchor_p - _cap" in block
+    assert "learn_mod.guard_spec(sport, r.get(\"market\"))[0]" in block and "anchor_p - _cap" in block
 
 
 def test_edge_ceiling_compares_with_the_band_just_under_it():

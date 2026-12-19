@@ -17,6 +17,23 @@ def _esc(s):
             .replace('"', "&quot;"))
 
 
+def fails_short(r):
+    """How many checks stand between this bet and a play: failed or pending
+    gates plus failed blocking profile checks (deduplicated by label)."""
+    if not isinstance(r, dict):
+        return 99
+    bad = set()
+    gates = r.get("gates") if isinstance(r.get("gates"), dict) else {}
+    for g, v in gates.items():
+        st = v[0] if isinstance(v, (list, tuple)) and v else v
+        if st in ("fail", "pending"):
+            bad.add(str(g).lower())
+    for c in r.get("profile_checks") or []:
+        if isinstance(c, dict) and c.get("status") in ("fail", "pending") and c.get("blocks", True):
+            bad.add(str(c.get("label") or c.get("key") or "").lower())
+    return len(bad) if bad else 99
+
+
 def empty_html(title, detail):
     """A quiet board: no games, no prices, or nothing cleared a check."""
     return (f'<div class="empty"><b>{_esc(title)}</b><span>{_esc(detail)}</span></div>')
@@ -75,12 +92,13 @@ def kalshi_quote(r):
 
 def books_pct(r):
     """The books' no-vig chance for this side, 0-100, or None. Board rows keep
-    it as prob_market (older rows: market_prob); either may be a 0-1 share."""
+    it as prob_market (older rows: market_prob), both in percent."""
+    # Board rows store these in PERCENT. Guessing the unit by size read a
+    # long shot under 1% (0.7% at +9900) as a 70% chance.
     for k in ("prob_market", "market_prob"):
-        v = r.get(k)
-        v = ui_guard.finite(v, None)
+        v = ui_guard.finite(r.get(k), None)
         if v is not None and 0 <= v <= 100:
-            return round(v * 100, 10) if 0 < v <= 1 else v
+            return v
     return None
 
 
@@ -95,8 +113,28 @@ def vs_books_html(r):
     if p is not None:
         d = p - b
         gap = (" · same as the app" if abs(d) < 0.5
-               else f' · app <b style="color:{"#2BD47D" if d > 0 else "#FF5A5F"}">{d:+.0f} pts</b>')
-    return f'<div class="vb">Books say <b>{b:.0f}%</b>{gap}</div>'
+               else f' · app <b style="color:{"#2BD47D" if d > 0 else "#FF5A5F"}">{d:+.0f} pts</b> over the books')
+        if d <= -0.5:
+            gap = gap.replace(" over the books", " under the books")
+    return f'<div class="vb">Books say <b>{b:.0f}%</b>{sharp_note(r, b)}{gap}</div>'
+
+
+def sharp_note(r, books=None):
+    """' · Pinnacle/exchanges 58%' when a sharp book priced the line and its number
+    differs from the books' blended chance; '' otherwise. Lets a card show what the
+    sharp side of the market says without a second line."""
+    if not isinstance(r, dict):
+        return ""
+    sp = ui_guard.finite(r.get("prob_sharp"), None)
+    n = ui_guard.finite(r.get("sharp_books"), 0) or 0
+    if sp is None or n < 1:
+        return ""
+    if not 0 <= sp <= 100:  # stored in percent (core rounds prob_sharp * 100)
+        return ""
+    if books is not None and abs(sp - books) < 0.5:
+        return ""
+    who = "sharp books" if n > 1 else "Pinnacle/exchange"
+    return f' · {who} <b>{sp:.0f}%</b>'
 
 
 def price_line(r):
@@ -166,12 +204,18 @@ def options_html(r, limit=3):
                   if isinstance(b, dict) and b.get("book")
                   and ui_guard.finite(b.get("price"), None) is not None
                   and abs(ui_guard.finite(b.get("price"))) >= 100][:12]
+        # Card face: 3 books then "+N more" (13 books ran 6 lines on a
+        # phone); the More area (limit=None) keeps the full list.
+        more_books = 0
+        if limit is not None and len(others) > 3:
+            more_books, others = len(others) - 3, others[:3]
         if others:
             line += ('<span class="opt-books"> · also '
                      + " · ".join(f"{_esc(b['book'])} "
                                   f"{'+' if int(float(b['price'])) > 0 else ''}"
                                   f"{int(float(b['price']))}"
-                                  for b in others) + "</span>")
+                                  for b in others)
+                     + (f" · +{more_books} more" if more_books else "") + "</span>")
         kq = kalshi_quote(o)
         if kq and o.get("price") is not None:
             depth_n = ui_guard.finite(kq.get("depth"), None)
@@ -260,7 +304,7 @@ def edge_html(r, label=True):
         return bar
     bits = []
     if edge is not None:
-        bits.append(f"Edge <b>{edge:+.1f} pts</b>")
+        bits.append(f"Edge vs price <b>{edge:+.1f} pts</b>")
     if evu is not None:
         bits.append(f"EV <b>{evu:+.2f}u</b>")
     elif ev is not None:
@@ -310,9 +354,46 @@ def kalshi_line(r):
     depth_n = ui_guard.finite(kq.get("depth"), None)
     depth = ("contracts available unknown" if depth_n is None
              else f"{int(depth_n):,} contracts available at this price")
+    fair = ui_guard.finite(kq.get("fair"), None)
+    fair_txt = (f" · Kalshi's own line {fair * 100:.0f}¢ with the spread out"
+                if fair is not None and 0 < fair < 1 else "")
+    label = kalshi_label(r)
+    meaning = ""
+    if action == "NO":
+        label, meaning = kalshi_no_label(r, kq)
+    meaning_html = f'<div class="kx-mean">{_esc(meaning)}</div>' if meaning else ""
     return (f'<div class="kx"><div class="kx-top"><span class="kx-badge {cls}">{_esc(action)}</span>'
             f'<div class="kx-ask">{kq.get("ask_cents")}¢<small>per contract</small></div></div>'
-            f'<div class="kx-label">{_esc(kalshi_label(r))} · {depth}</div></div>')
+            f'{meaning_html}'
+            f'<div class="kx-label">{_esc(label)} · {depth}{fair_txt}</div></div>')
+
+
+def kalshi_no_label(r, kq):
+    """A NO buy is on the other side's contract. Name that contract, and say
+    in plain words why NO is your bet, so a red NO next to your team never
+    reads as betting against it. Returns (label, meaning)."""
+    market = str(r.get("market") or "")
+    sel = str(r.get("selection") or r.get("player/team") or "")
+    side = str(r.get("side") or "")
+    other = str(kq.get("team") or "")
+    # Kalshi abbreviates ("New York R"); use the game's own name for the
+    # other team when the board knows it.
+    home, away = str(r.get("home") or ""), str(r.get("away") or "")
+    if sel and home and away and (sel == home or sel == away):
+        other = away if sel == home else home
+    if market in ("Moneyline", "Spread") and sel:
+        if other and other.lower() not in sel.lower():
+            return (f"Kalshi · {other} to win",
+                    f"NO on {other} wins if {sel} wins. That's your bet.")
+        return (f"Kalshi · {sel} to win", f"NO is the other side of this contract.")
+    if side.lower() == "under":
+        point = ui_guard.finite(r.get("point"), None)
+        line = f" {point:g}" if point is not None else ""
+        who = sel if sel and sel.lower() not in ("over", "under") else "the game"
+        mk = market.lower() if market and market != "Game Total" else "total"
+        return (f"Kalshi · {who} {mk} over{line}",
+                f"NO on the over wins if it stays under{line}. That's your bet.")
+    return kalshi_label(r), "NO is the other side of this contract."
 
 
 def copy_text(r):
@@ -323,7 +404,7 @@ def copy_text(r):
     return f"{kq.get('ticker')} {kq.get('action') or 'YES'} @ {kq['ask_cents']}c"
 
 
-def slate_html(counts):
+def slate_html(counts, unknown=()):
     """Games on the board, before a matchup is opened: one slim strip.
 
     Was a full hero block repeating the per-sport counts the sport pills
@@ -339,6 +420,14 @@ def slate_html(counts):
     cells = " · ".join(f"{_esc(sp)} {n}" for sp, n in clean.items())
     total = sum(clean.values())
     dim = f' <span class="ss-dim">{cells}</span>' if cells else ""
+    try:
+        unknown = {u for u in unknown if isinstance(u, str)}
+    except TypeError:
+        unknown = set()
+    if not clean and unknown and isinstance(counts, dict) and unknown >= set(counts):
+        # every schedule feed failed: say so rather than claiming an empty slate
+        return ('<div class="status-strip"><span>🏟️ <b>Schedule unavailable</b> '
+                '— the odds feed did not answer</span></div>')
     return (f'<div class="status-strip"><span>🏟️ <b>{total} games</b> '
             f'on the board</span>{dim}</div>')
 
@@ -436,7 +525,7 @@ def health_banner():
     except Exception:
         info = []
     if bits:
-        st.warning("Data stale or failed — " + " · ".join(bits))
+        st.warning("⚠️ Some data didn't update, so prices may be out of date: " + " · ".join(bits))
     if info:
         # Quiet status (pull health + game memory) collapsed: two long
         # lines atop every section pushed Tonight's cards down the phone.

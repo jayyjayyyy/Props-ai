@@ -30,6 +30,12 @@ BASE_CSS = """
   h1, h2, h3, [data-testid="stHeading"] * {font-family: var(--display) !important; letter-spacing: .01em;}
   h2, h3 {font-weight: 800 !important;}
   .block-container {padding-top: 2.2rem; padding-bottom: 6.5rem; max-width: 760px;}
+  /* slimmer header strip on phones: only the sidebar toggle lives there */
+  @media (max-width: 640px) {
+    [data-testid="stHeader"] {height: 2.6rem; min-height: 0;}
+    [data-testid="stHeader"] [data-testid="stToolbar"] {top: .2rem;}
+    .block-container {padding-top: 1.2rem !important;}
+  }
   html, body, [data-testid="stAppViewContainer"] {overflow-x: hidden;}
   /* pinned slip + Open Parlay button, clear of the phone home bar */
   .slip {bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;}
@@ -38,6 +44,34 @@ BASE_CSS = """
       width: min(560px, calc(100% - 24px));}
   .st-key-slip_open_parlay button {box-shadow: 0 12px 30px rgba(0,0,0,.5);}
   .block-container {padding-bottom: calc(11rem + env(safe-area-inset-bottom, 0px)) !important;}
+  /* card action row (Parlay / Placed / More): Streamlit stacks columns under
+     640px, which made three full-width rows under every card on a phone.
+     Inside a card the three stay side by side; nothing else is affected. */
+  @media (max-width: 640px) {
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) > div[data-testid="stLayoutWrapper"] > div[data-testid="stHorizontalBlock"],
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > div[data-testid="stElementContainer"] .tk) div[data-testid="stHorizontalBlock"] {
+      flex-direction: row !important; flex-wrap: nowrap !important; gap: 8px !important; align-items: stretch;}
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) > div[data-testid="stLayoutWrapper"] > div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) > div[data-testid="stLayoutWrapper"] > div[data-testid="stHorizontalBlock"] > div[data-testid="column"] {
+      min-width: 0 !important; flex-basis: 0 !important; flex-shrink: 1 !important; width: auto !important; max-width: none !important;}
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) div[data-testid="stHorizontalBlock"] button p {
+      font-size: .9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+  }
+  /* button rows (app.button_row): two or three buttons stay on one line on a phone */
+  @media (max-width: 640px) {
+    [class*="st-key-row_"] div[data-testid="stHorizontalBlock"] {
+      flex-direction: row !important; flex-wrap: nowrap !important; gap: 8px !important;}
+    [class*="st-key-row_"] div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+    [class*="st-key-row_"] div[data-testid="stHorizontalBlock"] > div[data-testid="column"] {
+      min-width: 0 !important; flex: 1 1 0 !important; width: auto !important; max-width: none !important;}
+    [class*="st-key-row_"] div[data-testid="stHorizontalBlock"] button p {
+      font-size: .9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+  }
+  /* the "?" help icon inside a pills/segmented label is a <button>: keep the
+     pill styling (border, 44px tap height) off it */
+  [data-testid="stTooltipIcon"] button, [data-testid="stTooltipHoverTarget"] button {
+    min-height: 0 !important; height: auto !important; border: 0 !important; background: transparent !important;
+    padding: 0 2px !important; box-shadow: none !important; border-radius: 0 !important;}
   /* truly compact cards: smaller ring column, tighter foot */
   .tk-compact .tk-body {grid-template-columns: 76px minmax(0, 1fr) !important; gap: 10px !important;}
   .tk-compact .sb.rg, .tk-compact .sb.rg .ring {width: 72px !important; height: 72px !important;}
@@ -46,7 +80,12 @@ BASE_CSS = """
     .block-container {padding-left: .7rem; padding-right: .7rem;}
     .stButton button, [data-testid="stPopover"] button, [data-baseweb="tab"] {min-height: 44px;}
     .tk-body {grid-template-columns: 108px minmax(0, 1fr) !important; align-items: start;}
-    .tiles, .hero-stats {grid-template-columns: repeat(2, 1fr) !important;}
+    .hero-stats {grid-template-columns: repeat(2, 1fr) !important;}
+    /* board counts: one row of four on a phone, not a 2x2 block */
+    .tiles {grid-template-columns: repeat(4, 1fr) !important;}
+    .tiles .tile {padding: 6px 3px 7px;}
+    .tiles .tv {font-size: 1.35rem;}
+    .tiles .tl {font-size: .6rem; min-height: 2.4em; display: flex; align-items: center; justify-content: center;}
     .mast .wm {font-size: 2.15rem;}
   }
 
@@ -74,6 +113,24 @@ BASE_CSS = """
   .learned .lr b {font-size: .92rem;} .learned .lr span {font-size: .9rem; opacity: .85;}
   /* section picker (replaced the 8 top tabs so only the open section runs) */
   .st-key-section_nav button {min-height: 44px;}
+  /* phones: the sport chips and the section picker each wrapped to three rows
+     (~550px before any content). One swipeable row each instead; the open
+     chip is scrolled into view by the browser. */
+  @media (max-width: 640px) {
+    .st-key-section_nav div[data-testid="stButtonGroup"] > div,
+    .st-key-sport_nav div[data-testid="stButtonGroup"] > div,
+    [class*="st-key-nav_"] div[data-testid="stButtonGroup"] > div {
+      display: flex; flex-wrap: nowrap !important; overflow-x: auto; overflow-y: hidden; gap: 6px;
+      padding: 2px 2px 6px; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+      scroll-snap-type: x proximity; mask-image: linear-gradient(90deg, #000 93%, transparent);
+      -webkit-mask-image: linear-gradient(90deg, #000 93%, transparent);}
+    .st-key-section_nav div[data-testid="stButtonGroup"] > div::-webkit-scrollbar,
+    .st-key-sport_nav div[data-testid="stButtonGroup"] > div::-webkit-scrollbar,
+    [class*="st-key-nav_"] div[data-testid="stButtonGroup"] > div::-webkit-scrollbar {display: none;}
+    .st-key-section_nav div[data-testid="stButtonGroup"] button,
+    .st-key-sport_nav div[data-testid="stButtonGroup"] button,
+    [class*="st-key-nav_"] div[data-testid="stButtonGroup"] button {flex: 0 0 auto; scroll-snap-align: start;}
+  }
   .st-key-section_nav button p {font-family: var(--display) !important; font-weight: 800; font-size: 1.02rem;}
 
   /* buttons */
@@ -129,7 +186,8 @@ BASE_CSS = """
   .sd .bkp {font-size: .72rem; opacity: .75; margin-top: -2px;}
   .tk-odds b {font-family: var(--display); font-size: 1.25rem; color: var(--chalk); font-weight: 800;
       margin-right: 3px;}
-  .pc-sub {font-size: .8rem; color: var(--fog); margin-top: 4px;}
+  .pc-sub {font-size: .8rem; color: var(--fog); margin-top: 4px;
+           white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
   .tk-foot {margin-top: 10px;}
 
   .pill {display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: .74rem;
@@ -149,6 +207,9 @@ BASE_CSS = """
       font-weight: 800; font-size: .95rem; letter-spacing: .02em; white-space: nowrap; color: var(--night);}
 
   .gates {display: flex; flex-wrap: wrap; gap: 5px; margin: 10px 0 4px;}
+  .gt.g-prof {border: 1px solid rgba(255,92,108,.35);}
+  .gt.g-prof.g-pending {border-color: rgba(196,181,253,.4);}
+  .tk-more .hist {margin-bottom: 14px;}
   .gt {font-size: .74rem; padding: 3px 8px; border-radius: 6px; font-weight: 700;
       background: rgba(138,155,176,.12); color: var(--fog);}
   .g-pass {background: rgba(43,212,125,.14); color: var(--hit);}
@@ -367,7 +428,7 @@ BASE_CSS = """
       box-shadow: 0 0 12px rgba(255,140,60,.25);}
 
   /* chips, segmented controls, buttons */
-  [data-testid="stButtonGroup"] button {background: rgba(27,47,72,.6); backdrop-filter: blur(8px);
+  [data-testid="stButtonGroup"] button:not(:where([data-testid="stTooltipIcon"] button)) {background: rgba(27,47,72,.6); backdrop-filter: blur(8px);
       border: 1px solid rgba(160,195,240,.18); transition: box-shadow .2s, border-color .2s;}
   [data-testid="stButtonGroup"] button[kind*="Active"], [data-testid="stButtonGroup"] button[aria-checked="true"],
   [data-testid="stButtonGroup"] button[aria-pressed="true"] {
@@ -611,7 +672,7 @@ BASE_CSS = """
   [data-baseweb="select"] > div, [data-baseweb="input"], .stTextInput input, .stNumberInput input {
       background: rgba(7,13,20,.85) !important; border: 1.5px solid rgba(245,193,74,.45) !important;
       border-radius: 12px !important; min-height: 44px;}
-  [data-testid="stButtonGroup"] button {background: rgba(16,28,44,.85) !important;
+  [data-testid="stButtonGroup"] button:not(:where([data-testid="stTooltipIcon"] button)) {background: rgba(16,28,44,.85) !important;
       border: 1.5px solid rgba(245,193,74,.4) !important; border-radius: 999px !important; min-height: 44px;}
   [data-testid="stButtonGroup"] button[kind*="Active"], [data-testid="stButtonGroup"] button[aria-checked="true"],
   [data-testid="stButtonGroup"] button[aria-pressed="true"] {
@@ -789,7 +850,8 @@ BASE_CSS = """
       background: rgba(11,21,34,.1); color: var(--night);}
   @media (max-width: 640px) {
     .tk-body {grid-template-columns: 108px minmax(0, 1fr) !important; align-items: start !important; gap: 10px !important;}
-    .hero-stats, .tiles {grid-template-columns: repeat(2, minmax(0, 1fr)) !important;}
+    .hero-stats {grid-template-columns: repeat(2, minmax(0, 1fr)) !important;}
+    .tiles {grid-template-columns: repeat(4, minmax(0, 1fr)) !important;}
     .hero-stats b {font-size: 1.35rem;}
     .block-container {padding-left: .7rem !important; padding-right: .7rem !important;}
     .sb.rg, .sb.rg .ring {width: 96px !important; height: 96px !important;}
@@ -852,6 +914,31 @@ BASE_CSS = """
 
   /* 3. contrast: no-bet pill, Pass lean, Kalshi NO badge, slip payout */
   .tk.v-no .vd-no {background: #334155 !important; color: var(--chalk) !important;}
+  .tk .vd-pick {background: #0ea5e9 !important; color: #06111c !important;}
+  .tk-kind {color: var(--fog); font-size: .8rem;}
+  .st-key-js_center_pills {display: none !important;}
+  .kx-mean {font-size: .82rem; color: #F5C14A; font-weight: 600; margin: 4px 0 2px;}
+  /* the card's bottom line: what to do, in one sentence */
+  .tk-bl {font-weight: 600; padding: 7px 10px; border-radius: 9px; margin: 8px 0 2px; line-height: 1.35;
+          border-left: 3px solid var(--fog); background: rgba(255,255,255,.04);}
+  .tk-bl.bl-play {border-left-color: var(--hit); color: #CFF7E3; background: rgba(61,220,151,.09);}
+  .tk-bl.bl-high {border-left-color: var(--heat); color: #FBE7B4; background: rgba(245,193,74,.08);}
+  .tk-bl.bl-wait {border-left-color: var(--wait); color: #E2DBFF; background: rgba(196,181,253,.08);}
+  .tk-bl.bl-skip {border-left-color: var(--miss); color: #F3C9CE; background: rgba(255,92,108,.06);}
+  /* best 5-leg parlay of the night */
+  .night {border: 1px solid rgba(250,204,21,.45); border-radius: 14px; padding: 10px 12px; margin: 6px 0 8px;
+          background: linear-gradient(180deg, rgba(250,204,21,.07), rgba(0,0,0,0));}
+  .night-h {display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: .82rem;
+            color: var(--fog); margin-bottom: 6px;}
+  .night-h b {color: var(--chalk); font-family: var(--display); font-size: 1rem;}
+  .nl {display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; align-items: center;
+       padding: 5px 0; border-top: 1px solid rgba(255,255,255,.06); font-size: .88rem;}
+  .nl-s {font-size: .72rem; color: var(--fog); white-space: nowrap;}
+  .nl-w {min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+  .nl-w i {color: var(--fog); font-style: normal; font-size: .78rem;}
+  .nl-p {font-variant-numeric: tabular-nums; color: var(--chalk);}
+  .nl-c {font-variant-numeric: tabular-nums; color: var(--hit); font-weight: 700;}
+  .night-f {margin-top: 6px; font-size: .82rem; color: var(--fog);} .night-f b {color: var(--chalk);}
   .vr-l.lean-pass {color: #A9BCCF !important;}
   .kx-badge.no {background: #C92A3A;}
   .slip .pay b {color: #067A3F;}
@@ -904,6 +991,46 @@ BASE_CSS = """
 
   /* 11. spinner in gold to match the board */
   [data-testid="stSpinner"] {color: var(--gold);}
+
+
+  /* 12. phone polish (Dec 18 2026) */
+  /* Team glow sits behind the ring only: anchored at 10% 50% of the
+     card body it stretched into a tall colored column on long cards. */
+  .tk.tc .tk-body {background: radial-gradient(150px 150px at 58px 50%, var(--tcg), transparent 72%) !important;}
+  @media (max-width: 639.98px) {
+    .tk.tc .tk-body {background: radial-gradient(130px 130px at 40px 40px, var(--tcg), transparent 72%) !important;}}
+  /* Rows of 2-3 buttons only (card Parlay / Placed / More, Recap
+     prev/next, stake ladder) stay on one row on a phone instead of
+     stacking full-width. Opt-in: the row is wrapped in
+     st.container(key="btnrow_...") (nested :has() is invalid CSS). */
+  @media (max-width: 639.98px) {
+    [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] {
+        flex-wrap: nowrap !important; gap: 6px !important;}
+    [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        min-width: 0 !important; width: auto !important; flex: 1 1 0 !important;}
+    [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] button {
+        padding-left: 4px !important; padding-right: 4px !important; min-height: 40px;}
+    [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] button p {
+        font-size: .82rem !important; white-space: nowrap;}
+    /* Parlay legs: text and the ✕ stay on one line. */
+    [class*="st-key-legrow"] [data-testid="stHorizontalBlock"] {flex-wrap: nowrap !important; gap: 6px !important;}
+    [class*="st-key-legrow"] [data-testid="stColumn"]:first-child {min-width: 0 !important; flex: 1 1 auto !important; width: auto !important;}
+    [class*="st-key-legrow"] [data-testid="stColumn"]:last-child {min-width: 44px !important; flex: 0 0 44px !important; width: 44px !important;}
+    /* Pill rows (league, section, market filters) scroll sideways as
+       one row instead of wrapping into 3-4 rows above the content. */
+    [data-testid="stButtonGroup"] > div {flex-wrap: nowrap !important; overflow-x: auto;
+        scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px;
+        mask-image: linear-gradient(90deg, #000 88%, transparent);}
+    [data-testid="stButtonGroup"] > div::-webkit-scrollbar {display: none;}
+    [data-testid="stButtonGroup"] button {flex: 0 0 auto !important; white-space: nowrap;}
+    /* Rows of numbers (st.container(key="metricrow_...")) go two per row
+       instead of one tall stack of full-width tiles. */
+    [class*="st-key-metricrow"] [data-testid="stHorizontalBlock"] {
+        flex-wrap: wrap !important; gap: 8px 12px !important;}
+    [class*="st-key-metricrow"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        min-width: calc(50% - 6px) !important; width: calc(50% - 6px) !important; flex: 1 1 calc(50% - 6px) !important;}
+    [data-testid="stMetricValue"] {font-size: 1.6rem !important;}
+  }
 
   /* reduced motion, re-asserted last so no layer above escapes it */
   @media (prefers-reduced-motion: reduce) {

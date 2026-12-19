@@ -89,12 +89,14 @@ def _matchups(sport, D, g, R):
                              f"{me} scoring {'Overs' if O['def'] > 0 else 'Unders'}")
             for k, lab in (("oreb", "rebounds"), ("oast", "assists"), ("o3", "3-pointers")):
                 if abs(O.get(k, 1) - 1) >= 0.05:
-                    notes.append(f"{op} gives up {pct(O[k])} {lab} vs average → {me} {lab} "
-                                 f"{'Overs' if O[k] > 1 else 'Unders'}")
+                    more = O[k] > 1
+                    notes.append(f"{op} allows {abs(O[k] - 1) * 100:.0f}% {'more' if more else 'fewer'} {lab} "
+                                 f"than average → {me} {lab} lean {'Over' if more else 'Under'}")
         elif sport == "NHL":
             if abs(O.get("sa", 1) - 1) >= 0.05:
-                notes.append(f"{op} allows {pct(O['sa'])} shots on goal vs average → {me} shots "
-                             f"{'Overs' if O['sa'] > 1 else 'Unders'}")
+                more = O["sa"] > 1
+                notes.append(f"{op} allows {abs(O['sa'] - 1) * 100:.0f}% {'more' if more else 'fewer'} shots on goal "
+                             f"than average → {me} shots lean {'Over' if more else 'Under'}")
         elif sport == "NFL":
             dv = O.get("dvp") or {}
             for k, lab in (("WR", "WRs"), ("TE", "TEs"), ("RB", "RBs (receiving)"), ("RUSH", "RB rushing")):

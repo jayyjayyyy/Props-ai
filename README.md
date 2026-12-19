@@ -39,8 +39,9 @@ Betting AI built with Streamlit.
   target share / air yards (nflverse weekly stats). The Matchup gate needs the model to clear break-even too.
 - **Learning**: every pick stores each check's number. Check weights are chosen on older picks
   and kept only when they improve a held-out slice (80+ training picks). Probabilities are
-  calibrated per sport and per market as results come in, and shrunk toward the market while
-  the sample is small. **Check a prop** runs it on any player and line.
+  calibrated per sport and per market as results come in, then mixed 20% model / 80% books.
+  That share does not grow with the number of graded bets; it moves only when a held-out
+  slice of results shows a different mix scores better. **Check a prop** runs it on any player and line.
 - **Justin's profile** (the default) is a set of hard checks on every card: the model has to
   beat the Kalshi ask after fees, player props need a 70% model, last-5 / last-10 / season
   have to clear the live line, head-to-head defaults to 55%, a top-10 defense fails an over,
@@ -51,15 +52,18 @@ Betting AI built with Streamlit.
 GitHub → Settings → Secrets and variables → Actions → **Secrets**:
 `ODDS_API_KEY`, `SUPABASE_URL`, `SUPABASE_KEY` (secret key), `NTFY_TOPIC` (alerts, optional).
 Alerts: install the free **ntfy** app and subscribe to the same topic name.
-Optional **Variables**: `PULL_SPORTS` (default `NBA,NHL,NFL,NCAAB,NCAAF`), `PROPS_EVERY_MIN` (240),
-`PREGAME_MIN` (75), `MIN_CREDITS` (1500 – stops pulling below this), `MIN_PROB` (60),
-`ALERT_HIGH` (1), `PULL_SHARP` (1), `PULL_EXCHANGES` (0), `PULL_ALTS` (0).
+Optional **Variables**: `PULL_SPORTS` (default `NBA,NHL,NFL,MLB`; add `NCAAB,NCAAF` for college), `PROPS_EVERY_MIN` (360),
+`PREGAME_MIN` (45), `PULL_TEAM_PROPS` (0), `PULL_MARKETS_<SPORT>`, `MIN_CREDITS` (1500 – stops pulling below this), `MIN_PROB` (60),
+`ALERT_HIGH` (1), `PULL_SHARP` (1), `PULL_EXCHANGES` (1 since Dec 17 2026: adds the exchange books to the named-book list; set 0 to save credits), `PULL_ALTS` (0).
 
 ## How the probabilities are built
 - **Odds** – The Odds API: US books, plus Pinnacle (toggle) and exchanges like Kalshi/Novig (toggle).
 - **Power no-vig** – removes the books' cut the way books actually charge it (more on longshots).
 - **Sharp weighting** – Pinnacle and exchanges count more in the consensus.
 - **Stale filter** – drops any book price that hasn't updated in N minutes.
+- **Off-market feeds** – a book whose numbers sit 8+ points from the other books on six or more
+  lines of one board (a mismatched or broken feed, not an opinion) is left out of that board's
+  fair chances, separately for player props and team lines.
 - **Line matching** – books hanging different lines (265.5 vs 270.5) are converted to the same line, so every book counts.
 - **EV** – fair probability vs the best available sportsbook price.
 - **Alt lines** (toggle) – every line books hang feeds one market projection per player.
@@ -132,6 +136,12 @@ Its chance is shrunk halfway to the market's no-vig % to give the "true %" used 
   team totals and spreads agree with each other. Player stats rise and fall with their team's scoring,
   starters lose minutes in bigger-than-usual blowouts, and NFL teams that are well ahead run more and
   pass less. The sim's chance shows as 🎲 on each pick and counts 25% in the stats model's number for props.
+  The game script is the team model blended toward the books' main spread and total (Pinnacle and
+  the exchanges first, Kalshi's quote when attached; learned weight, prior 80% market). The model's
+  spread of results, home edge and half-life per league are fitted from three seasons of final scores
+  in the history warehouse (`game_cal.py`, refit weekly; early in a season a team's rating starts from
+  last season's instead of the league average). Underdog's pick'em lines ride in the market
+  consensus as a low-weight line source (`underdog_feed.py`, `UD_LINES=0` to turn off).
   Same-game parlays are priced from the same runs (each leg keeps its own chance).
 - **Team props**: team totals plus 1st-half / 1st-quarter lines (NHL: 1st period), priced by the team
   model, graded from ESPN's period scores. Toggle **Include team props** in the sidebar. Scheduled

@@ -17,6 +17,8 @@ def board_mode(env, query):
     raw, envf = _demo_flag(env, query)
     if raw == "empty" or (not raw and envf == "empty"):
         return "empty"
+    if raw == "forced" or (not raw and envf == "forced"):
+        return "forced"  # no PLAY on the board: shows the forced pick of the night
     if raw in ("1", "true", "yes") or envf in ("1", "true", "yes"):
         return "board"
     return ""
@@ -79,7 +81,7 @@ def _row(**extra):
         "spread_pp": 1.2,
         "move": "",
         "move_pp": 0,
-        "recent": "22, 31, 29, 18, 34",
+        "recent": "22, 31, 29, 28, 24",
         "recent_n": 10,
         "recent_rate": 0.7,
         "alerts": "",
@@ -106,9 +108,12 @@ def _row(**extra):
             "season": (0.62, 28, 45),
             "h2h": (0.67, 2, 3),
         },
-        "recent_games": [("Points", [("MIA", 22), ("PHI", 31), ("MIL", 29), ("DET", 18),
-                                     ("NYK", 34), ("CLE", 27), ("ORL", 33), ("ATL", 19),
-                                     ("CHI", 30), ("TOR", 26)])],
+        "model": {"prob": 68.0, "n": 45, "kind": "player", "checks": []},
+        "sim": {"prob": 66.0, "runs": 10000, "src": "full rosters"},
+        # newest first; matches l10_marks (oldest first) and recent: 7 of 10, 3 of the last 5
+        "recent_games": [("Points", [("MIA", 22), ("PHI", 31), ("MIL", 29), ("DET", 28),
+                                     ("NYK", 24), ("CLE", 30), ("ORL", 33), ("ATL", 19),
+                                     ("CHI", 30), ("TOR", 29)])],
         "book_lines": [],
         "gates": _gates(),
         "kalshi": {
@@ -120,7 +125,7 @@ def _row(**extra):
         },
         "profile_checks": [
             {"status": "pass", "label": "Model", "detail": "71% beats a 48% ask after fees"},
-            {"status": "pass", "label": "Last 5", "detail": "4 of 5 over 27.5"},
+            {"status": "pass", "label": "Last 5", "detail": "3 of 5 over 27.5"},
             {"status": "pass", "label": "Last 10", "detail": "7 of 10"},
             {"status": "pass", "label": "Season", "detail": "28 of 45"},
             {"status": "pass", "label": "Defense", "detail": "Knicks are not a top-10 defense vs forwards"},
@@ -165,8 +170,9 @@ def sample_rows():
         "head": "",
         "gates": _gates(),
         "kalshi": {
-            "ticker": "KXNBAGAME-26DEC14BOSNYK-BOS",
+            "ticker": "KXNBAGAME-26DEC14BOSNYK-NYK",
             "action": "NO",
+            "team": "New York Knicks",
             "ask_cents": 61,
             "depth": 420,
             "thin": False,
@@ -180,12 +186,20 @@ def sample_rows():
     return [points, moneyline]
 
 
-def game():
+def game(mode="board"):
     when = (datetime.now(timezone.utc) + timedelta(hours=3)).replace(microsecond=0).isoformat()
+    rows = sample_rows()
+    if mode == "forced":
+        # Nothing clears every check: the Price gate is short on the play, so
+        # the game view has to fall back to the forced pick of the night.
+        for r in rows:
+            if r.get("verdict") == "PLAY":
+                r["verdict"] = "NO"
+                r["gates"] = {**(r.get("gates") or {}), "Price": ("fail", "+1.9% EV — needs -105 or better")}
     return {
         "id": "demo-bos-nyk",
         "sport": "NBA",
-        "rows": sample_rows(),
+        "rows": rows,
         "game": {
             "id": "demo-bos-nyk",
             "home_team": "Boston Celtics",
@@ -207,3 +221,33 @@ def game():
         "openers": when,
         "inj": [],
     }
+
+
+def night_rows():
+    """A multi-league slate for the 5-leg parlay demo: eight games, one or two
+    legs each, priced at the same three books so one book carries every leg."""
+    books = {"FanDuel": -118, "DraftKings": -115, "BetMGM": -120}
+    spec = [("NBA", "demo-bos-nyk", "Jayson Tatum", "Points", "Over 27.5", 27.5, 71, "PLAY", 6.2),
+            ("NBA", "demo-lal-den", "Nikola Jokic", "Rebounds", "Over 11.5", 11.5, 66, "HIGH", 3.1),
+            ("NHL", "demo-bos-tor", "Auston Matthews", "Shots on Goal", "Over 3.5", 3.5, 64, "HIGH", 2.8),
+            ("NHL", "demo-edm-cgy", "Connor McDavid", "Points", "Over 0.5", 0.5, 69, "PLAY", 4.0),
+            ("NFL", "demo-kc-buf", "Travis Kelce", "Receptions", "Over 5.5", 5.5, 62, "HIGH", 2.6),
+            ("NCAAB", "demo-duke-unc", "Cooper Flagg", "Points", "Over 18.5", 18.5, 63, "NO", 1.9),
+            ("NBA", "demo-mil-phi", "Giannis Antetokounmpo", "Pts+Reb+Ast", "Over 44.5", 44.5, 61, "HIGH", 2.2),
+            ("NHL", "demo-nyr-pit", "Igor Shesterkin", "Saves", "Over 28.5", 28.5, 60, "NO", 1.4)]
+    out = []
+    for sp, eid, who, mk, pick, pt, prob, verdict, ev in spec:
+        r = _row()
+        r.update({"sport": sp, "event_id": eid, "selection": who, "player/team": who, "market": mk,
+                  "pick": pick, "point": pt, "side": "Over", "prob": prob, "p_cal": prob / 100,
+                  "prob_market": prob - 5, "market_prob": prob - 5, "true_prob": prob, "ev": ev,
+                  "price": -118, "best odds": "-118", "book": "FanDuel", "prices": dict(books),
+                  "verdict": verdict, "kalshi": None, "alerts": "",
+                  "model": {"prob": prob + 2, "n": 24, "kind": "player", "checks": []},
+                  "sim": {"prob": prob + 1, "runs": 10000},
+                  "form": {"season": (0.64, 16, 25), "l10": (0.6, 6, 10)},
+                  "gates": {k: ("pass", "ok") for k in ("Lineup", "Price", "Matchup", "Situation", "Risk")}})
+        if verdict != "PLAY":
+            r["gates"]["Price"] = ("fail", "short of +2.5% EV")
+        out.append(r)
+    return out

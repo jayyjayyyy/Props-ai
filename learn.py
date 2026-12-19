@@ -22,7 +22,7 @@ MIN_PLATT = 15
 # Market blend: only replace the 0.8 prior when a held-out slice says so.
 MIN_BLEND = 80
 MIN_ISO = 200
-MAX_MODEL_W = 0.5  # model's share of the market blend until a held-out slice says more
+MAX_MODEL_W = 0.5  # kept for older callers; the shipped share is DEFAULT_MODEL_W (see _shrink)
 SHRINK_K = 30
 MIN_TRAIN = 80
 
@@ -169,26 +169,29 @@ def fit_isotonic(ps, ys, weights=None):
     return predict
 
 
-DEFAULT_MODEL_W = 0.20  # zero graded bets: 20% model, 80% pure market anchor
+DEFAULT_MODEL_W = 0.20  # 20% model, 80% pure market anchor, until a held-out slice says otherwise
 
 
 def _shrink(p_model, p_market, n, k=SHRINK_K, market_w=None):
+    """The stats model's number mixed with the books': DEFAULT_MODEL_W of the model unless a
+    held-out slice picked another weight (market_w, from pick_blend).
+
+    The model's share used to climb from 20% toward 50% as graded bets piled up (35% at 30
+    bets, 46% at 200) whether or not the model had beaten the books on them. A bigger sample
+    makes the calibration curve more reliable; it does not make the model better than the
+    market. On the graded NBA, NHL and NFL boards of Dec 12-17 2026 (69 games, about 2,800
+    player and team lines) the books alone scored at least as well as any mix with 20% or
+    more of the raw model, for props and for team lines in each sport, and keeping 40% of
+    the app's move away from the books scored better than keeping all of it in each sport.
+    So the share now stays at 20% for any sample size, and only pick_blend's holdout can
+    raise or lower it. n and k are accepted for older callers."""
     p_model, p_market = _prob(p_model), _prob(p_market)
     if p_model is None:
         return p_market
     if p_market is None:
         return p_model
-    n = _finite(n) or 0.0
-    k = _finite(k)
-    k = k if k is not None and k > 0 else SHRINK_K
     market_w = _prob(market_w) if market_w is not None else None
-    if market_w is not None:
-        w = 1 - market_w
-    elif n <= 0:
-        w = DEFAULT_MODEL_W
-    else:
-        # Grow from the zero-sample prior toward the cap, never jumping.
-        w = DEFAULT_MODEL_W + (MAX_MODEL_W - DEFAULT_MODEL_W) * n / (n + k)
+    w = DEFAULT_MODEL_W if market_w is None else 1 - market_w
     return w * p_model + (1 - w) * p_market
 
 
@@ -371,6 +374,707 @@ def pick_blend(pairs, prior=0.8, min_n=MIN_BLEND, weights=None, groups=None):
         return best, {**info, "adopted": True}
     return None, {**info, "adopted": False,
                   "reason": "held-out Brier did not beat the prior by the adoption margin"}
+
+
+SHARP_PRIOR_W = 0.5   # anchor = (1-w) x full consensus + w x sharp consensus
+SHARP_W = {}          # sport -> learned tilt (fit_sharp_anchor)
+LAST_SHARP = {}
+
+
+# Mirrors core.BOOK_WEIGHT / EXCHANGES for the sharp set (learn cannot import core).
+SHARP_BOOKS = {"pinnacle": 3.0, "betonlineag": 1.5, "lowvig": 1.5, "kalshi": 2.0, "novig": 2.0,
+               "prophetx": 2.0, "betopenly": 1.5, "limitless": 1.5, "polymarket": 1.0}
+
+
+def sharp_from_books(book_probs):
+    """Weighted sharp-book consensus rebuilt from a saved book_probs dict, or None."""
+    if not isinstance(book_probs, dict):
+        return None
+    num = den = 0.0
+    for b, w in SHARP_BOOKS.items():
+        p = _prob(book_probs.get(b))
+        if p is not None:
+            num += p * w
+            den += w
+    return num / den if den else None
+
+
+def consensus_from_books(book_probs, min_books=3):
+    """Weighted all-book consensus rebuilt from a saved book_probs dict (the
+    per-book no-vig chances; _meta_* keys and kalshi helper keys skipped), or
+    None with fewer than min_books books. Mirrors core.BOOK_WEIGHT; every
+    other book weighs 1. Used to recover market_prob on graded rows that
+    saved the books but not the anchor (one Dec 12 build shipped the raw
+    model as canonical with no market number)."""
+    if not isinstance(book_probs, dict):
+        return None
+    num = den = 0.0
+    n = 0
+    for b, v in book_probs.items():
+        if not isinstance(b, str) or b.startswith("_meta") or b.startswith("kalshi_"):
+            continue
+        p = _prob(v)
+        if p is None:
+            continue
+        w = SHARP_BOOKS.get(b, 0.5 if b == "underdog" else 1.0)
+        num += p * w
+        den += w
+        n += 0 if b == "underdog" else 1
+    return num / den if den and n >= min_books else None
+
+
+def best_book_prob(book_probs):
+    """The highest per-book chance in a saved book_probs dict, or None."""
+    if not isinstance(book_probs, dict):
+        return None
+    vals = [_prob(v) for b, v in book_probs.items()
+            if isinstance(b, str) and not b.startswith("_meta") and not b.startswith("kalshi_")]
+    vals = [v for v in vals if v is not None]
+    return max(vals) if vals else None
+
+
+def sharp_anchor_w(sport):
+    """Weight the market anchor puts on the sharp-book consensus for this sport."""
+    w = _prob(SHARP_W.get(_key(sport)))
+    return SHARP_PRIOR_W if w is None else w
+
+
+def fit_sharp_anchor(rows, min_n=MIN_BLEND):
+    """Pick the sharp tilt per sport on graded board rows that saved both the
+    full consensus and the sharp consensus (book_probs _meta_ keys), held out
+    like every other blend: chosen on the older 70%, kept only when the newest
+    30% beats the prior. Rows oldest first. Returns {sport: w}."""
+    by = {}
+    for r in rows or []:
+        bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+        c, s = _prob(bp.get("_meta_consensus_prob")), _prob(bp.get("_meta_sharp_prob"))
+        if c is None and bp.get("_meta_sharp_anchor_w") is None:
+            # Rows graded before the sharp tilt existed: market_prob was the
+            # pure consensus, and the sharp number can be rebuilt from the
+            # per-book probabilities the row saved.
+            c = _prob(r.get("market_prob"))
+            if s is None:
+                s = sharp_from_books(bp)
+        res = r.get("result")
+        if c is None or s is None or res not in ("win", "loss", "hit") or r.get("side") not in OU_SIDES:
+            continue
+        y = 1.0 if res in ("win", "hit") else 0.0
+        by.setdefault(_key(r.get("sport")), []).append(((c, s, y), r))
+    out, report = {}, {}
+    for sport, items in by.items():
+        triples = [t for t, _ in items]
+        gw = group_weights([r for _, r in items])
+        groups = [r.get("event_id") or None for _, r in items]
+        # pick_blend's "market" slot is the full consensus; its weight w is the
+        # consensus share, so the sharp tilt is 1 - w.
+        w, info = pick_blend(triples, prior=1 - SHARP_PRIOR_W, min_n=min_n, weights=gw, groups=groups)
+        report[sport] = info
+        if w is not None:
+            out[sport] = round(1 - w, 2)
+    SHARP_W.clear()
+    SHARP_W.update(out)
+    LAST_SHARP.clear()
+    LAST_SHARP.update(report)
+    return out
+
+
+SIM_SHARE = {}        # sport -> share of the shipped chance taken by the full-roster sim
+SIM_SHARE_MKT = {}    # (sport, market) -> share, when that market picked its own
+SIM_SHARE_MAX = 0.6
+LAST_SIM_SHARE = {}
+
+
+def sim_share(sport, market=None):
+    """Share of the shipped chance the full-roster sim gets: the market's own
+    learned share when it has one, else the sport's (0 = off)."""
+    if market is not None:
+        w = _prob(SIM_SHARE_MKT.get((_key(sport), _key(market))))
+        if w is not None:
+            return w
+    w = _prob(SIM_SHARE.get(_key(sport)))
+    return 0.0 if w is None else w
+
+
+def fit_sim_share(rows, min_n=MIN_BLEND):
+    """How much of the shipped chance the full-roster sim should take, per
+    sport, chosen held-out like every other blend (pick_blend, prior = all
+    on the shipped number): on 2,662 NBA props since the Dec 14 sim stamp
+    the sim alone scored a 0.2298 Brier on the newest 30% against the
+    shipped number's 0.2405 and the books' 0.2411, and a 50/50 mix beat
+    the shipped number on both slices. Only rows the current sim priced
+    (_meta_cal_bucket) count, and the shipped number is read before any
+    earlier sim share (_meta_p_pre_sim_share) so the fit never trains on
+    its own output. Rows oldest first. Returns {sport: share}."""
+    by, by_mkt = {}, {}
+    for r in rows or []:
+        bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+        if not bp.get("_meta_cal_bucket"):
+            continue
+        s = _prob(r.get("sim_prob"))
+        p = _prob(bp.get("_meta_p_pre_sim_share"))
+        if p is None:
+            p = _prob(r.get("prob"))
+        res = r.get("result")
+        if s is None or p is None or res not in ("win", "loss", "hit") or r.get("side") not in OU_SIDES:
+            continue
+        y = 1.0 if res in ("win", "hit") else 0.0
+        sk = _key(r.get("sport"))
+        by.setdefault(sk, []).append(((p, s, y), r))
+        by_mkt.setdefault((sk, _key(r.get("market"))), []).append(((p, s, y), r))
+
+    def _pick(items):
+        triples = [t for t, _ in items]
+        gw = group_weights([r for _, r in items])
+        groups = [r.get("event_id") or None for _, r in items]
+        w, info = pick_blend(triples, prior=1.0, min_n=min_n, weights=gw, groups=groups)
+        share = round(min(SIM_SHARE_MAX, 1 - w), 2) if w is not None else None
+        return (share if share else None), info
+
+    out, out_mkt, report = {}, {}, {}
+    for sport, items in by.items():
+        share, info = _pick(items)
+        report[sport] = info
+        if share:
+            out[sport] = share
+    # A market with enough of its own graded rows picks its own share (the
+    # sim's edge sits in rebounds and combos, not points): held out the same
+    # way, and only when it beats the shipped number on its own rows.
+    for (sport, market), items in by_mkt.items():
+        share, info = _pick(items)
+        report[f"{sport}|{market}"] = info
+        if info.get("adopted"):
+            out_mkt[(sport, market)] = share or 0.0
+        elif info.get("n_train", 0) >= min_n and info.get("n_holdout", 0) >= 25:
+            # Enough of its own rows to test and the sim did not help: this
+            # market stays on the shipped number instead of inheriting the
+            # sport's share. Only thin markets inherit.
+            out_mkt[(sport, market)] = 0.0
+    SIM_SHARE.clear()
+    SIM_SHARE.update(out)
+    SIM_SHARE_MKT.clear()
+    SIM_SHARE_MKT.update(out_mkt)
+    LAST_SIM_SHARE.clear()
+    LAST_SIM_SHARE.update(report)
+    return out
+
+
+# ---------- anchor calibration: the books' own number, corrected ----------
+# 45 days of graded NBA props: on points, combos, assists and threes the books
+# are over-confident (36% lines hit 39%, 64% lines hit 61%; n~1,700 each);
+# on rebounds under-confident (35% lines hit 29%, 65% lines hit 70%; n~400).
+# The app anchors to the books, so it inherits both. A logit correction
+# logit(p') = a + b*logit(m) per (sport, market), learned held-out, applied
+# to the anchor the model is shrunk toward. "Books say" still shows the books.
+ANCHOR_CAL = {}          # key "sport|market" or "sport" -> (a, b)
+ANCHOR_PRIOR = 20.0      # pseudo-rows of identity prior
+ANCHOR_MIN_TRAIN = 150.0 # effective rows (game-weighted) in the training slice
+LAST_ANCHOR = {}
+
+
+def _logit_fit(xs, prior_strength=ANCHOR_PRIOR):
+    """Weighted logit fit a + b*logit(p) with an identity prior; xs: (p, y, w)."""
+    a, b = 0.0, 1.0
+    pts = [(min(0.999, max(0.001, p)), y, w) for p, y, w in xs]
+    for _ in range(60):
+        ga, gb = prior_strength * a, prior_strength * (b - 1.0)
+        haa, hab, hbb = prior_strength, 0.0, prior_strength
+        for p, y, w in pts:
+            x = math.log(p / (1 - p))
+            z = max(-30.0, min(30.0, a + b * x))
+            q = 1.0 / (1.0 + math.exp(-z))
+            d = w * (q - y)
+            ga += d
+            gb += d * x
+            v = w * q * (1 - q)
+            haa += v
+            hab += v * x
+            hbb += v * x * x
+        det = haa * hbb - hab * hab
+        if abs(det) < 1e-12:
+            break
+        da = (ga * hbb - gb * hab) / det
+        db = (gb * haa - ga * hab) / det
+        a -= max(-0.5, min(0.5, da))
+        b -= max(-0.5, min(0.5, db))
+        if abs(da) < 1e-9 and abs(db) < 1e-9:
+            break
+    return max(-0.7, min(0.7, a)), max(0.5, min(1.8, b))
+
+
+def _anchor_apply(p, ab):
+    a, b = ab
+    p = min(0.999, max(0.001, p))
+    z = max(-30.0, min(30.0, a + b * math.log(p / (1 - p))))
+    return 1.0 / (1.0 + math.exp(-z))
+
+
+def anchor_cal(p, sport, market=None, side="Over"):
+    """The anchor after the learned correction for this sport and market
+    (market's own, else the sport's), in Over-space: an Under's chance is
+    flipped, corrected and flipped back. p back when nothing is learned."""
+    p = _prob(p)
+    if p is None:
+        return None
+    spec = None
+    if market is not None:
+        spec = ANCHOR_CAL.get(f"{_key(sport)}|{_key(market)}")
+    if spec is None:
+        spec = ANCHOR_CAL.get(_key(sport))
+    if not spec:
+        return p
+    over = side not in ("Under", "No")
+    q = _anchor_apply(p if over else 1 - p, spec)
+    return min(0.99, max(0.01, q if over else 1 - q))
+
+
+def fit_anchor_cal(rows, min_train=ANCHOR_MIN_TRAIN):
+    """Learn the anchor correction per (sport, market) and per sport from
+    graded rows (market_prob + result, Over/Under sides, oldest first):
+    Over-space logit fit on the oldest 70% (event-blocked), kept only when
+    the newest 30% beats the raw market's Brier by 0.0005 without losing
+    log-loss. A market with enough rows that shows nothing is pinned to
+    identity so it does not inherit the sport's. Returns {key: (a, b)}."""
+    by = {}
+    for r in rows or []:
+        m = _prob(r.get("market_prob"))
+        res = r.get("result")
+        side = r.get("side")
+        if m is None or res not in ("win", "loss", "hit") or side not in OU_SIDES:
+            continue
+        y = 1.0 if res in ("win", "hit") else 0.0
+        over = side in ("Over", "Yes")
+        pt = (m if over else 1 - m, y if over else 1 - y)
+        sk = _key(r.get("sport"))
+        by.setdefault(sk, []).append((pt, r))
+        by.setdefault(f"{sk}|{_key(r.get('market'))}", []).append((pt, r))
+    out, report = {}, {}
+    for key, items in by.items():
+        gw = group_weights([r for _, r in items])
+        groups = [r.get("event_id") or None for _, r in items]
+        pts = [(p, y, w) for (p, y), w in zip([t for t, _ in items], gw)]
+        tr_i, ho_i = blocked_split(groups)
+        n_tr, n_ho = n_eff([pts[i][2] for i in tr_i]), n_eff([pts[i][2] for i in ho_i])
+        info = {"n": len(pts), "n_train": round(n_tr), "n_holdout": round(n_ho)}
+        if n_tr < min_train or n_ho < 50:
+            report[key] = {**info, "adopted": False, "reason": "need more graded rows"}
+            continue
+        ab = _logit_fit([pts[i] for i in tr_i])
+        hold = [(pts[i][0], pts[i][1]) for i in ho_i]
+        hw = [pts[i][2] for i in ho_i]
+        base = _wbrier(hold, lambda x: x[0], hw)
+        new = _wbrier(hold, lambda x: _anchor_apply(x[0], ab), hw)
+        base_ll = _wlogloss(hold, lambda x: x[0], hw)
+        new_ll = _wlogloss(hold, lambda x: _anchor_apply(x[0], ab), hw)
+        # Paired margin: the mean per-row Brier gain must clear 2 of its own
+        # standard errors (weighted, so one game's lines count once) and a
+        # floor, like the sim refit. A fixed floor alone adopted noise fits.
+        diffs = [((p - y) ** 2 - (_anchor_apply(p, ab) - y) ** 2, w) for (p, y), w in zip(hold, hw)]
+        wsum = sum(w for _, w in diffs) or 1.0
+        mean = sum(d * w for d, w in diffs) / wsum
+        var = sum(w * (d - mean) ** 2 for d, w in diffs) / wsum
+        se = math.sqrt(var / max(1.0, n_eff(hw)))
+        margin = max(0.0005, 2.0 * se)
+        info.update({"a": round(ab[0], 4), "b": round(ab[1], 4), "holdout": new, "prior": base,
+                     "margin": round(margin, 5)})
+        if new < base - margin and new_ll <= base_ll + LOGLOSS_GUARD:
+            out[key] = (round(ab[0], 4), round(ab[1], 4))
+            report[key] = {**info, "adopted": True}
+        else:
+            if "|" in key:
+                out[key] = (0.0, 1.0)   # tested, nothing there: never inherit the sport's
+            report[key] = {**info, "adopted": False,
+                           "reason": "held-out Brier did not beat the books by the margin"}
+    ANCHOR_CAL.clear()
+    ANCHOR_CAL.update(out)
+    LAST_ANCHOR.clear()
+    LAST_ANCHOR.update(report)
+    return {k: v for k, v in out.items() if v != (0.0, 1.0)}
+
+
+# ---------- which blocking checks earn their place ----------
+# Each graded board bet saves its blocking checks' pass/fail
+# (_meta_checks). A check is worth blocking on only if bets that pass it
+# beat the books by more than bets that fail it. On the one stamped NBA
+# night (Dec 17) the opponent-defense check was backwards (passes -2.3 pts
+# vs the books, fails +4.2) while last-10 and head-to-head worked; one
+# night of correlated props proves nothing, so this is learned across
+# nights and held out, never hard-coded.
+CHECK_DEMOTE = {}            # sport or "*" -> set of check keys shown but not blocking
+CHECK_MIN_N = 80.0           # effective rows per side (pass and fail) in the training slice
+CHECK_MIN_HOLD = 40.0        # ...and in the held-out slice
+CHECK_MIN_NIGHTS = 3         # distinct nights in the whole sample
+CHECK_GAP_PP = 1.0           # pass must trail fail by this many points, both slices
+NEVER_DEMOTE = {"staleness", "kalshi", "floor", "agree", "edge_ceiling", "timing", "books", "lean"}
+LAST_CHECK_VALUE = {}
+
+
+def demoted_checks(sport):
+    out = set(CHECK_DEMOTE.get("*") or ())
+    out |= set(CHECK_DEMOTE.get(_key(sport)) or ())
+    return out
+
+
+def _gap(items):
+    """(pass residual - fail residual) in points, weighted, + its SE; None if thin."""
+    acc = {"p": [0.0, 0.0, 0.0], "f": [0.0, 0.0, 0.0]}
+    for st, resid, w in items:
+        a = acc[st]
+        a[0] += w
+        a[1] += w * resid
+        a[2] += w * resid * resid
+    if acc["p"][0] <= 0 or acc["f"][0] <= 0:
+        return None, None, 0.0, 0.0
+    mp, mf = acc["p"][1] / acc["p"][0], acc["f"][1] / acc["f"][0]
+    vp = max(1e-9, acc["p"][2] / acc["p"][0] - mp * mp)
+    vf = max(1e-9, acc["f"][2] / acc["f"][0] - mf * mf)
+    se = math.sqrt(vp / acc["p"][0] + vf / acc["f"][0])
+    return (mp - mf) * 100, se * 100, acc["p"][0], acc["f"][0]
+
+
+def fit_check_value(rows):
+    """Demote a blocking check when bets that passed it did no better
+    against the books than bets that failed it: the pass-minus-fail
+    residual (result - books) must be below -CHECK_GAP_PP in the older 70%
+    AND the newest 30% (event-blocked, game-weighted so one game's props
+    count once), the held-out gap 2 SE below zero, enough rows on both
+    sides of both slices, across CHECK_MIN_NIGHTS nights. Per sport and
+    pooled. Rows oldest first, each with book_probs._meta_checks
+    {key: "p" | "f"}, market_prob and a result. Returns {scope: set}."""
+    rows = [r for r in rows or [] if isinstance(r, dict)
+            and r.get("result") in ("win", "loss", "hit")
+            and _prob(r.get("market_prob")) is not None
+            and isinstance((r.get("book_probs") or {}).get("_meta_checks"), dict)]
+    out, report = {}, {}
+    scopes = {"*": rows}
+    for r in rows:
+        scopes.setdefault(_key(r.get("sport")), []).append(r)
+    for scope, rs in scopes.items():
+        nights = {str(r.get("commence_time") or "")[:10] for r in rs}
+        gw = group_weights(rs)
+        tr_i, ho_i = blocked_split([r.get("event_id") or None for r in rs])
+        keys = set()
+        for r in rs:
+            keys |= set(r["book_probs"]["_meta_checks"])
+        rep, demote = {}, set()
+        for k in sorted(keys - NEVER_DEMOTE):
+            def items(idx):
+                out_ = []
+                for i in idx:
+                    st = rs[i]["book_probs"]["_meta_checks"].get(k)
+                    if st in ("p", "f"):
+                        y = 1.0 if rs[i]["result"] in ("win", "hit") else 0.0
+                        out_.append((st, y - _prob(rs[i]["market_prob"]), gw[i]))
+                return out_
+            g_tr, _se_tr, ptr, ftr = _gap(items(tr_i))
+            g_ho, se_ho, pho, fho = _gap(items(ho_i))
+            info = {"gap_train": round(g_tr, 2) if g_tr is not None else None,
+                    "gap_holdout": round(g_ho, 2) if g_ho is not None else None,
+                    "se_holdout": round(se_ho, 2) if se_ho is not None else None,
+                    "n_pass": round(ptr + pho), "n_fail": round(ftr + fho), "nights": len(nights)}
+            ok = (g_tr is not None and g_ho is not None
+                  and min(ptr, ftr) >= CHECK_MIN_N and min(pho, fho) >= CHECK_MIN_HOLD
+                  and len(nights) >= CHECK_MIN_NIGHTS
+                  and g_tr <= -CHECK_GAP_PP and g_ho <= -CHECK_GAP_PP and g_ho + 2 * se_ho < 0)
+            info["demoted"] = ok
+            if ok:
+                demote.add(k)
+            rep[k] = info
+        report[scope] = rep
+        if demote:
+            out[scope] = demote
+    CHECK_DEMOTE.clear()
+    CHECK_DEMOTE.update(out)
+    LAST_CHECK_VALUE.clear()
+    LAST_CHECK_VALUE.update(report)
+    return out
+
+
+# ---------- the lowest-loss rule ----------
+# Which bets lose least often without losing money at their price? Searched
+# on the older 70% of graded nights, judged on the newest 30%. On the first
+# six graded nights the in-sample winners (26-30% losses, +8% to +17% ROI)
+# fell to a handful of bets or a loss on the newest two; the steadiest
+# (70%+ chance, last-10 check 60%+) lost 29% then 32% at about break-even.
+# So the rule is only surfaced on the board once the newest nights confirm it.
+SAFE_GRID = {"minp": (0.55, 0.6, 0.65, 0.7, 0.75), "lean": (None, 0.0, 0.02, 0.04),
+             "agree": (False, True), "minprice": (-1000, -250, -180), "l10": (None, 0.5, 0.6)}
+SAFE_MIN_TRAIN = 60       # bets the rule must pick in the training nights
+SAFE_MIN_HOLD = 30        # ...and in the held-out nights
+SAFE_RULE = {}            # the adopted rule, or {} (nothing surfaced)
+LAST_SAFE = {}
+
+
+def _safe_ok(rule, f):
+    """Does a bet with features f (p, m, mdl, sim, price, l10, be) pass the rule?"""
+    if f.get("p") is None or f.get("price") is None or f["p"] < rule["minp"]:
+        return False
+    if f["price"] < rule["minprice"]:
+        return False
+    if rule.get("lean") is not None and (f.get("m") is None or f["p"] - f["m"] < rule["lean"]):
+        return False
+    if rule.get("agree"):
+        be = f.get("be")
+        if be is None or f.get("mdl") is None or f.get("sim") is None or f["mdl"] < be or f["sim"] < be:
+            return False
+    if rule.get("l10") is not None and (f.get("l10") is None or f["l10"] < rule["l10"]):
+        return False
+    return True
+
+
+def safe_features_graded(r):
+    """Rule features from a graded outcome row (fractions as stored)."""
+    price = _finite(r.get("price"))
+    if price is None or price == 0 or abs(price) < 100:
+        return None
+    dec = price / 100.0 if price > 0 else 100.0 / -price
+    mc = r.get("model_checks") if isinstance(r.get("model_checks"), dict) else {}
+    return {"p": _prob(r.get("prob")), "m": _prob(r.get("market_prob")), "mdl": _prob(r.get("model_prob")),
+            "sim": _prob(r.get("sim_prob")), "price": price, "be": 1 / (1 + dec), "dec": dec,
+            "l10": _prob(mc.get("l10"))}
+
+
+def safe_rule_ok(features):
+    """True when tonight's bet passes the adopted lowest-loss rule."""
+    return bool(SAFE_RULE) and features is not None and _safe_ok(SAFE_RULE, features)
+
+
+def fit_safest(rows):
+    """Search SAFE_GRID for the rule with the fewest losses whose bets did not
+    lose money on the older 70% of nights (by date, so no night is split),
+    then judge it on the newest 30%: adopted only if it still picks
+    SAFE_MIN_HOLD bets there and their ROI at their own prices is >= 0.
+    Rows: graded Over/Under props, oldest first. Returns the rule or {}."""
+    import itertools
+    xs = []
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("result") not in ("win", "loss") or r.get("side") not in OU_SIDES:
+            continue
+        f = safe_features_graded(r)
+        if f is None or f["p"] is None:
+            continue
+        xs.append((str(r.get("commence_time") or "")[:10], f, 1 if r["result"] == "win" else 0))
+    nights = sorted({d for d, _, _ in xs if d})
+    report = {"nights": len(nights), "rows": len(xs)}
+    if len(nights) < 4:
+        LAST_SAFE.clear(); LAST_SAFE.update({**report, "reason": "need 4+ graded nights"})
+        SAFE_RULE.clear()
+        return {}
+    cut = nights[int(len(nights) * 0.7)]
+    tr = [(f, y) for d, f, y in xs if d < cut]
+    ho = [(f, y) for d, f, y in xs if d >= cut]
+
+    def score(rule, sample):
+        hits = [(f, y) for f, y in sample if _safe_ok(rule, f)]
+        n = len(hits)
+        if not n:
+            return 0, None, None
+        loss = 1 - sum(y for _, y in hits) / n
+        roi = sum((f["dec"] if y else -1.0) for f, y in hits) / n
+        return n, loss, roi
+    best = None
+    for vals in itertools.product(*SAFE_GRID.values()):
+        rule = dict(zip(SAFE_GRID, vals))
+        n, loss, roi = score(rule, tr)
+        if n < SAFE_MIN_TRAIN or roi < 0:
+            continue
+        if best is None or (loss, -roi) < (best[1], -best[2]):
+            best = (rule, loss, roi, n)
+    if best is None:
+        LAST_SAFE.clear(); LAST_SAFE.update({**report, "reason": "no rule broke even on the older nights"})
+        SAFE_RULE.clear()
+        return {}
+    rule, loss, roi, n = best
+    n2, loss2, roi2 = score(rule, ho)
+    report.update({"rule": rule, "train": {"n": n, "loss": round(loss, 4), "roi": round(roi, 4)},
+                   "holdout": {"n": n2, "loss": round(loss2, 4) if loss2 is not None else None,
+                               "roi": round(roi2, 4) if roi2 is not None else None}})
+    ok = n2 >= SAFE_MIN_HOLD and roi2 is not None and roi2 >= 0
+    report["adopted"] = ok
+    if not ok:
+        report["reason"] = ("too few bets on the newest nights" if n2 < SAFE_MIN_HOLD
+                            else "lost money on the newest nights")
+    SAFE_RULE.clear()
+    if ok:
+        SAFE_RULE.update(rule)
+    LAST_SAFE.clear(); LAST_SAFE.update(report)
+    return dict(SAFE_RULE)
+
+
+def safe_rule_text(rule=None):
+    rule = rule or SAFE_RULE or LAST_SAFE.get("rule") or {}
+    if not rule:
+        return ""
+    bits = [f"{rule['minp']:.0%}+ chance"]
+    if rule.get("lean") is not None:
+        bits.append(f"{rule['lean'] * 100:+.0f} pts or more over the books")
+    if rule.get("agree"):
+        bits.append("model and sim both clear the price")
+    if rule.get("minprice", -1000) > -1000:
+        bits.append(f"no worse than {rule['minprice']}")
+    if rule.get("l10") is not None:
+        bits.append(f"last-10 check {rule['l10']:.0%}+")
+    return ", ".join(bits)
+
+
+MOVE_LAMBDA = {}      # sport -> share of a line move (open -> board) added to the chance
+MOVE_CAP_PP = 3.0     # most a move can add, in points
+LAST_MOVE = {}
+
+
+def move_lambda(sport):
+    w = _finite(MOVE_LAMBDA.get(_key(sport)))
+    return 0.0 if w is None or w < 0 else min(1.0, w)
+
+
+def move_adjust(p, move_pp, sport):
+    """p plus the learned share of the move toward this side, capped at
+    MOVE_CAP_PP points; p back when there is no move or no learned share."""
+    p, mv = _prob(p), _finite(move_pp)
+    if p is None:
+        return None
+    lam = move_lambda(sport)
+    if mv is None or not lam:
+        return p
+    adj = max(-MOVE_CAP_PP, min(MOVE_CAP_PP, lam * mv)) / 100.0
+    return min(0.99, max(0.01, p + adj))
+
+
+def fit_move_edge(rows, min_n=MIN_BLEND):
+    """How much of a line move (the no-vig chance since the opener, points,
+    signed toward this side) the market has left on the table, per sport,
+    chosen held-out against the market itself. On 30 days of graded NBA
+    props a 3+ point move toward a side saw that side hit 53.9% against a
+    50.3% market (n=245 each way): the books under-react to their own
+    moves. Candidates lambda 0..1; prior 0 (no adjustment); adopted only
+    when the newest 30% beats the market by the usual Brier margin without
+    losing log-loss. Rows oldest first. Returns {sport: lambda}."""
+    by = {}
+    for r in rows or []:
+        bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+        mv = _finite(bp.get("_meta_move_pp"))
+        m = _prob(r.get("market_prob"))
+        res = r.get("result")
+        if mv is None or m is None or res not in ("win", "loss", "hit") or r.get("side") not in OU_SIDES:
+            continue
+        y = 1.0 if res in ("win", "hit") else 0.0
+        by.setdefault(_key(r.get("sport")), []).append(((m, mv, y), r))
+    out, report = {}, {}
+    grid = [i / 10 for i in range(11)]
+    for sport, items in by.items():
+        gw = group_weights([r for _, r in items])
+        groups = [r.get("event_id") or None for _, r in items]
+        keep = [(t, w, g) for t, w, g in zip([t for t, _ in items], gw, groups)]
+        tr_i, ho_i = blocked_split([k[2] for k in keep])
+        ws = [k[1] for k in keep]
+        n_tr, n_ho = n_eff([ws[i] for i in tr_i]), n_eff([ws[i] for i in ho_i])
+        moved = sum(1 for k in keep if k[0][1])
+        info = {"n": round(n_eff(ws)), "moved": moved, "n_train": round(n_tr), "n_holdout": round(n_ho)}
+        if n_tr < min_n or n_ho < 25 or moved < 40:
+            report[sport] = {**info, "adopted": False, "reason": "need more moved lines"}
+            continue
+
+        def brier(lam, idx):
+            return _wbrier([keep[i][0] for i in idx],
+                           lambda x: min(0.99, max(0.01, x[0] + max(-MOVE_CAP_PP, min(MOVE_CAP_PP, lam * x[1])) / 100.0)),
+                           [ws[i] for i in idx])
+
+        def logloss(lam, idx):
+            return _wlogloss([keep[i][0] for i in idx],
+                             lambda x: min(0.99, max(0.01, x[0] + max(-MOVE_CAP_PP, min(MOVE_CAP_PP, lam * x[1])) / 100.0)),
+                             [ws[i] for i in idx])
+        best = min(grid, key=lambda lam: brier(lam, tr_i))
+        base, new = brier(0.0, ho_i), brier(best, ho_i)
+        base_ll, new_ll = logloss(0.0, ho_i), logloss(best, ho_i)
+        info.update({"lambda": best, "holdout": new, "prior": base})
+        if best > 0 and new < base - 0.0003 and new_ll <= base_ll + LOGLOSS_GUARD:
+            out[sport] = best
+            report[sport] = {**info, "adopted": True}
+        else:
+            report[sport] = {**info, "adopted": False,
+                             "reason": "held-out Brier did not beat the market by the margin"}
+    MOVE_LAMBDA.clear()
+    MOVE_LAMBDA.update(out)
+    LAST_MOVE.clear()
+    LAST_MOVE.update(report)
+    return out
+
+
+STACK_PRIOR_OFF = {"luck", "rest", "pace"}
+STACK_MEMBER_MIN = 1000      # rows a context check needs before its slope can switch it
+LAST_STACK = {}
+
+
+def fit_stack_members(rows, prior_off=STACK_PRIOR_OFF, min_n=STACK_MEMBER_MIN):
+    """Which context checks stay in the projection stack. For every saved check
+    probability, the least-squares slope of (result - books) on (check - books)
+    with a 95% CI over graded prop rows. A check comes OUT when its CI sits
+    below zero and goes back IN when its CI sits above zero; otherwise the
+    prior holds. Returns the off-set (also written to model.STACK_OFF)."""
+    xs = {}   # (sport or "*", key) -> [(check - books, result - books)]
+    for r in rows or []:
+        m = _prob(r.get("market_prob"))
+        res = r.get("result")
+        mc = r.get("model_checks") if isinstance(r.get("model_checks"), dict) else None
+        if m is None or res not in ("win", "loss", "hit") or not mc or r.get("side") not in OU_SIDES:
+            continue
+        mk = str(r.get("market") or "")
+        if mk in ("Spread", "Game Total", "Moneyline", "Team Total") or mk[:2] in ("1H", "1Q", "1P"):
+            continue
+        y = 1.0 if res in ("win", "hit") else 0.0
+        sport = _key(r.get("sport"))
+        for k, v in mc.items():
+            p = _prob(v)
+            if p is None:
+                continue
+            xs.setdefault(("*", _key(k)), []).append((p - m, y - m))
+            if sport:
+                xs.setdefault((sport, _key(k)), []).append((p - m, y - m))
+
+    def _decide(scope):
+        off = set(prior_off)
+        rep = {}
+        for (sc, k), pairs in xs.items():
+            if sc != scope:
+                continue
+            n = len(pairs)
+            sxx = sum(a * a for a, _ in pairs)
+            if n < min_n or sxx <= 0:
+                rep[k] = {"n": n, "slope": None}
+                continue
+            b = sum(a * c for a, c in pairs) / sxx
+            se = math.sqrt(sum((c - b * a) ** 2 for a, c in pairs) / max(n - 1, 1) / sxx)
+            lo, hi = b - 1.96 * se, b + 1.96 * se
+            rep[k] = {"n": n, "slope": round(b, 3), "ci95": [round(lo, 3), round(hi, 3)]}
+            if hi < 0:
+                off.add(k)
+                rep[k]["off"] = True
+            elif lo > 0 and k in off:
+                off.discard(k)
+                rep[k]["back_on"] = True
+        return off, rep
+
+    off, report = _decide("*")
+    by_sport = {}
+    sport_reports = {}
+    for sc in sorted({s for s, _k in xs if s != "*"}):
+        o, rep = _decide(sc)
+        # A sport gets its own set only when it decided something itself.
+        if any(v.get("off") or v.get("back_on") for v in rep.values()):
+            by_sport[sc] = o
+        sport_reports[sc] = rep
+    try:
+        import model as _model
+        keys = set(_model.STACK_KEYS)
+        off &= keys
+        _model.STACK_OFF.clear()
+        _model.STACK_OFF.update(off)
+        _model.STACK_OFF_BY_SPORT.clear()
+        _model.STACK_OFF_BY_SPORT.update({sc: (o & keys) for sc, o in by_sport.items()})
+    except Exception:
+        pass
+    LAST_STACK.clear()
+    LAST_STACK.update({"*": report, **sport_reports})
+    return off
 
 
 def pick_blend_close(rows, prior=0.8, min_n=60, weights=None, groups=None):
@@ -679,17 +1383,18 @@ def blend_line():
     """One line for the sidebar. The 0.8 prior stays until a held-out slice beats it."""
     b = LAST_BLEND
     if not b.get("ran"):
-        return ("Line blend is 0.80 on the market. It switches on by itself once a sport and market "
-                "has 80 graded bets and a held-out slice beats that 0.80.")
+        return ("Game script leans 0.80 on the books' spread and total (Pinnacle and the exchanges first). "
+                "A learned weight switches on by itself once a sport and market has 80 graded bets and a "
+                "held-out slice beats that 0.80.")
     bits = []
     for sport, market, w, n in b.get("adopted") or []:
         bits.append(f"{sport} {market} is {w:.2f} on the market ({n} graded)")
     waiting = b.get("waiting") or []
     kept = b.get("kept") or []
     if bits:
-        head = "Line blend is on: " + "; ".join(bits) + "."
+        head = "Game-script blend learned: " + "; ".join(bits) + "."
     else:
-        head = "Line blend is still 0.80 on the market."
+        head = "Game script leans 0.80 on the books' spread and total (Pinnacle and the exchanges first)."
     if waiting:
         head += f" {len(waiting)} bucket{'s' if len(waiting) != 1 else ''} still under 80 graded bets."
     if kept:
@@ -836,7 +1541,8 @@ def fit(rows):
                 spec["half_life"] = hl
         # Let a held-out slice say how far to trust the model over the market.
         with_m = [x for x in xs if x[2] is not None]
-        mw, info = pick_blend([(x[2], x[0], x[1]) for x in with_m], prior=1 - MAX_MODEL_W,
+        # Judged against what ships without it: DEFAULT_MODEL_W of the model.
+        mw, info = pick_blend([(x[2], x[0], x[1]) for x in with_m], prior=1 - DEFAULT_MODEL_W,
                               weights=[x[4] for x in with_m],
                               groups=[x[6] for x in with_m])
         if mw is not None:
@@ -1185,6 +1891,7 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN, user_weights=None):
     rows = [r for r in rows or [] if isinstance(r, dict)
             and isinstance(r.get("model_checks"), dict)
             and r.get("result") in ("win", "loss", "hit")]
+    mkts = []
     for r, gw in zip(rows, group_weights(rows)):
         checks = {_key(k): _prob(v) for k, v in r["model_checks"].items()
                   if _prob(v) is not None}
@@ -1192,6 +1899,7 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN, user_weights=None):
             continue
         usable.append((checks, 1.0 if r["result"] in ("win", "hit") else 0.0, gw,
                        r.get("event_id") or None))
+        mkts.append(_market_p(r))
     n_all = round(n_eff([u[2] for u in usable])) if usable else 0
     report = {"n": n_all, "adopted": False, "reason": "", "holdout_brier": None,
               "base_brier": None,
@@ -1235,6 +1943,34 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN, user_weights=None):
         med = sorted(scores.values())[len(scores) // 2]
         for k, v in scores.items():
             weights[k] = min(2.0, max(0.4, 1 + 15 * (med - v) / med)) if med else 1.0
+    # Second candidate: weight each check by how much of its lean away from
+    # the books has been real on the training slice (slope of result - books
+    # on check - books), the measure that separates checks the books already
+    # price from ones that add information. Needs the market chance per row.
+    slope_w = None
+    mk_by_i = {i: mkts[i] for i in tr_i if i < len(mkts) and mkts[i] is not None}
+    if len(mk_by_i) >= 0.8 * len(tr_i) and len(tr_i) >= 60:
+        slope_w = {}
+        for k in report["effective_keys"]:
+            pts = [(usable[i][0][k] - mk_by_i[i], usable[i][1] - mk_by_i[i], usable[i][2])
+                   for i in tr_i if i in mk_by_i and k in usable[i][0]]
+            if n_eff([c for _, _, c in pts]) < 25:
+                slope_w[k] = 1.0
+                continue
+            sxx = sum(c * a * a for a, _, c in pts)
+            b = sum(c * a * y for a, y, c in pts) / sxx if sxx > 0 else 0.0
+            slope_w[k] = min(2.0, max(0.4, 1.0 + 3.0 * b))
+        if all(abs(v - 1.0) < 1e-9 for v in slope_w.values()):
+            slope_w = None
+    report["candidates"] = {"brier": dict(weights), **({"slope": dict(slope_w)} if slope_w else {})}
+    if slope_w:
+        tb_b, _ = scores_of(weights, train)
+        tb_s, _ = scores_of(slope_w, train)
+        if tb_s < tb_b:
+            weights = slope_w
+            report["candidate"] = "slope"
+        else:
+            report["candidate"] = "brier"
     base_b, base_ll = scores_of({k: 1.0 for k in weights}, hold)
     new_b, new_ll = scores_of(weights, hold)
     report["holdout_brier"] = new_b
@@ -1505,7 +2241,7 @@ def roi_table(rows, stake=1.0):
 # favorite toward 50% moved NBA chances AWAY from the books (Dec 16 board:
 # 70% of rows, 300 past the 5-point cap) and made long shots look like value.
 GUARD_CAP = 0.05        # default: never more than 5 points from the market
-GUARD_CAPS = (0.02, 0.03, 0.04, 0.05, 0.07, 0.10)
+GUARD_CAPS = (0.02, 0.03, 0.04, 0.05, 0.07, 0.10, 0.15)
 GUARD_TEMPERS = (0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
 MIN_GUARD_N = 60        # effective (game, player, stat) groups in the training slice
 STATE.setdefault("guard", {})
@@ -1525,25 +2261,33 @@ def _guard_raw(p, m, cap, k):
     return min(0.99, max(0.01, p))
 
 
-def guard_spec(sport):
-    """(cap, temper, source) in use for a sport."""
+def guard_spec(sport, market=None):
+    """(cap, temper, source) in use: the market's own learned guard when it
+    has one (sport|market), else the sport's, else the pooled fit, else the
+    5-point default. A market whose own rows kept the default stays on it
+    rather than borrowing a wider sport cap."""
     g = STATE.get("guard") if isinstance(STATE.get("guard"), dict) else {}
-    spec = g.get(_key(sport)) or g.get("*")
-    if isinstance(spec, dict) and not spec.get("kept"):
+    keys = ([f"{_key(sport)}|{_key(market)}"] if market is not None else []) + [_key(sport), "*"]
+    for key in keys:
+        spec = g.get(key)
+        if not isinstance(spec, dict):
+            continue
+        if spec.get("kept"):
+            return GUARD_CAP, 1.0, "default"
         cap, k = _finite(spec.get("cap")), _finite(spec.get("k"))
         if cap is not None and k is not None and 0 <= cap <= 0.25 and 0 <= k <= 1:
             return cap, k, "learned"
     return GUARD_CAP, 1.0, "default"
 
 
-def guard(p, market_p, sport):
+def guard(p, market_p, sport, market=None):
     """The shipped chance after the market guard: kept within the learned (or
     5-point default) distance of the no-vig market after a learned pull toward
     it (1.0 = no pull). None in, None out."""
     p, m = _prob(p), _prob(market_p)
     if p is None:
         return None
-    cap, k, _src = guard_spec(sport)
+    cap, k, _src = guard_spec(sport, market)
     return round(_guard_raw(p, m, cap, k), 4)
 
 
@@ -1566,10 +2310,23 @@ def _pick_guard(xs, ws, groups, min_n):
         return fn([xs[i] for i in idx], lambda x: _guard_raw(x[0], x[1], cap, k), [ws[i] for i in idx])
 
     best = min(((c, k) for c in GUARD_CAPS for k in GUARD_TEMPERS), key=lambda ck: score(*ck, tr))
-    base, new = score(GUARD_CAP, 1.0, ho), score(*best, ho)
-    base_ll, new_ll = score(GUARD_CAP, 1.0, ho, _wlogloss), score(*best, ho, _wlogloss)
-    info.update(cap=best[0], k=best[1], holdout=round(new, 5), default=round(base, 5))
-    if best != (GUARD_CAP, 1.0) and new < base - ADOPT_MARGIN_BRIER and new_ll <= base_ll + LOGLOSS_GUARD:
+    # Judge the candidate where it bites: the held-out rows on which it and
+    # the default give different numbers. Rows inside both caps add nothing
+    # but zeros to the comparison, and on a market where the number only
+    # strays far from the books now and then (the sim's big rebound calls)
+    # those zeros buried a real gain: on 190 rebound rows 8+ points from the
+    # books the 5-point cap scored 0.2397 and a 15-point cap 0.2303, while
+    # the all-rows mean moved by less than the margin.
+    bind = [i for i in ho if abs(_guard_raw(xs[i][0], xs[i][1], *best)
+                                 - _guard_raw(xs[i][0], xs[i][1], GUARD_CAP, 1.0)) > 1e-9]
+    n_bind = n_eff([ws[i] for i in bind])
+    base, new = score(GUARD_CAP, 1.0, bind), score(*best, bind)
+    base_ll, new_ll = score(GUARD_CAP, 1.0, bind, _wlogloss), score(*best, bind, _wlogloss)
+    info.update(cap=best[0], k=best[1], n_binding=round(n_bind),
+                holdout=round(new, 5) if new is not None else None,
+                default=round(base, 5) if base is not None else None)
+    if best != (GUARD_CAP, 1.0) and n_bind >= 20 and new is not None and base is not None \
+            and new < base - ADOPT_MARGIN_BRIER and new_ll <= base_ll + LOGLOSS_GUARD:
         return {"cap": best[0], "k": best[1]}, {**info, "adopted": True}
     return None, {**info, "adopted": False, "reason": "the default guard did as well on the newest games"}
 
@@ -1586,8 +2343,15 @@ def fit_guard(rows, min_n=MIN_GUARD_N):
     for r, gw in zip(rows, group_weights(rows)):
         x = (_pre_guard(r), _prob(r.get("market_prob")), 1.0 if r["result"] in ("win", "hit") else 0.0)
         g = r.get("event_id") or None
-        by[_key(r.get("sport"))].append((x, gw, g))
+        sk = _key(r.get("sport"))
+        by[sk].append((x, gw, g))
         by["*"].append((x, gw, g))
+        # Per market too: the full-roster sim's disagreements with the books
+        # are real on rebounds and combos (Over hit 41% where the books said
+        # 59% and the sim 45%) and only half right on points, so the cap
+        # that pays differs by market.
+        if r.get("market"):
+            by[f"{sk}|{_key(r.get('market'))}"].append((x, gw, g))
     out, report = {}, {}
     for sport, items in by.items():
         spec, info = _pick_guard([i[0] for i in items], [i[1] for i in items],
@@ -1597,7 +2361,7 @@ def fit_guard(rows, min_n=MIN_GUARD_N):
             out[sport] = spec
         elif sport != "*" and "need" not in (info.get("reason") or ""):
             # Enough games and the default held up: keep the default here
-            # rather than borrowing the pooled fit.
+            # rather than borrowing the pooled (or, for a market, the sport's) fit.
             out[sport] = {"cap": GUARD_CAP, "k": 1.0, "kept": True}
     STATE["guard"] = out
     LAST_GUARD.clear()

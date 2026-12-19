@@ -93,7 +93,7 @@ print("parlay nav jump ok")
 # Edge number on the card, red at negative EV; bar-only where the read
 # strip already prints it (full density).
 _e = ui_panels.edge_html({"edge_pp": 4.2, "ev_units": 0.08, "ev": 8.0})
-assert "Edge <b>+4.2 pts</b> · EV <b>+0.08u</b>" in _e and "neg" not in _e, _e
+assert "Edge vs price <b>+4.2 pts</b> · EV <b>+0.08u</b>" in _e and "neg" not in _e, _e
 _e = ui_panels.edge_html({"edge_pp": -1.3, "ev_units": -0.05, "ev": -5.0})
 assert 'class="edge-l neg"' in _e and 'class="edge neg"' in _e, _e
 _e = ui_panels.edge_html({"edge_pp": 4.2, "ev_units": 0.08}, label=False)
@@ -137,7 +137,7 @@ assert "border: 1.5px solid var(--edge) !important" in _css  # #45 outline kept
 # tonight Best PLAY gold class, empty states through empty_html.
 assert _app.count('class="tk-name {fit(name, 16, 21)}"') == 2
 assert "vcls = (ui_panels.effective_verdict(r) or \"no\").lower()" in _app
-assert 'class="vd vd-{v.lower()}"' in _app and '" lean-pass" if lean == "Pass"' in _app
+assert 'class="vd vd-{cls}"' in _app and '" lean-pass" if lean == "Pass"' in _app
 # The Recap tab's live pill ("rcap-live") draws its own 🔴 on purpose; any
 # other 🔴 in app.py would be a card baking the live emoji back in.
 _recap_pill = "f\"🔴 {game.get('label') or 'Live'}\""

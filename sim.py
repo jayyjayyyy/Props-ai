@@ -52,6 +52,23 @@ SPORT = {  # margin SD, total SD (fallbacks when the team model has no projectio
     "NBA": (12.5, 19.0), "NCAAB": (11.0, 17.0), "NFL": (13.5, 13.5), "NCAAF": (16.0, 16.0),
     "NHL": (2.4, 2.3), "MLB": (4.2, 4.4),
 }
+try:  # history-fitted spreads of results (game_cal via teams.SPORT), same numbers the team model uses
+    import teams as _teams
+    for _lg, _cfg in _teams.SPORT.items():
+        if _cfg.get("sd") and _cfg.get("tsd"):
+            SPORT[_lg] = (float(_cfg["sd"]), float(_cfg["tsd"]))
+except Exception:
+    pass
+# Market anchor for the game script. The team model's margin and total are
+# blended toward what the books say (sharp-weighted no-vig consensus; Pinnacle
+# and the exchanges first when they price the line, Kalshi's de-vigged quote
+# when one is attached). Weight per (sport, market) is bsim.engine's BLEND:
+# learned from graded bets by learn.pick_blend, prior 0.8 toward the market,
+# the same prior the full-roster sim already used. Before this the light sim
+# played every game from the pure rating model, whose margin misses run
+# ~14 points in the NBA; the market's run ~12.
+MARKET_PRIOR_W = 0.8
+MARKET_SRC = "team model + market"
 # How a stat rises with his team's scoring that night (1 = one for one).
 ELAST = {
     "Points": 0.9, "Pts+Reb+Ast": 0.7, "Pts+Reb": 0.7, "Pts+Ast": 0.8, "Assists": 0.6, "3PM": 0.7,
@@ -305,19 +322,104 @@ def _fin(v, default=None):
     return v if math.isfinite(v) else default
 
 
+def market_weight(sport, market):
+    """Weight on the market for the game script: learned BLEND when there is one, else the prior."""
+    try:
+        from bsim.engine import market_weight as _mw
+        w = _fin(_mw(sport, market))
+    except Exception:
+        w = None
+    w = MARKET_PRIOR_W if w is None else w
+    return min(1.0, max(0.0, w))
+
+
+def _row_prob(r):
+    """The market's chance for this row (0-1): the sharp-book consensus when any
+    sharp book or exchange priced the line, else the full no-vig consensus."""
+    sharp = _fin(r.get("prob_sharp"))
+    try:
+        n_sharp = int(r.get("sharp_books") or 0)
+    except (TypeError, ValueError):
+        n_sharp = 0
+    p = sharp if (sharp is not None and n_sharp >= 1) else None
+    if p is None:
+        p = _fin(r.get("prob_market"))
+    if p is None:
+        p = _fin(r.get("market_prob"))
+    if p is None:
+        return None
+    p = p / 100.0 if p > 1 else p
+    kq = r.get("kalshi") if isinstance(r.get("kalshi"), dict) else None
+    kf = _fin((kq or {}).get("fair"))
+    if kf is not None and 0 < kf < 1 and r.get("sharp_books") in (None, 0):
+        # No sharp sportsbook on the line: Kalshi's de-vigged quote shares the
+        # anchor with the soft consensus instead of being ignored.
+        p = 0.5 * p + 0.5 * kf
+    return p if 0 < p < 1 else None
+
+
+def market_anchor(sport, rows, sd, tsd):
+    """What the books imply for the home margin and the total, read off the main
+    lines: line + spread-of-results x z(market chance). Returns a dict with
+    whichever of margin/total the board has, plus where each came from."""
+    out = {}
+    home_k = tkey((rows[0] if rows else {}).get("home", "") or "")
+    sp = next((r for r in rows if r.get("market") == "Spread" and not r.get("alt")
+               and _fin(r.get("point")) is not None and tkey(r.get("side") or "") == home_k), None)
+    if sp is not None and _row_prob(sp) is not None and sd:
+        z = N.inv_cdf(min(max(_row_prob(sp), 0.02), 0.98))
+        out["margin"] = -_fin(sp["point"]) + sd * z
+        out["margin_src"] = "sharp" if _fin(sp.get("prob_sharp")) is not None and sp.get("sharp_books") else "consensus"
+    else:
+        ml = next((r for r in rows if r.get("market") == "Moneyline" and not r.get("alt")
+                   and tkey(r.get("side") or "") == home_k and _row_prob(r) is not None), None)
+        if ml is not None and sd:
+            z = N.inv_cdf(min(max(_row_prob(ml), 0.02), 0.98))
+            out["margin"] = sd * z
+            out["margin_src"] = "moneyline"
+    tot = next((r for r in rows if r.get("market") == "Game Total" and not r.get("alt")
+                and r.get("side") in ("Over", "Under") and _fin(r.get("point")) is not None
+                and _fin(r.get("point")) > 0 and _row_prob(r) is not None), None)
+    if tot is not None and tsd:
+        p_over = _row_prob(tot) if tot.get("side") == "Over" else 1 - _row_prob(tot)
+        z = N.inv_cdf(min(max(p_over, 0.02), 0.98))
+        out["total"] = _fin(tot["point"]) + tsd * z
+        out["total_src"] = "sharp" if _fin(tot.get("prob_sharp")) is not None and tot.get("sharp_books") else "consensus"
+    return out
+
+
 def game_params(sport, rows):
-    """Projected home margin / total and their SDs: the team model if it has one, else the market."""
+    """Projected home margin / total and their SDs: the team model blended toward the
+    market's main lines when the board has them (market_anchor), the team model alone
+    when it does not, else the market lines with the sport's spread of results."""
     rows = [r for r in rows or [] if isinstance(r, dict)]
     for r in rows:
         g = (r.get("model") or {}).get("game") if isinstance(r.get("model"), dict) else None
         if g and all(_fin(g.get(k)) is not None for k in ("margin", "total", "sd", "tsd")) \
                 and _fin(g.get("total")) > 0 and _fin(g.get("sd")) > 0 and _fin(g.get("tsd")) > 0:
-            return {"sport": sport, "margin": _fin(g["margin"]), "total": _fin(g["total"]),
-                    "sd": min(_fin(g["sd"]), 100.0), "tsd": min(_fin(g["tsd"]), 100.0),
-                    "src": "team model",
-                    "event_id": r.get("event_id"), "home": r.get("home"), "away": r.get("away"),
-                    "commence": r.get("commence"),
-                    "goalie_uncertain": any(r.get("goalie_uncertain") for r in rows)}
+            sd, tsd = min(_fin(g["sd"]), 100.0), min(_fin(g["tsd"]), 100.0)
+            gp = {"sport": sport, "margin": _fin(g["margin"]), "total": _fin(g["total"]),
+                  "sd": sd, "tsd": tsd, "src": "team model",
+                  "model_margin": _fin(g["margin"]), "model_total": _fin(g["total"]),
+                  "event_id": r.get("event_id"), "home": r.get("home"), "away": r.get("away"),
+                  "commence": r.get("commence"),
+                  "goalie_uncertain": any(r.get("goalie_uncertain") for r in rows)}
+            try:
+                mk = market_anchor(sport, rows, sd, tsd)
+            except Exception:
+                mk = {}
+            if _fin(mk.get("margin")) is not None:
+                w = market_weight(sport, "Spread")
+                gp.update(mkt_margin=round(mk["margin"], 3), w_margin=w, margin_src=mk.get("margin_src"),
+                          margin=(1 - w) * gp["margin"] + w * mk["margin"])
+            if _fin(mk.get("total")) is not None and mk["total"] > 0:
+                w = market_weight(sport, "Game Total")
+                gp.update(mkt_total=round(mk["total"], 3), w_total=w, total_src=mk.get("total_src"),
+                          total=(1 - w) * gp["total"] + w * mk["total"])
+            if "mkt_margin" in gp or "mkt_total" in gp:
+                gp["src"] = MARKET_SRC
+            gp["margin"], gp["total"] = round(gp["margin"], 4), round(max(gp["total"], 0.5), 4)
+            return gp
     sd, tsd = SPORT.get(sport, (12.0, 15.0))
     tot = next((_fin(r.get("point")) for r in rows if isinstance(r, dict)
                 and r.get("market") == "Game Total" and not r.get("alt")
