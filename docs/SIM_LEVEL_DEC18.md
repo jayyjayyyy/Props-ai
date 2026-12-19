@@ -128,6 +128,33 @@ and most of their error is chance.
 - The NFL sim was not tested: four graded games is not enough, and it shares snaps
   differently.
 
+## NBA game totals (team model)
+
+The game sim's total comes from `teams.py`, not the roster sim. On the 31 graded NBA games
+of Dec 13-17 with the model's working saved:
+
+| | Minus the books' line | Miss per game |
+|---|---|---|
+| Model as shipped | -0.4 | 11.2 |
+| Without the players-out cut | +0.8 | 10.8 |
+| The books' line | 0 | 10.7 |
+
+The model took half of each missing player's value off the total (1.2 points a game on
+average, 24 of 31 games). That is what made its Over chance read 48% on full-game totals.
+In the 11 games with the biggest cuts it sat 0.8 under the line and the games finished 8.5
+over. Replacements take the shots, the opponent scores more easily, and recent results
+already hold any absence that is not new; the roster sim reached the same conclusion over
+two seasons (`injF` 0). For the NBA the cut now comes off the margin only
+(`teams.OUT_TOTAL_SHARE`). Other sports are unchanged.
+
+Checked and fine: the share of scoring in the first quarter and first half. Over 245 games
+this season they were 24.97% and 49.86% of the final total, against the 25% and 50% the
+model uses, and the spreads the model uses for them (8.6 and 12.5 points) match what those
+games show (8.5 and 12.0).
+
+Not settled by this: those 38 games ran 2.8 points over the books' own lines (23 Overs).
+That is one week, and the books missed it too.
+
 ## Calibration curve
 
 `dfs.CAL` was fitted on the old sim's numbers and is left as it is; its slopes were in line

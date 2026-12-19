@@ -262,6 +262,33 @@ def test_a_spare_gets_only_his_nights_worth_of_the_teams_shots():
     assert 0.2 < lo / hi < 0.45
 
 
+# ---------- NBA game totals: players out move the margin, not the total ----------
+
+def test_players_out_do_not_lower_an_nba_total():
+    from unittest import mock
+    import teams
+
+    def rat(sp, tid):
+        return {"rating": 2.0 if tid == "H" else 0.0, "margin": 0.0, "sos": 0.0, "n": 30, "n_eff": 20,
+                "league_total": 224.0, "env": 224.0, "pf": 112.0, "pa": 112.0, "se": 0.0}
+    star = [{"name": "Star", "pos": "G", "min": 36.0, "recent_share": 1.0}]
+
+    def proj(sport, **kw):
+        with mock.patch.object(teams, "rating", rat), mock.patch.object(teams, "pace", lambda *a, **k: None):
+            return teams.project(sport, home_id="H", away_id="A", **kw)
+    full, short = proj("NBA"), proj("NBA", out_home=star)
+    cost = teams.lineup_cost("NBA", star)[0]
+    assert cost > 3
+    assert abs(short["total"] - full["total"]) < 0.01            # was 0.5 x cost lower
+    assert abs((full["margin"] - short["margin"]) - cost) < 0.01  # the margin still pays for it
+    # A back-to-back still trims the total (that one is in the box scores).
+    assert proj("NBA", b2b_home=True)["total"] < full["total"]
+    # Other sports keep the cut: no evidence was gathered for them.
+    assert teams.OUT_TOTAL_SHARE == {"NBA": 0.0}
+    qb = [{"name": "QB", "pos": "QB", "min": None, "recent_share": 1.0}]
+    assert proj("NFL", out_home=qb)["total"] < proj("NFL")["total"] - 1.5
+
+
 # ---------- the calibration refit leaves the old generation out ----------
 
 def _row(sport="NBA", market="Points", pulled="2026-12-16T18:00:00+00:00", v=None):

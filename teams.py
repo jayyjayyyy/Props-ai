@@ -200,6 +200,10 @@ def lineup_cost(sport, out_players):
     return cost, notes
 
 
+# Share of the missing-player cut that comes off the total (1 = all of it, the default).
+OUT_TOTAL_SHARE = {"NBA": 0.0}
+
+
 # Share of a full game's scoring in each period, and how much the result swings relative to the
 # whole game (a half is not exactly half as random: SD shrinks a bit less than the mean).
 PERIOD_F = {"1H": 0.5, "1Q": 0.25, "1P": 1 / 3}
@@ -513,6 +517,17 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
         checks.append({"key": "starter", "label": f"Starting {word}s", "prob": None, "n": 0,
                        "detail": "; ".join(f"{side}: {x['detail']}" for side, x in (("Home", ga_home), ("Away", ga_away))
                                            if x and x.get("detail"))})
+    # NBA: players out move the margin, not the total. The cut above took 0.5 x their value
+    # off the total, but the replacements take the shots and the opponent scores more
+    # easily, and recent games already hold any absence that is not new. On the graded
+    # boards of Dec 13-17 2026 (31 games) the cut averaged 1.2 points, turned a model that
+    # sat 0.8 over the books' line into one 0.4 under it, and raised its miss from 10.8 to
+    # 11.2 a game; in the 11 games with the biggest cuts the model was 0.8 under the line
+    # and the games finished 8.5 over it. The full-roster sim found the same over two
+    # seasons (bsim.nba injF 0, injM 0.5: totals 4-5 points low with the cut).
+    back = 0.5 * (lh + la) * (1.0 - OUT_TOTAL_SHARE.get(sport, 1.0))
+    if back:
+        tot += back
     wx = weather_total(sport, weather)
     if wx:
         tot *= wx["scale"]
