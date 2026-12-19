@@ -111,27 +111,34 @@ BASE_CSS = """
   .learned .lt {font-family: var(--display); font-weight: 800; font-size: 1.1rem; margin-bottom: 6px;}
   .learned .lr {display: flex; flex-direction: column; padding: 6px 0; border-top: 1px solid rgba(255,255,255,.07);}
   .learned .lr b {font-size: .92rem;} .learned .lr span {font-size: .9rem; opacity: .85;}
-  /* section picker (replaced the 8 top tabs so only the open section runs) */
-  .st-key-section_nav button {min-height: 44px;}
-  /* phones: the sport chips and the section picker each wrapped to three rows
-     (~550px before any content). One swipeable row each instead; the open
-     chip is scrolled into view by the browser. */
+  /* side menu: every section as a full-width row in the sidebar */
+  .st-key-side_menu [role="radiogroup"] {gap: 4px; align-items: stretch; width: 100%;}
+  .st-key-side_menu label[data-testid="stRadioOption"] {
+    width: 100%; max-width: none; box-sizing: border-box; margin: 0; padding: 11px 12px; min-height: 44px; border-radius: 12px;
+    border: 1px solid rgba(255,255,255,.07); background: rgba(255,255,255,.03); cursor: pointer;}
+  .st-key-side_menu label[data-testid="stRadioOption"] > div > div:not([data-testid="stMarkdownContainer"]) {display: none;}
+  .st-key-side_menu label[data-testid="stRadioOption"] p {font-family: var(--display) !important; font-weight: 800; font-size: 1.02rem;}
+  .st-key-side_menu label[data-testid="stRadioOption"][data-selected="true"] {
+    background: rgba(43,212,125,.16); border-color: rgba(43,212,125,.55);}
+  /* main page: Menu button + where you are */
+  .bb-topbar {display: flex; align-items: center; gap: 10px; margin: 2px 0 4px;}
+  .bb-menu-open {font-family: var(--display); font-weight: 800; font-size: 1.02rem; min-height: 44px;
+    padding: 0 16px; border-radius: 12px; border: 1px solid rgba(43,212,125,.55);
+    background: rgba(43,212,125,.14); color: inherit; cursor: pointer;}
+  .bb-where {font-family: var(--display); font-weight: 800; font-size: 1.1rem;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
   @media (max-width: 640px) {
-    .st-key-section_nav div[data-testid="stButtonGroup"] > div,
     .st-key-sport_nav div[data-testid="stButtonGroup"] > div,
     [class*="st-key-nav_"] div[data-testid="stButtonGroup"] > div {
       display: flex; flex-wrap: nowrap !important; overflow-x: auto; overflow-y: hidden; gap: 6px;
       padding: 2px 2px 6px; scrollbar-width: none; -webkit-overflow-scrolling: touch;
       scroll-snap-type: x proximity; mask-image: linear-gradient(90deg, #000 93%, transparent);
       -webkit-mask-image: linear-gradient(90deg, #000 93%, transparent);}
-    .st-key-section_nav div[data-testid="stButtonGroup"] > div::-webkit-scrollbar,
     .st-key-sport_nav div[data-testid="stButtonGroup"] > div::-webkit-scrollbar,
     [class*="st-key-nav_"] div[data-testid="stButtonGroup"] > div::-webkit-scrollbar {display: none;}
-    .st-key-section_nav div[data-testid="stButtonGroup"] button,
     .st-key-sport_nav div[data-testid="stButtonGroup"] button,
     [class*="st-key-nav_"] div[data-testid="stButtonGroup"] button {flex: 0 0 auto; scroll-snap-align: start;}
   }
-  .st-key-section_nav button p {font-family: var(--display) !important; font-weight: 800; font-size: 1.02rem;}
 
   /* buttons */
   .stButton button, [data-testid="stPopover"] button {border-radius: 10px; font-weight: 600;
