@@ -507,3 +507,20 @@ score. Their numbers do not move.
 
 Tried: widening the team score itself (`possSd`, `ppSd`) scored about the same on totals but
 moved player props (points Brier 0.2361 to 0.2367).
+
+**NFL: checked, left.** On 324 games (2025 weeks 6-18, 2026 weeks 6-15) with the closing lines
+blended in as live, the sim's game totals spread 15.1 points against a miss of 13.3 and margins
+14.0 against 12.0, so it is a little wide too. But the width comes from scoring drive by drive
+(touchdowns and field goals as counts), not from a noise setting: taking the team scoring noise
+(`teamNoise`) from 0.10 to 0 moved the spread by 0.4 points and every score by less than 0.001.
+Against the closing lines the sim's Over and cover chances score about the same as a coin flip
+(Brier 0.250 and 0.252), as expected when the line is blended in, so nothing changes here.
+
+**NHL win chances** after the spread change: Brier 0.2435 to 0.2420 (2025-26) and 0.2443 to
+0.2440 (this season).
+
+**How much the NBA sim should count on real lines (Dec 13-17).** Weighting the sim at 30-40%
+next to the books instead of 20% scored slightly better on points (0.2394 to 0.2391) and
+Pts+Reb+Ast, and slightly worse on assists and threes, with the best weight changing night to
+night. Too thin to change by hand; the learned blend (`engine.BLEND`) will move it once graded
+results from the new sims come in.
