@@ -265,6 +265,40 @@ Also tried on the NBA sim and dropped: tying a player's scoring per minute to ho
 plays that night (the pattern noted above). It made the Over chance on points worse
 (0.488 to 0.479 against 0.493) with CRPS no better, with or without a tighter scoring night.
 
+## Fourth pass: closing the remaining gap
+
+**NFL.** Where a real result fell inside the sim's range showed the cause of the last 5%:
+a listed, active player finished with nothing 14.9% of the time against about 11% in the sim,
+and every other tenth of the range was level. So the fix is the missing idle days, not a
+smaller projection: an active listed player now gets nothing about 1 day in 20 (7% for a
+small role, 3% for a big one; `idle`) and his targets go to unlisted players, so the
+quarterback's line is unchanged. The starter also leaves or is pulled more often than the sim
+had it (`qbExit` 2.8% to 5.5%; he throws about 96% of his team's passes over a season), and
+half as much of an absent player's share goes to his own position group (`vacPos`).
+
+| Same players | Level: first NFL pass / now | Actual over the sim's median | In the sim's bottom tenth |
+|---|---|---|---|
+| Receptions | +5.6% / +1.9% | 0.493 / 0.514 | 13.2% / 10.0% |
+| Receiving yards | +5.9% / +2.1% | 0.489 / 0.509 | 13.9% / 10.7% |
+| Rushing yards | +6.0% / +2.4% | 0.464 / 0.485 | 11.6% / 9.2% |
+| Carries | +1.8% / -1.7% | 0.521 / 0.538 | 15.6% / 12.9% |
+| Completions | +3.6% / +2.2% | 0.488 / 0.502 | 15.4% / 13.8% |
+| Passing yards | +4.9% / +3.1% | 0.517 / 0.541 | 11.3% / 9.7% |
+
+CRPS is lower again on every stat (receiving yards 16.15 to 16.08, rushing yards 19.29 to
+19.19, completions 3.698 to 3.684). Still off: the top quarter of projections runs 3-10% high
+(a back projected for 18 carries gets 16). Squeezing every share toward the middle fixed that
+level and made CRPS worse, so it is left. Passing yards cannot have both the average and the
+midpoint right until the sim's top end is thinner; the setting splits the difference.
+Tried and dropped here: shrinking a team's play count toward the league, and loosening the
+tie between a team's score and its yards.
+
+**NBA.** Assists and threes take three quarters of the short-handed lift instead of half
+(`astUp`, `fg3Up` 0.75): assists -0.9% to -0.3%, threes -1.2% to -0.6%, Over chance 0.460 to
+0.462 against 0.469 and 0.391 to 0.394 against 0.403, Brier and CRPS level or a touch better.
+Rebounds run 1.2% high, more so short-handed; pulling them down the same way fixed the level
+and made the Over chance and Brier worse (0.465 to 0.460 against 0.470), so they are left.
+
 ## Calibration curve
 
 `dfs.CAL` was fitted on the old sim's numbers and is left as it is; its slopes were in line

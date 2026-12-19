@@ -236,7 +236,7 @@ OLD_SHAPE = {"minSd": 0.13, "minBell": False, "ptsBell": False, "rot": False,
              "gk": {"pts": 6.1, "reb": 11.5, "ast": 11.6, "fg3m": 8.6, "stl": 4.3, "blk": 4.8, "tov": 7.8}}
 DEFAULTS = {"hfa": 2.4, "b2b": 0.75, "mw": 0, "injF": 0, "injM": 0.5, "kShrink": 40, "recW": 0.35, "minSd": 0.22, "exitP": 0.02,
             "minBell": True, "ptsBell": True, "rot": True,
-            "minAbs": 5.2, "ptsLean": 0.2, "elastic": (30.0, 0.7), "prLift": 2.0, "outShare": 0.0, "astUp": 0.5, "fg3Up": 0.5, "rateHalf": True,
+            "minAbs": 5.2, "ptsLean": 0.2, "elastic": (30.0, 0.7), "prLift": 2.0, "outShare": 0.0, "astUp": 0.75, "fg3Up": 0.75, "rateHalf": True,
             "blow": 0.60, "benchBlow": 0.15,
             "gk": {"pts": 11.0, "reb": 17.25, "ast": 17.4, "fg3m": 12.9, "stl": 6.45, "blk": 7.2, "tov": 11.7},
             "teamK": 40,

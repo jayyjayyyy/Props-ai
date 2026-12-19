@@ -155,11 +155,17 @@ def _cat(rng, W, mask):
 #   its targets and 91.5% of its carries; the sim gave them all of both.
 # - othTd / othRtd: the same for receiving and rushing touchdowns.
 # - tgtRate: targets per dropback (sacks, scrambles and throwaways are dropbacks with no target).
+# - idle: an active listed player gets nothing that day about 1 time in 20 (7% for a small role,
+#   3% for a big one); the sim almost never said so. His targets go to unlisted players.
+# - qbExit: the starter throws about 96% of his team's passes over a season, not 99%.
+# - vacPos: half as much of an absent player's share goes to his position group as before.
 # OLD_SHAPE is the set before, kept so scripts can replay it side by side.
 OLD_SHAPE = {"othT": 0.0, "othC": 0.0, "othTd": 0.0, "othRtd": 0.0, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
-             "effW": 1.0, "prW": 1.0, "defTd": 0.0, "catchScale": 1.0}
+             "effW": 1.0, "prW": 1.0, "defTd": 0.0, "catchScale": 1.0, "idle": (0.0, 0.0), "vacPos": 0.5,
+             "qbExit": 0.028}
 DEFAULTS = {"othT": 0.13, "othC": 0.085, "othTd": 0.135, "othRtd": 0.05, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
-            "effW": 1.0, "prW": 0.5, "defTd": 0.10, "catchScale": 0.96}
+            "effW": 1.0, "prW": 0.5, "defTd": 0.10, "catchScale": 0.96, "idle": (0.07, 0.03), "vacPos": 0.25,
+            "qbExit": 0.055}
 OTH_YPR = 0.92          # an unlisted receiver's yards per catch next to the listed ones'
 VERSION = 2             # bumped when the level changes enough that old graded results no longer describe it
 
@@ -233,7 +239,7 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
             return (1 - AV) * t + AV * max(0, _blend(p["ay"], p["ay"] if p.get("r_ay") is None else p["r_ay"], p["gp"], RW)) / adot_all
         tgt_w = [max(0, vol_t(p)) * snap_f(p) for p in act]
         car_w = [max(0, _blend(p.get("car") or 0, p.get("r_car") or 0, p["gp"], RW)) * snap_f(p) for p in act]
-        VP = opts.get("vacPos", 0.5)
+        VP = opts.get("vacPos", DEFAULTS["vacPos"])
         if VP > 0:
             recent_out = [p for p in c["offP"] if c["isOut"](p) and p["lw"] >= D["through_week"] - 2 and p["pos"] != "QB"]
             grp_t = lambda p: "RB" if p["pos"] == "FB" else p["pos"]
@@ -349,7 +355,7 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
             uT = uT * sit; uC = uC * sit
         exit_p = np.full((P, 1), EX)
         if s["qbIdx"] >= 0:
-            exit_p[s["qbIdx"]] = EX * 0.7
+            exit_p[s["qbIdx"]] = float(opts.get("qbExit", DEFAULTS["qbExit"]))
         ex = on & (rng.random((P, N)) < exit_p) if EX > 0 else np.zeros((P, N), bool)
         frac = rng.random((P, N))
         uT = np.where(ex, uT * frac, uT)
@@ -359,6 +365,19 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
         uT = uT / np.where(sT_ > 0, sT_, 1)
         uC = uC / np.where(sC_ > 0, sC_, 1)
         team_tgt = dropbacks * TGT_RATE
+        # An active player who gets nothing that day (a role cut, a hidden injury, a game plan):
+        # likelier for a small role than a big one. His touches go to unlisted players.
+        IH, IL = opts.get("idle", DEFAULTS["idle"])
+        if IH > 0:
+            role = np.maximum(s["tgtSh"], s["carSh"])
+            p_idle = np.clip(IH - (IH - IL) * role / 0.2, IL, IH)
+            if s["qbIdx"] >= 0:
+                p_idle[s["qbIdx"]] = 0.0
+            idle = rng.random((P, N)) < p_idle[:, None]
+            idle_t = np.where(idle, uT, 0.0).sum(axis=0)      # share of targets that moves to unlisted players
+            uT, uC = np.where(idle, 0.0, uT), np.where(idle, 0.0, uC)
+        else:
+            idle_t = 0.0
         team_rec_yds = np.zeros(N)
         team_cmp = np.zeros(N)
         for j in range(P):
@@ -387,7 +406,7 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
             # The unlisted receivers' catches and yards still count for the quarterback.
             cr_o = float(np.clip(np.sum(s["tgtSh"] * s["catch"]), 0.4, 0.9))
             per_o = OTH_YPR * (team_ypt / cr_o) * s["yptScale"] * RECS * wx["pass"] * score_f
-            rc_o = rng.binomial(rng.poisson(team_tgt * OTH_T), cr_o)
+            rc_o = rng.binomial(rng.poisson(team_tgt * (OTH_T + (1 - OTH_T) * idle_t)), cr_o)
             team_rec_yds += np.maximum(0, rc_o * per_o + per_o * 0.87 * np.sqrt(rc_o) * rng.standard_normal(N))
             team_cmp += rc_o
         if s["qbIdx"] >= 0:

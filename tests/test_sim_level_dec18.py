@@ -430,7 +430,7 @@ def test_short_handed_players_pass_and_shoot_threes_more():
         got = _mean_stat(short, 0, j, k) / _mean_stat(was, 0, j, k)
         assert abs(got - s["astUp"]) < 0.03, (k, got, s["astUp"])   # per minute, by that factor
     assert abs(_mean_stat(short, 0, j, "reb") / _mean_stat(was, 0, j, "reb") - 1.0) < 0.03
-    assert nba.OLD_SHAPE["astUp"] == 0.0 and nba.DEFAULTS["astUp"] == 0.5 == nba.DEFAULTS["fg3Up"]
+    assert nba.OLD_SHAPE["astUp"] == 0.0 and nba.DEFAULTS["astUp"] == 0.75 == nba.DEFAULTS["fg3Up"]
 
 
 def test_rates_weight_newer_games():
@@ -502,3 +502,31 @@ def test_nfl_defaults_and_generation():
     full = nfl.context(D, g, "home", {"prW": 1.0})["passRate"]
     half = nfl.context(D, g, "home", {"prW": 0.5})["passRate"]
     assert abs((half - lg) - 0.5 * (full - lg)) < 1e-9
+
+
+def test_nfl_idle_days_and_quarterback_exits():
+    from bsim import nfl
+    D, g = _nfl_fixture()
+    base = {**nfl.OLD_SHAPE, "othT": 0.13}
+
+    def zero_rate(**kw):
+        R = nfl.simulate(D, g, n=6000, seed=4, **{**base, **kw})
+        s = R["sides"][0]
+        share = np.maximum(s["tgtSh"], s["carSh"])
+        big, small = int(np.argmax(np.where(np.arange(len(share)) == s["qbIdx"], 0, share))), None
+        for j in np.argsort(share):
+            if j != s["qbIdx"] and share[j] > 0.03:
+                small = int(j)
+                break
+        idle = lambda j: float(np.mean((s["stats"][j]["rec"] == 0) & (s["stats"][j]["car"] == 0)))
+        qb = s["stats"][s["qbIdx"]]
+        return idle(big), idle(small), float(np.mean(qb["pyds"])), float(np.mean(qb["cmp"]))
+    b0, s0, y0, c0 = zero_rate()
+    b1, s1, y1, c1 = zero_rate(idle=(0.07, 0.03))
+    assert 0.02 < b1 - b0 < 0.045 and s1 - s0 > 0.02          # a big role idles ~3%, a small one more
+    assert abs(y1 / y0 - 1.0) < 0.02 and abs(c1 / c0 - 1.0) < 0.02    # his targets still reach the QB's line
+    _, _, y2, _ = zero_rate(qbExit=0.11)                      # the starter finishes fewer games
+    assert 0.94 < y2 / y0 < 0.975
+    assert nfl.DEFAULTS["idle"] == (0.07, 0.03) and nfl.OLD_SHAPE["idle"] == (0.0, 0.0)
+    assert nfl.DEFAULTS["qbExit"] == 0.055 and nfl.OLD_SHAPE["qbExit"] == 0.028
+    assert nfl.DEFAULTS["vacPos"] == 0.25 and nfl.OLD_SHAPE["vacPos"] == 0.5
