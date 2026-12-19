@@ -218,6 +218,12 @@ BASE_CSS = """
   .g-caution {background: rgba(255,176,32,.14); color: var(--heat);}
   .gw {font-size: .82rem; color: var(--chalk); padding: 3px 0; opacity: .92;}
   .gw b {color: var(--chalk);} .gw ul {margin: 2px 0 0 18px; padding: 0;}
+  /* Close shots: what each near-miss still needs, under its card */
+  .cs {margin: 6px 0 2px; padding: 8px 10px; border-radius: 10px; border-left: 3px solid #F5A524;
+       background: rgba(245,165,36,.08);}
+  .csh {font-size: .78rem; font-weight: 700; letter-spacing: .02em; color: #F5A524; margin-bottom: 3px;}
+  .csm {font-size: .82rem; color: var(--chalk); padding: 2px 0; line-height: 1.3; overflow-wrap: anywhere;}
+  .csm b {color: var(--chalk);}
   .xl {font-size: .84rem; color: var(--chalk); padding: 3px 0; opacity: .9;}
   .xl b {font-family: var(--display); font-size: 1rem;}
 
