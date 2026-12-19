@@ -530,3 +530,27 @@ def test_nfl_idle_days_and_quarterback_exits():
     assert nfl.DEFAULTS["idle"] == (0.07, 0.03) and nfl.OLD_SHAPE["idle"] == (0.0, 0.0)
     assert nfl.DEFAULTS["qbExit"] == 0.055 and nfl.OLD_SHAPE["qbExit"] == 0.028
     assert nfl.DEFAULTS["vacPos"] == 0.25 and nfl.OLD_SHAPE["vacPos"] == 0.5
+
+
+# ---------- the correction curves were refit for the fixed sims ----------
+
+def test_correction_curves_match_the_fixed_sims():
+    from bsim import dfs
+    assert set(dfs.CAL) == set(dfs.OLD_CAL) and dfs.CAL["hsv"] == dfs.OLD_CAL["hsv"]   # saves did not move
+    assert {k: list(v) for k, v in sim_cal.DEFAULT_CAL.items()} == {k: list(v) for k, v in dfs.CAL.items()}
+    # The old leans made up for sims that ran low (NBA threes, NHL points) or high (NFL catches).
+    # With the level fixed they would now push the other way, so they are close to zero.
+    for k, (was, now) in {"fg3m": (0.151, 0.071), "hpts": (0.164, -0.003), "rec": (-0.167, 0.028),
+                          "ryds+recyds": (-0.17, 0.013), "ptd": (-0.156, 0.012)}.items():
+        assert dfs.OLD_CAL[k][0] == was and dfs.CAL[k][0] == now
+    small = [k for k in dfs.CAL if k not in ("td", "hsv")]
+    assert all(abs(dfs.CAL[k][0]) <= 0.1 for k in small), [(k, dfs.CAL[k][0]) for k in small]
+    # A close call stays a close call: 50% raw comes out within 2.5 points of 50% (anytime TD aside).
+    assert all(abs(dfs.calibrate(0.5, k) - 0.5) < 0.025 for k in small)
+    assert dfs.calibrate(0.5, "hpts") < 0.505 < 0.54 < 1 / (1 + math.exp(-dfs.OLD_CAL["hpts"][0]))
+    # The fixed NBA sim's raw chances are less extreme, so less of the gap from 50% is taken away.
+    for k in ("pts", "reb", "ast", "pts+reb+ast"):
+        assert dfs.OLD_CAL[k][1] < dfs.CAL[k][1] <= 1.0 and dfs.OLD_CAL[k][2] < dfs.CAL[k][2] <= 1.0
+    # Passing yards no longer treats an Under read as worth a third of an Over read.
+    assert dfs.CAL["pyds"][1] == dfs.CAL["pyds"][2] and dfs.OLD_CAL["pyds"][2] == 0.323
+    assert dfs.CAL_OVERRIDE == {} or isinstance(dfs.CAL_OVERRIDE, dict)

@@ -299,6 +299,46 @@ tie between a team's score and its yards.
 Rebounds run 1.2% high, more so short-handed; pulling them down the same way fixed the level
 and made the Over chance and Brier worse (0.465 to 0.460 against 0.470), so they are left.
 
+## The correction curves
+
+Every raw sim chance goes through a curve per stat before it is shown (`dfs.CAL`: a lean, and
+how much of the gap from 50% to keep). Those curves were fitted for the sims before the fix:
+they lifted Overs where the old sim ran low (NBA threes, NHL shots and points) and cut them
+where it ran high (NFL catches and yards). Left alone on top of the fixed sims they would
+push the other way. Measured on the walk-forward games, at lines set from each player's season
+average, on the lines the sim sees as close calls (35-65%), which is where book lines sit:
+
+| | Old curve on the fixed sim | New curve |
+|---|---|---|
+| NHL points | 4.1 points over | 0.1 over |
+| NBA blocks | 4.3 over | level |
+| NHL assists | 2.7 over | level |
+| NBA threes | 1.6 over | level |
+| NHL shots on goal | 1.2 over | level |
+| NBA points | 1.0 under | 0.1 under |
+| NBA turnovers | 1.8 under | level |
+| NHL blocked shots | 3.1 under | level |
+| NFL receptions | 5.6 under | 0.8 under |
+| NFL rush + receiving yards | 4.9 under | 0.4 under |
+| NFL passing yards | 4.6 under | 1.9 under |
+| NFL passing TDs | 4.4 under | 0.3 under |
+
+Across all 26 stats the average lean on close calls goes from 1.8 points to 0.2.
+
+How each curve was set. The lean is refit on those close calls; where the two seasons
+disagree on its sign or size (most NFL stats, with 500-3,000 props each) only half of it is
+taken. The slopes are the part that says how far to trust the sim when it disagrees with a
+line, and season-average lines cannot answer that (a book's line knows more than a season
+average), so they are not refit: each is the old slope divided by how much less extreme the
+fixed sim's raw chances are on the same player, game and line (NBA 0.81-0.94, NHL and NFL
+about 1). The two NFL quarterback curves kept an Under read at a third of an Over read
+(0.32 against 0.65), which was worse than no curve at all on both the old and the fixed sim;
+they are symmetric now. Goalie saves are unchanged (the sim's saves did not move).
+`dfs.OLD_CAL` keeps the previous set. The scheduled refit from graded results still runs
+on top and only uses results priced by the fixed sims.
+
+Not checked: the slopes against real book lines for the fixed sims. That needs graded games.
+
 ## Calibration curve
 
 `dfs.CAL` was fitted on the old sim's numbers and is left as it is; its slopes were in line
