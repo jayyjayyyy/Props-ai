@@ -89,8 +89,8 @@ def _row(**extra):
         "side": "Over",
         "point": 27.5,
         "price": -115,
-        "prob": 71,
-        "ev": 6.2,
+        "prob": 58,
+        "ev": 8.4,
         "best odds": "-115",
         "book": "Kalshi",
         "books": 6,
@@ -107,10 +107,10 @@ def _row(**extra):
         "units": 1.5,
         "lean": "Solid play",
         "conviction": 7,
-        "edge_pp": 6.2,
-        "ev_units": 0.12,
+        "edge_pp": 4.0,
+        "ev_units": 0.09,
         "worth": "Plus money",
-        "true_prob": 71,
+        "true_prob": 58,
         "market_prob": 54,
         "edge_kind": "model",
         "implied": 53.5,
@@ -125,8 +125,8 @@ def _row(**extra):
             "season": (0.62, 28, 45),
             "h2h": (0.67, 2, 3),
         },
-        "model": {"prob": 68.0, "n": 45, "kind": "player", "checks": []},
-        "sim": {"prob": 66.0, "runs": 10000, "src": "full rosters"},
+        "model": {"prob": 61.0, "n": 45, "kind": "player", "checks": []},
+        "sim": {"prob": 60.0, "runs": 10000, "src": "full rosters"},
         # newest first; matches l10_marks (oldest first) and recent: 7 of 10, 3 of the last 5
         "recent_games": [("Points", [("MIA", 22), ("PHI", 31), ("MIL", 29), ("DET", 28),
                                      ("NYK", 24), ("CLE", 30), ("ORL", 33), ("ATL", 19),
@@ -136,12 +136,12 @@ def _row(**extra):
         "kalshi": {
             "ticker": "KXNBAPTS-26DEC14BOSNYK-BOSTATUM27",
             "action": "YES",
-            "ask_cents": 42,
+            "ask_cents": 52,
             "depth": 80,
             "thin": True,
         },
         "profile_checks": [
-            {"status": "pass", "label": "Model", "detail": "71% beats a 48% ask after fees"},
+            {"status": "pass", "label": "Model", "detail": "58% beats a 53% ask after fees"},
             {"status": "pass", "label": "Last 5", "detail": "3 of 5 over 27.5"},
             {"status": "pass", "label": "Last 10", "detail": "7 of 10"},
             {"status": "pass", "label": "Season", "detail": "28 of 45"},
@@ -164,8 +164,8 @@ def sample_rows():
         "side": "Boston Celtics",
         "point": None,
         "price": -150,
-        "prob": 64,
-        "ev": 3.1,
+        "prob": 61,
+        "ev": 1.7,
         "best odds": "-150",
         "agreement": "4 of 5",
         "books": 5,
@@ -177,12 +177,12 @@ def sample_rows():
         "form": {},
         "recent_games": [],
         "units": 1,
-        "edge_pp": 3.1,
-        "ev_units": 0.06,
+        "edge_pp": 3.0,
+        "ev_units": 0.03,
         "tier_units": 1,
         "implied": 60,
         "market_prob": 58,
-        "true_prob": 64,
+        "true_prob": 61,
         "_corr": False,
         "head": "",
         "gates": _gates(),
@@ -190,12 +190,12 @@ def sample_rows():
             "ticker": "KXNBAGAME-26DEC14BOSNYK-NYK",
             "action": "NO",
             "team": "New York Knicks",
-            "ask_cents": 61,
+            "ask_cents": 58,
             "depth": 420,
             "thin": False,
         },
         "profile_checks": [
-            {"status": "pass", "label": "Model", "detail": "64% beats the no-ask"},
+            {"status": "pass", "label": "Model", "detail": "61% beats the NO ask"},
             {"status": "fail", "label": "Defense", "detail": "Knicks rank top 10 vs this side", "blocks": True},
             {"status": "pass", "label": "Season", "detail": "Home favorites have held"},
         ],
@@ -244,21 +244,26 @@ def night_rows():
     """A multi-league slate for the 5-leg parlay demo: eight games, one or two
     legs each, priced at the same three books so one book carries every leg."""
     books = {"FanDuel": -118, "DraftKings": -115, "BetMGM": -120}
-    spec = [("NBA", "demo-bos-nyk", "Jayson Tatum", "Points", "Over 27.5", 27.5, 71, "PLAY", 6.2),
-            ("NBA", "demo-lal-den", "Nikola Jokic", "Rebounds", "Over 11.5", 11.5, 66, "HIGH", 3.1),
-            ("NHL", "demo-bos-tor", "Auston Matthews", "Shots on Goal", "Over 3.5", 3.5, 64, "HIGH", 2.8),
-            ("NHL", "demo-edm-cgy", "Connor McDavid", "Points", "Over 0.5", 0.5, 69, "PLAY", 4.0),
-            ("NFL", "demo-kc-buf", "Travis Kelce", "Receptions", "Over 5.5", 5.5, 62, "HIGH", 2.6),
-            ("NCAAB", "demo-duke-unc", "Cooper Flagg", "Points", "Over 18.5", 18.5, 63, "NO", 1.9),
-            ("NBA", "demo-mil-phi", "Giannis Antetokounmpo", "Pts+Reb+Ast", "Over 44.5", 44.5, 61, "HIGH", 2.2),
-            ("NHL", "demo-nyr-pit", "Igor Shesterkin", "Saves", "Over 28.5", 28.5, 60, "NO", 1.4)]
+    # Chances stay within a few points of the books, as the shipped guard keeps them. PLAY:
+    # every check and +2.5% EV at its price; HIGH: 60%+ but the price is too steep; NO: neither.
+    spec = [("NBA", "demo-bos-nyk", "Jayson Tatum", "Points", "Over 27.5", 27.5, 58, "PLAY", -118),
+            ("NBA", "demo-lal-den", "Nikola Jokic", "Rebounds", "Over 11.5", 11.5, 61, "HIGH", -165),
+            ("NHL", "demo-bos-tor", "Auston Matthews", "Shots on Goal", "Over 3.5", 3.5, 60, "HIGH", -155),
+            ("NHL", "demo-edm-cgy", "Connor McDavid", "Points", "Over 0.5", 0.5, 63, "PLAY", -140),
+            ("NFL", "demo-kc-buf", "Travis Kelce", "Receptions", "Over 5.5", 5.5, 60, "HIGH", -160),
+            ("NCAAB", "demo-duke-unc", "Cooper Flagg", "Points", "Over 18.5", 18.5, 54, "NO", -118),
+            ("NBA", "demo-mil-phi", "Giannis Antetokounmpo", "Pts+Reb+Ast", "Over 44.5", 44.5, 60, "HIGH", -150),
+            ("NHL", "demo-nyr-pit", "Igor Shesterkin", "Saves", "Over 28.5", 28.5, 55, "NO", -118)]
     out = []
-    for sp, eid, who, mk, pick, pt, prob, verdict, ev in spec:
+    for sp, eid, who, mk, pick, pt, prob, verdict, price in spec:
+        dec = 1 + (100 / -price if price < 0 else price / 100)
+        ev = round((prob / 100 * dec - 1) * 100, 1)
+        prices = {b: price + (v - books["FanDuel"]) for b, v in books.items()}
         r = _row()
         r.update({"sport": sp, "event_id": eid, "selection": who, "player/team": who, "market": mk,
                   "pick": pick, "point": pt, "side": "Over", "prob": prob, "p_cal": prob / 100,
-                  "prob_market": prob - 5, "market_prob": prob - 5, "true_prob": prob, "ev": ev,
-                  "price": -118, "best odds": "-118", "book": "FanDuel", "prices": dict(books),
+                  "prob_market": prob - 3, "market_prob": prob - 3, "true_prob": prob, "ev": ev,
+                  "price": price, "best odds": str(price), "book": "FanDuel", "prices": prices,
                   "verdict": verdict, "kalshi": None, "alerts": "",
                   "model": {"prob": prob + 2, "n": 24, "kind": "player", "checks": []},
                   "sim": {"prob": prob + 1, "runs": 10000},
