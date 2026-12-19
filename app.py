@@ -236,14 +236,19 @@ def ring(pct, value=None, sub="", size=104, color=None, big=False):
     head, _, tail = value.partition(" ")
     ang = math.radians(135 + 270 * p / 100)
     kx, ky = 50 + 38 * math.cos(ang), 52 + 38 * math.sin(ang)
-    ticks = []
-    for i in range(28):
-        t = math.radians(135 + i * 10)
-        lit = i * 10 <= 270 * p / 100
-        ticks.append(f'<line x1="{50 + 44.5 * math.cos(t):.2f}" y1="{52 + 44.5 * math.sin(t):.2f}" '
-                     f'x2="{50 + 47.5 * math.cos(t):.2f}" y2="{52 + 47.5 * math.sin(t):.2f}" '
-                     f'stroke="{col if lit else "rgba(160,195,240,.22)"}" stroke-width="{1.6 if i % 3 == 0 else 1}" '
-                     f'stroke-linecap="round"/>')
+    # 28 tick marks every 10 degrees, drawn as two dashed arcs (dim, then the lit part) instead
+    # of 28 separate lines: a ring is about a fifth the size, and a card holds a dozen of them.
+    def tick_arc(n_ticks, stroke):
+        if n_ticks <= 0:
+            return ""
+        pad = math.degrees(0.75 / 46)
+        a0, a1 = math.radians(135 - pad), math.radians(135 + 10 * (n_ticks - 1) + pad)
+        large = 1 if (a1 - a0) > math.pi else 0
+        return (f'<path d="M{50 + 46 * math.cos(a0):.2f},{52 + 46 * math.sin(a0):.2f} A46,46 0 {large} 1 '
+                f'{50 + 46 * math.cos(a1):.2f},{52 + 46 * math.sin(a1):.2f}" fill="none" stroke="{stroke}" '
+                f'stroke-width="3" stroke-dasharray="1.5 6.529"/>')
+    n_lit = sum(1 for i in range(28) if i * 10 <= 270 * p / 100)
+    ticks = [tick_arc(28, "rgba(160,195,240,.22)"), tick_arc(n_lit, col)]
     arc = "M23.13,78.87 A38,38 0 1 1 76.87,78.87"
     fs = 25 if len(head) <= 4 else 20 if len(head) <= 6 else 15
     return H(f"""<svg class="ring" viewBox="0 0 100 100" width="{size}" height="{size}">
@@ -2946,8 +2951,10 @@ def check_why(c, m, who=None):
             + (f"<p>For {name}: {c['detail']}</p>" if c.get("detail") else "") + tail)
 
 
-def model_table(m, who=None):
-    """The stats model's checks, PropEdge-style."""
+def model_table(m, who=None, compact=False):
+    """The stats model's checks, PropEdge-style. compact: one text row per check instead of a
+    ring per check, for lists that hold dozens of these (Every player, Game lines): a ring is
+    about 3 KB of SVG, so one NBA game's Every player list came to 10 MB of page."""
     if not m:
         return ""
     if not isinstance(m, dict) or ui_guard.finite(m.get("prob"), None) is None:
@@ -2958,6 +2965,16 @@ def model_table(m, who=None):
     if not checks:
         return ""
     scored = [c for c in checks if not c.get("trial")]
+    if compact:
+        rows = '<div class="mcx">' + "".join(
+            f'<div class="mcr"><b>{_esc(c.get("label"))}</b>'
+            + ("" if c.get("trial") else
+               f'<span class="mcp" style="color:{level_color(float(c["prob"]) * 100)}">{float(c["prob"]) * 100:.0f}%</span>')
+            + (f'<span class="mcd">{_esc(c.get("detail"))}</span>' if c.get("detail") else "") + "</div>"
+            for c in checks) + "</div>"
+        notes = "".join(f"<li>{_esc(n)}</li>" for n in m.get("notes", []) if isinstance(n, str))
+        return (f'<details class="bks"><summary>Stats model breakdown ({float(m["prob"]):.0f}%, {len(checks)} checks)</summary>'
+                f'{rows}{f"<ul class=mn>{notes}</ul>" if notes else ""}</details>')
     rows = '<div class="gz">' + "".join(
         tap_gauge(ring(float(c["prob"]) * 100, size=86),
                   ui_guard.text(c.get("label")), check_why(c, m, who))
@@ -3054,7 +3071,7 @@ def side_detail(r):
     extra = f" · season {f['season'][1]}/{f['season'][2]}" if f.get("season") and f["season"][2] else ""
     xl = "".join(f'<div class="xl">{x}</div>' for x in extra_lines(r))
     return H(f"""<div class="gw" style="margin-top:6px"><b>{r['pick']} —
-    app {r['prob']:.0f}%{f" · books {ui_panels.books_pct(r):.0f}%" if ui_panels.books_pct(r) is not None else ""} · {r['ev']:+.1f}% EV at {ui_panels.price_vs(r)}</b>{extra}</div>{xl}{gates_html(r)}{model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))}""")
+    app {r['prob']:.0f}%{f" · books {ui_panels.books_pct(r):.0f}%" if ui_panels.books_pct(r) is not None else ""} · {r['ev']:+.1f}% EV at {ui_panels.price_vs(r)}</b>{extra}</div>{xl}{gates_html(r)}{model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')), compact=True)}""")
 
 
 def market_rows(rows):

@@ -582,6 +582,13 @@ BASE_CSS = """
   .lk-w {font-size: .8rem; color: var(--fog); line-height: 1.4;}
   .mc2 {font-size: .78rem; color: var(--fog); padding: 4px 0; border-bottom: 1px solid var(--line);}
   .mc2 b {color: var(--chalk); font-weight: 600; margin-right: 4px;}
+  /* Compact model breakdown (Every player, Game lines): one row per check, no rings. */
+  .mcx {margin: 6px 0 2px;}
+  .mcr {display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; padding: 5px 0;
+        border-bottom: 1px solid var(--line); font-size: .8rem; align-items: baseline;}
+  .mcr b {color: var(--chalk); font-weight: 600;}
+  .mcr .mcp {font-family: var(--display); font-weight: 800; font-size: .95rem; text-align: right;}
+  .mcr .mcd {grid-column: 1 / -1; color: var(--fog); font-size: .76rem; line-height: 1.3;}
   @media (max-width: 380px) {.gz {grid-template-columns: repeat(3, 1fr);} .gzc .ring {width: 78px; height: 78px;}}
 
   /* ================= pop ================= */
