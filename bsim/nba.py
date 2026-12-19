@@ -234,7 +234,7 @@ def build(csv, today=None, decay=0.97, prior=None):
 OLD_SHAPE = {"minSd": 0.13, "minBell": False, "ptsBell": False, "rot": False,
              "minAbs": None, "ptsLean": 0.0, "elastic": None, "prLift": 0.0, "outShare": 0.6, "astUp": 0.0, "fg3Up": 0.0, "rateHalf": False,
              "minSlope": 0.0, "minHi": 1.0, "ptsRole": 0.0, "statRole": 0.0, "leanRole": 0.0, "ptsTilt": 0.0,
-             "gk": {"pts": 6.1, "reb": 11.5, "ast": 11.6, "fg3m": 8.6, "stl": 4.3, "blk": 4.8, "tov": 7.8}}
+             "gk": {"pts": 6.1, "reb": 11.5, "ast": 11.6, "fg3m": 8.6, "stl": 4.3, "blk": 4.8, "tov": 7.8}, "gameSd": 0.0, "sideSd": 0.0}
 DEFAULTS = {"hfa": 2.4, "b2b": 0.75, "mw": 0, "injF": 0, "injM": 0.5, "kShrink": 40, "recW": 0.35, "minSd": 0.22, "exitP": 0.02,
             "minBell": True, "ptsBell": True, "rot": True,
             "minAbs": 5.2, "ptsLean": 0.2, "elastic": (30.0, 0.7), "prLift": 2.0, "outShare": 0.0, "astUp": 0.75, "fg3Up": 0.75, "rateHalf": True,
@@ -242,7 +242,8 @@ DEFAULTS = {"hfa": 2.4, "b2b": 0.75, "mw": 0, "injF": 0, "injM": 0.5, "kShrink":
             "blow": 0.60, "benchBlow": 0.15,
             "gk": {"pts": 11.0, "reb": 17.25, "ast": 17.4, "fg3m": 12.9, "stl": 6.45, "blk": 7.2, "tov": 11.7},
             "teamK": 40,
-            "ppSd": 0.065, "possSd": 3.5, "oppW": 1, "freshN": 1}
+            "ppSd": 0.065, "possSd": 3.5, "oppW": 1, "freshN": 1,
+            "gameSd": 3.9, "sideSd": 6.4}
 
 
 # Bumped when the sim's level or spread changes enough that results graded on the old
@@ -471,6 +472,14 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
     poss_i = poss + o["possSd"] * pz
     sh = rng.standard_normal(N)
     sc = [poss_i * s["pp"] * (1 + o["ppSd"] * (0.35 * sh + 0.94 * rng.standard_normal(N))) for s in sides]
+    # Dec 19 2026: game totals and margins came out too narrow against real games (total
+    # 14.3 points spread where the sim's own miss was 18-19, margin 10 against 14-15). The
+    # players' own nights were fit with the core team score, so the extra spread goes on the
+    # game score only (shared: gameSd, each side: sideSd) and the players still read the core.
+    xr = np.random.default_rng(rng.integers(1 << 62))
+    shared = xr.standard_normal(N) * float(o.get("gameSd", 0) or 0)
+    extra = [shared + xr.standard_normal(N) * float(o.get("sideSd", 0) or 0) for _ in sides]
+    sc = [x + e for x, e in zip(sc, extra)]
     ot = np.zeros(N)
     for _ in range(4):
         tie = np.floor(sc[0] + 0.5) == np.floor(sc[1] + 0.5)
@@ -482,8 +491,10 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
     s0, s1 = np.floor(sc[0] + 0.5), np.floor(sc[1] + 0.5)
     sides[0]["score"], sides[1]["score"] = s0.astype(np.int16), s1.astype(np.int16)
     margin, total = (s0 - s1).astype(np.int16), (s0 + s1).astype(np.int16)
+    c0, c1 = np.floor(sc[0] - extra[0] + 0.5), np.floor(sc[1] - extra[1] + 0.5)
+    sides[0]["core"], sides[1]["core"] = c0, c1
     pace_f = poss_i / L["poss"]
-    blow = np.maximum(0, np.abs(s0 - s1) - 14)
+    blow = np.maximum(0, np.abs(c0 - c1) - 14)
     # One shooting night per team, shared by every teammate, so points move together
     # and with the total. Mean 1, so a single player's rate is unchanged.
     for s in sides:
@@ -525,7 +536,7 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
         mm = np.maximum(0, x)
         ms = mm.sum(axis=0)
         f = np.where(ms > 0, tm / np.where(ms > 0, ms, 1), 0)
-        sF = s["score"] / np.maximum(60, s["e"] * (240 + 25 * ot) / 240)
+        sF = s["core"] / np.maximum(60, s["e"] * (240 + 25 * ot) / 240)
         stats = []
         for j in range(P):
             mj = np.minimum(minutes_cap(ot), mm[j] * f)

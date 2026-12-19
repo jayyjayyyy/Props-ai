@@ -43,3 +43,21 @@ def test_team_shot_spread_is_light():
     assert abs(sh(new).mean() / sh(old).mean() - 1) < 0.02
     assert sh(new).var() < 0.7 * sh(old).var()
     assert sh(new).var() < 1.8 * sh(new).mean()
+
+
+def test_nba_game_spread_widened_without_moving_players():
+    """Dec 19 2026: NBA game totals and margins were too narrow (total spread 14.3 where the
+    sim's own miss was 18-19). The extra spread is on the game score only, so player stats
+    still read the core team score."""
+    from bsim import nba
+    from tests.test_sim_level_dec18 import _nba_data
+    assert nba.DEFAULTS["gameSd"] == 3.9 and nba.DEFAULTS["sideSd"] == 6.4
+    assert nba.OLD_SHAPE["gameSd"] == 0.0 and nba.OLD_SHAPE["sideSd"] == 0.0
+    D, g = _nba_data()
+    new = nba.simulate(D, g, n=20000, seed=6)
+    old = nba.simulate(D, g, n=20000, seed=6, gameSd=0.0, sideSd=0.0)
+    assert 1.15 < new["total"].std() / old["total"].std() < 1.45
+    assert 1.2 < new["margin"].std() / old["margin"].std() < 1.5
+    assert abs(new["total"].mean() - old["total"].mean()) < 0.5
+    pts = lambda R: np.array([float(np.std(st["pts"])) for st in R["sides"][0]["stats"]])
+    assert np.allclose(pts(new), pts(old), rtol=0.05, atol=0.15)
