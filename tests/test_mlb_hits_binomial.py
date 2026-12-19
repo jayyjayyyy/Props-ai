@@ -28,3 +28,11 @@ def test_hits_over_half_is_higher_than_the_poisson_said():
     # too few tries to mean anything: the old curve
     c, _ = model.model_prob(vals, 0.5, "Over", "Hits", sport="MLB", trials=1.0)
     assert c == pois and not math.isnan(c)
+
+
+def test_total_bases_spread_wider_than_a_poisson():
+    assert model.nb_phi("Total Bases", "MLB") > 0.6
+    vals = [0, 1, 4, 0, 2, 1, 0, 5, 1, 0, 2, 1]
+    p, _ = model.model_prob(vals, 0.5, "Over", "Total Bases", sport="MLB")
+    lam = sum(vals) / len(vals)
+    assert p < 1 - math.exp(-lam)            # more 0-for nights than a Poisson

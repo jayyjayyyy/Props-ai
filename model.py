@@ -354,6 +354,11 @@ NB_SPORTS = {"NBA", "NCAAB"}
 NB_SHAPE_SPORT = {
     "NHL": {"Shots on Goal": 10.0, "Points": 3.0, "Goals": 0.75, "Assists": 1.5, "Blocked Shots": 4.0},
     "NFL": {"Receptions": 15.0, "Anytime TD": 2.0},
+    # Total bases come in lumps (a home run is four), so they spread far more than a Poisson:
+    # on 2025-26 Retrosheet games a Poisson said Over 0.5 65-66% where 60-63% happened; with
+    # shape 1.43 (overdispersion 0.7) Brier fell at 0.5, 1.5 and 2.5 in both seasons
+    # (Over 1.5: 0.2452 to 0.2410, 0.2341 to 0.2298).
+    "MLB": {"Total Bases": 1.43},
 }
 
 
