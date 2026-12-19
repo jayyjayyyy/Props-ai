@@ -256,7 +256,7 @@ spreads do not change: against the closing lines the sim's total misses by 10.6 
 where the line misses by 10.3, and its Over chance averaged 50.4% with 51.3% going over.
 
 What is left: means still run about 5% over on yards while the medians are right, because the
-sim's top end is too fat (actual lands in its top tenth 9% of the time, bottom tenth 12-14%).
+sim's top end is too fat (actual lands in its bottom tenth 12-16% of the time).
 The biggest projections are still the most overstated (a receiver projected for 84 yards
 averaged 73). Tried and dropped: scaling targets per dropback down (quarterbacks went 11% low),
 pulling passing efficiency toward the league, more usage noise, more early exits.
