@@ -451,6 +451,16 @@ def hero_html(rows, title="Tonight's plays"):
             f'<div><b>{thin}</b><span>Thin books</span></div></div></section>')
 
 
+# Plain names for the data calls the warning can name (function names otherwise read as jargon:
+# "espn day fetch ×32").
+FEED_NAMES = {"core.read_chunk": "saved boards", "core.load_boards": "saved boards",
+              "core._espn_day_fetch": "ESPN scores", "core.espn_day": "ESPN scores",
+              "core.news": "ESPN news", "core.roster_info": "ESPN rosters",
+              "core.gamelog": "ESPN game logs", "core.team_games": "ESPN schedules",
+              "core.box_stats": "ESPN box scores", "core.injuries": "injury report",
+              "core.weather": "weather", "core.kalshi_board": "Kalshi prices"}
+
+
 def health_banner():
     """Visible when a data call failed recently or the scheduled pull has gone quiet."""
     import core
@@ -463,9 +473,7 @@ def health_banner():
         detail = f" — {last['detail']}" if last.get("detail") else ""
         cnt = f" ×{last['count']}" if last.get("count", 1) > 1 else ""
         where = str(last.get('where') or 'data call')
-        where = {"core.read_chunk": "saved boards",
-                 "core.load_boards": "saved boards"}.get(
-                     where, where.removeprefix("core.").replace("_", " "))
+        where = FEED_NAMES.get(where, where.removeprefix("core.").lstrip("_").replace("_", " "))
         bits.append(f"{n} data issue{'s' if n != 1 else ''} in the last hour "
                     f"(last: {where}{detail}{cnt})")
     warns = list(getattr(core, "KALSHI_WARNINGS", []) or [])
