@@ -115,10 +115,33 @@ the player props. A 50/50 mix of the two on the moneyline sat between them.
 
 ## Not done yet
 
-The live app does not call this sim. Its MLB props still come from the stats model and the light
-game sim. To connect it, the app needs each night's lineups and probable starters and the season's
-box lines for every player in them. ESPN's MLB box scores are the likely source, but their field
-names cannot be checked from here and there are no MLB games until spring training. The plan: once
-spring games are captured (props_player_game_logs fills from finals), map those fields to the
-inputs above, run this walk-forward on the captured lines, then add MLB to `engine.prop_checks`
-(Hits, Total Bases, Strikeouts) and the Sim tab.
+The live app does not call this sim yet. Its MLB props still come from the stats model and the
+light game sim.
+
+### Live data (Dec 19 2026): done
+
+ESPN's MLB box score has AB, H, HR, BB and K per batter and no doubles, triples, hit by pitch or
+plate appearances; the pitching lines have no batters faced and no hit by pitch. The same summary's
+play-by-play has every plate appearance with its batter, pitcher and the batter's side, so
+`bsim/mlb_espn.py` counts the sim's lines from it:
+
+- `game_lines(summary)`: per-game batting lines (PA, AB, H, 2B, 3B, HR, BB, SO, HBP, batting order)
+  and pitching lines (TBF, H, 2B, 3B, HR, BB, SO, HBP, GS), plus each player's bats / throws. The
+  result of a plate appearance comes from the in-play pitch's own type (single, double, triple,
+  home run, hit by pitch) and otherwise from the first result word of its narrative ("struck out",
+  "walked"). On four saved games (tests/fixtures/espn_mlb) every batter's and pitcher's AB, H, HR,
+  BB and K match ESPN's box score exactly.
+- `backfill_5wk.player_rows` stores these next to ESPN's own stats with an `x_` prefix (`x_bPA`,
+  `x_b2B`, `x_pTBF`, `x_bats`, ...), so the daily backfill fills them from the first spring game.
+- `logs_from_rows(rows)` turns stored rows back into `mlb.build`'s inputs; `probables(event)` reads
+  the probable starters off the scoreboard; `usual_lineup(...)` gives a team's usual nine for nights
+  when the real lineup isn't posted; `PARK` maps ESPN abbreviations to the tables' park codes.
+
+### Not done yet
+
+- Season history: the backfill keeps about five weeks. On opening day the sim needs last season's
+  lines, so run the backfill once over the 2026 season (about 2,400 summaries, no odds credits)
+  before then, or seed from the Retrosheet files with a name match to ESPN ids.
+- Posted lineups: ESPN summaries carry the lineup once it is out; until then `usual_lineup` stands in.
+- Hooking up: add MLB to `engine.prop_checks` (Hits, Total Bases, Strikeouts) and the Sim tab, then
+  run this walk-forward on the first weeks of captured lines before the sim counts on the board.

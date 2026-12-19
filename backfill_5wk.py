@@ -356,7 +356,44 @@ def player_rows(league, game, summary, fetched_at=None):
                         row["stats"][("p_" + k) if pitching else k] = v
     for row in by_player.values():
         row["played"] = _played(row["stats"], row["did_not_play"])
+    if league == "MLB":
+        _add_mlb_sim_lines(by_player, summary)
     return list(by_player.values())
+
+
+# The MLB sim (bsim/mlb.py) is built from per-game lines the box score lacks (plate
+# appearances, doubles, triples, hit by pitch, batters faced, batter side). They are counted
+# from the summary's play-by-play (bsim/mlb_espn.py) and stored next to ESPN's own stats with
+# an "x_" prefix, so stat_value / model.value never see them.
+MLB_X_BAT = ("PA", "AB", "H", "2B", "3B", "HR", "BB", "SO", "HBP")
+MLB_X_PIT = ("TBF", "H", "2B", "3B", "HR", "BB", "SO", "HBP", "GS")
+
+
+def _add_mlb_sim_lines(by_player, summary):
+    try:
+        from bsim import mlb_espn
+        lines = mlb_espn.game_lines(summary)
+    except Exception as e:  # never lose the box-score rows over the extra fields
+        print(f"  MLB play-by-play lines skipped: {e}")
+        return
+    for pid, row in by_player.items():
+        st = row["stats"]
+        b, p = lines["bat"].get(pid), lines["pit"].get(pid)
+        if b:
+            for k in MLB_X_BAT:
+                st[f"x_b{k}"] = int(b.get(k) or 0)
+            if b.get("order") is not None:
+                st["x_order"] = b["order"]
+        if p:
+            for k in MLB_X_PIT:
+                st[f"x_p{k}"] = int(p.get(k) or 0)
+        bats, throws = lines["hands"].get(pid) or (None, None)
+        if bats:
+            st["x_bats"] = bats
+        if throws:
+            st["x_throws"] = throws
+        if b or p:
+            st["x_check"] = len([k for k in lines["check"] if k[0] == pid])
 
 # ---------- HTTP (stdlib only: the job runs anywhere, no pip install) ----------
 def http_get_json(url, params=None, timeout=30, retries=3, sleep=time.sleep):
