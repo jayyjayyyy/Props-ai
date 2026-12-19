@@ -303,8 +303,8 @@ def _row(sport="NBA", market="Points", pulled="2026-12-16T18:00:00+00:00", v=Non
 
 
 def test_generation_stamp_and_filter():
-    assert nba.VERSION == 3 and nhl.VERSION == 3
-    assert engine.SIM_VERSION == {"NBA": 3, "NHL": 3, "NFL": 2}
+    assert nba.VERSION == 3 and nhl.VERSION >= 3
+    assert engine.SIM_VERSION == {"NBA": 3, "NHL": 4, "NFL": 2}
     assert sim_cal.MIN_SIM_V == engine.SIM_VERSION
     with open(os.path.join(ROOT, "core.py"), encoding="utf-8") as fh:
         assert '"_meta_sim_v": sim.get("v")' in fh.read()

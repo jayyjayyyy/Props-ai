@@ -421,3 +421,47 @@ starts collecting from the first board pulled with this code.
   worse than no handout.
 - A tighter NHL team shot night (`gkShot`): helped skaters slightly, but it also sets
   the spread of team totals and saves, which this pass did not re-check.
+
+## Dec 19: NHL top scorers' assists, and a real-lines check
+
+**NHL assists.** Broken down by how much the sim expects a skater to score, the bottom half
+of the lineup was level but a team's top scorers came out short on assists: the top tenth
+averaged 0.59 assists a game in the sim against 0.70 in their own season average and 0.69
+in the games (2025-26, Dec-Mar). Goals and shots were level. The cause: a skater can never
+assist his own goal, so the sim only gives him assists on his teammates' goals, but his
+assist weight was his plain season rate, which was earned the same way. For a player who
+scores an eighth of his team's goals that took an eighth off his assists. His weight is now
+divided by (1 - his share of the team's expected goals) (`aOwn`); a team's total assists and
+every goal are unchanged.
+
+| Season (skaters 12+ min) | Brier, points Over 0.5: before / after | Brier, assists Over 0.5: before / after |
+|---|---|---|
+| 2024-25 | 0.21057 / 0.21040 | 0.18105 / 0.18077 |
+| 2025-26 | 0.21123 / 0.21082 | 0.18198 / 0.18156 |
+| 2026-27 to Dec 18 | 0.21263 / 0.21230 | 0.18304 / 0.18247 |
+
+Tried and dropped: no shrink on the assist weights, a power on them (both took assists from
+the bottom of the lineup, which was already right), and a tighter team shot night or skater
+shot night. NHL generation is now 4 (`VERSION`, `sim_cal.MIN_SIM_V`).
+
+Still off: for the top scorers the sim's average is now about right, but their chance of at
+least one point is 3-4 points low (0.62 said, 0.66 went this season), so their point nights
+come out too clumped. On the graded NHL props (Dec 13-18) the sim is still 4 points under the
+books on points and 5 on assists; the app holds the sim to 20% of the blend, so the blended
+price was level with the books.
+
+**NBA on real lines, Dec 13-17** (`scripts/real_line_replay.py`), priced with the current sim
+from games before each date:
+
+| | Props | Went over | Books | Sim | Brier books | Brier sim | Brier 20/80 |
+|---|---|---|---|---|---|---|---|
+| Points | 2,183 | 0.497 | 0.490 | 0.492 | 0.2401 | 0.2407 | 0.2394 |
+| Pts+Reb+Ast | 1,602 | 0.504 | 0.518 | 0.511 | 0.2477 | 0.2486 | 0.2472 |
+| Rebounds | 1,017 | 0.429 | 0.483 | 0.480 | 0.2292 | 0.2325 | 0.2292 |
+| Assists | 595 | 0.487 | 0.486 | 0.470 | 0.2389 | 0.2435 | 0.2391 |
+
+The app's live NBA Points record trailed the books (0.2418 against 0.2403) because the old sim
+said Over 0.447 on average where 0.493 happened; the current sim's 20/80 blend is ahead of the
+books on the same props. A shift on the calibration curve for assists and threes, fitted on
+four nights and tested on the fifth, made every held-out night worse or no better, so the
+curve is left to the scheduled refit.
