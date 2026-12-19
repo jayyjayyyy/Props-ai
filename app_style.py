@@ -768,6 +768,10 @@ BASE_CSS = """
   .roi-row .nm {color: var(--chalk); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
   .roi-track {height: 8px; border-radius: 99px; background: rgba(154,171,188,.15); position: relative;}
   .roi-track i {position: absolute; top: 0; height: 100%; border-radius: 99px;}
+  .lean-row {grid-template-columns: minmax(0,1.6fr) minmax(0,1fr) 84px; align-items: start;}
+  .lean-row .nm {white-space: normal; line-height: 1.25;}
+  .lean-row .roi-track {margin-top: 6px;}
+  .lean-n {display: block; color: var(--fog); font-size: .72rem;}
   .cal-panel {background: #101C2C; border: 1px solid rgba(245,193,74,.35); border-radius: 14px;
       padding: 8px 10px 4px; max-width: 520px;}
   .cal-svg {width: 100%; height: auto; max-height: 240px; display: block;}

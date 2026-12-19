@@ -2742,6 +2742,7 @@ def track_record():
         except Exception:
             pass
         accuracy_check_panel()
+        over_lean_panel()
         st.subheader("Calibration")
         st.caption("If the chances are accurate, the dots sit on the green line.")
         done["bucket"] = _pd().cut(done["prob"], [0, .4, .5, .55, .6, .65, .7, .75, .8, 1.0])
@@ -2996,6 +2997,35 @@ def accuracy_check_panel(rows=None):
         "Night": n["night"], "Bets": n["bets"], "Games": n["games"],
         "App": f"{n['app']:.4f}", "Books": f"{n['books']:.4f}", "Closer": mark[n["winner"]]}
         for n in acc["nights"]]), width="stretch", hide_index=True)
+
+
+def over_lean_panel(rows=None):
+    """Did the Over chances match how often Overs hit? The sim's lean, per sport and market."""
+    try:
+        lean = experience.over_lean(core.validation_rows() if rows is None else rows)
+    except Exception as e:
+        core.log_fail("app", e)
+        return
+    if not lean.get("all"):
+        return
+    st.subheader("⚖️ Over/under lean")
+    st.caption("The Over chance the sim gave next to how often the Over hit, one player's market in "
+               "one game counted once. A bar to the left means it leaned Under, to the right Over.")
+    new = lean.get("new") or []
+    if new:
+        st.caption("Since the sim fix (results priced by the current sim only):")
+        st.markdown(ui_panels.lean_bars(new), unsafe_allow_html=True)
+        with st.expander("Every graded result, old sim included"):
+            st.markdown(ui_panels.lean_bars(lean["all"]), unsafe_allow_html=True)
+    else:
+        st.markdown(ui_panels.lean_bars(lean["all"]), unsafe_allow_html=True)
+        st.caption("These were priced before the sim fix. Results from the fixed sim show here "
+                   "on their own once games are graded.")
+    with st.expander("The app's shown number and the books' on the same bets"):
+        st.caption("App (what the cards show)")
+        st.markdown(ui_panels.lean_bars(new or lean["all"], "app"), unsafe_allow_html=True)
+        st.caption("Books (no-vig)")
+        st.markdown(ui_panels.lean_bars(new or lean["all"], "books"), unsafe_allow_html=True)
 
 
 def side_cell(r, solo=False):
@@ -7350,6 +7380,7 @@ def render_demo():
     best_parlay_section(60)
     st.subheader("Sport and market ROI")
     st.markdown(ui_panels.roi_bars(demo_board.roi_rows()), unsafe_allow_html=True)
+    over_lean_panel(demo_board.lean_rows())
     st.subheader("Calibration")
     st.caption("Bottom axis is the model's chance. Side axis is how often those picks hit. "
                "The green line is perfect calibration.")

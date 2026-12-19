@@ -41,3 +41,57 @@ def test_runner_up_parlays_fold_under_the_best_one():
     sec = app[app.index("def best_parlay_section("):app.index("def parlay_tab(")]
     assert "more = st.expander(" in sec and "box = st if more is None else more" in sec
     assert "box.button(" in sec and "Two more 5-leg options below." not in sec
+
+
+# ---------- over/under lean panel ----------
+
+def _lean_row(sport, market, side, p_side, won, i, v=None):
+    bp = {"_meta_raw_sim_prob": p_side}
+    if v is not None:
+        bp["_meta_sim_v"] = v
+    return {"sport": sport, "market": market, "side": side, "result": "win" if won else "loss",
+            "event_id": f"g{i}", "selection": f"P{i}", "prob_db": p_side, "market_prob": 0.5, "book_probs": bp}
+
+
+def test_over_lean_reads_both_sides_in_over_space_and_counts_a_prop_once():
+    import sys
+    sys.path.insert(0, ROOT)
+    import experience
+    rows = []
+    for i in range(40):
+        over_hit = i < 20                                   # Overs hit half the time
+        rows.append(_lean_row("NBA", "Points", "Over", 0.45, over_hit, i))
+        rows.append(_lean_row("NBA", "Points", "Under", 0.55, not over_hit, i))   # the same prop's Under
+        rows.append(_lean_row("NBA", "Points", "Under", 0.55, not over_hit, i))   # ...and an alternate line
+    out = experience.over_lean(rows)
+    (line,) = out["all"]
+    assert line["props"] == 40                              # 120 rows, 40 props
+    assert abs(line["sim"] - 0.45) < 1e-9 and abs(line["went"] - 0.5) < 1e-9    # leaning Under by 5
+    assert abs(line["sim_went"] - 0.5) < 1e-9 and abs(line["books"] - 0.5) < 1e-9
+    assert out["new"] == []                                 # nothing priced by the fixed sim yet
+    # Rows stamped by the current sim are also shown on their own.
+    new = [_lean_row("NBA", "Points", "Over", 0.49, i < 20, 100 + i, v=2) for i in range(30)]
+    out = experience.over_lean(rows + new)
+    assert out["new"][0]["props"] == 30 and abs(out["new"][0]["sim"] - 0.49) < 1e-9
+    assert out["all"][0]["props"] == 70
+    # Too few props, sides that are not over/under, and junk rows are left out.
+    few = [_lean_row("NHL", "Goals", "Over", 0.3, False, 500 + i) for i in range(5)]
+    ml = [_lean_row("NBA", "Moneyline", "Home", 0.6, True, 600 + i) for i in range(40)]
+    assert experience.over_lean(few + ml + [None, "x"]) == {"all": [], "new": []}
+
+
+def test_lean_bars_say_which_way_and_by_how_much():
+    import sys
+    sys.path.insert(0, ROOT)
+    import ui_panels
+    html = ui_panels.lean_bars([
+        {"sport": "NBA", "market": "Points", "props": 80, "sim": 0.45, "sim_went": 0.49},
+        {"sport": "NFL", "market": "Receptions", "props": 40, "sim": 0.48, "sim_went": 0.38},
+        {"sport": "NHL", "market": "Goals", "props": 40, "sim": 0.30, "sim_went": 0.302},
+        {"sport": "MLB", "market": "Hits", "props": 40, "sim": None, "sim_went": None}])
+    assert "4 pts under" in html and "10 pts over" in html and ">even<" in html
+    assert "said 45%, went 49%" in html and "80 props" in html and "MLB" not in html
+    assert html.count("right:50%") == 2 and html.count("left:50%") == 1      # under goes left
+    assert ui_panels.lean_bars([]) == "" and ui_panels.lean_bars(None) == ""
+    app = _src("app.py")
+    assert "over_lean_panel()" in app and "def over_lean_panel(rows=None):" in app

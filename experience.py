@@ -889,3 +889,62 @@ def bottom_line(r, unit_dollars=None):
     if be is not None and p is not None and p < be:
         return f"Skip: {prob_s} to hit, but this price needs {be:.0f}%."
     return "Skip: not enough edge at this price."
+
+
+# ---------- over/under lean: what Over chance was given vs how often Overs hit ----------
+
+OVER_SIDES = {"Over": True, "Yes": True, "Under": False, "No": False}
+
+
+def over_lean(rows, min_props=25, top=12):
+    """Per sport and market: the Over chance the sim, the app and the books gave, next to how
+    often the Over actually hit. A sim that says 45% where 49% hit is leaning Under by 4 points.
+
+    Both sides of a prop are graded and every alternate line too, so rows are put in Over space
+    (an Under row's chance and result are flipped) and one player's market in one game counts
+    once. Returns {"all": [...], "new": [...]}: "new" holds only rows priced by the current
+    generation of a sport's simulator (stamped _meta_sim_v), so a fix shows up on its own.
+    Each line: sport, market, props, went, sim, app, books (None where a number is missing)."""
+    import learn
+    import sim_cal
+    rows = [r for r in rows or [] if isinstance(r, dict) and r.get("result") in ("win", "loss", "hit")
+            and r.get("side") in OVER_SIDES]
+    acc = {"all": defaultdict(lambda: defaultdict(float)), "new": defaultdict(lambda: defaultdict(float))}
+    for r, w in zip(rows, learn.group_weights(rows)):
+        over = OVER_SIDES[r["side"]]
+        bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+        flip = lambda v: None if v is None else (v if over else 1.0 - v)
+        y = 1.0 if (r["result"] in ("win", "hit")) == over else 0.0
+        vals = {"sim": flip(_share(bp.get("_meta_raw_sim_prob", r.get("sim_prob")))),
+                "app": flip(_share(r.get("prob_db", r.get("prob")))), "books": flip(_share(r.get("market_prob")))}
+        if vals["sim"] is None and vals["app"] is None:
+            continue
+        key = (str(r.get("sport") or ""), str(r.get("market") or ""))
+        # Rows are only stamped from the sim fix on (generation 2 up); sim_cal names the
+        # generation each sport needs once that fix is merged.
+        need = getattr(sim_cal, "MIN_SIM_V", {}).get(key[0], 2)
+        v = _num(bp.get("_meta_sim_v"))
+        for name in ("all", "new") if (v is not None and v >= need) else ("all",):
+            b = acc[name][key]
+            b["w"] += w
+            b["y"] += w * y
+            for k, x in vals.items():
+                if x is not None:
+                    b[k] += w * x
+                    b[k + "_w"] += w
+                    b[k + "_y"] += w * y
+    out = {}
+    for name, groups in acc.items():
+        lines = []
+        for (sport, market), b in groups.items():
+            if b["w"] < min_props:
+                continue
+            line = {"sport": sport, "market": market, "props": int(round(b["w"])), "went": b["y"] / b["w"]}
+            for k in ("sim", "app", "books"):
+                line[k] = b[k] / b[k + "_w"] if b[k + "_w"] >= min_props else None
+                # scored against the Over rate of the same rows that carry this number
+                line[k + "_went"] = b[k + "_y"] / b[k + "_w"] if b[k + "_w"] >= min_props else None
+            lines.append(line)
+        lines.sort(key=lambda x: -x["props"])
+        out[name] = lines[:top]
+    return out
