@@ -2251,14 +2251,20 @@ GUARD_CAP = 0.05        # default: never more than 5 points from the market
 # learner can still loosen a market's cap, judged against this tighter default.
 GUARD_CAP_MARKET = {("NHL", "Moneyline"): 0.01, ("NHL", "Spread"): 0.01,
                     ("NFL", "Moneyline"): 0.01, ("NFL", "Spread"): 0.01,
-                    ("NFL", "Game Total"): 0.01, ("NFL", "Team Total"): 0.01}
+                    ("NFL", "Game Total"): 0.01, ("NFL", "Team Total"): 0.01,
+                    # Dec 19 follow-up: team totals in NBA (148 lines: books 0.2504, app 0.2532,
+                    # held 0.2507) and NHL (90 lines: books 0.2347, app 0.2361, held 0.2344).
+                    ("NBA", "Team Total"): 0.01, ("NHL", "Team Total"): 0.01}
 
 
 # First-half, first-quarter and first-period lines too ("1H Spread", "1Q Total", "1P Total"):
 # on the graded boards the books beat the app on every NFL period line priced so far
 # (1Q total 0.2244 vs 0.2505, 1H total 0.2493 vs 0.2639) and on the NHL first-period
 # total (0.2334 vs 0.2350, 60 lines).
-GUARD_TIGHT_PERIODS = {"NFL": ("1H", "1Q"), "NHL": ("1P",)}
+# NBA halves and quarters too (326 graded lines): 1H total books 0.2509 / app 0.2606 / held
+# 0.2511, 1H spread 0.2518 / 0.2546 / 0.2526, 1Q total 0.2504 / 0.2525 / 0.2506, 1Q spread
+# 0.2499 / 0.2519 / 0.2509.
+GUARD_TIGHT_PERIODS = {"NFL": ("1H", "1Q"), "NHL": ("1P",), "NBA": ("1H", "1Q")}
 _PERIOD_BASE = {"Moneyline": "Moneyline", "Spread": "Spread", "Total": "Game Total",
                 "Team Total": "Team Total"}
 
