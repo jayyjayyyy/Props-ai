@@ -159,15 +159,19 @@ def _cat(rng, W, mask):
 #   3% for a big one); the sim almost never said so. His targets go to unlisted players.
 # - qbExit: the starter throws about 96% of his team's passes over a season, not 99%.
 # - vacPos: half as much of an absent player's share goes to his position group as before.
+# Dec 19 2026 (same weeks): catchSd 0.6 (from 0.75), one catch's yards were too spread out;
+# passing and receiving yards CRPS better in both seasons. anchorPrice: with the market blend on,
+# lean toward the books' price along the sim's own spread of scores, not the line number; the
+# sim on a closing total called the Under 51% (games went Over 51.3%), now 50.0%.
 # OLD_SHAPE is the set before, kept so scripts can replay it side by side.
 OLD_SHAPE = {"othT": 0.0, "othC": 0.0, "othTd": 0.0, "othRtd": 0.0, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
              "effW": 1.0, "prW": 1.0, "defTd": 0.0, "catchScale": 1.0, "idle": (0.0, 0.0), "vacPos": 0.5,
-             "qbExit": 0.028}
+             "qbExit": 0.028, "catchSd": 0.75, "anchorPrice": False}
 DEFAULTS = {"othT": 0.13, "othC": 0.085, "othTd": 0.135, "othRtd": 0.05, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
             "effW": 1.0, "prW": 0.5, "defTd": 0.10, "catchScale": 0.96, "idle": (0.07, 0.03), "vacPos": 0.25,
-            "qbExit": 0.055}
+            "qbExit": 0.055, "catchSd": 0.6, "anchorPrice": True}
 OTH_YPR = 0.92          # an unlisted receiver's yards per catch next to the listed ones'
-VERSION = 2             # bumped when the level changes enough that old graded results no longer describe it
+VERSION = 3             # bumped when the level changes enough that old graded results no longer describe it (3: Dec 19 2026)
 
 RUSH_YDS_FLOOR = -10.0   # a rusher's game total essentially never goes below this
 
@@ -199,6 +203,7 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
     OTH_T, OTH_C = float(opts.get("othT", DEFAULTS["othT"])), float(opts.get("othC", DEFAULTS["othC"]))
     OTH_TD, OTH_RTD = float(opts.get("othTd", DEFAULTS["othTd"])), float(opts.get("othRtd", DEFAULTS["othRtd"]))
     TGT_RATE = float(opts.get("tgtRate", DEFAULTS["tgtRate"]))
+    YSD = float(opts.get("catchSd", DEFAULTS.get("catchSd", 0.75)))   # spread of one catch's yards (log scale)
     DEF_TD, CATCH = float(opts.get("defTd", DEFAULTS["defTd"])), float(opts.get("catchScale", DEFAULTS["catchScale"]))
     H, A = context(D, g, "home", opts), context(D, g, "away", opts)
     wx = weather_fx(weather, g.get("roof"))
@@ -218,8 +223,30 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
     em_h, em_a = max(6, eh), max(6, ea)
     w = marketWeight or 0
     if w > 0 and g.get("total") is not None and g.get("spread") is not None:
-        Tm = (1 - w) * model_total + w * g["total"]
-        Mm = (1 - w) * model_margin + w * g["spread"]
+        T_line, M_line = float(g["total"]), float(g["spread"])
+        if opts.get("anchorPrice", DEFAULTS["anchorPrice"]) and not opts.get("_pilot"):
+            # Lean toward what the books' price says, along the sim's own spread of scores, not
+            # toward the line number itself. NFL totals lean right (a few shootouts), so a sim
+            # whose average sits on a 44.5 line still calls the Under about 51%; over 339 games
+            # (2025-26) the Over went 51.3%. Same idea as the NHL sim's anchor.
+            pilot = simulate(D, {k: v for k, v in g.items() if k not in ("total", "spread")}, n=min(n, 4000),
+                             seed=seed + 101, out=out, weather=weather,
+                             **{k: v for k, v in opts.items() if k != "out"}, _pilot=True)
+            from statistics import NormalDist
+            nd = NormalDist()
+            tot, mar = pilot["total"].astype(float), pilot["margin"].astype(float)
+            for arr, line, fair, key in ((tot, T_line, g.get("fairO"), "T"), (mar, M_line, g.get("fairS"), "M")):
+                p_sim = (float(np.mean(arr > line)) + 0.5 * float(np.mean(arr == line)))
+                p_sim = min(max(p_sim, 0.02), 0.98)
+                fair = min(max(float(fair if fair is not None else 0.5), 0.02), 0.98)
+                # moving the sim's own scores by this much makes its chance at the line match the books'
+                shift = (nd.inv_cdf(fair) - nd.inv_cdf(p_sim)) * (float(arr.std()) or 1.0)
+                if key == "T":
+                    T_line = model_total + shift
+                else:
+                    M_line = model_margin + shift
+        Tm = (1 - w) * model_total + w * T_line
+        Mm = (1 - w) * model_margin + w * M_line
         eh, ea = (Tm + Mm) / 2, (Tm - Mm) / 2
     drives_exp = ((H["plays"] + A["plays"]) / 2) / 5.6
     sides = [{"c": H, "e": max(6, eh), "key": "home", "yf": math.sqrt(max(6, eh) / em_h)},
@@ -388,7 +415,7 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
                 M = int(rc.max())
                 if M:
                     zz = rng.standard_normal((M, N))
-                    yy = np.maximum(-3, per * np.exp(0.75 * zz - 0.28))
+                    yy = np.maximum(-3, per * np.exp(YSD * zz - YSD * YSD / 2))
                     y = (yy * (np.arange(M)[:, None] < rc)).sum(axis=0)
                 else:
                     y = np.zeros(N)

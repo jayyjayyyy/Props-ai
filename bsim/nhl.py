@@ -228,7 +228,8 @@ DRESS_LISTED = 0.985      # share of a team's shots taken by listed skaters (17.
 # should not train the calibration curve (sim_cal.MIN_SIM_V). 2: Dec 2026, dress rates.
 # 4: Dec 19 2026, assists no longer short for a team's top scorers (aOwn).
 # 5: Dec 19 2026, team shots, totals and saves no longer too spread out (gkShot, paceK).
-VERSION = 5
+# 6: Dec 19 2026, team goals no longer short (teamLvl) and regulars' shots 2% lower (sogLvl).
+VERSION = 6
 
 
 def dress_rate(played_dates, team_dates):
@@ -392,16 +393,24 @@ def empty_net_addons(margin, rng, p_pull=0.65, p_lead=0.16, p_trail=0.06):
 # from 2 points low to within half a point, with better Brier and CRPS. OLD_SHAPE is the
 # earlier set, for side-by-side replays.
 OLD_SHAPE = {"toiSd": 0.1, "sogK": 6, "dress": False, "tierPrior": False, "prFloor": 0.05, "goalLvl": 1.0,
-             "aOwn": False, "gkShot": 15, "paceK": 30}
+             "aOwn": False, "gkShot": 15, "paceK": 30, "teamLvl": 1.0, "sogLvl": 1.0}
 # Dec 19 2026: the shared game noise (pace, paceK) and each team's shot night (gkShot) made a
 # team's shots three times as spread out as real games (variance 102 against 35 left over
 # after the sim's own miss) and game totals and goalie saves too wide with them. Both are
 # now light (200, from 30 and 15); goalLvl 0.95 (from 0.93) keeps skater points level.
+# Later Dec 19 2026 (walk-forward, 2025-26 every 3rd day Nov-Apr and 2026-27 Oct 25-Dec 18, 550
+# games): team goals came out 0.37 and 0.13 a game short of the box scores while the listed
+# skaters' goals were level, because only listed skaters scored. teamLvl 1.04 adds goals by
+# depth players and call-ups to the team score, no one's prop: Over 6.5 called 40.0% -> 43.5%
+# (went 47.8%) and 42.0% -> 45.4% (went 46.7%), total CRPS better both seasons, props unchanged.
+# Regulars' shots ran 1-2.5% high and their Over at their own average 1 point high in both
+# seasons; sogLvl 0.98 moves 2% of those shots to depth players (same team shots, saves, goals).
 DEFAULTS = {"a0": 0.05, "a1": 0.2, "hfa": 0.06, "kShrink": 150, "toiSd": 0.13, "sogK": 30, "gkShot": 200, "paceK": 200,
             "astPerGoal": 1.7,
             "shK": 150, "mw": 0, "oppW": 1, "b2b": 0.04,
             "eng": True, "engPull": 0.65, "engLead": 0.16, "engTrail": 0.06,
-            "gkMix": True, "blowToi": 0.04, "prFloor": 0.05, "tierPrior": True, "goalLvl": 0.95, "aOwn": True}
+            "gkMix": True, "blowToi": 0.04, "prFloor": 0.05, "tierPrior": True, "goalLvl": 0.95, "aOwn": True,
+            "teamLvl": 1.04, "sogLvl": 0.98}
 
 
 def _cat(rng, W, mask):
@@ -606,7 +615,8 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         tf, mj = s["_tf"], s["_mj"]
         R = s["rate"]
         rs = lambda k: np.array([r[k] for r in R], dtype=float)[:, None]
-        sog = rng.poisson(np.maximum(0, rs("sog") * mj * s["sScale"] * pace * tf * _own_night(rng, o, (P, N))))
+        sog = rng.poisson(np.maximum(0, rs("sog") * mj * s["sScale"] * float(o.get("sogLvl", DEFAULTS["sogLvl"]))
+                                     * pace * tf * _own_night(rng, o, (P, N))))
         sog = np.minimum(255, sog)
         if s.get("pGoalParts"):
             u = rng.random(N)
@@ -620,6 +630,9 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
             pg = np.minimum(0.35, s["shp"][:, None] * p_run / D["lg"]["sh"] * s.get("goalScale", 1.0) * GL)
         else:
             pg = np.minimum(0.35, s["shp"] * s["pGoal"] / D["lg"]["sh"] * s.get("goalScale", 1.0) * GL)[:, None]
+        SL = float(o.get("sogLvl", DEFAULTS["sogLvl"]) or 1.0)
+        if SL != 1.0:
+            pg = np.minimum(0.35, pg / SL)   # sogLvl moves shots, not goals: a listed skater keeps his goals
         goals = rng.binomial(sog, np.broadcast_to(pg, sog.shape))
         blk = np.minimum(255, rng.poisson(np.maximum(0, rs("blk") * mj * pace * rng.gamma(4, 1 / 4, (P, N)))))
         hit = np.minimum(255, rng.poisson(np.maximum(0, rs("hit") * mj * rng.gamma(3, 1 / 3, (P, N)))))
@@ -635,10 +648,21 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         s["sw"] = (aw * mj).T                                    # N x P assist weights (rate x ice time this game)
         s["hsog"], s["hg"], s["hblk"], s["hhit"], s["toi"] = sog, goals, blk, hit, mj
         s["shotsI"] = sog.sum(axis=0)
+        if SL < 1.0:
+            # the shots sogLvl took off the listed regulars go to depth players: same team shots and saves
+            s["shotsI"] = s["shotsI"] + rng.poisson(np.maximum(0, (1 / SL - 1) * s["shotsI"]))
         if o.get("dress", True):
             # The shots left for skaters not on the list still reach the other goalie.
             s["shotsI"] = s["shotsI"] + rng.poisson(np.maximum(0, s["shots"] * (1 - DRESS_LISTED) * pace * tf))
-        s["score"] = goals.sum(axis=0)
+        # Goals by skaters the sim doesn't list or credit (depth players, call-ups): real goals
+        # for the team score, no one's prop. Without them team goals came out short of the
+        # box scores while the listed skaters' goals were level (Dec 19 2026 walk-forward).
+        TL = float(o.get("teamLvl", DEFAULTS["teamLvl"]) or 1.0)
+        s["unl"] = (rng.poisson(np.maximum(0, (TL - 1) * float(np.mean(goals.sum(axis=0)))
+                                           * np.asarray(pace * tf, float) / max(float(np.mean(pace * tf)), 1e-9)),
+                                size=N).astype(np.int64) if TL > 1 else np.zeros(N, dtype=np.int64))
+        s["shotsI"] = s["shotsI"] + s["unl"]
+        s["score"] = goals.sum(axis=0) + s["unl"]
     # Empty-net goals count for the total, the team total, and the puck line. They are
     # real goals, so one skater on that side is credited. Shootouts are still separate.
     def credit(s, extra):
@@ -653,7 +677,7 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
             if mask.any():
                 idx, j = _cat(rng, W, mask)
                 np.add.at(s["hg"], (j, idx), 1)
-        s["score"] = s["hg"].sum(axis=0)
+        s["score"] = s["hg"].sum(axis=0) + s.get("unl", 0)
     # Empty-net goals count for the total, the team total, the puck line and player goals.
     for s in sides:
         s["eng_goals"] = np.zeros(N); s["ot_goals"] = np.zeros(N)
@@ -715,7 +739,7 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         og = opp["hg"].sum(axis=0) if len(opp["act"]) else 0
         # ENGs were not shots on this goalie; OT winner was. shotsI excludes
         # both credited extras, so add OT shot back and exclude ENG goals.
-        goals_on_goalie = np.maximum(0, og - opp.get("eng_goals", 0))
+        goals_on_goalie = np.maximum(0, og + opp.get("unl", 0) - opp.get("eng_goals", 0))
         shots_on_goalie = opp["shotsI"] + opp.get("ot_goals", 0)
         s["hsv"] = np.clip(shots_on_goalie - goals_on_goalie, 0, 255)
         # Starter-specific saves: if own goalie is questionable, saves only

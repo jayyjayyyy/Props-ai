@@ -575,3 +575,46 @@ The same check on NBA and on team totals (graded lines; Brier for books / app / 
 These get the 1-point default too. NBA full-game spread, total and moneyline keep the 5-point default: the app beat the books on the spread (0.2484 vs 0.2510) and on the game total since Dec 15.
 
 Tried and dropped: a "dud game" share for NFL yards props (any player can have a near-zero game). The stats model is 2–4 points high on alternate lines well below his average. But the best share differed between the 2025 and 2026 seasons, and the gain was under 0.001.
+
+## NFL and NHL, Dec 19 2026 (second pass)
+
+Walk-forward on public box scores, each day or week rebuilt from earlier games only.
+NFL: nflverse, 2025 weeks 6-18 and 2026 weeks 6-15 (339 games, closing lines from
+nflverse `games.csv`). Settings were chosen on 2025 and checked on 2026. NHL: 2025-26
+every third day Nov 1-Apr 12 (370 games) and 2026-27 every other day Oct 25-Dec 18 (180).
+
+**NFL one catch's yards (`catchSd` 0.75 -> 0.6).** Passing and receiving yards CRPS better
+in both seasons (passing -0.17% / -0.41%, receiving -0.36% / +0.09%). Lower rushing noise
+and a stronger yards-per-carry shrink helped 2025 and hurt 2026, so they were dropped.
+
+**NFL market blend (`anchorPrice`).** With the blend on, the sim leaned on the line number.
+NFL scores lean right, so a sim centred on the line still called the Under: on closing
+totals its Over chance averaged 48.9% while games went Over 51.3%. It now leans toward the
+books' chance at the line along its own spread of scores (as the NHL sim does) and averages
+50.0%. Brier at the closing line hardly moves either way: NFL closing totals and spreads are
+close to coin flips, and the model has no edge on them. Market weights were left alone; the
+differences between 0.8 and 0.9 were within noise.
+
+**NHL team goals (`teamLvl` 1.04).** Only listed skaters scored, so team goals came out
+0.37 (2025-26) and 0.13 (2026-27) a game short while the regulars' own goals were level.
+Goals by depth players and call-ups now count for the team score and no one's prop.
+
+| | Total bias | Over 5.5 said / went | Over 6.5 said / went | Total CRPS |
+|---|---|---|---|---|
+| 2025-26 before | -0.37 | 0.516 / 0.586 | 0.400 / 0.478 | 1.219 |
+| 2025-26 now | -0.16 | 0.551 / 0.586 | 0.435 / 0.478 | 1.206 |
+| 2026-27 before | -0.13 | 0.538 / 0.556 | 0.420 / 0.467 | 1.405 |
+| 2026-27 now | +0.08 | 0.572 / 0.556 | 0.454 / 0.467 | 1.402 |
+
+Raising the skaters' own goal level (`goalLvl` 1.0) gave the same totals but put the
+regulars' points 4-8% high, so it stays at 0.95. Moneyline Brier: 0.2473 before, 0.2472 now
+(4,000 runs a game; the 1,500-run difference was noise).
+
+**NHL regulars' shots (`sogLvl` 0.98).** They ran 2.5% and 1.0% high, and the Over at a
+player's own average was called about one point high in both seasons (0.445 vs 0.435, 0.449
+vs 0.439). Now 0.436 / 0.440. The 2% goes to depth players, so team shots, saves and goals
+are unchanged. Shots-on-goal Brier 0.2363 -> 0.2359 and 0.2349 -> 0.2346.
+
+NHL sim VERSION 6, NFL VERSION 3, so graded rows from the older sims don't train the
+calibration curve. Not changed: the live NFL board (one graded week, Dec 13-17) had passing
+Overs hitting 79% and rushing Unders 68%. That is too small a sample to tune on.
