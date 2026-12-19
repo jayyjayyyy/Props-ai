@@ -1243,16 +1243,30 @@ def placed_it(r, key):
         exposure_candidate_warnings([r], stake)
         # Odds and book side by side so Save stays in view without scrolling the menu.
         _oa, _ob = button_row(f"plc_{key}")
-        odds = _oa.text_input("Odds you got", value=r["best odds"], key=f"odd_{key}",
-                              help=f"The app saw {r['best odds']} at {r['book']}. If your book moved, "
-                                   "put what you actually got: your ROI uses it.")
-        book = _ob.text_input("Where", value=r["book"], key=f"bk_{key}")
+        odds_default, book_default = r["best odds"], r["book"]
+        _kq = ui_panels.kalshi_quote(r)
+        if _kq:
+            # The card's buy is the Kalshi contract ("That's your bet"), so the form starts
+            # there: the ask plus the fee, as American odds.
+            try:
+                import pricing
+                _cost = pricing.cost_per_contract(_kq["ask_cents"] / 100.0)
+                if 0 < _cost < 1:
+                    odds_default, book_default = american(1 / _cost), "Kalshi"
+            except Exception:
+                pass
+        odds = _oa.text_input("Odds you got", value=odds_default, key=f"odd_{key}",
+                              help=f"The app saw {odds_default} at {book_default}"
+                                   + (f" (Kalshi {_kq.get('action', 'YES')} {_kq['ask_cents']}¢ with the fee)"
+                                      if book_default == "Kalshi" and _kq else "")
+                                   + ". If the price moved, put what you actually got: your ROI uses it.")
+        book = _ob.text_input("Where", value=book_default, key=f"bk_{key}")
         if st.button("Save bet", key=f"sv_{key}", type="primary", width="stretch"):
             price = parse_odds(odds)
             if price is None:
                 st.error("Odds look off — use American odds like -110 or +125.")
             else:
-                err = place_bet(r, stake, price, book, seen_price=parse_odds(r["best odds"]), seen_book=r["book"])
+                err = place_bet(r, stake, price, book, seen_price=parse_odds(odds_default), seen_book=book_default)
                 if not err:
                     ui_guard.key_set(st.session_state.get("placed_keys")).add(pk(r))
                     st.session_state["placed_keys"] = ui_guard.key_set(
