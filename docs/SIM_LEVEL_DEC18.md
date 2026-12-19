@@ -465,3 +465,62 @@ said Over 0.447 on average where 0.493 happened; the current sim's 20/80 blend i
 books on the same props. A shift on the calibration curve for assists and threes, fitted on
 four nights and tested on the fifth, made every held-out night worse or no better, so the
 curve is left to the scheduled refit.
+
+## Dec 19, second pass: how spread out the games are
+
+The skater, shot and points checks above all looked at one player at a time. Looking at whole
+teams and games showed both sims had the width of the game wrong, in opposite directions.
+
+**NHL: too wide.** A team's shots in the sim spread with a variance of 102 a game against 35
+in real games, even counting what the sim misses on its average, so team totals, game totals and
+goalie saves all spread too far. Most of it was two shared draws: one pace for the game (gamma
+30) and one shot night for each team (gamma 15). Both are now light (200; `paceK`, `gkShot`),
+and `goalLvl` moves from 0.93 to 0.95 so skater points stay level (said Over 0.376, went 0.376).
+
+| 2025-26, Nov-Mar | Before | After |
+|---|---|---|
+| Team shots: sim variance / real (after the sim's miss) | 107.5 / 34.0 | 40.1 / 33.8 |
+| Goalie saves CRPS | 3.550 | 3.323 |
+| Game total CRPS / Brier Over 5.5 / Over 6.5 | 1.245 / 0.2542 / 0.2466 | 1.218 / 0.2493 / 0.2448 |
+| Team total CRPS | 0.954 | 0.942 |
+| Skater points Over his average, Brier | 0.2105 | 0.2103 |
+
+This season to Dec 18 moves the same way (game total Brier Over 5.5 0.2521 to 0.2457). The
+skater curves were refit for the narrower sim the same way as before, on 16,328 skater-games
+over three seasons, and kept only where the new curve scored better: assists (close calls ran
+1.6 points over), shots on goal (2.1 over) and hits (2.5 over, and in all three seasons).
+Goals, points and blocks keep their curves; saves keep theirs (their test lines sit too close
+to the sim's middle to read a slope). On the graded NHL props (Dec 13-18) the sim's points
+Over moved from 0.449 to 0.466 against the books' 0.488 (Brier 0.2403 to 0.2395), assists from
+0.325 to 0.345 (0.2229 to 0.2214). NHL generation 5.
+
+**NBA: too narrow.** Game totals spread 14.3 points in the sim where its miss on real games
+was 18-19, and margins 10 where it was 14-15; the books' alternate totals price about 20. The
+player shapes were fit with the team score as it was, so the extra spread goes on the game
+score only (`gameSd` 3.9 shared, `sideSd` 6.4 per side) and players keep reading the core
+score. Their numbers do not move.
+
+| | Total CRPS: before / after | Margin CRPS | Win Brier |
+|---|---|---|---|
+| 2025-26, 246 games | 11.011 / 10.821 | 8.017 / 7.859 | 0.1876 / 0.1885 |
+| 2026-27 to Dec 17, 199 games | 10.283 / 10.178 | 9.201 / 8.882 | 0.2470 / 0.2416 |
+
+Tried: widening the team score itself (`possSd`, `ppSd`) scored about the same on totals but
+moved player props (points Brier 0.2361 to 0.2367).
+
+**NFL: checked, left.** On 324 games (2025 weeks 6-18, 2026 weeks 6-15) with the closing lines
+blended in as live, the sim's game totals spread 15.1 points against a miss of 13.3 and margins
+14.0 against 12.0, so it is a little wide too. But the width comes from scoring drive by drive
+(touchdowns and field goals as counts), not from a noise setting: taking the team scoring noise
+(`teamNoise`) from 0.10 to 0 moved the spread by 0.4 points and every score by less than 0.001.
+Against the closing lines the sim's Over and cover chances score about the same as a coin flip
+(Brier 0.250 and 0.252), as expected when the line is blended in, so nothing changes here.
+
+**NHL win chances** after the spread change: Brier 0.2435 to 0.2420 (2025-26) and 0.2443 to
+0.2440 (this season).
+
+**How much the NBA sim should count on real lines (Dec 13-17).** Weighting the sim at 30-40%
+next to the books instead of 20% scored slightly better on points (0.2394 to 0.2391) and
+Pts+Reb+Ast, and slightly worse on assists and threes, with the best weight changing night to
+night. Too thin to change by hand; the learned blend (`engine.BLEND`) will move it once graded
+results from the new sims come in.

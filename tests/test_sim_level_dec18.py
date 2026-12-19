@@ -304,7 +304,7 @@ def _row(sport="NBA", market="Points", pulled="2026-12-16T18:00:00+00:00", v=Non
 
 def test_generation_stamp_and_filter():
     assert nba.VERSION == 3 and nhl.VERSION >= 3
-    assert engine.SIM_VERSION == {"NBA": 3, "NHL": 4, "NFL": 2}
+    assert engine.SIM_VERSION == {"NBA": 3, "NHL": 5, "NFL": 2}
     assert sim_cal.MIN_SIM_V == engine.SIM_VERSION
     with open(os.path.join(ROOT, "core.py"), encoding="utf-8") as fh:
         assert '"_meta_sim_v": sim.get("v")' in fh.read()
@@ -544,7 +544,9 @@ def test_correction_curves_match_the_fixed_sims():
     for k, (was, now) in {"fg3m": (0.151, 0.087), "hpts": (0.164, 0.015), "rec": (-0.167, 0.028),
                           "ryds+recyds": (-0.17, 0.013), "ptd": (-0.156, 0.012)}.items():
         assert dfs.OLD_CAL[k][0] == was and dfs.CAL[k][0] == now
-    small = [k for k in dfs.CAL if k not in ("td", "hsv", "hg")]
+    small = [k for k in dfs.CAL if k not in ("td", "hsv", "hg", "hhit")]
+    # Hits: three seasons of walk-forward close calls ran 1.5-3.6 points over (Dec 19 refit).
+    assert -0.12 < dfs.CAL["hhit"][0] < -0.09
     assert all(abs(dfs.CAL[k][0]) <= 0.1 for k in small), [(k, dfs.CAL[k][0]) for k in small]
     # A close call stays a close call: 50% raw comes out within 2.5 points of 50% (anytime TD aside).
     assert all(abs(dfs.calibrate(0.5, k) - 0.5) < 0.025 for k in small)
@@ -595,7 +597,7 @@ def test_nhl_role_priors_and_goal_level():
     from bsim import nhl
     assert nhl.toi_tier("F", 9.5) == "F0" and nhl.toi_tier("F", 15.0) == "F2" and nhl.toi_tier("D", 24.0) == "D3"
     assert nhl.DEFAULTS["tierPrior"] is True and nhl.OLD_SHAPE["tierPrior"] is False
-    assert nhl.DEFAULTS["goalLvl"] == 0.93 and nhl.OLD_SHAPE["goalLvl"] == 1.0
+    assert nhl.DEFAULTS["goalLvl"] == 0.95 and nhl.OLD_SHAPE["goalLvl"] == 1.0
     D, g = _nhl_data()
     full = nhl.simulate(D, g, n=8000, seed=3, goalLvl=1.0)
     low = nhl.simulate(D, g, n=8000, seed=3)

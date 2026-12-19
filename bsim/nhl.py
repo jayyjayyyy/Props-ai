@@ -227,7 +227,8 @@ DRESS_LISTED = 0.985      # share of a team's shots taken by listed skaters (17.
 # Bumped when the sim's level changes enough that results graded on the old numbers
 # should not train the calibration curve (sim_cal.MIN_SIM_V). 2: Dec 2026, dress rates.
 # 4: Dec 19 2026, assists no longer short for a team's top scorers (aOwn).
-VERSION = 4
+# 5: Dec 19 2026, team shots, totals and saves no longer too spread out (gkShot, paceK).
+VERSION = 5
 
 
 def dress_rate(played_dates, team_dates):
@@ -391,11 +392,16 @@ def empty_net_addons(margin, rng, p_pull=0.65, p_lead=0.16, p_trail=0.06):
 # from 2 points low to within half a point, with better Brier and CRPS. OLD_SHAPE is the
 # earlier set, for side-by-side replays.
 OLD_SHAPE = {"toiSd": 0.1, "sogK": 6, "dress": False, "tierPrior": False, "prFloor": 0.05, "goalLvl": 1.0,
-             "aOwn": False}
-DEFAULTS = {"a0": 0.05, "a1": 0.2, "hfa": 0.06, "kShrink": 150, "toiSd": 0.13, "sogK": 30, "gkShot": 15, "astPerGoal": 1.7,
+             "aOwn": False, "gkShot": 15, "paceK": 30}
+# Dec 19 2026: the shared game noise (pace, paceK) and each team's shot night (gkShot) made a
+# team's shots three times as spread out as real games (variance 102 against 35 left over
+# after the sim's own miss) and game totals and goalie saves too wide with them. Both are
+# now light (200, from 30 and 15); goalLvl 0.95 (from 0.93) keeps skater points level.
+DEFAULTS = {"a0": 0.05, "a1": 0.2, "hfa": 0.06, "kShrink": 150, "toiSd": 0.13, "sogK": 30, "gkShot": 200, "paceK": 200,
+            "astPerGoal": 1.7,
             "shK": 150, "mw": 0, "oppW": 1, "b2b": 0.04,
             "eng": True, "engPull": 0.65, "engLead": 0.16, "engTrail": 0.06,
-            "gkMix": True, "blowToi": 0.04, "prFloor": 0.05, "tierPrior": True, "goalLvl": 0.93, "aOwn": True}
+            "gkMix": True, "blowToi": 0.04, "prFloor": 0.05, "tierPrior": True, "goalLvl": 0.95, "aOwn": True}
 
 
 def _cat(rng, W, mask):
@@ -563,7 +569,7 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         s["goalScale"] = goal_scale(exp_g, max(0.05, s["eGoals"] - ot)) if o.get("matchTeam", True) else 1.0
 
     N = n
-    pace = rng.gamma(30, 1 / 30, N)
+    pace = rng.gamma(o["paceK"], 1 / o["paceK"], N)
     # Ice time for both sides first, so the blowout TOI cut can be applied
     # before any stats are drawn. The lead that drives the cut is a proxy
     # score drawn from each side's expected goals at this run's pace/shot
