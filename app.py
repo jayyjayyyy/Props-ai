@@ -4041,8 +4041,9 @@ def bankroll_panel(compact=False):
     cols = st.container(key="metricrow_bankroll").columns(4)
     cols[0].metric("💰 Bankroll" + ("" if bankroll_saved() else " (default)"),
                    f"${cfg['bankroll']:,.0f}", f"1u = ${cfg['unit_dollars']:g}", delta_color="off", delta_arrow="off")
-    if default_note:
-        st.caption("Bankroll/unit are defaults — set yours below / in ⚙️ Settings.")
+    if default_note and st.session_state.get("last_section") != "⚙️ Settings":
+        # In Settings the bankroll form sits right above this and says the same.
+        st.caption("Bankroll and unit are defaults — set yours in ⚙️ Settings.")
     cols[1].metric("Open exposure", f"${exp['total']:,.0f}",
                    f"{exp['count']} open · {100 * exp['total'] / cfg['bankroll']:.0f}% of bankroll", delta_color="off", delta_arrow="off")
     cols[2].metric("Max bet", f"${cfg['bankroll'] * cfg['max_bet_pct'] / 100:,.0f}",

@@ -118,3 +118,12 @@ def test_compact_cards_name_a_few_missed_checks_and_count_the_rest():
     out = ns["gates_html"](r, detail=False)
     assert out.count("g-prof") == 3 and "+6 more" in out and ">❌ Price<" not in out.replace("❌ Price</span>", "", 1)
     assert ns["gates_html"]({**r, "_close": {}}, detail=False) == ""
+
+
+def test_data_warning_names_feeds_in_plain_words():
+    import ui_panels
+    assert ui_panels.FEED_NAMES["core._espn_day_fetch"] == "ESPN scores"
+    src = open(os.path.join(ROOT, "ui_panels.py")).read()
+    assert 'lstrip("_")' in src
+    app = open(os.path.join(ROOT, "app.py")).read()
+    assert "set yours below / in" not in app
