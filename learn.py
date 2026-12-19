@@ -2241,7 +2241,30 @@ def roi_table(rows, stake=1.0):
 # favorite toward 50% moved NBA chances AWAY from the books (Dec 16 board:
 # 70% of rows, 300 past the 5-point cap) and made long shots look like value.
 GUARD_CAP = 0.05        # default: never more than 5 points from the market
-GUARD_CAPS = (0.02, 0.03, 0.04, 0.05, 0.07, 0.10, 0.15)
+# NHL and NFL game lines are held 1 point from the books by default. On the graded boards
+# since mid-November the books alone beat the app on NHL moneyline and puck line and on every
+# NFL game line (moneyline 0.1055 vs 0.1219, spread 0.2446 vs 0.2613, team total 0.2357 vs
+# 0.2715), and each wider cap scored worse than the one below it. Six NFL seasons (2021-2026,
+# 1,070 games, walk-forward team ratings vs the closing line) agree: any share of the team
+# model's own number hurt spread, total and moneyline Brier. NHL game totals and team totals
+# keep the 5-point default (the app scored level with or better than the books there). The
+# learner can still loosen a market's cap, judged against this tighter default.
+GUARD_CAP_MARKET = {("NHL", "Moneyline"): 0.01, ("NHL", "Spread"): 0.01,
+                    ("NFL", "Moneyline"): 0.01, ("NFL", "Spread"): 0.01,
+                    ("NFL", "Game Total"): 0.01, ("NFL", "Team Total"): 0.01}
+
+
+def default_cap(sport, market=None):
+    """The guard's default distance for this market: GUARD_CAP_MARKET, else GUARD_CAP."""
+    if market is None:
+        return GUARD_CAP
+    for (sp, mk), cap in GUARD_CAP_MARKET.items():
+        if _key(sp) == _key(sport) and _key(mk) == _key(market):
+            return cap
+    return GUARD_CAP
+
+
+GUARD_CAPS = (0.01, 0.02, 0.03, 0.04, 0.05, 0.07, 0.10, 0.15)
 GUARD_TEMPERS = (0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
 MIN_GUARD_N = 60        # effective (game, player, stat) groups in the training slice
 STATE.setdefault("guard", {})
@@ -2264,20 +2287,24 @@ def _guard_raw(p, m, cap, k):
 def guard_spec(sport, market=None):
     """(cap, temper, source) in use: the market's own learned guard when it
     has one (sport|market), else the sport's, else the pooled fit, else the
-    5-point default. A market whose own rows kept the default stays on it
-    rather than borrowing a wider sport cap."""
+    default (5 points; 1 point for the markets in GUARD_CAP_MARKET). A market
+    whose own rows kept the default stays on it, and a market with a tighter
+    default never borrows a wider sport or pooled cap."""
     g = STATE.get("guard") if isinstance(STATE.get("guard"), dict) else {}
+    dcap = default_cap(sport, market)
     keys = ([f"{_key(sport)}|{_key(market)}"] if market is not None else []) + [_key(sport), "*"]
+    if dcap != GUARD_CAP:
+        keys = keys[:1]
     for key in keys:
         spec = g.get(key)
         if not isinstance(spec, dict):
             continue
         if spec.get("kept"):
-            return GUARD_CAP, 1.0, "default"
+            return dcap, 1.0, "default"
         cap, k = _finite(spec.get("cap")), _finite(spec.get("k"))
         if cap is not None and k is not None and 0 <= cap <= 0.25 and 0 <= k <= 1:
             return cap, k, "learned"
-    return GUARD_CAP, 1.0, "default"
+    return dcap, 1.0, "default"
 
 
 def guard(p, market_p, sport, market=None):
@@ -2299,7 +2326,8 @@ def _pre_guard(r):
     return p if p is not None else _prob(r.get("prob_db", r.get("prob")))
 
 
-def _pick_guard(xs, ws, groups, min_n):
+def _pick_guard(xs, ws, groups, min_n, dcap=None):
+    dcap = GUARD_CAP if dcap is None else dcap
     tr, ho = blocked_split(groups)
     n_tr, n_ho = n_eff([ws[i] for i in tr]), n_eff([ws[i] for i in ho])
     info = {"n": round(n_eff(ws)), "n_train": round(n_tr), "n_holdout": round(n_ho)}
@@ -2318,14 +2346,14 @@ def _pick_guard(xs, ws, groups, min_n):
     # books the 5-point cap scored 0.2397 and a 15-point cap 0.2303, while
     # the all-rows mean moved by less than the margin.
     bind = [i for i in ho if abs(_guard_raw(xs[i][0], xs[i][1], *best)
-                                 - _guard_raw(xs[i][0], xs[i][1], GUARD_CAP, 1.0)) > 1e-9]
+                                 - _guard_raw(xs[i][0], xs[i][1], dcap, 1.0)) > 1e-9]
     n_bind = n_eff([ws[i] for i in bind])
-    base, new = score(GUARD_CAP, 1.0, bind), score(*best, bind)
-    base_ll, new_ll = score(GUARD_CAP, 1.0, bind, _wlogloss), score(*best, bind, _wlogloss)
+    base, new = score(dcap, 1.0, bind), score(*best, bind)
+    base_ll, new_ll = score(dcap, 1.0, bind, _wlogloss), score(*best, bind, _wlogloss)
     info.update(cap=best[0], k=best[1], n_binding=round(n_bind),
                 holdout=round(new, 5) if new is not None else None,
                 default=round(base, 5) if base is not None else None)
-    if best != (GUARD_CAP, 1.0) and n_bind >= 20 and new is not None and base is not None \
+    if best != (dcap, 1.0) and n_bind >= 20 and new is not None and base is not None \
             and new < base - ADOPT_MARGIN_BRIER and new_ll <= base_ll + LOGLOSS_GUARD:
         return {"cap": best[0], "k": best[1]}, {**info, "adopted": True}
     return None, {**info, "adopted": False, "reason": "the default guard did as well on the newest games"}
@@ -2340,29 +2368,33 @@ def fit_guard(rows, min_n=MIN_GUARD_N):
             and r.get("result") in ("win", "loss", "hit")
             and _pre_guard(r) is not None and _prob(r.get("market_prob")) is not None]
     by = defaultdict(list)
+    dcaps = {}
     for r, gw in zip(rows, group_weights(rows)):
         x = (_pre_guard(r), _prob(r.get("market_prob")), 1.0 if r["result"] in ("win", "hit") else 0.0)
         g = r.get("event_id") or None
         sk = _key(r.get("sport"))
         by[sk].append((x, gw, g))
         by["*"].append((x, gw, g))
+        dcaps.setdefault(sk, GUARD_CAP); dcaps.setdefault("*", GUARD_CAP)
         # Per market too: the full-roster sim's disagreements with the books
         # are real on rebounds and combos (Over hit 41% where the books said
         # 59% and the sim 45%) and only half right on points, so the cap
         # that pays differs by market.
         if r.get("market"):
-            by[f"{sk}|{_key(r.get('market'))}"].append((x, gw, g))
+            mk = f"{sk}|{_key(r.get('market'))}"
+            by[mk].append((x, gw, g))
+            dcaps[mk] = default_cap(r.get("sport"), r.get("market"))
     out, report = {}, {}
     for sport, items in by.items():
         spec, info = _pick_guard([i[0] for i in items], [i[1] for i in items],
-                                 [i[2] for i in items], min_n)
+                                 [i[2] for i in items], min_n, dcaps.get(sport, GUARD_CAP))
         report[sport] = info
         if spec:
             out[sport] = spec
         elif sport != "*" and "need" not in (info.get("reason") or ""):
             # Enough games and the default held up: keep the default here
             # rather than borrowing the pooled (or, for a market, the sport's) fit.
-            out[sport] = {"cap": GUARD_CAP, "k": 1.0, "kept": True}
+            out[sport] = {"cap": dcaps.get(sport, GUARD_CAP), "k": 1.0, "kept": True}
     STATE["guard"] = out
     LAST_GUARD.clear()
     LAST_GUARD.update(report)
