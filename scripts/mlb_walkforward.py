@@ -87,7 +87,7 @@ def run(data, season, span, step, n=4000, T=None, kw=None):
                 R = mlb.simulate(D, g, n=n, seed=abs(hash(g["id"])) % (2 ** 31), **(kw or {}))
                 ya, yh = g["score"]
                 tot, mar = R["total"].astype(float), R["margin"].astype(float)
-                recs["game"].append({"mu": tot.mean(), "sd": tot.std(), "y": ya + yh, "crps": crps(tot, ya + yh),
+                recs["game"].append({"id": g["id"], "d": d, "home": g["home"], "away": g["away"], "sp": g["sp"], "mu": tot.mean(), "sd": tot.std(), "y": ya + yh, "crps": crps(tot, ya + yh),
                                      "pm": (mar > 0).mean(), "ym": float(yh > ya), "o85": (tot > 8.5).mean(), "y85": float(ya + yh > 8.5),
                                      "mmu": mar.mean(), "msd": mar.std(), "my": yh - ya,
                                      "nrfi": ((R["i1"][0] == 0) & (R["i1"][1] == 0)).mean()})

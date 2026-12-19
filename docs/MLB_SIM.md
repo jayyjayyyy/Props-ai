@@ -98,6 +98,21 @@ of each fix is in (`lvl`, `spLvl`).
   totals (CRPS 2.461 to 2.456) and hurt 2026 (2.528 to 2.536), with home-run props level, so it
   is off. The live app will need each night's temperature and roof for it anyway.
 
+## Game lines: sim against the board's team model
+
+The board prices MLB moneylines and totals with the team model (teams.py: recency-weighted run
+margins with schedule strength, regressed, plus the starters' ERA). Replayed on the same
+walk-forward games (starter ERA from runs allowed):
+
+| | 2025: team model / sim | 2026: team model / sim |
+|---|---|---|
+| Home win, Brier | 0.2425 / 0.2496 | 0.2434 / 0.2424 |
+| Over 8.5, Brier | 0.2436 / 0.2407 | 0.2478 / 0.2484 |
+| Total, miss (runs) | 4.43 / 4.41 | 4.50 / 4.55 |
+
+About even, each ahead in places, so the sim is not a clear gain on game lines; its value is
+the player props. A 50/50 mix of the two on the moneyline sat between them.
+
 ## Not done yet
 
 The live app does not call this sim. Its MLB props still come from the stats model and the light
