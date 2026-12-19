@@ -51,48 +51,80 @@ average was right.
   to fit a short list).
 - Listed players take 98.5% of minutes, points and shots; call-ups not on the list take
   the rest. Team scores, goalie saves and totals are unchanged.
-- NBA minutes: spread 0.13 -> 0.22 on a bell curve. Per-minute draws 1.5x tighter. A
-  player's own scoring night is a bell curve (k 11) in place of a right-leaning one (k 6.1).
-  `nba.OLD_SHAPE` keeps the earlier settings for side-by-side replays.
+- NBA minutes on a bell curve, wider (see the second pass for the final spread). Per-minute
+  draws 1.5x tighter. A player's own scoring night is a bell curve (k 11) in place of a
+  right-leaning one (k 6.1). `nba.OLD_SHAPE` keeps the earlier settings for side-by-side
+  replays.
+
+## Second pass: who gets the minutes, and the shape
+
+Run on the same games after the level was fixed. The 314 held-out NBA games and 137
+held-out NHL games were not used for any choice here either.
+
+- **Short-handed teams (NBA).** The sim gave an absent player's minutes to teammates at his
+  position and then stretched everyone alike. The box scores say otherwise: starters play
+  their own minutes however short the team is (0.96-1.02 of their average), 20-28 minute
+  players take about half a share of the extra, and the bench takes two to three shares
+  and gets into more games. `nba.fill_minutes` does that (`elastic`, `prLift`), and the
+  position handout is off (`outShare` 0). This was the largest single gain: minutes error
+  per player 4.93 -> 4.43.
+- **Minutes miss by minutes, not by percent (NBA).** The miss is about 6.3 minutes for a
+  34-minute starter and for an 8-minute reserve alike. `minAbs` 5.2 replaces one percentage
+  for everyone, which was too wide for starters and far too narrow for the bench.
+- **Scoring nights lean toward bad ones (NBA).** `ptsLean` 0.2.
+- **Shot nights are much tighter than drawn (NHL).** `sogK` 6 -> 30. Ice-time spread
+  `toiSd` 0.10 -> 0.13. `nhl.OLD_SHAPE` replays the earlier set.
+- Checked and unchanged: how much recent games count for rates (0.2-0.35 is best, 0.35 in
+  use), the pull toward the position average, and how many games set a player's minutes
+  (10, newest counting most). Each was already at its best value.
 
 ## Results
 
-NBA, all 477 games (old -> new):
+NBA, all 477 games. "Before" is the sim as it was, "first" is the level fix, "now" adds the
+second pass.
+
+| Stat | Level vs actual | Said over (before / first / now) | Went over | Brier | CRPS |
+|---|---|---|---|---|---|
+| Points | -1.9% / +0.3% / -0.4% | 0.446 / 0.475 / 0.488 | 0.493 | 0.2449 / 0.2431 / 0.2390 | 3.676 / 3.644 / 3.568 |
+| Rebounds | -3.3% / +1.3% / +1.1% | 0.433 / 0.463 / 0.465 | 0.470 | 0.2474 / 0.2465 / 0.2414 | 1.422 / 1.420 / 1.388 |
+| Assists | -6.2% / -1.9% / -2.0% | 0.428 / 0.452 / 0.453 | 0.469 | 0.2437 / 0.2419 / 0.2390 | 1.074 / 1.067 / 1.055 |
+| Threes | -6.5% / -1.7% / -2.3% | 0.364 / 0.388 / 0.387 | 0.403 | 0.2222 / 0.2205 / 0.2189 | 0.701 / 0.695 / 0.691 |
+| Pts+Reb+Ast | -2.8% / +0.2% / -0.3% | 0.452 / 0.486 / 0.494 | 0.501 | 0.2460 / 0.2428 / 0.2363 | 4.706 / 4.663 / 4.508 |
+
+- Minutes error per player: 5.11 / 4.95 / 4.43. Outside the sim's middle 80%: 49% / 21% / 20%.
+- Pts+Reb+Ast error per player: 6.57 / 6.56 / 6.34 points.
+- Points beat the sim's median 55.7% / 52.0% / 50.4% of the time.
+
+The 314 held-out games alone, before -> now: points Brier 0.2448 -> 0.2398 and said over
+0.446 -> 0.489 against 0.499; Pts+Reb+Ast Brier 0.2463 -> 0.2370, CRPS 4.737 -> 4.560;
+rebounds Brier 0.2452 -> 0.2407; assists 0.2447 -> 0.2399; threes 0.2223 -> 0.2190.
+Every stat improved there on both scores.
+
+NHL, all 245 games (before / first / now):
 
 | Stat | Level vs actual | Said over | Went over | Brier | CRPS |
 |---|---|---|---|---|---|
-| Points | -1.9% -> +0.3% | 0.446 -> 0.475 | 0.493 | 0.245 -> 0.243 | 3.678 -> 3.645 |
-| Rebounds | -3.3% -> +1.3% | 0.433 -> 0.464 | 0.470 | 0.247 -> 0.246 | 1.423 -> 1.419 |
-| Assists | -6.2% -> -1.8% | 0.428 -> 0.452 | 0.469 | 0.244 -> 0.242 | 1.074 -> 1.066 |
-| Threes | -6.5% -> -1.7% | 0.364 -> 0.388 | 0.403 | 0.222 -> 0.220 | 0.702 -> 0.695 |
-| Pts+Reb+Ast | -2.8% -> +0.2% | 0.452 -> 0.486 | 0.501 | 0.246 -> 0.243 | 4.710 -> 4.665 |
+| Shots on goal | -5.4% / +0.2% / +0.2% | 0.399 / 0.421 / 0.436 | 0.445 | 0.2393 / 0.2374 / 0.2371 | 0.735 / 0.731 / 0.727 |
+| Goals | -5.7% / +0.3% / +0.4% | 0.157 / 0.166 / 0.168 | 0.173 | 0.1327 / 0.1324 / 0.1324 | 0.152 / 0.152 / 0.152 |
+| Assists | -5.2% / +2.0% / +2.0% | 0.256 / 0.271 / 0.271 | 0.269 | 0.1876 / 0.1875 / 0.1876 | 0.242 / 0.242 / 0.242 |
+| Points | -5.4% / +1.4% / +1.4% | 0.365 / 0.383 / 0.385 | 0.389 | 0.2175 / 0.2168 / 0.2169 | 0.330 / 0.329 / 0.329 |
 
-Minutes: 25.9 simulated against 27.0 played -> 27.2 against 27.0. Outside the sim's middle
-80%: 49% -> 21%. Points beat the sim's median 55.7% of the time -> 52.0%.
-
-On the 314 held-out games alone the picture is the same (points -2.2% -> 0.0%, said over
-0.446 -> 0.476 against 0.499; Pts+Reb+Ast -2.8% -> +0.3%, 0.452 -> 0.488 against 0.505),
-with one exception: rebounds went from -1.6% to +3.1% there, and their scores did not
-improve (Brier 0.245 -> 0.245, CRPS 1.417 -> 1.417).
-
-NHL, all 245 games (old -> new):
-
-| Stat | Level vs actual | Said over | Went over (three sets) |
-|---|---|---|---|
-| Shots on goal | -5.4% -> +0.3% | 0.40 -> 0.42 | 0.44-0.46 |
-| Points | -5.4% -> +1.5% | 0.365 -> 0.383 | 0.38-0.39 |
-
-Shots Brier improved on all three sets (0.2410 -> 0.2396, 0.2416 -> 0.2389, 0.2360 ->
-0.2345). Goals, assists and points Brier moved by about 0.001 or less either way.
+Ice time outside the sim's middle 80%: 30% / 29% / 19%. For the NHL the level is fixed but
+the scores barely moved outside shots on goal: goals, assists and points are rare events
+and most of their error is chance.
 
 ## What is still off
 
-- The sim's Over chance is still 1.5-2.5 points under what happened on most stats (it was
-  4-5). The median is a little low even with the average right.
-- Stat-by-stat level moves 2-3% between samples (NBA rebounds +3% on the held-out games,
-  -2% on the others; NHL assists +6% on one set, 0% on another). Nothing was tuned to
-  chase that.
-- NHL ice time is still too certain (27% outside the middle 80% on one date checked).
+- NBA assists and threes run about 2% low and their Over chance 1.6 points low. The
+  per-minute rates for those two are 2-4% under what players produce; the cause was not
+  found.
+- Stat-by-stat level still moves 2-3% between samples (NBA rebounds +2.8% on the held-out
+  games, -2% on the others; NHL assists +3.9% held out, 0% on the rest).
+- What remains is mostly chance. A rotation player's points miss by 5.0 a game with the
+  average right to half a percent; the books' own lines missed by 4.9 on the Dec 13-17
+  boards. Minutes are the largest part that could still be predicted (4.4 a game), and
+  what would help there is news the box scores do not hold: confirmed starters and
+  minutes limits.
 - The NFL sim was not tested: four graded games is not enough, and it shares snaps
   differently.
 
@@ -112,3 +144,9 @@ starts collecting from the first board pulled with this code.
 - Wider minutes on the old log curve: put the long tail on the high side and made the
   median worse.
 - More early exits (2% -> 4%) and bell curves for every stat: no measurable change.
+- Near-Poisson draws for NBA rebounds, assists and threes: closed the Over gap a little
+  but rebounds scored worse on the held-out games.
+- Handing an absent player's minutes to his position only when the absence is new: still
+  worse than no handout.
+- A tighter NHL team shot night (`gkShot`): helped skaters slightly, but it also sets
+  the spread of team totals and saves, which this pass did not re-check.

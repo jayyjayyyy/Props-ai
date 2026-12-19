@@ -68,7 +68,7 @@ def test_dispersion_shapes_match_the_holdout_fit():
     assert abs(1 / (1 / old["pts"] + 1 / nba.DEFAULTS["teamK"]) - 5.3) < 0.15
     gk = nba.DEFAULTS["gk"]
     assert gk["pts"] == 11.0 and all(abs(gk[k] - 1.5 * old[k]) < 1e-9 for k in old if k != "pts")
-    assert nba.DEFAULTS["minSd"] == 0.22 and nba.DEFAULTS["minBell"] and nba.DEFAULTS["ptsBell"]
+    assert nba.DEFAULTS["minBell"] and nba.DEFAULTS["ptsBell"] and nba.DEFAULTS["minAbs"] == 5.2
     assert nba.DEFAULTS["b2b"] >= 0.6
     assert nba.DEFAULTS["blow"] > 0.35
     assert gk["fg3m"] > 4

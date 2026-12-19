@@ -77,7 +77,8 @@ def test_rotation_gets_the_minutes_the_bench_does_not_use():
     # and he is in about pr of the runs.
     for j in range(8, 12):
         mask = sn["played"][j]
-        assert mask is not None and abs(mask.mean() - 0.4) < 0.03
+        # (a team a little short of its minutes gets its bench in slightly more often)
+        assert mask is not None and 0.4 <= sn["pr"][j] < 0.5 and abs(mask.mean() - sn["pr"][j]) < 0.03
         assert len(sn["stats"][j]["pts"]) == int(mask.sum())
         assert float(np.min(sn["stats"][j]["min"])) > 0
     # The minutes actually played by listed players add up to their share of 240.
@@ -113,15 +114,50 @@ def test_questionable_player_keeps_his_own_play_chance():
     assert abs(R["sides"][0]["played"][8].mean() - 0.75) < 0.03      # the report's number, not pr
 
 
-def test_minutes_spread_is_wider_and_even():
+def test_minutes_miss_by_minutes_not_by_percent():
     D, g = _nba_data(n_fringe=0)
-    old = nba.simulate(D, g, n=20000, seed=9, **nba.OLD_SHAPE)["sides"][0]["stats"][2]["min"].astype(float)
-    new = nba.simulate(D, g, n=20000, seed=9)["sides"][0]["stats"][2]["min"].astype(float)
-    spread = lambda a: float(np.quantile(a, 0.9) - np.quantile(a, 0.1))
-    assert spread(new) > 1.3 * spread(old)
-    # A bell curve: the middle sits on the average (the log curve's sat under it).
-    assert abs(float(np.median(new)) - float(new.mean())) < 0.8
-    assert nba.DEFAULTS["minSd"] == 0.22 and nba.OLD_SHAPE["minSd"] == 0.13
+    old = nba.simulate(D, g, n=20000, seed=9, **nba.OLD_SHAPE)["sides"][0]["stats"]
+    new = nba.simulate(D, g, n=20000, seed=9)["sides"][0]["stats"]
+    spread = lambda st: float(np.quantile(st["min"].astype(float), 0.9) - np.quantile(st["min"].astype(float), 0.1))
+    # Old: the same percentage for everyone, so a 20-minute player's minutes were far
+    # too sure (about +-2.6). New: about the same number of minutes for every role.
+    assert spread(old[0]) > 1.4 * spread(old[7])
+    assert spread(new[7]) > 1.6 * spread(old[7])
+    assert 0.75 < spread(new[0]) / spread(new[7]) < 1.3
+    # A regular's night is a bell curve: the middle sits on the average.
+    m = new[2]["min"].astype(float)
+    assert abs(float(np.median(m)) - float(m.mean())) < 0.8
+    assert nba.DEFAULTS["minAbs"] == 5.2 and nba.OLD_SHAPE["minAbs"] is None and nba.OLD_SHAPE["minSd"] == 0.13
+    # The draw itself: average and spread as asked, and a reserve never below zero.
+    rng = np.random.default_rng(3)
+    x = nba._minutes(rng, [34.0, 8.0, 0.0], 5.2, 100000)
+    assert abs(x[0].mean() - 34) < 0.1 and abs(x[0].std() - 5.2) < 0.1
+    assert abs(x[1].mean() - 8) < 0.1 and abs(x[1].std() - 5.2) < 0.2 and x[1].min() >= 0
+    assert float(np.median(x[1])) < 7.5 and not x[2].any()          # a reserve runs long on the high side
+
+
+def test_short_handed_minutes_go_to_the_bench_not_the_starters():
+    m = [36.0, 33.0, 30.0, 26.0, 22.0, 16.0, 12.0, 8.0]           # 183 of 236.5: a team missing two regulars
+    pr = [1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.7, 0.5]
+    out, rates = nba.fill_minutes(m, pr, nba.ROT_LISTED, nba.DEFAULTS["elastic"], nba.DEFAULTS["prLift"])
+    gain = [b / a for a, b in zip(m, out)]
+    # Starters hardly move; each step down the bench stretches more.
+    assert gain[0] < 1.06 and all(x <= y + 1e-9 for x, y in zip(gain, gain[1:])) and gain[-1] > 1.6
+    # ...and the bench gets into more games.
+    assert rates[:5] == [1.0] * 5 and all(r > q for r, q in zip(rates[5:], pr[5:])) and max(rates) <= 1.0
+    assert abs(sum(min(42.0, x) * r for x, r in zip(out, rates)) - nba.ROT_LISTED) < 0.5
+    # The old way stretched everyone alike: the 36-minute starter to 46.
+    assert m[0] * nba.ROT_LISTED / sum(a * q for a, q in zip(m, pr)) > 45
+    # An over-full roster is squeezed the same way round: the bench gives up the most,
+    # and nobody's chance of playing is touched.
+    full = [36.0, 34.0, 32.0, 30.0, 28.0, 26.0, 24.0, 20.0, 16.0, 12.0]
+    out2, rates2 = nba.fill_minutes(full, [1.0] * 10, nba.ROT_LISTED, nba.DEFAULTS["elastic"], 2.0)
+    cut = [b / a for a, b in zip(full, out2)]
+    assert cut[0] > 0.97 and cut[-1] < 0.9 and rates2 == [1.0] * 10
+    assert abs(sum(out2) - nba.ROT_LISTED) < 0.5
+    # No position handout any more: an absent player's minutes are not given to his position.
+    assert nba.DEFAULTS["outShare"] == 0.0 and nba.OLD_SHAPE["outShare"] == 0.6
+    assert nba.out_share(nba.DEFAULTS, {"missed": 0}) == 0.0
 
 
 def test_scoring_night_is_a_bell_not_a_right_lean():
@@ -132,6 +168,10 @@ def test_scoring_night_is_a_bell_not_a_right_lean():
     assert abs(bell.mean() - 1) < 0.005 and abs(gam.mean() - 1) < 0.01
     assert abs(skew(bell)) < 0.1 < 0.6 < skew(gam)
     assert bell.min() > 0
+    # ...and since the second pass it leans toward bad nights, average still 1.
+    lean = nba._hot(rng, 11.0, 200000, True, nba.DEFAULTS["ptsLean"])
+    assert abs(lean.mean() - 1) < 0.005 and skew(lean) < -0.6
+    assert float(np.median(lean)) > float(np.median(bell)) + 0.03
 
 
 # ---------- NHL: who dresses ----------
@@ -187,6 +227,26 @@ def test_part_time_skaters_no_longer_take_a_full_share():
     assert abs(float(np.mean(new["shotsI"])) - float(np.mean(old["shotsI"]))) < 0.6
     # Team goals do not move.
     assert abs(float(np.mean(new["score"])) - float(np.mean(old["score"]))) < 0.08
+
+
+def test_a_skaters_shot_night_is_tighter():
+    assert nhl.DEFAULTS["sogK"] == 30 and nhl.DEFAULTS["toiSd"] == 0.13
+    assert nhl.OLD_SHAPE == {"toiSd": 0.1, "sogK": 6, "dress": False}
+    rng = np.random.default_rng(2)
+    wide = nhl._own_night(rng, {"sogK": 6}, 200000)
+    tight = nhl._own_night(rng, nhl.DEFAULTS, 200000)
+    assert abs(wide.mean() - 1) < 0.01 and abs(tight.mean() - 1) < 0.01
+    assert tight.std() < 0.5 * wide.std()
+    # Same average shots, more of the nights near it: the chance of beating a usual
+    # line (2.5 for a three-shot skater) goes up.
+    D, g = _nhl_data()
+    def over(kw):
+        s_ = nhl.simulate(D, g, n=20000, seed=4, **kw)["sides"][0]
+        j = next(j for j, p in enumerate(s_["act"]) if p["id"] == "s0")
+        a = s_["stats"][j]["hsog"].astype(float)
+        return float(a.mean()), float(np.mean(a > np.floor(a.mean()) + 0.5 - 1))
+    (m_old, p_old), (m_new, p_new) = over({"sogK": 6}), over({})
+    assert abs(m_old - m_new) < 0.05 and p_new > p_old + 0.01
 
 
 def test_a_spare_gets_only_his_nights_worth_of_the_teams_shots():

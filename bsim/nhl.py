@@ -367,7 +367,13 @@ def empty_net_addons(margin, rng, p_pull=0.65, p_lead=0.16, p_trail=0.06):
     return home, away
 
 
-DEFAULTS = {"a0": 0.05, "a1": 0.2, "hfa": 0.06, "kShrink": 150, "toiSd": 0.1, "gkShot": 15, "astPerGoal": 1.7,
+# Dec 2026 walk-forward (245 games): ice time was outside the sim's middle 80% in 31% of
+# skater-games at toiSd 0.10 and 20% at 0.13. A skater's own shot night was drawn far
+# wider than it is (gamma k 6): with k 30 the chance of going over his usual shots moved
+# from 2 points low to within half a point, with better Brier and CRPS. OLD_SHAPE is the
+# earlier set, for side-by-side replays.
+OLD_SHAPE = {"toiSd": 0.1, "sogK": 6, "dress": False}
+DEFAULTS = {"a0": 0.05, "a1": 0.2, "hfa": 0.06, "kShrink": 150, "toiSd": 0.13, "sogK": 30, "gkShot": 15, "astPerGoal": 1.7,
             "shK": 150, "mw": 0, "oppW": 1, "b2b": 0.04,
             "eng": True, "engPull": 0.65, "engLead": 0.16, "engTrail": 0.06,
             "gkMix": True, "blowToi": 0.04}
@@ -401,6 +407,16 @@ def blowout_toi(mj, m_exp, lead, rate):
     gain = np.where(bench_total > 0, cut_total / np.where(bench_total > 0, bench_total, 1.0), 0.0)
     out = np.where(star, out, out * (1.0 + gain[None, :]))
     return out
+
+
+def _own_night(rng, o, shape):
+    """A skater's own shooting night (mean 1). sogBell: a bell curve with spread
+    1/sqrt(sogK) in place of the right-leaning gamma."""
+    k = float(o.get("sogK", 6) or 6)
+    if not o.get("sogBell"):
+        return rng.gamma(k, 1 / k, shape)
+    x = np.maximum(0.05, 1.0 + rng.standard_normal(shape) / np.sqrt(k))
+    return x / x.mean()
 
 
 def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
@@ -559,7 +575,7 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         tf, mj = s["_tf"], s["_mj"]
         R = s["rate"]
         rs = lambda k: np.array([r[k] for r in R], dtype=float)[:, None]
-        sog = rng.poisson(np.maximum(0, rs("sog") * mj * s["sScale"] * pace * tf * rng.gamma(6, 1 / 6, (P, N))))
+        sog = rng.poisson(np.maximum(0, rs("sog") * mj * s["sScale"] * pace * tf * _own_night(rng, o, (P, N))))
         sog = np.minimum(255, sog)
         if s.get("pGoalParts"):
             u = rng.random(N)

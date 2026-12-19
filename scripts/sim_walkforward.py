@@ -123,7 +123,7 @@ def run_nba(season, dates, n=2500, old=False):
 
 def run_nhl(season, dates, n=1500, old=False):
     c = load("nhl", season)
-    kw = {"dress": False} if old else {}
+    kw = dict(nhl.OLD_SHAPE) if old else {}
     box = {}
     for r in parse_csv(c["skater"]):
         if nhl._reg(r):
