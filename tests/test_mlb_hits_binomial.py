@@ -36,3 +36,18 @@ def test_total_bases_spread_wider_than_a_poisson():
     p, _ = model.model_prob(vals, 0.5, "Over", "Total Bases", sport="MLB")
     lam = sum(vals) / len(vals)
     assert p < 1 - math.exp(-lam)            # more 0-for nights than a Poisson
+
+
+def test_recent_average_pulled_toward_the_league():
+    """Dec 19 2026: model.REGRESS_MEAN."""
+    hot = [30, 28, 32, 27, 31, 29, 30, 33, 26, 30]              # averaging about 30
+    off = dict(model.REGRESS_MEAN)
+    try:
+        model.REGRESS_MEAN.clear()
+        p0, mu0 = model.model_prob(hot, 29.5, "Over", "Points", sport="NBA")
+    finally:
+        model.REGRESS_MEAN.update(off)
+    p1, mu1 = model.model_prob(hot, 29.5, "Over", "Points", sport="NBA")
+    share, level = model.REGRESS_MEAN["NBA"]["Points"]
+    assert abs(mu1 - (mu0 - share * (mu0 - level))) < 1e-6 and p1 < p0
+    assert "Assists" not in model.REGRESS_MEAN["NBA"] and set(model.REGRESS_MEAN["NHL"]) == {"Shots on Goal"}
