@@ -89,9 +89,9 @@ def test_rotation_gets_the_minutes_the_bench_does_not_use():
     assert abs(float(new["total"].mean()) - float(old["total"].mean())) < 1.0
     # More minutes at the same per-minute rate: regulars' rebounds and assists rise...
     for k in ("reb", "ast", "fg3m"):
-        a = float(np.mean(sn["stats"][0][k]))
-        b = float(np.mean(so["stats"][0][k]))
-        assert a > b * 1.04, (k, a, b)
+        a = float(np.mean(sn["stats"][4][k]))     # a 27-minute regular
+        b = float(np.mean(so["stats"][4][k]))
+        assert a > b * 1.02, (k, a, b)
     # ...and the listed players score their share of the team's points, not all of it.
     pts = sum(float(np.mean(st["pts"])) * (1.0 if sn["played"][j] is None else sn["played"][j].mean())
               for j, st in enumerate(sn["stats"]))
@@ -124,7 +124,8 @@ def test_minutes_miss_by_minutes_not_by_percent():
     # too sure (about +-2.6). New: about the same number of minutes for every role.
     assert spread(old[0]) > 1.4 * spread(old[7])
     assert spread(new[7]) > 1.6 * spread(old[7])
-    assert 0.75 < spread(new[0]) / spread(new[7]) < 1.3
+    # ...a little more for a 20-minute man than for a 34-minute starter (fifth pass).
+    assert 0.55 < spread(new[0]) / spread(new[7]) < 0.95
     # A regular's night is a bell curve: the middle sits on the average.
     m = new[2]["min"].astype(float)
     assert abs(float(np.median(m)) - float(m.mean())) < 0.8
@@ -232,7 +233,7 @@ def test_part_time_skaters_no_longer_take_a_full_share():
 
 def test_a_skaters_shot_night_is_tighter():
     assert nhl.DEFAULTS["sogK"] == 30 and nhl.DEFAULTS["toiSd"] == 0.13
-    assert nhl.OLD_SHAPE == {"toiSd": 0.1, "sogK": 6, "dress": False}
+    assert {k: nhl.OLD_SHAPE[k] for k in ("toiSd", "sogK", "dress")} == {"toiSd": 0.1, "sogK": 6, "dress": False}
     rng = np.random.default_rng(2)
     wide = nhl._own_night(rng, {"sogK": 6}, 200000)
     tight = nhl._own_night(rng, nhl.DEFAULTS, 200000)
@@ -302,15 +303,15 @@ def _row(sport="NBA", market="Points", pulled="2026-12-16T18:00:00+00:00", v=Non
 
 
 def test_generation_stamp_and_filter():
-    assert nba.VERSION == 2 and nhl.VERSION == 2
-    assert engine.SIM_VERSION == {"NBA": 2, "NHL": 2, "NFL": 2}
+    assert nba.VERSION == 3 and nhl.VERSION == 3
+    assert engine.SIM_VERSION == {"NBA": 3, "NHL": 3, "NFL": 2}
     assert sim_cal.MIN_SIM_V == engine.SIM_VERSION
     with open(os.path.join(ROOT, "core.py"), encoding="utf-8") as fh:
         assert '"_meta_sim_v": sim.get("v")' in fh.read()
     with open(os.path.join(ROOT, "bsim", "engine.py"), encoding="utf-8") as fh:
         assert '"v": SIM_VERSION.get(sport, 1)' in fh.read()
     old_nba, old_nhl = _row(), _row("NHL", "Shots on Goal")
-    new_nba, v1 = _row(v=2), _row(v=1, pulled="2027-02-01T18:00:00+00:00")
+    new_nba, v1 = _row(v=3), _row(v=1, pulled="2027-02-01T18:00:00+00:00")
     old_nfl = _row("NFL", "Rush Yds")                               # the NFL sim changed level too
     mlb = _row("MLB", "Hits")                                       # no new generation: kept
     before = _row(pulled="2026-11-20T18:00:00+00:00")               # outside the old sim's window
@@ -530,3 +531,75 @@ def test_nfl_idle_days_and_quarterback_exits():
     assert nfl.DEFAULTS["idle"] == (0.07, 0.03) and nfl.OLD_SHAPE["idle"] == (0.0, 0.0)
     assert nfl.DEFAULTS["qbExit"] == 0.055 and nfl.OLD_SHAPE["qbExit"] == 0.028
     assert nfl.DEFAULTS["vacPos"] == 0.25 and nfl.OLD_SHAPE["vacPos"] == 0.5
+
+
+# ---------- the correction curves were refit for the fixed sims ----------
+
+def test_correction_curves_match_the_fixed_sims():
+    from bsim import dfs
+    assert set(dfs.CAL) == set(dfs.OLD_CAL) and dfs.CAL["hsv"] == dfs.OLD_CAL["hsv"]   # saves did not move
+    assert {k: list(v) for k, v in sim_cal.DEFAULT_CAL.items()} == {k: list(v) for k, v in dfs.CAL.items()}
+    # The old leans made up for sims that ran low (NBA threes, NHL points) or high (NFL catches).
+    # With the level fixed they would now push the other way, so they are close to zero.
+    for k, (was, now) in {"fg3m": (0.151, 0.087), "hpts": (0.164, 0.015), "rec": (-0.167, 0.028),
+                          "ryds+recyds": (-0.17, 0.013), "ptd": (-0.156, 0.012)}.items():
+        assert dfs.OLD_CAL[k][0] == was and dfs.CAL[k][0] == now
+    small = [k for k in dfs.CAL if k not in ("td", "hsv", "hg")]
+    assert all(abs(dfs.CAL[k][0]) <= 0.1 for k in small), [(k, dfs.CAL[k][0]) for k in small]
+    # A close call stays a close call: 50% raw comes out within 2.5 points of 50% (anytime TD aside).
+    assert all(abs(dfs.calibrate(0.5, k) - 0.5) < 0.025 for k in small)
+    assert dfs.calibrate(0.5, "hpts") < 0.505 < 0.54 < 1 / (1 + math.exp(-dfs.OLD_CAL["hpts"][0]))
+    assert -0.15 < dfs.CAL["hg"][0] < -0.1                  # goals: both seasons say the sim's close calls run high
+    # The fixed NBA sim's raw chances are less extreme, so less of the gap from 50% is taken away.
+    for k in ("pts", "reb", "ast", "pts+reb+ast"):
+        assert dfs.OLD_CAL[k][1] < dfs.CAL[k][1] <= 1.0 and dfs.OLD_CAL[k][2] < dfs.CAL[k][2] <= 1.0
+    # Passing yards no longer treats an Under read as worth a third of an Over read.
+    assert dfs.CAL["pyds"][1] == dfs.CAL["pyds"][2] and dfs.OLD_CAL["pyds"][2] == 0.323
+    assert dfs.CAL_OVERRIDE == {} or isinstance(dfs.CAL_OVERRIDE, dict)
+
+
+# ---------- fifth pass: spread by role ----------
+
+def test_minutes_and_scoring_spread_depend_on_role():
+    rng = np.random.default_rng(8)
+    x = nba._minutes(rng, [34.0, 26.0, 21.0], 5.2, 200000, slope=0.14, hi=0.55)
+    sd = x.std(axis=1)
+    assert sd[2] > sd[1] > sd[0] and abs(sd[1] - 5.2) < 0.1         # 26 minutes is the middle
+    # A starter rarely plays far over his usual minutes: the high side is trimmed, the low is not.
+    hi_side, lo_side = np.quantile(x[0], 0.95) - 34, 34 - np.quantile(x[0], 0.05)
+    assert hi_side < 0.65 * lo_side
+    assert abs((np.quantile(x[1], 0.95) - 26) - (26 - np.quantile(x[1], 0.05))) < 0.3
+    # Scoring: next to its own average, a small scorer's range is wider than before and a
+    # big scorer's narrower.
+    D, g = _nba_data(n_fringe=0)
+    ps = D["players"]["H"]
+    for p, f in ((ps[0], 1.8), (ps[7], 0.5)):                      # a 30-point star and a 5-point reserve
+        p["rate"] = dict(p["rate"], pts=p["rate"]["pts"] * f)
+        p["rrate"] = dict(p["rate"])
+    kw = {"minSlope": 0.0, "minHi": 1.0, "statRole": 0.0, "leanRole": 0.0, "ptsTilt": 0.0}
+    cv = lambda R, j: float(np.std(R["sides"][0]["stats"][j]["pts"]) / np.mean(R["sides"][0]["stats"][j]["pts"]))
+    flat = nba.simulate(D, g, n=20000, seed=2, ptsRole=0.0, **kw)
+    role = nba.simulate(D, g, n=20000, seed=2, ptsRole=1.5, **kw)
+    assert cv(role, 0) < 0.95 * cv(flat, 0) and cv(role, 7) > 1.05 * cv(flat, 7)
+    # The tilt moves a little of the team's points toward its bigger scorers and keeps the total.
+    tilt = nba.simulate(D, g, n=20000, seed=2, ptsRole=0.0, **{**kw, "ptsTilt": 0.03})
+    mean = lambda R, j: float(np.mean(R["sides"][0]["stats"][j]["pts"]))
+    assert mean(tilt, 0) > 1.01 * mean(flat, 0) and mean(tilt, 7) < 0.99 * mean(flat, 7)
+    tot = lambda R: sum(mean(R, j) for j in range(8))
+    assert abs(tot(tilt) / tot(flat) - 1.0) < 0.01
+    assert (nba.DEFAULTS["minSlope"], nba.DEFAULTS["minHi"], nba.DEFAULTS["ptsRole"]) == (0.14, 0.55, 1.5)
+    assert nba.OLD_SHAPE["ptsRole"] == 0.0 and nba.OLD_SHAPE["minHi"] == 1.0 and nba.OLD_SHAPE["ptsTilt"] == 0.0
+
+
+def test_nhl_role_priors_and_goal_level():
+    from bsim import nhl
+    assert nhl.toi_tier("F", 9.5) == "F0" and nhl.toi_tier("F", 15.0) == "F2" and nhl.toi_tier("D", 24.0) == "D3"
+    assert nhl.DEFAULTS["tierPrior"] is True and nhl.OLD_SHAPE["tierPrior"] is False
+    assert nhl.DEFAULTS["goalLvl"] == 0.93 and nhl.OLD_SHAPE["goalLvl"] == 1.0
+    D, g = _nhl_data()
+    full = nhl.simulate(D, g, n=8000, seed=3, goalLvl=1.0)
+    low = nhl.simulate(D, g, n=8000, seed=3)
+    goals = lambda R: float(np.mean(R["sides"][0]["score"]))
+    assert 0.9 < goals(low) / goals(full) < 0.96            # empty-net goals are not scaled
+    shots = lambda R: sum(float(np.mean(st["hsog"])) for st in R["sides"][0]["stats"])
+    assert abs(shots(low) / shots(full) - 1.0) < 0.01       # shots are untouched

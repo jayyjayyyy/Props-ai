@@ -167,11 +167,19 @@ def build(csv, today=None, decay=None, sh_prior=None):
                    "toi": jsum(toi_min(r["toi"]) for r in l5) / len(l5)}
         p["raw_g"], p["raw_sog"] = t["g"], t["sog"]
         p["shp"] = shrunk_sh(t["g"], t["sog"], 0.095)
+        p["tier"] = toi_tier(pos, p["stoi"])
         players.setdefault(team, []).append(p)
-        pa = pos_avg[pos]
-        for k in _SK:
-            pa[k] += t[k]
-        pa["toi"] += t["toi"]
+        # League averages for his position, and for his position at his ice time: a fourth-liner
+        # is pulled toward fourth-liners, not toward the average forward.
+        for key in (pos, p["tier"]):
+            pa = pos_avg.setdefault(key, {"sog": 0, "g": 0, "a": 0, "blk": 0, "hit": 0, "toi": 0})
+            for k in _SK:
+                pa[k] += t[k]
+            pa["toi"] += t["toi"]
+    tier_sh = {}
+    for key, pa in pos_avg.items():
+        if len(key) > 1 and pa["sog"] >= 300:
+            tier_sh[key] = r2(pa["g"] / pa["sog"], 4)
     for pa in pos_avg.values():
         for s in _SK:
             pa[s] = pa[s] / pa["toi"] if pa["toi"] else 0
@@ -197,7 +205,7 @@ def build(csv, today=None, decay=None, sh_prior=None):
             games.append(g)
     log = sorted((r["d"], r["t"], r["o"], r["gf"], r["ga"]) for r in tg if r["home"])
     return {"sport": "nhl", "asOf": today, "through": last_d, "lg": lg, "teams": teams, "players": players,
-            "goalies": goalies, "log": log, "posAvg": pos_avg, "games": games, "posSh": pos_sh,
+            "goalies": goalies, "log": log, "posAvg": pos_avg, "games": games, "posSh": pos_sh, "tierSh": tier_sh,
             "built": date.today().isoformat()}
 
 
@@ -218,7 +226,7 @@ DRESS_LIST = 20           # skaters listed; with dress rates about 18 of them pl
 DRESS_LISTED = 0.985      # share of a team's shots taken by listed skaters (17.7 of 18 dressed)
 # Bumped when the sim's level changes enough that results graded on the old numbers
 # should not train the calibration curve (sim_cal.MIN_SIM_V). 2: Dec 2026, dress rates.
-VERSION = 2
+VERSION = 3
 
 
 def dress_rate(played_dates, team_dates):
@@ -297,6 +305,15 @@ def empty_net_goals(margin, rng, eng_target, p_pull1=0.95, p_pull2=0.55, p_trail
         active = (trail_goal | lead_goal) & (m != 0) & (np.abs(m) <= 2)
     return home.astype(float), away.astype(float)
 
+TOI_TIERS = {"F": (11.0, 14.0, 17.0), "D": (17.0, 20.0, 23.0)}
+
+
+def toi_tier(pos, toi):
+    """'F0'..'F3' / 'D0'..'D3': position plus which band of ice time a skater averages."""
+    cuts = TOI_TIERS["D" if pos == "D" else "F"]
+    return ("D" if pos == "D" else "F") + str(sum(1 for c in cuts if float(toi or 0) >= c))
+
+
 def shrunk_sh(goals, shots, prior, pseudo=60.0):
     """Shooting rate pulled toward `prior` by `pseudo` shots. Forwards and defensemen do not share a prior."""
     return (float(goals) + float(prior) * pseudo) / (float(shots) + pseudo)
@@ -372,11 +389,11 @@ def empty_net_addons(margin, rng, p_pull=0.65, p_lead=0.16, p_trail=0.06):
 # wider than it is (gamma k 6): with k 30 the chance of going over his usual shots moved
 # from 2 points low to within half a point, with better Brier and CRPS. OLD_SHAPE is the
 # earlier set, for side-by-side replays.
-OLD_SHAPE = {"toiSd": 0.1, "sogK": 6, "dress": False}
+OLD_SHAPE = {"toiSd": 0.1, "sogK": 6, "dress": False, "tierPrior": False, "prFloor": 0.05, "goalLvl": 1.0}
 DEFAULTS = {"a0": 0.05, "a1": 0.2, "hfa": 0.06, "kShrink": 150, "toiSd": 0.13, "sogK": 30, "gkShot": 15, "astPerGoal": 1.7,
             "shK": 150, "mw": 0, "oppW": 1, "b2b": 0.04,
             "eng": True, "engPull": 0.65, "engLead": 0.16, "engTrail": 0.06,
-            "gkMix": True, "blowToi": 0.04}
+            "gkMix": True, "blowToi": 0.04, "prFloor": 0.05, "tierPrior": True, "goalLvl": 0.93}
 
 
 def _cat(rng, W, mask):
@@ -421,6 +438,7 @@ def _own_night(rng, o, shape):
 
 def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
     o = {**DEFAULTS, **kw}
+    GL = float(o.get("goalLvl", 1.0) or 1.0)
     if seed is None:
         from .common import game_seed
         seed = game_seed("NHL", g.get("id"), g.get("home"), g.get("away"), g.get("day"))
@@ -493,7 +511,10 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         m = [p["toi"] for p in act]
         # A skater counts for the share of nights he dresses (dress), so the ice time
         # and the team's shots go to the skaters who will be on the ice.
-        pr = [min(1.0, max(0.05, float(p.get("pr", 1.0)))) if o.get("dress", True) and not p.get("q") else 1.0
+        # With injuries already taken out, a skater whose record says he dresses 60-85% of the
+        # time is in the lineup 87-89% of the time: the floor is what those skaters did.
+        pr_lo = float(o.get("prFloor", DEFAULTS["prFloor"]))
+        pr = [min(1.0, max(pr_lo, float(p.get("pr", 1.0)))) if o.get("dress", True) and not p.get("q") else 1.0
               for p in act]
         for pos in ("F", "D"):
             idx = [i for i, p in enumerate(act) if p["pos"] == pos]
@@ -510,7 +531,7 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         s["rate"] = []
         for p in act:
             k = p["mins"] / (p["mins"] + o["kShrink"])
-            pa = PA[p["pos"]]
+            pa = (PA.get(p.get("tier")) if o.get("tierPrior", True) else None) or PA[p["pos"]]
             s["rate"].append({st: k * p["rate"][st] + (1 - k) * pa[st] for st in _SK})
         e_s = jsum(s["rate"][i]["sog"] * m[i] * pr[i] for i in range(len(act))) or 1
         if o.get("dress", True):
@@ -522,7 +543,9 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         # already in this build, which stops at `today`.
         if o.get("posSh", True) and D.get("posSh"):
             s["shp"] = np.array([
-                shrunk_sh(p.get("raw_g") or 0, p.get("raw_sog") or 0, D["posSh"].get(p["pos"], 0.095))
+                shrunk_sh(p.get("raw_g") or 0, p.get("raw_sog") or 0,
+                          ((D.get("tierSh") or {}).get(p.get("tier")) if o.get("tierPrior", True) else None)
+                          or D["posSh"].get(p["pos"], 0.095))
                 for p in act], dtype=float)
         # Player shooting rates are shrunk toward a prior, so their goals add up short of
         # the team total. The team total (shots × team shooting, goalie-adjusted) matches
@@ -586,9 +609,9 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
                 take = (~assigned) & (u < cdf)
                 p_run = np.where(take, p_i, p_run)
                 assigned |= take
-            pg = np.minimum(0.35, s["shp"][:, None] * p_run / D["lg"]["sh"] * s.get("goalScale", 1.0))
+            pg = np.minimum(0.35, s["shp"][:, None] * p_run / D["lg"]["sh"] * s.get("goalScale", 1.0) * GL)
         else:
-            pg = np.minimum(0.35, s["shp"] * s["pGoal"] / D["lg"]["sh"] * s.get("goalScale", 1.0))[:, None]
+            pg = np.minimum(0.35, s["shp"] * s["pGoal"] / D["lg"]["sh"] * s.get("goalScale", 1.0) * GL)[:, None]
         goals = rng.binomial(sog, np.broadcast_to(pg, sog.shape))
         blk = np.minimum(255, rng.poisson(np.maximum(0, rs("blk") * mj * pace * rng.gamma(4, 1 / 4, (P, N)))))
         hit = np.minimum(255, rng.poisson(np.maximum(0, rs("hit") * mj * rng.gamma(3, 1 / 3, (P, N)))))

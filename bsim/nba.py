@@ -233,10 +233,12 @@ def build(csv, today=None, decay=0.97, prior=None):
 # OLD_SHAPE is the set before both passes, kept so scripts can replay it side by side.
 OLD_SHAPE = {"minSd": 0.13, "minBell": False, "ptsBell": False, "rot": False,
              "minAbs": None, "ptsLean": 0.0, "elastic": None, "prLift": 0.0, "outShare": 0.6, "astUp": 0.0, "fg3Up": 0.0, "rateHalf": False,
+             "minSlope": 0.0, "minHi": 1.0, "ptsRole": 0.0, "statRole": 0.0, "leanRole": 0.0, "ptsTilt": 0.0,
              "gk": {"pts": 6.1, "reb": 11.5, "ast": 11.6, "fg3m": 8.6, "stl": 4.3, "blk": 4.8, "tov": 7.8}}
 DEFAULTS = {"hfa": 2.4, "b2b": 0.75, "mw": 0, "injF": 0, "injM": 0.5, "kShrink": 40, "recW": 0.35, "minSd": 0.22, "exitP": 0.02,
             "minBell": True, "ptsBell": True, "rot": True,
             "minAbs": 5.2, "ptsLean": 0.2, "elastic": (30.0, 0.7), "prLift": 2.0, "outShare": 0.0, "astUp": 0.75, "fg3Up": 0.75, "rateHalf": True,
+            "minSlope": 0.14, "minHi": 0.55, "ptsRole": 1.5, "statRole": 2.0, "leanRole": 1.5, "ptsTilt": 0.03,
             "blow": 0.60, "benchBlow": 0.15,
             "gk": {"pts": 11.0, "reb": 17.25, "ast": 17.4, "fg3m": 12.9, "stl": 6.45, "blk": 7.2, "tov": 11.7},
             "teamK": 40,
@@ -246,7 +248,7 @@ DEFAULTS = {"hfa": 2.4, "b2b": 0.75, "mw": 0, "injF": 0, "injM": 0.5, "kShrink":
 # Bumped when the sim's level or spread changes enough that results graded on the old
 # numbers should not train the calibration curve for the new ones (sim_cal.MIN_SIM_V).
 # 2: Dec 2026, bench participation (rot) and the minutes / scoring-night shapes.
-VERSION = 2
+VERSION = 3
 
 # How often a bench player gets into a game. "min" is his minutes in the games he
 # played, so a ten-minute man who sits every other night is not a ten-minute man on
@@ -332,10 +334,13 @@ def out_share(o, q):
     return float(o.get("outShare", 0.0) or 0.0)
 
 
-MIN_BELL_FROM = 20.0     # minutes from which a player's night is a bell curve
+MIN_BELL_FROM = 20.0
+MIN_MID, MIN_TOP_FROM = 26.0, 30.0
+PTS_ROLE_MID = 13.0
+STAT_ROLE_MID = {"reb": 4.5, "ast": 3.0, "fg3m": 1.6}     # minutes from which a player's night is a bell curve
 
 
-def _minutes(rng, mexp, sd, n):
+def _minutes(rng, mexp, sd, n, slope=0.0, hi=1.0):
     """P x n minutes around each player's expected minutes, missing by about the same
     number of minutes whatever his role (see minAbs in DEFAULTS). A regular's night is
     a bell curve; a bench player's cannot go below zero and runs long on the high side,
@@ -343,10 +348,16 @@ def _minutes(rng, mexp, sd, n):
     mexp = np.asarray(mexp, dtype=float)
     out = np.empty((len(mexp), n))
     for j, m in enumerate(mexp):
+        # A bench player's minutes swing more than a starter's (slope), and a starter rarely
+        # plays far above his usual minutes (hi trims the high side from MIN_TOP_FROM up).
+        sd_j = min(max(sd + slope * (MIN_MID - m), 0.7 * sd), 1.45 * sd)
         if m >= MIN_BELL_FROM:
-            out[j] = np.maximum(0.0, m + sd * rng.standard_normal(n))
+            z = rng.standard_normal(n)
+            if hi != 1.0 and m >= MIN_TOP_FROM:
+                z = np.where(z > 0, z * hi, z)
+            out[j] = np.maximum(0.0, m + sd_j * z)
         elif m > 0:
-            k = max(0.6, (m / sd) ** 2)
+            k = max(0.6, (m / sd_j) ** 2)
             out[j] = rng.gamma(k, m / k, n)
         else:
             out[j] = 0.0
@@ -443,6 +454,14 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
         e_pts = jsum(rate[i]["pts"] * m[i] * pr[i] for i in range(len(act))) or 1
         # ...and the listed players score their share of minutes' worth of the team's points.
         s["ptsScale"] = s["e"] / e_pts * ((ROT_LISTED / 240.0) if o.get("rot", True) else 1.0)
+        # Bigger scorers take a slightly bigger share of the team's points than rate x minutes says.
+        tilt = float(o.get("ptsTilt", 0) or 0)
+        if tilt and act:
+            ej = [rate[i]["pts"] * m[i] * s["ptsScale"] for i in range(len(act))]
+            f = [(max(e, 1.0) / PTS_ROLE_MID) ** tilt for e in ej]
+            norm_ = jsum(ej[i] * pr[i] for i in range(len(act))) / (jsum(ej[i] * f[i] * pr[i] for i in range(len(act))) or 1)
+            for i in range(len(act)):
+                rate[i] = {**rate[i], "pts": rate[i]["pts"] * f[i] * norm_}
         # Short-handed, the players left also pass and shoot threes more, not only score more.
         up = min(max(s["e"] / e_pts, 0.8), 1.5)
         s["astUp"], s["fg3Up"] = up ** float(o.get("astUp", 0) or 0), up ** float(o.get("fg3Up", 0) or 0)
@@ -475,7 +494,8 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
         tm = (240 + 25 * ot) * ((ROT_LISTED / 240.0) if o.get("rot", True) else 1.0)
         mexp = s["mExp"][:, None]                                    # P x 1
         if o.get("minAbs"):
-            x = _minutes(rng, s["mExp"], float(o["minAbs"]), N)
+            x = _minutes(rng, s["mExp"], float(o["minAbs"]), N, float(o.get("minSlope", 0) or 0),
+                         float(o.get("minHi", 1) or 1))
         elif o.get("minBell", True):
             # Minutes miss evenly on both sides (a little more on the low side), which a
             # log curve gets backwards: it puts the long tail on the high side.
@@ -510,9 +530,29 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
         for j in range(P):
             mj = np.minimum(minutes_cap(ot), mm[j] * f)
             R, on = s["rate"][j], mj > 0
-            hot = _hot(rng, o["gk"]["pts"], N, o.get("ptsBell", True), float(o.get("ptsLean", 0) or 0))
+            # A small scorer's night swings more than a big scorer's, beyond what the count alone gives.
+            role_g = float(o.get("ptsRole", 0) or 0)
+            k_pts = o["gk"]["pts"]
+            if role_g:
+                e_j = R["pts"] * float(s["mExp"][j]) * s["ptsScale"]
+                k_pts = min(max(k_pts * (max(e_j, 1.0) / PTS_ROLE_MID) ** role_g, 0.35 * k_pts), 3.0 * k_pts)
+            lean = float(o.get("ptsLean", 0) or 0)
+            lean_g = float(o.get("leanRole", 0) or 0)
+            if lean_g:
+                # A big scorer's usual night is at or above his average, with the odd bad one
+                # (a blowout, foul trouble) pulling the average down; a small scorer's is the reverse.
+                e_l = R["pts"] * float(s["mExp"][j]) * s["ptsScale"]
+                lean *= min(max((max(e_l, 1.0) / PTS_ROLE_MID) ** lean_g, 0.5), 2.0)
+            hot = _hot(rng, k_pts, N, o.get("ptsBell", True), lean)
             night = s["teamHot"]
-            g_ = lambda k: _gamma(rng, o["gk"][k], N)
+            stat_g = float(o.get("statRole", 0) or 0)
+
+            def g_(k):
+                kk = o["gk"][k]
+                if stat_g and k in STAT_ROLE_MID:
+                    e_k = R[k] * float(s["mExp"][j])
+                    kk = min(max(kk * (max(e_k, 0.2) / STAT_ROLE_MID[k]) ** stat_g, 0.5 * kk), 3.0 * kk)
+                return _gamma(rng, kk, N)
             lam = lambda v: np.where(on, np.maximum(v, 0), 0)
             st = {"min": mj.astype(np.float32)}
             st["pts"] = np.minimum(255, rng.poisson(lam(R["pts"] * mj * s["ptsScale"] * sF * night * hot)))
