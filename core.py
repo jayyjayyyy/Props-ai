@@ -1953,7 +1953,10 @@ def stat_value(d, market):
             if v is None and part.startswith("p_"):
                 v = d.get(part[2:])
             try:
-                part_v = float(str(v).split("-")[0])
+                # "3-7" made-att -> 3, but "-3" rushing yards stays -3:
+                # take the first signed number, not the text before a dash.
+                _m = re.match(r"\s*(-?\d+(?:\.\d+)?)", str(v))
+                part_v = float(_m.group(1)) if _m else float(v)
             except (TypeError, ValueError):
                 ok = False  # a missing part would make the sum wrong, so try the next one
                 break

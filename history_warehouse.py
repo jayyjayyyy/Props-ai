@@ -128,7 +128,10 @@ def _num(v):
     try:
         if v in ("", None, "NA", "NaN"):
             return None
-        return float(str(v).replace("+", ""))
+        n = float(str(v).replace("+", ""))
+        # "nan"/"inf" in any case from a CSV is missing data, not a stat:
+        # NaN kept here crashed _int and passed sanity checks silently.
+        return n if n == n and abs(n) != float("inf") else None
     except (TypeError, ValueError):
         return None
 

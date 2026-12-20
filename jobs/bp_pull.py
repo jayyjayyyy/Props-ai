@@ -127,9 +127,15 @@ def run(now=None, fetch=bp.fetch, sb=None, setting=None, save_setting=None, disc
                 break
             for r in rows:
                 r["slot"] = slot
-            for i in range(0, len(rows), 500):
-                sb("POST", bp.TABLE, params={"on_conflict": "sport,market_id,pkey,line,slot"},
-                   json=rows[i:i + 500], prefer="resolution=ignore-duplicates,return=minimal")
+            try:
+                for i in range(0, len(rows), 500):
+                    sb("POST", bp.TABLE, params={"on_conflict": "sport,market_id,pkey,line,slot"},
+                       json=rows[i:i + 500], prefer="resolution=ignore-duplicates,return=minimal")
+            except Exception as exc:  # a save failure must not crash the run:
+                # the budget for requests already spent still has to be saved
+                errors.append(f"{sport} {mid} save: {type(exc).__name__}")
+                meta[f"{sport} {mid} p{page}"] = f"save error {type(exc).__name__}"
+                break
             saved += len(rows)
             got = (got or []) + rows
             if len(rows) < 20:   # short page: nothing more (20 is the API's smallest page)
