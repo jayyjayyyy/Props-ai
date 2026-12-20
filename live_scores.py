@@ -7,6 +7,7 @@ raising, so a feed hiccup shows a message rather than crashing the page.
 
 Parsing is pure (dict in, dict out) so it is testable offline.
 """
+import math
 from datetime import datetime, timedelta
 
 import requests
@@ -163,7 +164,213 @@ def parse_box(data):
         teams.append({"abbr": team.get("abbreviation") or team.get("displayName") or "",
                       "groups": groups})
     sit = data.get("situation") or {}
+    status = comp.get("status") or {}
+    try:
+        start = datetime.fromisoformat(str(comp.get("date")).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        start = None
     return {"state": state, "short": st.get("shortDetail") or "",
+            "period": status.get("period"), "clock": status.get("displayClock") or "",
+            "start": start,
             "detail": st.get("detail") or st.get("shortDetail") or "",
             "away": away, "home": home, "teams": teams,
             "situation": sit.get("downDistanceText") or "" if state == "in" else ""}
+
+
+# ------------------------------------------------------------ live props
+# Minutes per period and periods in regulation, for pace.
+_CLOCK = {"NBA": (12, 4), "NFL": (15, 4), "NCAAF": (15, 4), "NHL": (20, 3), "NCAAB": (20, 2)}
+
+
+def box_dict(data):
+    """Summary JSON -> {player key: {statName: value, "__played": "0"/"1"}}.
+
+    The same shape core.box_stats builds for grading, from the summary this
+    tab already fetched, so core.stat_value reads a live stat exactly the way
+    the bet will be graded."""
+    import grading
+    out = {}
+    for team in ((data or {}).get("boxscore") or {}).get("players") or []:
+        for entry in (team or {}).get("statistics") or []:
+            keys = entry.get("keys") or entry.get("names") or []
+            pitching = "earnedRuns" in keys
+            for a in entry.get("athletes") or []:
+                name = ((a or {}).get("athlete") or {}).get("displayName", "")
+                if not name:
+                    continue
+                d = out.setdefault(core.pkey(name), {})
+                for k, v in zip(keys, a.get("stats") or []):
+                    d[("p_" + k) if pitching else k] = v
+                d["__played"] = "0" if (a.get("didNotPlay") or not grading.player_played(a, d)) else "1"
+                # Ruled out by ESPN (not just 0:00 on the bench early in a live game).
+                d["__dnp"] = "1" if (a.get("didNotPlay") or not grading.player_played(a, {})) else "0"
+    return out
+
+
+def game_fraction(sport, period, clock):
+    """Share of regulation played (0..1), or None where pace isn't meaningful."""
+    if sport not in _CLOCK:
+        return None
+    mins, periods = _CLOCK[sport]
+    try:
+        per = int(period)
+    except (TypeError, ValueError):
+        return None
+    if per < 1:
+        return 0.0
+    if per > periods:
+        return 1.0
+    try:
+        mm, _, ss = str(clock or "0:00").partition(":")
+        left = float(mm) + (float(ss) / 60 if ss else 0)
+    except ValueError:
+        left = mins / 2
+    left = min(max(left, 0.0), mins)
+    return min(((per - 1) * mins + (mins - left)) / (mins * periods), 1.0)
+
+
+def prop_status(side, line, now, state, frac=None):
+    """{need, pace, status, tone} for one prop given the player's live number.
+    need: how many more an Over needs (Under: room left before it loses).
+    tone: hit / dead / on / off / wait (for colouring and sorting)."""
+    out = {"need": None, "pace": None, "status": "", "tone": "wait"}
+    if now is None or line is None:
+        out["status"] = "Not started" if state == "pre" else "No stat yet"
+        return out
+    under = side in ("Under", "No")
+    if state == "post":
+        if now == line:
+            out["status"] = "Push"
+            return out
+        win = now < line if under else now > line
+        out.update(status="✅ Won" if win else "❌ Lost", tone="hit" if win else "dead")
+        return out
+    if under and now > line:
+        out.update(status="❌ Over the line", tone="dead")
+        return out
+    if not under and now > line:
+        out.update(status="✅ Hit", tone="hit")
+        return out
+    gap = line - now
+    out["need"] = (math.floor(gap) + 1) if not under else max(math.ceil(gap) - 1, 0)
+    words = f"Needs {out['need']:g}" if not under else f"Room {out['need']:g}"
+    if frac is not None and frac >= 0.1:
+        out["pace"] = round(now / frac, 1)
+        good = out["pace"] < line if under else out["pace"] > line
+        out["tone"] = "on" if good else "off"
+        words += " · on pace" if good else (" · behind" if not under else " · trending over")
+    out["status"] = words
+    return out
+
+
+def _prob(r):
+    if isinstance(r, dict) and r.get("_p") is not None:
+        return r["_p"]
+    try:
+        return core.canonical_prob(r)
+    except Exception:
+        return None
+
+
+def live_props(rows, box, state, frac=None):
+    """Board/bet rows -> live prop lines.
+
+    rows: dicts with selection, market, side, point (+ optional verdict,
+    prob, price, book). Team markets are skipped. Players not in the box
+    score yet show 'No stat yet'. Sorted: your bets, then PLAY/HIGH,
+    then closest to hitting."""
+    out = []
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("market") in core.TEAM_MARKETS:
+            continue
+        name, mk = r.get("selection"), r.get("market")
+        if not name or not mk:
+            continue
+        try:
+            line = None if r.get("point") is None else float(r["point"])
+        except (TypeError, ValueError):
+            line = None
+        if line is None and mk in ("Anytime TD", "Anytime Goal", "First TD"):
+            line = 0.5
+        d = box.get(core.pkey(name)) if isinstance(box, dict) else None
+        dnp = bool(d) and (d.get("__dnp") == "1" or (state == "post" and d.get("__played") == "0"))
+        now = core.stat_value(d, mk) if d else None
+        stt = prop_status(r.get("side"), line, now, state, frac)
+        if dnp and now in (None, 0, 0.0):
+            stt = {"need": None, "pace": None, "status": "Not playing", "tone": "dead"}
+        prob = _prob(r)
+        out.append({"player": name, "market": mk, "side": r.get("side") or "",
+                    "line": line, "now": now, **stt,
+                    "verdict": r.get("verdict") or "", "prob": prob,
+                    "mine": bool(r.get("_mine")),
+                    "price": r.get("price"), "book": r.get("book") or ""})
+    rank = {"hit": 0, "on": 1, "wait": 2, "off": 3, "dead": 4}
+    out.sort(key=lambda p: (not p["mine"], p["verdict"] not in ("PLAY", "HIGH"),
+                            rank.get(p["tone"], 5),
+                            p["need"] if p["need"] is not None else 99))
+    return out
+
+
+def best_side(cards):
+    """One card per player+market: the side the app gives the better chance,
+    unless the other side is a PLAY/HIGH."""
+    best = {}
+    for r in cards or []:
+        k = (core.pkey(r.get("selection") or ""), r.get("market"))
+        cur = best.get(k)
+        def score(x):
+            return (x.get("verdict") in ("PLAY", "HIGH"), _prob(x) or 0)
+        if cur is None or score(r) > score(cur):
+            best[k] = r
+    return list(best.values())
+
+
+# -------------------------------------------------- the game's saved board
+@core.cache(600, max_entries=6, max_bytes=16 * 1024 * 1024)
+def board_rows(sport, home, away, start_iso):
+    """(odds event id, headline prop cards) from the game's saved pre-game
+    board, matched on team nicknames within 8 hours of ESPN's start time.
+    Read-only; ([], None) when there's no board or no database."""
+    if not core.SB_ON or not home or not away or not start_iso:
+        return None, []
+    try:
+        start = datetime.fromisoformat(str(start_iso).replace("Z", "+00:00"))
+        lo, hi = (start - timedelta(hours=8)).isoformat(), (start + timedelta(hours=8)).isoformat()
+        got = core.sb("GET", "props_board", params={
+            "select": "event_id,home_team,away_team,commence_time", "sport": f"eq.{sport}",
+            "and": f"(commence_time.gte.{lo},commence_time.lte.{hi})", "limit": "40"}) or []
+        want = {core.tkey(home), core.tkey(away)}
+        hit = next((b for b in got if isinstance(b, dict)
+                    and {core.tkey(b.get("home_team") or ""), core.tkey(b.get("away_team") or "")} == want), None)
+        if not hit:
+            return None, []
+        eid = hit["event_id"]
+        rows = core.sb("GET", "props_board", params={
+            "select": "rows", "event_id": f"eq.{eid}", "limit": "1"}) or []
+        rows = core.unpack_board_rows((rows[0] or {}).get("rows")) if rows else []
+        rows = [{**r, "event_id": eid} for r in rows if isinstance(r, dict)
+                and r.get("market") not in core.TEAM_MARKETS]
+        cards = core.combine_cards(rows)
+        keep = ("selection", "market", "side", "point", "price", "book", "verdict", "event_id", "sport")
+        # The chance is computed here, on the full card: canonical_prob reads
+        # calibration fields that the trimmed copy below leaves out.
+        return eid, [{**{k: c.get(k) for k in keep if k in c}, "_p": _prob(c)} for c in cards]
+    except Exception as exc:
+        core.log_fail("live_scores.board_rows", exc, level="debug")
+        return None, []
+
+
+@core.cache(60, max_entries=12, max_bytes=512 * 1024)
+def my_bets(event_id):
+    """Bets Justin placed on this game (props_bets), as prop rows."""
+    if not core.SB_ON or not event_id:
+        return []
+    try:
+        got = core.sb("GET", "props_bets", params={
+            "select": "selection,market,side,point,price,book,stake,pick_key",
+            "event_id": f"eq.{event_id}", "limit": "100"}) or []
+        return [{**b, "_mine": True} for b in got if isinstance(b, dict)
+                and b.get("market") not in core.TEAM_MARKETS]
+    except Exception as exc:
+        core.log_fail("live_scores.my_bets", exc, level="debug")
+        return []

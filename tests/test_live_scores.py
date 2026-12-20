@@ -73,7 +73,71 @@ def test_period_labels_and_sports_day():
     assert ls.sports_day(datetime(2026, 12, 20, 9, 0, tzinfo=core.LOCAL_TZ)).day == 20
 
 
+def _summary(state="in", period=3, clock="6:00"):
+    c = _comp(state, "Q3 6:00")
+    c["status"]["period"], c["status"]["displayClock"] = period, clock
+    c["date"] = "2026-12-20T00:00Z"
+    return {"header": {"competitions": [c]}, "boxscore": {"players": [{"team": {"abbreviation": "BOS"}, "statistics": [
+        {"keys": ["minutes", "points", "rebounds", "assists", "threePointFieldGoalsMade-threePointFieldGoalsAttempted"],
+         "labels": ["MIN", "PTS", "REB", "AST", "3PT"], "athletes": [
+            {"athlete": {"displayName": "Jayson Tatum"}, "stats": ["28", "22", "8", "4", "3-7"]},
+            {"athlete": {"displayName": "Bench Guy"}, "stats": ["0:00", "0", "0", "0", "0-0"]},
+            {"athlete": {"displayName": "Hurt Guy"}, "didNotPlay": True, "reason": "DNP-INJURY", "stats": []}]}]}]}}
+
+
+def test_box_dict_and_live_props():
+    raw = _summary()
+    bx = ls.box_dict(raw)
+    assert core.stat_value(bx[core.pkey("Jayson Tatum")], "3PM") == 3.0
+    box = ls.parse_box(raw)
+    assert box["period"] == 3 and box["clock"] == "6:00" and box["start"] is not None
+    frac = ls.game_fraction("NBA", box["period"], box["clock"])
+    assert abs(frac - 30 / 48) < 1e-9
+    rows = [
+        {"selection": "Jayson Tatum", "market": "Points", "side": "Over", "point": 26.5, "verdict": "PLAY"},
+        {"selection": "Jayson Tatum", "market": "Rebounds", "side": "Over", "point": 6.5},
+        {"selection": "Jayson Tatum", "market": "Assists", "side": "Under", "point": 3.5},
+        {"selection": "Jayson Tatum", "market": "Pts+Reb+Ast", "side": "Under", "point": 40.5},
+        {"selection": "Bench Guy", "market": "Points", "side": "Over", "point": 4.5},
+        {"selection": "Hurt Guy", "market": "Points", "side": "Over", "point": 12.5},
+        {"selection": "Nobody Here", "market": "Points", "side": "Over", "point": 9.5},
+        {"selection": "Boston Celtics", "market": "Moneyline", "side": "Boston Celtics", "point": None},
+    ]
+    out = {(p["player"], p["market"]): p for p in ls.live_props(rows, bx, "in", frac)}
+    assert ("Boston Celtics", "Moneyline") not in out
+    pts = out[("Jayson Tatum", "Points")]
+    assert pts["now"] == 22 and pts["need"] == 5 and pts["pace"] == 35.2 and pts["tone"] == "on"
+    assert out[("Jayson Tatum", "Rebounds")]["status"] == "✅ Hit"
+    assert out[("Jayson Tatum", "Assists")]["tone"] == "dead"  # 4 > 3.5 on an Under
+    pra = out[("Jayson Tatum", "Pts+Reb+Ast")]
+    assert pra["now"] == 34 and pra["need"] == 6 and pra["tone"] == "off"  # pace 54.4 > 40.5
+    assert out[("Bench Guy", "Points")]["status"] != "Not playing"  # 0:00 mid-game is not a DNP
+    assert out[("Hurt Guy", "Points")]["status"] == "Not playing"
+    assert out[("Nobody Here", "Points")]["status"] == "No stat yet"
+    order = [p["player"] + p["market"] for p in ls.live_props(rows, bx, "in", frac)]
+    assert order[0] == "Jayson TatumPoints"  # PLAY first
+    final = {(p["player"], p["market"]): p for p in ls.live_props(rows, bx, "post")}
+    assert final[("Jayson Tatum", "Points")]["status"] == "❌ Lost"
+    assert final[("Jayson Tatum", "Rebounds")]["status"] == "✅ Won"
+    assert final[("Bench Guy", "Points")]["status"] == "Not playing"
+
+
+def test_game_fraction_and_best_side():
+    assert ls.game_fraction("NBA", 1, "12:00") == 0.0
+    assert ls.game_fraction("NBA", 5, "3:00") == 1.0
+    assert ls.game_fraction("NFL", 2, "7:30") == 0.375
+    assert ls.game_fraction("MLB", 5, "") is None
+    cards = [{"selection": "A", "market": "Points", "side": "Over", "point": 20.5, "prob": 0.55},
+             {"selection": "A", "market": "Points", "side": "Under", "point": 20.5, "prob": 0.45, "verdict": "HIGH"},
+             {"selection": "B", "market": "Points", "side": "Over", "point": 10.5, "prob": 0.4},
+             {"selection": "B", "market": "Points", "side": "Under", "point": 10.5, "prob": 0.6}]
+    best = {(c["selection"], c["side"]) for c in ls.best_side(cards)}
+    assert best == {("A", "Under"), ("B", "Under")}
+
+
 if __name__ == "__main__":
+    test_box_dict_and_live_props()
+    test_game_fraction_and_best_side()
     test_parse_games_sorts_and_orients()
     test_parse_box_nba_and_nfl_groups()
     test_period_labels_and_sports_day()

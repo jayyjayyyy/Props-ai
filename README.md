@@ -12,7 +12,9 @@ Betting AI built with Streamlit.
    - **Situation** – back-to-backs, wind/rain/cold.
    - **Risk** – devil's-advocate list + ¼ Kelly sizing capped at 2 units.
    **📺 Live** (side menu) shows live scores and full player box scores for any game, from ESPN's
-   free feed (no odds credits). It refreshes itself every 15 seconds.
+   free feed (no odds credits). It refreshes itself every 15 seconds. Each game also tracks its player
+   props live: your placed bets, the board's PLAY/HIGH picks or every prop, with his number now vs
+   the line, a progress bar, what he still needs and whether he's on pace.
 3. ✅ PLAY = passes all 5. 🔥 HIGH % = high market chance and clears matchup + situation, but
    the price is short. Both are logged and graded in the track record (with closing line value).
 
