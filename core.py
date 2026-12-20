@@ -604,6 +604,11 @@ def prob_meta(r):
         # Before the player / teammates-out offsets: what fit_player_bias learns from.
         "_meta_p_pre_player": _finite_prob(r.get("p_pre_player")),
         "_meta_mates_out": int(r["mates_out_n"]) if isinstance(r.get("mates_out_n"), int) else None,
+        # Who was out (player keys) and the model's measured with/without effect,
+        # so learn.fit_player_bias can learn which absences really move teammates.
+        "_meta_mates_out_keys": list(r["mates_out_keys"]) if isinstance(r.get("mates_out_keys"), list) else None,
+        "_meta_pair_shrunk": (round(sum(_num(e.get("shrunk")) or 0 for e in (r.get("model") or {}).get("pair") or []), 4)
+                              if isinstance(r.get("model"), dict) and (r["model"].get("pair") or []) else None),
         # Blocking checks' pass/fail, so learn.fit_check_value can tell
         # which checks actually separate winners from losers.
         "_meta_checks": ({c["key"]: c["status"][0] for c in r["profile_checks"]
@@ -3142,6 +3147,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             pace_memo[r["event_id"]] = pace_ratio(espn, c, totals.get(r["event_id"]))
         s_ = status.get(pkey(r["selection"]))
         r["mates_out_n"] = len(mates)  # teammates ruled out tonight (learn.fit_player_bias)
+        r["mates_out_keys"] = sorted({pkey(i["player"]) for i in mates})[:8]
         try:
             r["model"] = model.evaluate(
                 sport, hit[0], r["selection"], hit[2], r["market"], r["point"], r["side"],
@@ -3154,6 +3160,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 espn_event=c.get("espn_id"), book_line_mu=r.get("proj"), team_total=team_total,
                 spread=sp, game_time=r.get("commence"), city=c.get("city"), key_def_out=key_def,
                 mate_logs=[logs.get(ix[pkey(i["player"])][0]) for i in mates if pkey(i["player"]) in ix],
+                mate_named=[(i["player"], logs.get(ix[pkey(i["player"])][0])) for i in mates
+                            if pkey(i["player"]) in ix and logs.get(ix[pkey(i["player"])][0])],
                 team_id=tm.get(tk), pace_ratio=pace_memo.get(r["event_id"]),
                 returning=[x for x in returning[(r["event_id"], tk)]
                            if pkey(x[0]) != pkey(r["selection"])])
@@ -3845,7 +3853,7 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         r["p_pre_player"] = r["p_cal"]
         if r.get("market") not in TEAM_MARKETS:
             _pa = learn_mod.player_adjust(r["p_cal"], sport, r.get("selection"), r.get("market"),
-                                          r.get("side"), r.get("mates_out_n"))
+                                          r.get("side"), r.get("mates_out_n"), r.get("mates_out_keys"))
             if _pa is not None and abs(_pa - r["p_cal"]) >= 0.0005:
                 r["player_adj_pp"] = round((_pa - r["p_cal"]) * 100, 1)
                 r["p_cal"] = _pa
@@ -5870,7 +5878,8 @@ def _learn_impl():
     try:
         LEARN_REPORT["player_bias"] = {"adopted": learn_mod.fit_player_bias(oldest),
                                        "info": dict(learn_mod.LAST_PLAYER),
-                                       "top": learn_mod.player_bias_top()}
+                                       "top": learn_mod.player_bias_top(),
+                                       "absences": learn_mod.absent_bias_top()}
     except Exception as _exc:
         log_fail("player bias", _exc)
     # Share of the shipped chance the full-roster sim takes (learn.fit_sim_share).

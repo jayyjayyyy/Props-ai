@@ -3067,6 +3067,9 @@ def nudge(p, side, sport, market):
 # before this step (_meta_p_pre_player), so it never learns from itself.
 PLAYER_BIAS = {}      # "sport|player|market" -> over-space logit offset
 OUT_BIAS = {}         # "sport|1" / "sport|2" / "sport|3" -> over-space logit offset
+ABSENT_BIAS = {}      # "sport|absent player|market" -> offset for HIS TEAMMATES' props when he's out
+ABSENT_K = 30.0
+ABSENT_MIN_GAMES = 4  # games he missed (with teammates' props graded) before he can carry one
 PLAYER_K = 40.0       # prior strength (effective games) toward no offset
 PLAYER_MIN_GAMES = 8  # games before a player can carry an offset at all
 PLAYER_CAP = 0.35     # largest offset, logit (about 8.5 points at 50%)
@@ -3096,21 +3099,28 @@ def player_key(sport, player, market):
     return f"{_key(sport)}|{_norm_name(player)}|{_base_market(market)}"
 
 
-def player_offset(sport, player, market, n_out=None):
-    """Total over-space logit offset for this player/market tonight."""
+def absent_key(sport, absent, market):
+    return f"{_key(sport)}|{_norm_name(absent)}|{_base_market(market)}"
+
+
+def player_offset(sport, player, market, n_out=None, out_keys=None):
+    """Total over-space logit offset for this player/market tonight: his own,
+    the count of teammates out, and each specific teammate who is out."""
     d = PLAYER_BIAS.get(player_key(sport, player, market), 0.0)
     b = _out_bucket(n_out)
     if b:
         d += OUT_BIAS.get(f"{_key(sport)}|{b}", 0.0)
-    return d
+    for k in out_keys or ():
+        d += ABSENT_BIAS.get(absent_key(sport, k, market), 0.0)
+    return max(-2 * PLAYER_CAP, min(2 * PLAYER_CAP, d))
 
 
-def player_adjust(p, sport, player, market, side, n_out=None):
+def player_adjust(p, sport, player, market, side, n_out=None, out_keys=None):
     """The chance after the learned player / teammates-out offsets (0-1)."""
     p = _finite(p)
     if p is None or not (0 < p < 1) or side not in OU_SIDES:
         return p
-    d = player_offset(sport, player, market, n_out)
+    d = player_offset(sport, player, market, n_out, out_keys)
     if not d:
         return p
     over = side in ("Over", "Yes")
@@ -3120,7 +3130,7 @@ def player_adjust(p, sport, player, market, side, n_out=None):
 
 
 def _player_items(rows):
-    """[(over p, over y, row, n_out bucket or None)] oldest first."""
+    """[(over p, over y, row, n_out bucket or None, absent keys or None)] oldest first."""
     out = []
     for r in rows or []:
         res, side = r.get("result"), r.get("side")
@@ -3134,7 +3144,9 @@ def _player_items(rows):
             continue
         y = 1.0 if res in ("win", "hit") else 0.0
         over = side in ("Over", "Yes")
-        out.append((p if over else 1 - p, y if over else 1 - y, r, _out_bucket(bp.get("_meta_mates_out"))))
+        ks = bp.get("_meta_mates_out_keys")
+        ks = tuple(_norm_name(k) for k in ks if k) if isinstance(ks, (list, tuple)) else None
+        out.append((p if over else 1 - p, y if over else 1 - y, r, _out_bucket(bp.get("_meta_mates_out")), ks))
     return out
 
 
@@ -3148,11 +3160,14 @@ def _intercepts(items, key_fn, k, min_groups, cap, base_fn=None):
     no wider than noise, tau^2 is 0 and nothing gets an offset."""
     acc = {}
     for i, it in enumerate(items):
-        key = key_fn(it)
-        if key is None:
+        keys = key_fn(it)
+        if not keys:
             continue
+        keys = [keys] if isinstance(keys, str) else list(keys)
         ev = it[2].get("event_id") or ("row", i)
-        acc.setdefault(key, {}).setdefault(ev, []).append(it)
+        for key in keys:
+            # A row with two absences splits its weight between them.
+            acc.setdefault(key, {}).setdefault(ev, []).append((it, 1.0 / len(keys)))
     stats = {}
     for key, evs in acc.items():
         if len(evs) < min_groups:
@@ -3160,10 +3175,10 @@ def _intercepts(items, key_fn, k, min_groups, cap, base_fn=None):
         num = den = 0.0
         for rows_ in evs.values():
             w = 1.0 / len(rows_)
-            for it in rows_:
+            for it, wk in rows_:
                 p = base_fn(it) if base_fn else it[0]
-                num += w * (it[1] - p)
-                den += w * p * (1 - p)
+                num += w * wk * (it[1] - p)
+                den += w * wk * p * (1 - p)
         if den > 0:
             stats[key] = (num, den)
     if not stats:
@@ -3215,7 +3230,7 @@ def fit_player_bias(rows):
     by = {}
     for it in items:
         by.setdefault(_key(it[2].get("sport")), []).append(it)
-    out_all, pl_all, report = {}, {}, {}
+    out_all, ab_all, pl_all, report = {}, {}, {}, {}
     for sport, its in by.items():
         groups = [it[2].get("event_id") or None for it in its]
         tr_i, ho_i = blocked_split(groups)
@@ -3245,38 +3260,72 @@ def fit_player_bias(rows):
         else:
             rep["out"] = {"adopted": False, "reason": "need more graded rows with teammates-out stamped"}
 
+        def ab_keys(it):
+            mk = _base_market(it[2].get("market"))
+            return [f"{sport}|{k}|{mk}" for k in (it[4] or ())] or None
+
+        def fit_ab(sub):
+            return _intercepts(sub, ab_keys, ABSENT_K, ABSENT_MIN_GAMES, PLAYER_CAP,
+                               base_fn=lambda it: apply_out(it, out_offs))
+
+        def apply_ab(it, offs):
+            p = apply_out(it, out_offs)
+            d = sum(offs.get(k, 0.0) for k in (ab_keys(it) or ()))
+            d = max(-2 * PLAYER_CAP, min(2 * PLAYER_CAP, d))
+            return _sigmoid(_logit(min(0.99, max(0.01, p))) + d) if d else p
+
+        ab_offs = {}
+        with_keys = [i for i in range(len(its)) if its[i][4]]
+        if sum(1 for i in with_keys if i in set(tr_i)) >= 200 and sum(1 for i in with_keys if i in set(ho_i)) >= 60:
+            ok, info = _gate(its, tr_i, ho_i, fit_ab, apply_ab, base_fn=lambda it: apply_out(it, out_offs))
+            rep["absent"] = {**info, "adopted": ok}
+            if ok:
+                ab_offs = fit_ab(its)
+        else:
+            rep["absent"] = {"adopted": False, "reason": "need more graded rows with who-was-out stamped"}
+
         def pl_key(it):
             return f"{sport}|{_norm_name(it[2].get('selection'))}|{_base_market(it[2].get('market'))}"
 
-        def fit_pl(sub, oo=None):
-            oo = out_offs if oo is None else oo
+        def fit_pl(sub):
             return _intercepts(sub, pl_key, PLAYER_K, PLAYER_MIN_GAMES, PLAYER_CAP,
-                               base_fn=lambda it: apply_out(it, oo))
+                               base_fn=lambda it: apply_ab(it, ab_offs))
 
         def apply_pl(it, offs):
-            p = apply_out(it, out_offs)
+            p = apply_ab(it, ab_offs)
             d = offs.get(pl_key(it), 0.0)
             return _sigmoid(_logit(min(0.99, max(0.01, p))) + d) if d else p
 
         if n_tr >= MIN_TRAIN * 3 and n_ho >= MIN_TRAIN:
             # Judged against the out-adjusted chance: the player offset has
             # to earn its own keep on top of the teammates-out correction.
-            ok, info = _gate(its, tr_i, ho_i, fit_pl, apply_pl, base_fn=lambda it: apply_out(it, out_offs))
+            ok, info = _gate(its, tr_i, ho_i, fit_pl, apply_pl, base_fn=lambda it: apply_ab(it, ab_offs))
             rep["player"] = {**info, "adopted": ok}
             if ok:
                 pl_all.update(fit_pl(its))
         else:
             rep["player"] = {"adopted": False, "reason": "need more graded rows"}
         out_all.update(out_offs)
+        ab_all.update(ab_offs)
         report[sport] = rep
     OUT_BIAS.clear()
     OUT_BIAS.update(out_all)
+    ABSENT_BIAS.clear()
+    ABSENT_BIAS.update(ab_all)
     PLAYER_BIAS.clear()
     PLAYER_BIAS.update(pl_all)
     LAST_PLAYER.clear()
     LAST_PLAYER.update(report)
     return {s: {"out": bool(r.get("out", {}).get("adopted")),
+                "absent": bool(r.get("absent", {}).get("adopted")),
                 "player": bool(r.get("player", {}).get("adopted"))} for s, r in report.items()}
+
+
+def absent_bias_top(sport=None, n=10):
+    """The absences that move teammates most (adopted), for the Settings report."""
+    items = [(k, v) for k, v in ABSENT_BIAS.items() if not sport or k.startswith(f"{_key(sport)}|")]
+    items.sort(key=lambda kv: -abs(kv[1]))
+    return items[:n]
 
 
 def player_bias_top(sport=None, n=10):

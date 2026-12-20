@@ -80,7 +80,92 @@ def test_wired_into_pricing_learn_and_meta():
     assert "learn_mod.fit_player_bias(oldest)" in src
 
 
+def _games(n, without, base=20.0, bump=6.0, seed=1, start_shared=0):
+    """n games newest first; ids in `without` are games the teammate missed."""
+    rnd = random.Random(seed)
+    rows = []
+    for i in range(n):
+        gid = f"g{i}"
+        v = base + (bump if gid in without else 0.0) + rnd.gauss(0, 3)
+        rows.append(({"id": gid, "date": f"2026-{12 - i // 28:02d}-{28 - i % 28:02d}"}, max(v, 0)))
+    return rows
+
+
+def test_pair_effects_measure_specific_teammates():
+    import model
+    rows = _games(60, {f"g{i}" for i in range(0, 60, 4)})          # 15 games without the star
+    star_log = [{"id": f"g{i}"} for i in range(60) if i % 4]          # he played the rest
+    bench_rows = _games(60, {"g3", "g9"}, bump=0.0, seed=2)           # 2 games apart, no real effect
+    bench_log = [{"id": f"g{i}"} for i in range(60) if i not in (3, 9)]
+    eff = model.pair_effects(rows, [("Star Guy", star_log)], "Points")
+    assert eff and eff[0]["n_wo"] == 15 and eff[0]["shrunk"] > 0.15  # ~+30% measured, mildly shrunk
+    assert eff[0]["shrunk"] <= eff[0]["raw"]
+    bench = model.pair_effects(bench_rows, [("Bench Guy", bench_log)], "Points")
+    assert bench and abs(bench[0]["shrunk"]) < abs(bench[0]["raw"]) and abs(bench[0]["shrunk"]) < 0.08
+    # games before they ever shared a floor (a trade) never count as "without"
+    late_log = [{"id": f"g{i}"} for i in range(0, 20)]                # joined 20 games ago, never missed
+    assert model.pair_effects(_games(60, set(), seed=3), [("New Guy", late_log)], "Points") == []
+    # too little: no teammate log / no games apart
+    assert model.pair_effects(rows, [("Nobody", [])], "Points") == []
+
+
+def _absent_rows(n_games=1400, seed=21, star_effect=0.5):
+    """Teammates' Overs beat the shipped chance only when 'Star' is out."""
+    rnd = random.Random(seed)
+    out = []
+    for g in range(n_games):
+        star_out = rnd.random() < 0.2
+        other_out = rnd.random() < 0.2
+        keys = (["star"] if star_out else []) + (["scrub"] if other_out else [])
+        for j in range(5):
+            p = rnd.uniform(0.4, 0.6)
+            side = rnd.choice(["Over", "Under"])
+            po = p if side == "Over" else 1 - p
+            z = learn._logit(po) + (star_effect if star_out else 0.0)
+            yo = 1.0 if rnd.random() < learn._sigmoid(z) else 0.0
+            y = yo if side == "Over" else 1 - yo
+            out.append({"sport": "NBA", "event_id": f"g{g}", "selection": f"Mate {j}", "market": "Points",
+                        "side": side, "prob": round(p, 4), "result": "win" if y else "loss",
+                        "book_probs": {"_meta_mates_out": len(keys), "_meta_mates_out_keys": keys}})
+    return out
+
+
+def test_learns_which_absence_moves_teammates():
+    res = learn.fit_player_bias(_absent_rows())
+    rep = learn.LAST_PLAYER["NBA"]
+    assert res["NBA"]["absent"] or res["NBA"]["out"], rep
+    star = learn.player_offset("NBA", "Mate 1", "Points", 1, ["star"])
+    scrub = learn.player_offset("NBA", "Mate 1", "Points", 1, ["scrub"])
+    assert star > scrub + 0.15, (star, scrub, learn.ABSENT_BIAS, learn.OUT_BIAS)
+    up = learn.player_adjust(0.5, "NBA", "Mate 2", "Points", "Over", 1, ["star"])
+    assert up > 0.54
+
+
+def test_model_uses_measured_teammate_effect():
+    import model
+    # 40 games; the star missed every 4th, and he scores ~8 more in those.
+    games = [{"id": str(i), "date": f"2026-{12 - i // 28:02d}-{28 - i % 28:02d}T00:00Z",
+              "home": i % 2 == 0, "opp_id": "9", "opp": "NYK", "away": i % 2 == 1,
+              "stats": {"points": str((28 if i % 4 == 0 else 20) + (i % 3))}, "nums": {"minutes": 32.0}}
+             for i in range(40)]
+    star = [{"id": str(i)} for i in range(40) if i % 4]
+    kw = dict(games=games, game_time="2026-12-29T00:00Z")
+    base = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 23.5, "Over", **kw)
+    out = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 23.5, "Over", mates_out=["Star Guy"],
+                         mate_named=[("Star Guy", star)], **kw)
+    mates = [c for c in out["checks"] if c["key"] == "mates"]
+    assert mates and "Guy out: " in mates[0]["detail"] and "without vs" in mates[0]["detail"]
+    assert out["prob"] > base["prob"] and out["pair"] and out["pair"][0]["n_wo"] == 10
+    # no logs for the teammate: the old flat bump, labelled as such
+    flat = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 23.5, "Over", mates_out=["Unknown"], **kw)
+    fm = [c for c in flat["checks"] if c["key"] == "mates"]
+    assert fm and "no games apart" in fm[0]["detail"] and flat["pair"] == []
+
+
 if __name__ == "__main__":
+    test_model_uses_measured_teammate_effect()
+    test_pair_effects_measure_specific_teammates()
+    test_learns_which_absence_moves_teammates()
     test_wired_into_pricing_learn_and_meta()
     test_no_signal_adopts_nothing()
     test_hot_player_learned_and_applied_both_sides()
