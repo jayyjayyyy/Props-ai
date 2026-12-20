@@ -30,5 +30,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          # Read-only token for old seasons in the GitHub warehouse (warehouse_store.py).
+          WAREHOUSE_TOKEN: ${{ github.token }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           PULL_SPORTS: ${{ vars.PULL_SPORTS }}

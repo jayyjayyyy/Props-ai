@@ -1051,7 +1051,43 @@ def _paged(sb, table, params, cap, deadline, clock=time.monotonic):
     return out[:cap]
 
 
+_GAME_COLS = ("league", "espn_event_id", "game_date", "season_year", "home_team",
+              "away_team", "home_score", "away_score", "neutral_site", "source")
+_PLAYER_COLS = ("league", "espn_event_id", "game_date", "player_id", "player_key",
+                "player_name", "position", "team", "stats", "played", "starter", "source")
+
+
 def _load_league(sb, league, seasons, deadline, clock=time.monotonic):
+    """Old-season games and player rows for the training seasons: from the
+    GitHub warehouse (warehouse_store) for the seasons it holds, Supabase for
+    any it doesn't. Same columns, same filters either way."""
+    try:
+        import warehouse_store as ws
+        have = set(ws.seasons("games", league)) if ws.available() else set()
+    except Exception:
+        ws, have = None, set()
+    from_wh = [s for s in seasons if s in have]
+    rest = [s for s in seasons if s not in have]
+    games, players = [], []
+    if from_wh:
+        keep = set(from_wh)
+        games = [{k: r.get(k) for k in _GAME_COLS}
+                 for r in (ws.games(league, from_wh) or [])
+                 if str(r.get("source") or "").startswith("history")]
+        players = [{k: r.get(k) for k in _PLAYER_COLS}
+                   for r in (ws.players(league, from_wh) or [])
+                   if str(r.get("source") or "").startswith("history")
+                   and season_of_date(league, r.get("game_date")) in keep]
+        players.sort(key=lambda r: str(r.get("game_date") or ""), reverse=True)
+        games.sort(key=lambda r: str(r.get("game_date") or ""))
+    if not rest:
+        return games, players
+    g2, p2 = _load_league_db(sb, league, rest, deadline, clock)
+    return (sorted(games + g2, key=lambda r: str(r.get("game_date") or "")),
+            sorted(players + p2, key=lambda r: str(r.get("game_date") or ""), reverse=True))
+
+
+def _load_league_db(sb, league, seasons, deadline, clock=time.monotonic):
     games = _paged(sb, hw.GAMES_TABLE, {
         "select": "league,espn_event_id,game_date,season_year,home_team,"
                   "away_team,home_score,away_score,neutral_site,source",

@@ -438,12 +438,38 @@ SHIPPED = {  # Dec 17 2026 warehouse fit: 2023-24 .. 2026-27 regular seasons, wa
 
 
 # ---------- storage + scheduling ----------
+_COLS = ("league", "espn_event_id", "game_date", "season_year", "season_type", "home_team_id",
+         "away_team_id", "home_score", "away_score", "neutral_site", "linescores")
+
+
 def load_rows(core, limit=60000):
-    """All completed regular-season games from the warehouse (paged)."""
-    return core._paged("props_game_results", {
-        "select": "league,espn_event_id,game_date,season_year,season_type,home_team_id,"
-                  "away_team_id,home_score,away_score,neutral_site,linescores",
-        "completed": "is.true", "order": "game_date.asc"}, cap=limit) or []
+    """All completed games, oldest first: old seasons from the GitHub
+    warehouse (warehouse_store) when it can be read, the current season from
+    Supabase. Without the warehouse, everything from Supabase as before."""
+    select = ",".join(_COLS)
+    try:
+        import warehouse_store as ws
+        old = []
+        if not ws.available():
+            raise RuntimeError("warehouse not available")
+        for league in LEAGUES:
+            got = ws.games(league)
+            if got is None:
+                raise RuntimeError("warehouse read failed")
+            old += [{k: r.get(k) for k in _COLS} for r in got if r.get("completed") is True]
+    except Exception:
+        old = None
+    if old is None:
+        return core._paged("props_game_results", {
+            "select": select, "completed": "is.true", "order": "game_date.asc"}, cap=limit) or []
+    seen = {(r["league"], str(r["espn_event_id"])) for r in old}
+    # Rows still in Supabase for a season the warehouse also holds are the
+    # same games: keep one copy (the warehouse's).
+    cur = core._paged("props_game_results", {
+        "select": select, "completed": "is.true", "order": "game_date.asc"}, cap=limit) or []
+    rows = old + [r for r in cur if (r.get("league"), str(r.get("espn_event_id"))) not in seen]
+    rows.sort(key=lambda r: str(r.get("game_date") or ""))
+    return rows[-limit:] if len(rows) > limit else rows
 
 
 def maybe_refit(core, force=False, now=None, allow_refit=True):
