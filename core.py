@@ -5877,6 +5877,27 @@ def _fit_market_blend(rows, close=None, force=False):
 
 
 _LEARN_MEMO = {"t": 0.0, "n": 0}
+# A refit costs ~50 s of CPU and ~150 MB on a month of graded props (Dec 20
+# 2026 measurement), and it blocked whichever page triggered it every
+# LEARN_TTL. Graded data only changes when a grading run lands, so past the
+# TTL the app first asks whether anything was graded since the last fit
+# (two one-row reads) and refits only if so, or once LEARN_MAX_SKIP passes.
+LEARN_MAX_SKIP = 6 * 3600
+
+
+def _graded_fingerprint():
+    """Latest graded_at in props_outcomes and props_picks, or None when it can't be read."""
+    if not SB_ON:
+        return None
+    out = []
+    try:
+        for table in ("props_outcomes", "props_picks"):
+            got = sb("GET", table, params={"select": "graded_at", "graded_at": "not.is.null",
+                                           "order": "graded_at.desc", "limit": "1"}) or []
+            out.append(got[0].get("graded_at") if got and isinstance(got[0], dict) else None)
+    except Exception:
+        return None
+    return tuple(out)
 _LEARN_LOCK = threading.RLock()
 LEARN_TTL = 900
 
@@ -5888,10 +5909,18 @@ def learn(force=False):
     a backfill). Lock keeps concurrent Streamlit sessions from refitting
     on top of each other / reading half-cleared weight dicts."""
     with _LEARN_LOCK:
-        if not force and _LEARN_MEMO["t"] and time.time() - _LEARN_MEMO["t"] < LEARN_TTL:
+        now = time.time()
+        if not force and _LEARN_MEMO["t"] and now - _LEARN_MEMO["t"] < LEARN_TTL:
+            return _LEARN_MEMO["n"]
+        # Read before fitting, so grades that land mid-fit still trigger the next one.
+        fp = _graded_fingerprint()
+        if (not force and _LEARN_MEMO["t"] and fp is not None and fp == _LEARN_MEMO.get("fp")
+                and now - _LEARN_MEMO.get("fit_t", 0.0) < LEARN_MAX_SKIP):
+            _LEARN_MEMO["t"] = now   # nothing new graded: keep what was learned
             return _LEARN_MEMO["n"]
         n = _learn_impl()
-        _LEARN_MEMO.update(t=time.time(), n=n)
+        done = time.time()
+        _LEARN_MEMO.update(t=done, n=n, fp=fp, fit_t=done)
         return n
 
 

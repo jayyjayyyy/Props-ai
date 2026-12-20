@@ -33,6 +33,14 @@ LAST_BLEND = {"ran": False, "adopted": [], "waiting": [], "kept": []}
 
 
 def _finite(v):
+    # Fast path for plain numbers (called tens of millions of times per learn
+    # run): same result as the general path below. bool is its own type, so
+    # True/False still fall through to None.
+    t = type(v)
+    if t is float:
+        return v if v - v == 0.0 else None
+    if t is int:
+        return float(v)
     if isinstance(v, bool):
         return None
     try:
@@ -57,6 +65,8 @@ def _key(v):
 
 
 def _prob(v):
+    if type(v) is float and 0.0 <= v <= 1.0:   # fast path, same result
+        return v
     v = _finite(v)
     if v is None:
         return None
@@ -233,16 +243,22 @@ def over_space(p, y, m, side):
 
 def _wbrier(sample, fn, ws=None):
     """Weighted Brier score of fn(x) against x's hit, where sample rows end with (hit)."""
-    sample = list(sample or [])
-    ws = list(ws) if ws is not None else [1.0] * len(sample)
-    terms = []
+    sample = sample if isinstance(sample, list) else list(sample or [])
+    if ws is None:
+        ws = [1.0] * len(sample)
+    tot = acc = 0.0
     for x, w in zip(sample, ws):
-        w, y = _weight(w), _outcome(x[-1]) if isinstance(x, (tuple, list)) and x else None
-        p = _prob(fn(x)) if w is not None and y is not None else None
+        w = _weight(w)
+        if w is None or not (isinstance(x, (tuple, list)) and x):
+            continue
+        y = _outcome(x[-1])
+        if y is None:
+            continue
+        p = _prob(fn(x))
         if p is not None:
-            terms.append((w, p, y))
-    tot = sum(w for w, _p, _y in terms)
-    return sum(w * (p - y) ** 2 for w, p, y in terms) / tot if tot else 0.0
+            tot += w
+            acc += w * (p - y) ** 2
+    return acc / tot if tot else 0.0
 
 
 def n_eff(ws):
