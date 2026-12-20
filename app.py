@@ -7700,6 +7700,11 @@ def sport_chip(sp):
     return f"{label} · {n}{day_text}"
 
 
+# Page navigation is drawn here, at the top (filled in further down, once the
+# sidebar settings it does not depend on are read), above the sport chips.
+_nav_slot = st.container(key="nav_top")
+with _nav_slot:
+    _topbar = st.empty()
 ui_guard.repair_choice_state(st.session_state, "sport_pills",
                              list(SPORTS), st.session_state.sport)
 # default= only on first render: passing it while repair_choice_state has
@@ -8338,10 +8343,7 @@ if _last_section not in SECTIONS:
     _last_section = SECTIONS[0]
     st.session_state.last_section = _last_section
 ui_guard.repair_choice_state(st.session_state, "nav_page", list(PAGES), PAGE_OF[_last_section])
-# Menu button (filters, profile, saved views live in the side menu) and where you are.
-st.html('<div class="bb-topbar"><button type="button" class="bb-menu-open">☰&nbsp;Menu</button>'
-        f'<span class="bb-where">{_esc(VIEW_LABEL.get(_last_section, _last_section))}</span></div>')
-with st.container(key="nav_pages"):
+with _nav_slot, st.container(key="nav_pages"):
     page = st.segmented_control("Page", list(PAGES), key="nav_page", label_visibility="collapsed",
                                 width="stretch", required=True)
 if page not in PAGES:  # tapping the open page un-picks it: stay there
@@ -8352,7 +8354,7 @@ ui_guard.repair_choice_state(st.session_state, "section", views,
                              _last_section if _last_section in views else
                              (_page_last if _page_last in views else views[0]))
 if len(views) > 1:
-    with st.container(key="nav_views"):
+    with _nav_slot, st.container(key="nav_views"):
         section = st.segmented_control("View", views, key="section", format_func=VIEW_LABEL.get,
                                        label_visibility="collapsed", width="stretch", required=True)
 else:
@@ -8362,6 +8364,9 @@ if section not in views:
     section = _page_last if _page_last in views else views[0]
 st.session_state.last_section = section
 st.session_state[f"last_view_{page}"] = section
+# Menu button (filters, profile, saved views live in the side menu) and where you are.
+_topbar.html('<div class="bb-topbar"><button type="button" class="bb-menu-open">☰&nbsp;Menu</button>'
+             f'<span class="bb-where">{_esc(VIEW_LABEL.get(section, section))}</span></div>')
 with _menu_slot:
     st.markdown("### ☰ Menu")
     st.caption("Pages are along the top: Games, My bets, Tools and ⚙️ Settings.")
@@ -8388,6 +8393,17 @@ for _pool_key in list(pools):
         continue
     pools[_pool_key] = ui_guard.render_rows(pools.get(_pool_key))[:300]
 if section == "🏟️ Tonight":
+    # Games already under way leave Upcoming: point at them instead of hiding them.
+    try:
+        _path = (SPORTS.get(sport) or (None, None))[1]
+        _day = None if sport in ("NFL", "NCAAF") else live_scores.sports_day()
+        _live_n = sum(1 for g in live_scores.parse_games(live_scores.scoreboard(_path, _day))
+                      if g["state"] == "in") if _path else 0
+    except Exception:
+        _live_n = 0
+    if _live_n:
+        st.button(f"● {_live_n} {sport} game{'s' if _live_n > 1 else ''} live now: scores and live props",
+                  key="goto_live", on_click=_go_section, args=("📺 Live",), width="stretch")
     pools[(sport, "tonight")] = ui_guard.render_rows(
         tonight_tab(sport, markets, sharp, exchanges, stale_min,
                     min_prob, alts))[:300]

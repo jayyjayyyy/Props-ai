@@ -7,6 +7,9 @@ Three pages along the top, each with a short row of views:
 - **🎟️ My bets**: Slip & parlay, Live bets (every placed bet tonight, scored live), Recap, Record.
 - **🧰 Tools**: Scan, Check a prop, Analyze a bet, Sim. **⚙️** is Settings.
 
+Passcode: set `APP_PIN` in the Streamlit secrets, or `APP_LOCK = "off"` to run with no passcode
+(only safe when the app itself is private in Streamlit's sharing settings).
+
 1. **Tonight** lists the day's games (free call, no API credits).
 2. Tap a game: every player's over/under fair chance, every book's best price, and each
    side run through **the 5 gates**:
