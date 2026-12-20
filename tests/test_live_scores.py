@@ -135,7 +135,23 @@ def test_game_fraction_and_best_side():
     assert best == {("A", "Under"), ("B", "Under")}
 
 
+def test_checks_passed_and_three_plus():
+    g = {"Lineup": ("pass", ""), "Price": ("fail", ""), "Matchup": ("pass", ""),
+         "Situation": ("pass", ""), "Risk": ("caution", "")}
+    assert ls.checks_passed({"gates": g}) == 3
+    assert ls.checks_passed({"_g": 4, "gates": g}) == 4
+    assert ls.checks_passed({}) is None and ls.checks_passed({"gates": {}}) is None
+    rows = [{"selection": "A", "market": "Points", "side": "Over", "point": 20.5, "gates": g}]
+    out = ls.live_props(rows, {}, "pre")
+    assert out[0]["checks"] == 3 and out[0]["status"] == "Not started"
+    # best side prefers more checks passed over a slightly higher chance
+    cards = [{"selection": "A", "market": "Points", "side": "Over", "point": 20.5, "_p": 0.52, "_g": 2},
+             {"selection": "A", "market": "Points", "side": "Under", "point": 20.5, "_p": 0.48, "_g": 4}]
+    assert ls.best_side(cards)[0]["side"] == "Under"
+
+
 if __name__ == "__main__":
+    test_checks_passed_and_three_plus()
     test_box_dict_and_live_props()
     test_game_fraction_and_best_side()
     test_parse_games_sorts_and_orients()

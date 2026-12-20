@@ -263,6 +263,18 @@ def prop_status(side, line, now, state, frac=None):
     return out
 
 
+def checks_passed(r):
+    """How many of the 5 gates (Lineup, Price, Matchup, Situation, Risk) the
+    prop passed on its pre-game board, or None if it was never checked."""
+    if isinstance(r, dict) and r.get("_g") is not None:
+        return r["_g"]
+    g = r.get("gates") if isinstance(r, dict) else None
+    if not isinstance(g, dict) or not g:
+        return None
+    return sum(1 for name in core.GATES
+               if isinstance(g.get(name), (list, tuple)) and g[name] and g[name][0] == "pass")
+
+
 def _prob(r):
     if isinstance(r, dict) and r.get("_p") is not None:
         return r["_p"]
@@ -302,6 +314,7 @@ def live_props(rows, box, state, frac=None):
         out.append({"player": name, "market": mk, "side": r.get("side") or "",
                     "line": line, "now": now, **stt,
                     "verdict": r.get("verdict") or "", "prob": prob,
+                    "checks": checks_passed(r),
                     "mine": bool(r.get("_mine")),
                     "price": r.get("price"), "book": r.get("book") or ""})
     rank = {"hit": 0, "on": 1, "wait": 2, "off": 3, "dead": 4}
@@ -319,7 +332,7 @@ def best_side(cards):
         k = (core.pkey(r.get("selection") or ""), r.get("market"))
         cur = best.get(k)
         def score(x):
-            return (x.get("verdict") in ("PLAY", "HIGH"), _prob(x) or 0)
+            return (x.get("verdict") in ("PLAY", "HIGH"), checks_passed(x) or 0, _prob(x) or 0)
         if cur is None or score(r) > score(cur):
             best[k] = r
     return list(best.values())
@@ -354,7 +367,8 @@ def board_rows(sport, home, away, start_iso):
         keep = ("selection", "market", "side", "point", "price", "book", "verdict", "event_id", "sport")
         # The chance is computed here, on the full card: canonical_prob reads
         # calibration fields that the trimmed copy below leaves out.
-        return eid, [{**{k: c.get(k) for k in keep if k in c}, "_p": _prob(c)} for c in cards]
+        return eid, [{**{k: c.get(k) for k in keep if k in c}, "_p": _prob(c),
+                      "_g": checks_passed(c)} for c in cards]
     except Exception as exc:
         core.log_fail("live_scores.board_rows", exc, level="debug")
         return None, []
@@ -374,3 +388,21 @@ def my_bets(event_id):
     except Exception as exc:
         core.log_fail("live_scores.my_bets", exc, level="debug")
         return []
+
+
+def odds_event(sport, home, away, start):
+    """The Odds API event for an ESPN game (the events list is free), so an
+    upcoming game with no saved board can be pulled like Tonight pulls it."""
+    if not home or not away or start is None:
+        return None
+    try:
+        want = {core.tkey(home), core.tkey(away)}
+        for e in core.list_events(sport):
+            t = core.pricing.instant(e.get("commence_time"))
+            if t is None or abs((t - start).total_seconds()) > 8 * 3600:
+                continue
+            if {core.tkey(e.get("home_team") or ""), core.tkey(e.get("away_team") or "")} == want:
+                return e
+    except Exception as exc:
+        core.log_fail("live_scores.odds_event", exc, level="debug")
+    return None
