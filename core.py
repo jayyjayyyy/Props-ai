@@ -2860,16 +2860,19 @@ def grade_boards(max_games=20, event_id=None, min_age_h=4):
 # props_outcomes, which is what learning reads (calibration, the market
 # guard, check/book weights, the sim's CAL refit, the accuracy check).
 # Nothing reads a graded board's rows again: load_boards() reads only
-# upcoming games and grade_boards() only ungraded ones. So a week after
-# grading, the board's rows are cleared. Kept: the board's row itself
+# upcoming games, grade_boards() only ungraded ones, and the Live screen
+# only boards within 8 hours of tip-off. So a day after the game starts
+# (graded by then), the board's rows are cleared. Dec 20 2026: waiting a
+# week left ~150 graded boards (111 MB) sitting in the database and hit
+# the 440 MB pause. Kept: the board's row itself
 # (teams, times, graded_at, ctx) and its raw odds. Boards that were
 # closed without any outcomes saved (postponed / never matched) keep
 # their rows, since nothing learned from them yet.
-TRIM_BOARDS_AFTER_DAYS = 7
+TRIM_BOARDS_AFTER_DAYS = 1
 
 
-def trim_graded_boards(max_boards=40, now=None):
-    """Clear the rows of boards graded into props_outcomes over a week ago.
+def trim_graded_boards(max_boards=200, now=None):
+    """Clear the rows of boards graded into props_outcomes over a day ago.
     Returns how many boards were trimmed. Never raises."""
     if not SB_ON:
         return 0
