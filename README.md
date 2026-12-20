@@ -26,6 +26,10 @@ Betting AI built with Streamlit.
 - `jobs/pull.py` + `.github/workflows/pull-odds.yml` – scheduled odds pulls every 30 min
   (8 AM–1 AM ET): opening and pre-game boards for every game, line-movement snapshots,
   push alerts for new PLAY / HIGH % bets, auto-grading.
+- `jobs/live.py` + `.github/workflows/live-monitor.yml` – live monitor every 10 min in game hours
+  (7 PM–3 AM ET, plus Sunday afternoons): pushes when a placed bet locks, busts or goes void mid-game,
+  grades finished games within ~10 minutes of the final, and retrains the sim's calibration on them.
+  No odds credits; same `SUPABASE_URL`, `SUPABASE_KEY`, `NTFY_TOPIC` secrets.
 - `jobs/grade.py` + `.github/workflows/grade-bets.yml` – grading only, every morning at 9 AM and noon ET:
   finished picks, placed bets and saved tickets, plus each finished game's board for learning. No odds
   credits; uses the same `SUPABASE_URL` and `SUPABASE_KEY` secrets.

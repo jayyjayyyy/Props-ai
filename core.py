@@ -2508,7 +2508,7 @@ def box_stats(espn_path, espn_event_id):
     return out
 
 
-def grade_pending(limit=80, oldest_first=False):
+def grade_pending(limit=80, oldest_first=False, min_age_h=4):
     """Auto-grade finished picks from ESPN final scores and box scores.
 
     Newest first by default, so picks that can never be graded (a player who
@@ -2518,7 +2518,7 @@ def grade_pending(limit=80, oldest_first=False):
     which newest-first batches never reach."""
     if not SB_ON:
         return 0
-    cutoff = (datetime.now(timezone.utc) - timedelta(hours=4)).isoformat()
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=min_age_h)).isoformat()
     try:
         pend = sb("GET", "props_picks", params={
             "select": "id,sport,home_team,away_team,commence_time,market,selection,side,point",
@@ -2683,7 +2683,7 @@ def _num(x, scale=1.0):
 GRADE_LIST_LIMIT = 300
 
 
-def grade_boards(max_games=20, event_id=None):
+def grade_boards(max_games=20, event_id=None, min_age_h=4):
     """After each game finishes, grade EVERY bet on its last pre-game board (not just the picks) and save
     the board's numbers next to the result in props_outcomes. learn() trains on these, so the model's
     check weights, book weights and calibration learn from the whole board instead of only the bets
@@ -2693,7 +2693,7 @@ def grade_boards(max_games=20, event_id=None):
     # event_id: grade one game the moment the Live tab sees it final (its
     # outcomes reach learn()/sim_cal hours sooner). The completed check
     # below still guards it; the 4-hour wait is only for the sweep.
-    cutoff = (datetime.now(timezone.utc) - timedelta(hours=0 if event_id else 4)).isoformat()
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=0 if event_id else min_age_h)).isoformat()
     try:
         # List the boards WITHOUT their rows. An NBA board is ~1 MB of rows,
         # and asking for 20 of them at once timed out in the database every

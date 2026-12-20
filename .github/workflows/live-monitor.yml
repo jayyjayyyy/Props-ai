@@ -1,0 +1,33 @@
+name: Live monitor
+
+# Watches live games: pushes when a placed bet locks or busts mid-game, grades
+# finished games within ~10 minutes of the final, and retrains the sim's
+# calibration on them. No odds credits. Exits in seconds when nothing is on.
+on:
+  schedule:
+    - cron: "*/10 0-7 * * *"     # 7 PM - 3 AM Eastern (night games, West Coast finals)
+    - cron: "*/10 17-23 * * 0"   # Sunday noon - 7 PM Eastern (NFL early and late windows)
+  workflow_dispatch:
+
+concurrency:
+  group: live-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: jobs/requirements.txt
+      - run: pip install -r jobs/requirements.txt
+      - run: python jobs/live.py
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          PULL_SPORTS: ${{ vars.PULL_SPORTS }}
