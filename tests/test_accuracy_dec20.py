@@ -240,7 +240,7 @@ def test_void_days_are_left_out_of_a_players_own_line():
 
 
 def test_nfl_generation_and_leans():
-    assert nfl.VERSION == 5 == engine.SIM_VERSION["NFL"] == sim_cal.MIN_SIM_V["NFL"]
+    assert nfl.VERSION == 6 == engine.SIM_VERSION["NFL"] == sim_cal.MIN_SIM_V["NFL"]
     assert nfl.DEFAULTS["shareFix"] and nfl.DEFAULTS["idleVoid"]
     assert not nfl.OLD_SHAPE["shareFix"] and not nfl.OLD_SHAPE["idleVoid"]
     # Players who played beat the fixed sim's median a little more than half the time on catches,
@@ -265,6 +265,21 @@ def test_receivers_catch_their_own_rate_and_completions_stay_level():
     q = new["qbIdx"]
     cmp_new, cmp_old = float(np.mean(new["stats"][q]["cmp"])), float(np.mean(old["stats"][q]["cmp"]))
     assert abs(cmp_new / cmp_old - 1) < 0.015           # completions keep their level
+
+
+def test_targets_lean_toward_top_receivers_within_each_position():
+    D, g = _fixture()
+    flat = nfl.simulate(D, g, n=8000, seed=11, tgtPowPos={})["sides"][0]
+    new = nfl.simulate(D, g, n=8000, seed=11)["sides"][0]
+    act = new["c"]["active"]
+    pos = lambda p: "RB" if p["pos"] == "FB" else p["pos"]
+    for grp, up in (("WR", True), ("RB", False)):
+        idx = [j for j, p in enumerate(act) if pos(p) == grp and flat["tgtSh"][j] > 0]
+        top = max(idx, key=lambda j: flat["tgtSh"][j])
+        assert (new["tgtSh"][top] > flat["tgtSh"][top]) == up
+        # The group's share of the team's targets does not change.
+        assert abs(sum(new["tgtSh"][j] for j in idx) - sum(flat["tgtSh"][j] for j in idx)) < 1e-9
+    assert nfl.DEFAULTS["recentW"] == 0.2 and nfl.OLD_SHAPE["recentW"] == 0.4
 
 
 def test_receptions_are_a_default_nfl_market():

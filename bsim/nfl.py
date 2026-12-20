@@ -177,15 +177,23 @@ def _cat(rng, W, mask):
 # cmpScale 0.965 keeps completions where they were. Tried and dropped: concentrating targets on
 # the top receivers (fixed the top band, worse pooled on the held-out season) and handing a
 # no-show's touches to his teammates (overshot the small roles).
+# Version 6 (same day): recentW 0.4 -> 0.2 (a player's last few games counted less against his
+# season; CRPS lower in 9 of 11 stat groups on the held-out 2026 weeks, 0.1-0.3 all beat 0.4 in
+# both periods) and tgtPowPos: within each position, targets lean toward the top wide receivers
+# (1.15) and tight ends (1.1) and away from the top pass-catching backs (0.85). Top receivers'
+# catches went from about 6% short to 2% short (2024-25 and 2026), backs with 3.5+ targets from 9%
+# to 6% high; pooled CRPS -0.17% fitted, -0.29% held out.
 # OLD_SHAPE is the set before the Dec 18 pass, kept so scripts can replay it side by side.
 OLD_SHAPE = {"othT": 0.0, "othC": 0.0, "othTd": 0.0, "othRtd": 0.0, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
              "effW": 1.0, "prW": 1.0, "defTd": 0.0, "catchScale": 1.0, "cmpScale": 1.0, "idle": (0.0, 0.0), "vacPos": 0.5,
+             "recentW": 0.4, "tgtPowPos": {},
              "qbExit": 0.028, "catchSd": 0.75, "anchorPrice": False, "shareFix": False, "idleVoid": False}
 DEFAULTS = {"othT": 0.13, "othC": 0.085, "othTd": 0.135, "othRtd": 0.05, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
             "effW": 1.0, "prW": 0.5, "defTd": 0.10, "catchScale": 1.0, "cmpScale": 0.965, "idle": (0.07, 0.03), "vacPos": 0.25,
+            "recentW": 0.2, "tgtPowPos": {"WR": 1.15, "TE": 1.1, "RB": 0.85},
             "qbExit": 0.055, "catchSd": 0.6, "anchorPrice": True, "shareFix": True, "idleVoid": True}
 OTH_YPR = 0.92          # an unlisted receiver's yards per catch next to the listed ones'
-VERSION = 5             # bumped when the level changes enough that old graded results no longer describe it (5: Dec 20 2026, catches)
+VERSION = 6             # bumped when the level changes enough that old graded results no longer describe it (6: Dec 20 2026, targets by position)
 
 def _mean_keeping(share, noise, rounds=3):
     """Weights that keep each player's average share where it was set.
@@ -224,7 +232,7 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
         from .common import game_seed
         seed = game_seed("NFL", g.get("id"), g.get("home"), g.get("away"), g.get("day"))
     rng = np.random.default_rng(seed)
-    RW = opts.get("recentW", 0.4)
+    RW = float(opts.get("recentW", DEFAULTS["recentW"]))
     TN = opts.get("teamNoise", 0.1)
     UN = opts.get("usageNoise", 0.45)
     RN = opts.get("rushNoise", 6.5)
@@ -321,6 +329,19 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
                         W[j] += VP * lost[gname] * base[j] / tot
             give(tgt_w, grp_t, lambda p: _blend(p.get("tgt") or 0, p.get("r_tgt") or 0, p["gp"], RW))
             give(car_w, grp_c, lambda p: _blend(p.get("car") or 0, p.get("r_car") or 0, p["gp"], RW))
+        TPP = opts.get("tgtPowPos", DEFAULTS["tgtPowPos"]) or {}
+        if TPP:
+            # Within each position group, a power above 1 hands more of the group's targets to its
+            # top players and below 1 spreads them out; the group's total does not change.
+            for gname, pw in TPP.items():
+                idx = [j for j, p in enumerate(act) if ("RB" if p["pos"] == "FB" else p["pos"]) == gname and tgt_w[j] > 0]
+                tot = jsum(tgt_w[j] for j in idx)
+                if len(idx) < 2 or not tot > 0 or float(pw) == 1.0:
+                    continue
+                powd = [tgt_w[j] ** float(pw) for j in idx]
+                ps = jsum(powd)
+                for j, v in zip(idx, powd):
+                    tgt_w[j] = tot * v / ps
         sT, sC = jsum(tgt_w) or 1, jsum(car_w) or 1
         s["tgtSh"] = np.array([x / sT for x in tgt_w])
         s["carSh"] = np.array([x / sC for x in car_w])

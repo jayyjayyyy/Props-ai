@@ -1105,3 +1105,26 @@ his teammates) each made the held-out season worse somewhere, so neither ships.
 Receptions are a default market on the game screen's NFL pull (the scheduled pull took them from
 #177). A saved market list that is exactly the old default picks them up once; a list chosen by
 hand is left alone. Graded receptions show in the record's "By market" breakdowns like any other.
+
+### NFL targets by position and recent form (Dec 20 2026, version 6)
+
+Swept on the same walk-forward (2024-25 fitted, 2026 held out, CRPS per stat and role):
+usage noise 0.35 / 0.55, rushing noise 5 / 8 and the recent-form weight 0 to 0.6. Only the
+recent-form weight helped in both periods: 0.1, 0.2 and 0.3 all beat the shipped 0.4, and 0.2
+was best held out (-0.32% average CRPS, lower in 9 of 11 stat groups). It is 0.2.
+
+`tgtPowPos` then leans each position group's targets toward its top wide receivers (power 1.15)
+and tight ends (1.1) and away from its top pass-catching backs (0.85), keeping each group's total.
+A stronger lean (1.25 / 1.2 / 0.75) was worse held out.
+
+| Players who played, level (sim / actual) | Start of Dec 20, 2024-25 | now | Start of Dec 20, 2026 | now |
+|---|---|---|---|---|
+| 7.5+ targets: catches | -13.8% | -2.5% | -11.8% | +0.5% |
+| 7.5+ targets: rec yds | -12.6% | -5.0% | -13.8% | -5.9% |
+| 5.5-7.5 targets: rec yds | -6.6% | -1.1% | -8.9% | -4.0% |
+| RB 10+ carries: rush yds | -6.2% | -1.1% | -6.6% | -1.4% |
+| QB: pass yds | +1.1% | +1.2% | +1.7% | +1.7% |
+
+CRPS for 7.5+ target receivers' yards 23.24 -> 22.71 (fitted) and 26.81 -> 26.24 (held out). The
+NFL leans in `dfs.CAL` were checked against the new sim and sit between the fitted and held-out
+values, so they stay. Rerun with `scripts/nfl_role_walkforward.py`.
