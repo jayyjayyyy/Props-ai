@@ -261,7 +261,8 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
         if edges[-1] < len(body):
             edges.append(len(body))
         saved_state = (learn_mod.STATE.get("models"), learn_mod.STATE.get("sport_models"),
-                       learn_mod.STATE.get("global_model"))
+                       learn_mod.STATE.get("global_model"),
+                       learn_mod.STATE.get("global_models"))
         try:
             for i in range(len(edges) - 1):
                 train, test = body[:edges[i]], body[edges[i]:edges[i + 1]]
@@ -287,7 +288,8 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
                                      "test_n": len(test), **metrics(fold_pairs)})
         finally:
             (learn_mod.STATE["models"], learn_mod.STATE["sport_models"],
-             learn_mod.STATE["global_model"]) = saved_state
+             learn_mod.STATE["global_model"],
+             learn_mod.STATE["global_models"]) = saved_state
     else:
         scored = body
     def verdict_of(r):

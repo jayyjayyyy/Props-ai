@@ -446,6 +446,9 @@ def db_size_lines(status):
     st = _as_dict(status)
     if not st:
         return [], []
+    if st.get("mb") is None:
+        return [], ["database size unknown: the size guard is off until "
+                    "supabase/db_size.sql is run once in Supabase"]
     try:
         mb = float(st.get("mb"))
         limit = float(st.get("limit_mb") or 500)

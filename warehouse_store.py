@@ -231,28 +231,47 @@ def iter_rows(name, get=None):
                 yield json.loads(line)
 
 
-def games(league, season_list=None, get=None):
-    """Old-season game rows for a league (all warehouse seasons by default), or None."""
+def _season_rows(kind, league, season_list, get=None):
+    """Rows for every wanted season, or None when ANY season file is
+    missing, corrupt or short of its manifest row count. A partial list
+    silently truncates training (one bad season file used to drop that
+    season and train on the rest); None lets callers fall back whole."""
     if token() is None or manifest(get=get) is None:
         return None
-    want = seasons("games", league) if season_list is None else [int(s) for s in season_list]
+    want = seasons(kind, league) if season_list is None else [int(s) for s in season_list]
+    man = manifest(get=get) or {}
     out = []
     for s in want:
-        out.extend(iter_rows(file_name("games", league, s), get=get))
+        name = file_name(kind, league, s)
+        meta = ((man.get("files") or {}).get(name)) or {}
+        if not meta:
+            _STATE["error"] = f"{name}: not in the warehouse manifest"
+            return None
+        try:
+            rows = list(iter_rows(name, get=get))
+        except Exception as exc:
+            _STATE["error"] = f"{name}: {type(exc).__name__}: {exc}"[:200]
+            return None
+        want_rows = meta.get("rows")
+        if want_rows is not None and len(rows) != int(want_rows):
+            if name not in (_STATE.get("error") or ""):
+                _STATE["error"] = f"{name}: {len(rows)} rows, manifest says {want_rows}"
+            return None
+        out.extend(rows)
     return out
+
+
+def games(league, season_list=None, get=None):
+    """Old-season game rows for a league (all warehouse seasons by default), or None."""
+    return _season_rows("games", league, season_list, get=get)
 
 
 def players(league, season_list=None, keep=None, get=None):
     """Old-season player box rows, optionally filtered by keep(row), or None."""
-    if token() is None or manifest(get=get) is None:
+    rows = _season_rows("players", league, season_list, get=get)
+    if rows is None:
         return None
-    want = seasons("players", league) if season_list is None else [int(s) for s in season_list]
-    out = []
-    for s in want:
-        for r in iter_rows(file_name("players", league, s), get=get):
-            if keep is None or keep(r):
-                out.append(r)
-    return out
+    return [r for r in rows if keep is None or keep(r)]
 
 
 def season_averages(league, player_key, get=None):
@@ -264,8 +283,20 @@ def season_averages(league, player_key, get=None):
     if idx is None:
         if token() is None or manifest(get=get) is None:
             return None
+        man = manifest(get=get) or {}
+        meta = ((man.get("files") or {}).get(file_name("avgs", league))) or {}
+        if not meta:
+            return None
         idx, alt = {}, {}
-        for r in iter_rows(file_name("avgs", league), get=get):
+        try:
+            avg_rows = list(iter_rows(file_name("avgs", league), get=get))
+        except Exception as exc:
+            _STATE["error"] = f"avgs_{league}: {type(exc).__name__}: {exc}"[:200]
+            return None
+        if meta.get("rows") is not None and len(avg_rows) != int(meta["rows"]):
+            _STATE["error"] = f"avgs_{league}: {len(avg_rows)} rows, manifest says {meta['rows']}"
+            return None
+        for r in avg_rows:
             k = r.get("player_key")
             if not k:
                 continue

@@ -27,7 +27,7 @@ MAX_MODEL_W = 0.5  # kept for older callers; the shipped share is DEFAULT_MODEL_
 SHRINK_K = 30
 MIN_TRAIN = 80
 
-STATE = {"models": {}, "sport_models": {}, "global_model": None}
+STATE = {"models": {}, "sport_models": {}, "global_model": None, "global_models": {}}
 LAST_WF = {"adopted": False, "reason": "not run"}
 LAST_BLEND = {"ran": False, "adopted": [], "waiting": [], "kept": []}
 
@@ -220,6 +220,18 @@ def _shrink(p_model, p_market, n, k=SHRINK_K, market_w=None):
 # ---------- one game counts once, and the Over is the side that is learned ----------
 UNDER_SIDES = ("Under", "No")
 OU_SIDES = ("Over", "Under", "Yes", "No")
+
+
+def _ou_family(market, side=None):
+    """True for Over/Under/Yes/No markets (props, totals), False for
+    team-side markets (moneyline/spread, incl. period lines). The side
+    settles it when present; the market name settles rows saved without
+    one. Calibration parents pool within a family only."""
+    if side in OU_SIDES:
+        return True
+    mk = _key(market).lower()
+    return not (mk in ("moneyline", "spread")
+                or mk.endswith(" moneyline") or mk.endswith(" spread"))
 
 
 def group_weights(rows):
@@ -1243,7 +1255,7 @@ def fit_move_edge(rows, min_n=MIN_BLEND):
 
 
 STACK_PRIOR_OFF = {"luck", "rest", "pace"}
-STACK_MEMBER_MIN = 1000      # rows a context check needs before its slope can switch it
+STACK_MEMBER_MIN = 1000      # effective (game-weighted) bets a check needs before its slope can switch it
 LAST_STACK = {}
 
 
@@ -1253,8 +1265,13 @@ def fit_stack_members(rows, prior_off=STACK_PRIOR_OFF, min_n=STACK_MEMBER_MIN):
     with a 95% CI over graded prop rows. A check comes OUT when its CI sits
     below zero and goes back IN when its CI sits above zero; otherwise the
     prior holds. Returns the off-set (also written to model.STACK_OFF)."""
-    xs = {}   # (sport or "*", key) -> [(check - books, result - books)]
-    for r in rows or []:
+    xs = {}   # (sport or "*", key) -> [(check - books, result - books, weight)]
+    rows = [r for r in rows or [] if isinstance(r, dict)]
+    # One (game, market, player) counts once however many alt lines/sides
+    # the board saved for it: counted row by row, a ladder of alt lines
+    # could reach the minimum and switch a projection check on or off on
+    # what is really a handful of games.
+    for r, gw in zip(rows, group_weights(rows)):
         m = _prob(r.get("market_prob"))
         res = r.get("result")
         mc = r.get("model_checks") if isinstance(r.get("model_checks"), dict) else None
@@ -1269,9 +1286,9 @@ def fit_stack_members(rows, prior_off=STACK_PRIOR_OFF, min_n=STACK_MEMBER_MIN):
             p = _prob(v)
             if p is None:
                 continue
-            xs.setdefault(("*", _key(k)), []).append((p - m, y - m))
+            xs.setdefault(("*", _key(k)), []).append((p - m, y - m, gw))
             if sport:
-                xs.setdefault((sport, _key(k)), []).append((p - m, y - m))
+                xs.setdefault((sport, _key(k)), []).append((p - m, y - m, gw))
 
     def _decide(scope):
         off = set(prior_off)
@@ -1279,15 +1296,16 @@ def fit_stack_members(rows, prior_off=STACK_PRIOR_OFF, min_n=STACK_MEMBER_MIN):
         for (sc, k), pairs in xs.items():
             if sc != scope:
                 continue
-            n = len(pairs)
-            sxx = sum(a * a for a, _ in pairs)
+            n = n_eff([w for _a, _c, w in pairs])
+            sxx = sum(w * a * a for a, _c, w in pairs)
             if n < min_n or sxx <= 0:
-                rep[k] = {"n": n, "slope": None}
+                rep[k] = {"n": round(n), "rows": len(pairs), "slope": None}
                 continue
-            b = sum(a * c for a, c in pairs) / sxx
-            se = math.sqrt(sum((c - b * a) ** 2 for a, c in pairs) / max(n - 1, 1) / sxx)
+            b = sum(w * a * c for a, c, w in pairs) / sxx
+            se = math.sqrt(sum(w * (c - b * a) ** 2 for a, c, w in pairs)
+                           / max(n - 1, 1) / sxx)
             lo, hi = b - 1.96 * se, b + 1.96 * se
-            rep[k] = {"n": n, "slope": round(b, 3), "ci95": [round(lo, 3), round(hi, 3)]}
+            rep[k] = {"n": round(n), "rows": len(pairs), "slope": round(b, 3), "ci95": [round(lo, 3), round(hi, 3)]}
             if hi < 0:
                 off.add(k)
                 rep[k]["off"] = True
@@ -1782,7 +1800,8 @@ def fit(rows):
         # Learned on the Over's chance, so a lean toward one side can be corrected.
         p, y, m = over_space(p, 1.0 if r["result"] in ("win", "hit") else 0.0, _market_p(r), r.get("side"))
         buckets[(_key(r.get("sport")), _key(r.get("market")))].append(
-            (p, y, m, _ts(r.get("commence_time")), gw, r.get("side") in OU_SIDES,
+            (p, y, m, _ts(r.get("commence_time")), gw,
+             _ou_family(r.get("market"), r.get("side")),
              r.get("event_id") or None))
     models = {}
     RECENCY.clear()
@@ -1798,7 +1817,12 @@ def fit(rows):
         # went (six NFL games of Overs made every NFL Over read 3-5 points higher):
         # under MIN_GAMES_TRAIN different games the bucket's curve may only say how
         # far to trust the model's distance from 50%, never which side to favour.
-        spec.update(_fit_cal(ps, ys, gws, lean=games >= MIN_GAMES_TRAIN))
+        # The lean (intercept) is an Over/Under tilt: it only exists for
+        # Over/Under/Yes/No markets. A moneyline/spread bucket's sides are
+        # team names, so an intercept there would push BOTH teams' chances
+        # the same way; those buckets get slope only.
+        spec.update(_fit_cal(ps, ys, gws,
+                             lean=games >= MIN_GAMES_TRAIN and spec["over_space"]))
         if n >= MIN_PLATT and games >= MIN_GAMES_TRAIN:
             # Rows come oldest first. Refit with recent bets counting more only when that
             # beat equal weights on the newest 30%.
@@ -1807,7 +1831,8 @@ def fit(rows):
             RECENCY[key] = rinfo
             if hl:
                 spec.pop("fn", None)
-                spec.update(_fit_cal(ps, ys, [a * g for a, g in zip(age_weights([x[3] for x in xs], hl), gws)]))
+                spec.update(_fit_cal(ps, ys, [a * g for a, g in zip(age_weights([x[3] for x in xs], hl), gws)],
+                                     lean=spec["over_space"]))
                 spec["half_life"] = hl
         # Let a held-out slice say how far to trust the model over the market.
         with_m = [x for x in xs if x[2] is not None]
@@ -1820,22 +1845,37 @@ def fit(rows):
         models[key] = spec
     # Hierarchical pooling parents: sport-level and global calibrators. A thin
     # (sport, market) bucket borrows these instead of pretending independence.
-    def parent_spec(xs):
+    def parent_spec(xs, ou):
         if not xs:
             return None
         ps = [x[0] for x in xs]; ys = [x[1] for x in xs]; gws = [x[4] for x in xs]
         games = n_games([x[6] for x in xs])
         spec = {"n": round(n_eff(gws)), "rows": len(xs), "kind": "shrink",
-                "over_space": any(x[5] for x in xs), "games": games}
-        spec.update(_fit_cal(ps, ys, gws, lean=games >= MIN_GAMES_TRAIN))
+                "over_space": bool(ou), "games": games}
+        spec.update(_fit_cal(ps, ys, gws, lean=ou and games >= MIN_GAMES_TRAIN))
         return spec
+    # Parents are split by family: Over/Under/Yes/No rows pool together,
+    # team-side rows (moneyline/spread) pool together. Pooling them mixed
+    # the props' Over lean into team markets -- a 50/50 NHL moneyline
+    # could read 53-54% purely from how Overs had been running.
     sport_buckets = defaultdict(list)
-    all_xs = []
+    all_xs = defaultdict(list)
     for (sport, _market), xs in buckets.items():
-        sport_buckets[sport].extend(xs); all_xs.extend(xs)
+        for x in xs:
+            sport_buckets[(sport, bool(x[5]))].append(x)
+            all_xs[bool(x[5])].append(x)
     STATE["models"] = models
-    STATE["sport_models"] = {sport: parent_spec(xs) for sport, xs in sport_buckets.items()}
-    STATE["global_model"] = parent_spec(all_xs)
+    STATE["sport_models"] = {key: parent_spec(xs, key[1])
+                             for key, xs in sport_buckets.items()}
+    # Plain sport/global keys keep a parent for older readers (the
+    # Over/Under one when there is one); calibrated() itself only ever
+    # borrows the matching family's parent.
+    for (sport, ou), spec in list(STATE["sport_models"].items()):
+        if ou or sport not in STATE["sport_models"]:
+            STATE["sport_models"][sport] = spec
+    STATE["global_models"] = {ou: parent_spec(xs, ou) for ou, xs in all_xs.items()}
+    STATE["global_model"] = (STATE["global_models"].get(True)
+                             or STATE["global_models"].get(False))
     return models
 
 
@@ -2045,7 +2085,18 @@ def calibrated(model_p, market_p, sport, market, side=None):
     sport_models = STATE.get("sport_models") if isinstance(STATE.get("sport_models"), dict) else {}
     spec = models.get((sport, market))
     spec = spec if isinstance(spec, dict) else None
-    parent = sport_models.get(sport) or STATE.get("global_model")
+    # Borrow only from the same family: an Over/Under parent carries the
+    # Over lean, which must never tilt a moneyline/spread (and the reverse).
+    ou = _ou_family(market, side)
+    global_models = STATE.get("global_models") if isinstance(STATE.get("global_models"), dict) else {}
+    parent = sport_models.get((sport, ou)) or global_models.get(ou)
+    if parent is None and ou:
+        # Older state (pre family split) only ever pooled the Over parent;
+        # never borrow a parent that is marked as the other family.
+        for cand in (sport_models.get(sport), STATE.get("global_model")):
+            if isinstance(cand, dict) and cand.get("over_space", True):
+                parent = cand
+                break
     parent = parent if isinstance(parent, dict) else None
     if not spec and not parent:
         out = _shrink(model_p, market_p, 0)
@@ -3687,7 +3738,7 @@ def fit_player_bias(rows, source="shipped"):
         stamped = [i for i in range(len(its)) if its[i][3] is not None]
         out_offs = {}
         if n_eff([gw[i] for i in stamped if i in set(tr_i)]) >= OUT_MIN_ROWS and \
-                sum(1 for i in ho_i if its[i][3] is not None) >= 50:
+                n_eff([gw[i] for i in ho_i if its[i][3] is not None]) >= 50:
             ok, info = _gate(its, tr_i, ho_i, fit_out, apply_out)
             rep["out"] = {**info, "adopted": ok}
             if ok:
@@ -3711,7 +3762,10 @@ def fit_player_bias(rows, source="shipped"):
 
         ab_offs = {}
         with_keys = [i for i in range(len(its)) if its[i][4]]
-        if sum(1 for i in with_keys if i in set(tr_i)) >= 200 and sum(1 for i in with_keys if i in set(ho_i)) >= 60:
+        # Effective (game-weighted) counts, not raw rows: alt lines of
+        # one player's prop are one bet's worth of evidence, not twenty.
+        if n_eff([gw[i] for i in with_keys if i in set(tr_i)]) >= 200 and \
+                n_eff([gw[i] for i in with_keys if i in set(ho_i)]) >= 60:
             ok, info = _gate(its, tr_i, ho_i, fit_ab, apply_ab, base_fn=lambda it: apply_out(it, out_offs))
             rep["absent"] = {**info, "adopted": ok}
             if ok:
@@ -3735,7 +3789,10 @@ def fit_player_bias(rows, source="shipped"):
 
         op_offs = {}
         with_opp = [i for i in range(len(its)) if its[i][5]]
-        if sum(1 for i in with_opp if i in set(tr_i)) >= 200 and sum(1 for i in with_opp if i in set(ho_i)) >= 60:
+        # Effective (game-weighted) counts, not raw rows: alt lines of
+        # one player's prop are one bet's worth of evidence, not twenty.
+        if n_eff([gw[i] for i in with_opp if i in set(tr_i)]) >= 200 and \
+                n_eff([gw[i] for i in with_opp if i in set(ho_i)]) >= 60:
             ok, info = _gate(its, tr_i, ho_i, fit_op, apply_op, base_fn=lambda it: apply_ab(it, ab_offs))
             rep["opp"] = {**info, "adopted": ok}
             if ok:
