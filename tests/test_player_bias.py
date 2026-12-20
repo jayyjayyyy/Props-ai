@@ -292,7 +292,31 @@ def test_return_tiers_and_opponents_out_rules():
     assert "min(0.045, 0.02 * len(hits_))" in src
 
 
+def test_nba_points_curve_and_nfl_regression():
+    import model
+    assert model.skew_in_use("Points", "NBA") and not model.skew_in_use("Points", "NCAAB")
+    assert model.skew_in_use("Rec Yds", "NFL") and not model.skew_in_use("Pts+Reb+Ast", "NBA")
+    model.SKEW_LEARNED.add("Points")
+    try:
+        assert model.skew_in_use("Points", "NCAAB")   # graded picks can put any sport on it
+    finally:
+        model.SKEW_LEARNED.discard("Points")
+    vals = [22, 31, 14, 26, 19, 35, 17, 24, 28, 12, 21, 30, 16, 25, 23]
+    mu = sum(vals) / len(vals)
+    p_skew, _ = model.model_prob(vals, round(mu) + 0.5, "Over", "Points", sport="NBA", weights=[1] * len(vals))
+    p_bell, _ = model.model_prob(vals, round(mu) + 0.5, "Over", "Points", sport="NBA", weights=[1] * len(vals), shape="normal")
+    assert p_skew < p_bell            # a scorer's median night sits below his average
+    # NFL: a high passing projection is pulled toward a normal one; a low one barely moves
+    hi = [290, 300, 270, 285, 310, 280, 295, 300]
+    lo = [200, 215, 205, 210, 190, 220, 208, 212]
+    _, mu_hi = model.model_prob(hi, 250.5, "Over", "Pass Yds", sport="NFL", weights=[1] * 8)
+    _, mu_lo = model.model_prob(lo, 200.5, "Over", "Pass Yds", sport="NFL", weights=[1] * 8)
+    assert 262 < mu_hi < 272 and abs(mu_lo - sum(lo) / 8) < 2
+    assert "Rec Yds" not in model.REGRESS_MEAN["NFL"] and "Receptions" in model.REGRESS_MEAN["NFL"]
+
+
 if __name__ == "__main__":
+    test_nba_points_curve_and_nfl_regression()
     test_return_tiers_and_opponents_out_rules()
     test_returning_cut_nfl_and_nhl_rules()
     test_sim_learns_its_own_absence_errors_separately()

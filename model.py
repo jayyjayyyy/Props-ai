@@ -415,7 +415,7 @@ def normal_cdf(x, mu, sd):
 # lopsided it is. These are starting values; the curve only replaces the bell curve for a market
 # once graded results show it does better there (core.learn fills SKEW_ON).
 SKEW_SHIFT = {"Pass Yds": 100.0, "Rush Yds": 15.0, "Rec Yds": 5.0, "Rush+Rec Yds": 10.0,
-              "Points": 5.0, "Pts+Reb+Ast": 8.0, "Pts+Reb": 6.0, "Pts+Ast": 6.0}
+              "Points": 10.0, "Pts+Reb+Ast": 8.0, "Pts+Reb": 6.0, "Pts+Ast": 6.0}
 SKEW_ON = set()
 # Start on the lopsided curve for these until graded picks have a say (core.learn): on each
 # player's own earlier games against his next game (nflverse, 2025 and 2026 seasons), the bell
@@ -424,8 +424,25 @@ SKEW_ON = set()
 # average line in both seasons (Rec Yds 0.2482 to 0.2393 and 0.2522 to 0.2456; Rush Yds 0.2398
 # to 0.2388 and 0.2413 to 0.2330; Rush+Rec Yds 0.2473 to 0.2404 and 0.2457 to 0.2405). Passing
 # yards were no better on it and stay on the bell.
-SKEW_DEFAULT = {"Rec Yds", "Rush Yds", "Rush+Rec Yds"}
+# NBA points (scripts/nba_model_diag.py, 2025-26 and 2026-27 to date, 110,000+ lines a
+# season around each player's projection): the average was right (+0.2%) but the bell curve
+# said Over 49.7% where 46.1% happened, 4-5 points too high across the range, because a
+# scorer's median night sits below his average. The lopsided curve (shift 10) said 46.6% and
+# beat the bell in both seasons (Brier +0.0010 [+0.0005, +0.0014] and +0.0024 [+0.0017,
+# +0.0031]). The points combos were mixed (worse 2025-26, better 2026-27) and stay on the
+# bell until graded picks decide. NBA only: college points were not tested.
+SKEW_DEFAULT = {"Rec Yds", "Rush Yds", "Rush+Rec Yds", "Points"}
+SKEW_DEFAULT_ONLY = {"Points": {"NBA"}}   # a default that holds for these sports only
+SKEW_LEARNED = set()                      # markets graded picks put on the curve (core.learn)
 SKEW_ON.update(SKEW_DEFAULT)
+
+
+def skew_in_use(market, sport=None):
+    """Whether this market prices on the lopsided curve for this sport."""
+    if market not in SKEW_ON:
+        return False
+    only = SKEW_DEFAULT_ONLY.get(market)
+    return not only or sport in only or market in SKEW_LEARNED
 
 
 def gamma_p(a, x):
@@ -622,6 +639,14 @@ REGRESS_MEAN = {
     "NBA": {"Points": (0.05, 12.5), "Rebounds": (0.05, 4.8), "Pts+Reb+Ast": (0.05, 20.0),
             "Turnovers": (0.05, 1.4), "Steals": (0.1, 0.8), "Blocks": (0.1, 0.5)},
     "NHL": {"Shots on Goal": (0.08, 2.0)},
+    # NFL (scripts/nfl_model_diag.py, nflverse 2022-26: fitted on 2022-24, judged on 2025 and
+    # 2026). The projection ran 2.5-4.5% high overall and 6-7% high for the top third (a
+    # 280-yard passing projection lands near 260). Brier improved in both held-out seasons:
+    # Pass Yds +0.0034 / +0.0011, Completions +0.0045 / +0.0017, Pass TDs +0.0050 / +0.0022,
+    # Rush Yds +0.0017 / +0.0016, Receptions +0.0015 / +0.0004. Receiving yards and rush+rec
+    # yards were mixed across the two seasons and are left out.
+    "NFL": {"Pass Yds": (0.29, 208.0), "Completions": (0.26, 18.9), "Pass TDs": (0.42, 1.4),
+            "Rush Yds": (0.14, 43.3), "Receptions": (0.15, 2.9)},
 }
 
 BINOM_MARKETS = {("MLB", "Hits")}   # counted out of a handful of tries: see model_prob(trials=)
@@ -674,7 +699,7 @@ def model_prob(vals, line, side, market, scale=1.0, sport=None, shape=None,
         sd *= scale
         mu *= scale
         if shape is None:
-            shape = "skew" if market in SKEW_ON and skew_market(market, sport) else "normal"
+            shape = "skew" if skew_in_use(market, sport) and skew_market(market, sport) else "normal"
         if shape == "skew" and market in SKEW_SHIFT:
             sh = SKEW_SHIFT[market] * scale
             cdf = lambda x: skew_cdf(x, mu, sd, sh)
@@ -1834,7 +1859,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                    "detail": f"Recency-weighted projection of {mu:.1f}", "avg": mu})
     if skew_market(market, sport):
         # The other curve's chance, saved so learning can tell which shape fits this market.
-        skew_on = market in SKEW_ON
+        skew_on = skew_in_use(market, sport)
         p_alt, _ = model_prob(vals[:20], line, side, market, sport=sport, shape="normal" if skew_on else "skew", **mp_kw)
         checks.append({"key": "bell" if skew_on else "skew_trial", "trial": True, "prob": p_alt,
                        "n": min(len(vals), 20),
@@ -2357,7 +2382,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                                           minutes_cv=minutes_cv)
     if sd_pred:
         sd20 = sd_pred
-    skew_sh = SKEW_SHIFT[market] if is_continuous(market, sport) and market in SKEW_ON \
+    skew_sh = SKEW_SHIFT[market] if is_continuous(market, sport) and skew_in_use(market, sport) \
         and skew_market(market, sport) else None
     disp = dispersion_info(vals[:20], market, sport, weights=rec_w[:20])
     return {"pair": [{k: e[k] for k in ("name", "n_wo", "raw", "shrunk")} for e in pair_out],

@@ -928,3 +928,27 @@ to +4.5%.
 +3.0%, completions +2.2%, rush yards +2.3%, receiving yards +1.3%, receptions +1.2% against
 actual; anytime touchdown said 29.2%, went 27.3% (the calibration curve's intercept already
 pulls that down).
+
+
+## NBA and NFL prop curves (Dec 19 2026)
+
+**NBA points now price on the lopsided curve (changed).** `scripts/nba_model_diag.py`: every
+rotation player-game of 2025-26 and 2026-27 to date, the app's own projection and curve at
+lines around it (793,585 lines over 11 markets). Rebounds, assists, threes, steals, blocks and
+turnovers were calibrated to within a point across the range. Points were not: the average was
+right (+0.2%) but the bell curve said Over 49.7% where 46.1% happened (said 60% went 55%, said
+70% went 65%), because a scorer's median night is below his average. On the shifted-gamma
+curve (shift 10) it said 46.6%; Brier better in both seasons, +0.0010 [+0.0005, +0.0014] and
++0.0024 [+0.0017, +0.0031] (game-blocked). Points+rebounds+assists, points+rebounds and
+points+assists were worse on it in 2025-26 and better in 2026-27, so they stay on the bell
+until graded picks decide (`learn.fit_skew`, which can also overrule the points default).
+
+**NFL projections regress toward a normal game (changed).** `scripts/nfl_model_diag.py`:
+nflverse 2022-26, 113,623 lines. The recency-weighted projection ran 2.5-4.5% high, 6-7% high
+for the top third of projections. `REGRESS_MEAN` (share of the way back, level) fitted on
+2022-24: Pass Yds (0.29, 208), Completions (0.26, 18.9), Pass TDs (0.42, 1.4), Rush Yds
+(0.14, 43.3), Receptions (0.15, 2.9). Held-out Brier gain, 2025 / 2026: +0.0034 / +0.0011,
++0.0045 / +0.0017, +0.0050 / +0.0022, +0.0017 / +0.0016, +0.0015 / +0.0004. Receiving yards
+(+0.0012 / -0.0006) and rush+rec yards (+0.0013 / +0.0001) were not consistent and are left
+out. After it, the Over chance at the projection line reads said 0.43 went 0.43 on
+receptions and said 0.47 went 0.48 on passing yards.
