@@ -39,6 +39,14 @@ REMEMBER_DAYS = 90
 _KEY_SETTING = "remember_secret"
 
 
+def lock_off():
+    """True when the owner turned the passcode lock off on purpose: APP_LOCK = "off"
+    in the Streamlit secrets or environment. Only an explicit "off" counts, so a
+    missing or mistyped APP_PIN still fails closed instead of opening the app."""
+    v = os.environ.get("APP_LOCK") or core.secret("APP_LOCK") or ""
+    return str(v).strip().lower() in ("off", "false", "0", "no")
+
+
 def _configured_hash():
     digest = (os.environ.get("APP_PIN_HASH") or core.secret("APP_PIN_HASH") or "").strip().lower()
     if digest:
@@ -286,6 +294,11 @@ def sign_out(everywhere=False):
 
 def account_section():
     st.subheader("🔒 Sign in")
+    if lock_off():
+        st.warning("The passcode lock is off (APP_LOCK = \"off\"). Anyone who has this app's link can open "
+                   "it, see your bets and spend your odds credits, unless the app itself is private in "
+                   "Streamlit's sharing settings. Remove APP_LOCK from the secrets to turn the lock back on.")
+        return
     st.caption(f"Keep me signed in remembers this device for {REMEMBER_DAYS} days, starting over each time you "
                "open the app. Changing the passcode also signs out every device.")
     a, b = st.columns(2)
@@ -302,6 +315,9 @@ def gate():
             del st.query_params["pin"]
     except Exception:
         pass
+    if lock_off():
+        st.session_state.unlocked = True
+        return
     if st.session_state.get("unlocked"):
         if st.session_state.get("_remember_op"):
             _device_token()   # deliver/ack the queued store or clear
@@ -334,8 +350,8 @@ def gate():
     if st.session_state.get("_remember_op"):
         _device_token()   # a sign-out / revoked token clears here
     if not _configured_hash():
-        st.error("Set APP_PIN in the Streamlit secrets (or the server environment) to open this page. "
-                 "The passcode is not stored in the app.")
+        st.error("Set APP_PIN in the Streamlit secrets (or the server environment) to open this page, "
+                 "or set APP_LOCK = \"off\" to run without a passcode. The passcode is not stored in the app.")
         st.stop()
     key = _client()
     wait = _wait(key)

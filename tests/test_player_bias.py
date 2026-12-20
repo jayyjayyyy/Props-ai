@@ -1,0 +1,259 @@
+import os, sys, random
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import learn
+
+
+def _rows(n_games=260, hot=("Hot Guy",), bias=0.18, seed=3, mates_bias=0.0, players=12):
+    """Graded rows, oldest first. Every player's true chance = shipped p,
+    except the 'hot' ones, who beat it by `bias` in logit space; rows with
+    teammates out beat it by `mates_bias`."""
+    rnd = random.Random(seed)
+    names = list(hot) + [f"Player {i}" for i in range(players)]
+    out = []
+    for g in range(n_games):
+        for name in rnd.sample(names, 6):
+            p = rnd.uniform(0.35, 0.65)
+            side = rnd.choice(["Over", "Under"])
+            n_out = rnd.choice([0, 0, 0, 1, 2])
+            po = p if side == "Over" else 1 - p
+            z = learn._logit(po) + (bias if name in hot else 0.0) + (mates_bias if n_out else 0.0)
+            yo = 1.0 if rnd.random() < learn._sigmoid(z) else 0.0
+            y = yo if side == "Over" else 1 - yo
+            out.append({"sport": "NBA", "event_id": f"g{g}", "selection": name, "market": "Points",
+                        "side": side, "prob": round(p, 4), "result": "win" if y else "loss",
+                        "book_probs": {"_meta_mates_out": n_out}})
+    return out
+
+
+def test_no_signal_adopts_nothing():
+    learn.fit_player_bias(_rows(bias=0.0, hot=(), seed=5))
+    assert learn.PLAYER_BIAS == {} and learn.OUT_BIAS == {}
+    assert learn.player_adjust(0.55, "NBA", "Player 1", "Points", "Over", 2) == 0.55
+
+
+def test_hot_player_learned_and_applied_both_sides():
+    res = learn.fit_player_bias(_rows(n_games=1500, hot=("Hot Guy", "Also Hot"), bias=0.6, seed=7))
+    rep = learn.LAST_PLAYER["NBA"]["player"]
+    assert res["NBA"]["player"], rep
+    k = learn.player_key("NBA", "Hot Guy", "Points")
+    assert k in learn.PLAYER_BIAS and 0 < learn.PLAYER_BIAS[k] <= learn.PLAYER_CAP
+    up = learn.player_adjust(0.50, "NBA", "Hot Guy", "Points", "Over")
+    down = learn.player_adjust(0.50, "NBA", "Hot Guy", "Points", "Under")
+    assert up > 0.5 and down < 0.5 and abs((up - 0.5) - (0.5 - down)) < 0.002
+    # the cold/neutral field gets no big offsets
+    assert all(abs(v) < 0.2 for kk, v in learn.PLAYER_BIAS.items() if "hotguy" not in kk and "alsohot" not in kk)
+    assert learn.PLAYER_BIAS[k] > max(abs(v) for kk, v in learn.PLAYER_BIAS.items()
+                                      if "hotguy" not in kk and "alsohot" not in kk)
+
+
+def test_teammates_out_learned():
+    res = learn.fit_player_bias(_rows(n_games=900, hot=(), bias=0.0, mates_bias=0.3, seed=11))
+    assert res["NBA"]["out"], learn.LAST_PLAYER["NBA"]["out"]
+    assert learn.OUT_BIAS.get("NBA|1", 0) > 0.1
+    assert learn.player_adjust(0.5, "NBA", "Player 3", "Points", "Over", 1) > 0.52
+    assert learn.player_adjust(0.5, "NBA", "Player 3", "Points", "Over", 0) == 0.5
+    assert learn.player_adjust(0.5, "NBA", "Player 3", "Points", "Over", None) == 0.5
+
+
+def test_unstamped_rows_never_count_as_zero_out_and_pre_player_used():
+    rows = _rows(n_games=300, hot=(), bias=0.0, seed=13)
+    for r in rows:
+        r["book_probs"] = {}
+    learn.fit_player_bias(rows)
+    assert learn.LAST_PLAYER["NBA"]["out"]["adopted"] is False
+    items = learn._player_items([{"sport": "NBA", "selection": "A", "market": "Points", "side": "Over",
+                                  "prob": 0.7, "result": "win",
+                                  "book_probs": {"_meta_p_pre_player": 0.6}}])
+    assert items[0][0] == 0.6 and items[0][3] is None
+
+
+def test_wired_into_pricing_learn_and_meta():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "core.py")).read()
+    body = src[src.index("def _stamp_profile("):]
+    mv = body.index('learn_mod.move_adjust(r["p_cal"], _mv, sport)')
+    pl = body.index('r["p_pre_player"] = r["p_cal"]')
+    gd = body.index('learn_mod.guard(r["p_cal"], anchor_p, sport, r.get("market"))')
+    assert mv < pl < gd  # after the line move, before the market guard
+    assert 'r["p_pre_player"] = r["p_cal"]' in body
+    assert '"_meta_p_pre_player"' in src and '"_meta_mates_out"' in src
+    assert 'r["mates_out_n"] = len(mates)' in src
+    assert "learn_mod.fit_player_bias(oldest)" in src
+
+
+def _games(n, without, base=20.0, bump=6.0, seed=1, start_shared=0):
+    """n games newest first; ids in `without` are games the teammate missed."""
+    rnd = random.Random(seed)
+    rows = []
+    for i in range(n):
+        gid = f"g{i}"
+        v = base + (bump if gid in without else 0.0) + rnd.gauss(0, 3)
+        rows.append(({"id": gid, "date": f"2026-{12 - i // 28:02d}-{28 - i % 28:02d}"}, max(v, 0)))
+    return rows
+
+
+def test_pair_effects_measure_specific_teammates():
+    import model
+    rows = _games(60, {f"g{i}" for i in range(0, 60, 4)})          # 15 games without the star
+    star_log = [{"id": f"g{i}"} for i in range(60) if i % 4]          # he played the rest
+    bench_rows = _games(60, {"g3", "g9"}, bump=0.0, seed=2)           # 2 games apart, no real effect
+    bench_log = [{"id": f"g{i}"} for i in range(60) if i not in (3, 9)]
+    eff = model.pair_effects(rows, [("Star Guy", star_log)], "Points")
+    assert eff and eff[0]["n_wo"] == 15 and eff[0]["shrunk"] > 0.15  # ~+30% measured, mildly shrunk
+    assert eff[0]["shrunk"] <= eff[0]["raw"]
+    bench = model.pair_effects(bench_rows, [("Bench Guy", bench_log)], "Points")
+    assert bench and abs(bench[0]["shrunk"]) < abs(bench[0]["raw"]) and abs(bench[0]["shrunk"]) < 0.08
+    # games before they ever shared a floor (a trade) never count as "without"
+    late_log = [{"id": f"g{i}"} for i in range(0, 20)]                # joined 20 games ago, never missed
+    assert model.pair_effects(_games(60, set(), seed=3), [("New Guy", late_log)], "Points") == []
+    # too little: no teammate log / no games apart
+    assert model.pair_effects(rows, [("Nobody", [])], "Points") == []
+
+
+def _absent_rows(n_games=1400, seed=21, star_effect=0.5):
+    """Teammates' Overs beat the shipped chance only when 'Star' is out."""
+    rnd = random.Random(seed)
+    out = []
+    for g in range(n_games):
+        star_out = rnd.random() < 0.2
+        other_out = rnd.random() < 0.2
+        keys = (["star"] if star_out else []) + (["scrub"] if other_out else [])
+        for j in range(5):
+            p = rnd.uniform(0.4, 0.6)
+            side = rnd.choice(["Over", "Under"])
+            po = p if side == "Over" else 1 - p
+            z = learn._logit(po) + (star_effect if star_out else 0.0)
+            yo = 1.0 if rnd.random() < learn._sigmoid(z) else 0.0
+            y = yo if side == "Over" else 1 - yo
+            out.append({"sport": "NBA", "event_id": f"g{g}", "selection": f"Mate {j}", "market": "Points",
+                        "side": side, "prob": round(p, 4), "result": "win" if y else "loss",
+                        "book_probs": {"_meta_mates_out": len(keys), "_meta_mates_out_keys": keys}})
+    return out
+
+
+def test_learns_which_absence_moves_teammates():
+    res = learn.fit_player_bias(_absent_rows())
+    rep = learn.LAST_PLAYER["NBA"]
+    assert res["NBA"]["absent"] or res["NBA"]["out"], rep
+    star = learn.player_offset("NBA", "Mate 1", "Points", 1, ["star"])
+    scrub = learn.player_offset("NBA", "Mate 1", "Points", 1, ["scrub"])
+    assert star > scrub + 0.15, (star, scrub, learn.ABSENT_BIAS, learn.OUT_BIAS)
+    up = learn.player_adjust(0.5, "NBA", "Mate 2", "Points", "Over", 1, ["star"])
+    assert up > 0.54
+
+
+def test_model_uses_vacancy_for_teammates_out():
+    import model
+    games = [{"id": str(i), "date": f"2026-{12 - i // 28:02d}-{28 - i % 28:02d}T00:00Z",
+              "home": i % 2 == 0, "opp_id": "9", "opp": "NYK", "away": i % 2 == 1,
+              "stats": {"points": str(20 + (i % 3))}, "nums": {"minutes": 32.0}} for i in range(40)]
+    star = [{"id": f"s{i}", "stats": {"points": "28"}} for i in range(20)]   # a 28-point scorer
+    kw = dict(games=games, game_time="2026-12-29T00:00Z")
+    base = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", **kw)
+    out = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", mates_out=["Star Guy"],
+                         mate_named=[("Star Guy", star)], **kw)
+    mates = [c for c in out["checks"] if c["key"] == "mates"]
+    assert mates and "Guy (28.0) out" in mates[0]["detail"] and "to share" in mates[0]["detail"]
+    assert out["prob"] > base["prob"]
+    scale, share, who = model.vacancy("Points", [("Star Guy", star)], model.value)
+    assert abs(share - 28 / 114) < 1e-9 and abs(scale - (1 + 0.25 * share / (1 - share))) < 1e-9
+    # no usable logs: the old flat bump, labelled as such
+    flat = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", mates_out=["Unknown"], **kw)
+    fm = [c for c in flat["checks"] if c["key"] == "mates"]
+    assert fm and "no games apart" in fm[0]["detail"]
+    # other sports keep the flat bump (the vacancy fit is NBA only)
+    assert model.vacancy("Pass Yds", [("QB", star)], model.value) is None
+
+def test_returning_teammate_measured_and_opponent_absences_learned():
+    import model
+    games = [{"id": str(i), "date": f"2026-{12 - i // 28:02d}-{28 - i % 28:02d}T00:00Z",
+              "home": i % 2 == 0, "opp_id": "9", "opp": "NYK", "away": i % 2 == 1,
+              "stats": {"points": str((26 if i < 12 else 20) + (i % 3))}, "nums": {"minutes": 32.0}}
+             for i in range(40)]
+    star = [{"id": str(i)} for i in range(12, 40)]
+    kw = dict(games=games, game_time="2026-12-29T00:00Z")
+    back = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 23.5, "Over",
+                          returning=[("Star Guy", star)], **kw)
+    mb = [c for c in back["checks"] if c["key"] == "mateback"]
+    assert mb and "back tonight" in mb[0]["detail"]   # the original graded-support check
+    # opponents out: props against a team missing its stopper run over
+    rnd = random.Random(31)
+    rows = []
+    for g in range(1400):
+        stopper_out = rnd.random() < 0.25
+        for j in range(5):
+            p = rnd.uniform(0.4, 0.6)
+            side = rnd.choice(["Over", "Under"])
+            po = p if side == "Over" else 1 - p
+            yo = 1.0 if rnd.random() < learn._sigmoid(learn._logit(po) + (0.5 if stopper_out else 0)) else 0.0
+            y = yo if side == "Over" else 1 - yo
+            rows.append({"sport": "NBA", "event_id": f"g{g}", "selection": f"Scorer {j}", "market": "Points",
+                         "side": side, "prob": round(p, 4), "result": "win" if y else "loss",
+                         "book_probs": {"_meta_mates_out": 0, "_meta_mates_out_keys": [],
+                                        "_meta_opp_out_keys": ["stopper"] if stopper_out else []}})
+    res = learn.fit_player_bias(rows)
+    assert res["NBA"]["opp"], learn.LAST_PLAYER["NBA"]["opp"]
+    assert learn.player_adjust(0.5, "NBA", "Scorer 1", "Points", "Over", 0, [], ["stopper"]) > 0.55
+    assert learn.player_adjust(0.5, "NBA", "Scorer 1", "Points", "Over", 0, [], []) == 0.5
+    assert learn.absent_bias_top(opp=True)[0][0] == "NBA|stopper|Points"
+
+
+def test_sim_learns_its_own_absence_errors_separately():
+    """The sim misprices one star's absence; the shipped chance doesn't."""
+    rnd = random.Random(41)
+    rows = []
+    for g in range(1400):
+        star_out = rnd.random() < 0.25
+        for j in range(5):
+            p = rnd.uniform(0.4, 0.6)            # shipped: right
+            sim = min(0.95, max(0.05, p - (0.12 if star_out else 0)))  # sim: too low on Overs when he sits
+            side = "Over"
+            y = 1.0 if rnd.random() < p else 0.0
+            rows.append({"sport": "NBA", "event_id": f"g{g}", "selection": f"Mate {j}", "market": "Points",
+                         "side": side, "prob": round(p, 4), "result": "win" if y else "loss",
+                         "commence_time": f"2026-{10 + g // 600:02d}-{1 + (g % 600) // 21:02d}T00:00:00+00:00",
+                         "book_probs": {"_meta_mates_out": 1 if star_out else 0,
+                                        "_meta_mates_out_keys": ["star"] if star_out else [],
+                                        "_meta_raw_sim_prob": round(sim, 4)}})
+    shipped = learn.fit_player_bias(rows)
+    sim = learn.fit_player_bias(rows, source="sim")
+    assert not any(shipped["NBA"].values()), learn.LAST_PLAYER["NBA"]
+    assert sim["NBA"]["absent"] or sim["NBA"]["out"], learn.LAST_SIM_PLAYER["NBA"]
+    fixed = learn.player_adjust(0.40, "NBA", "Mate 1", "Points", "Over", 1, ["star"], [], source="sim")
+    assert fixed > 0.45
+    assert learn.player_adjust(0.40, "NBA", "Mate 1", "Points", "Over", 1, ["star"], []) == 0.40
+    # rows without a saved sim number are simply not part of the sim fit
+    assert learn._player_items([{**rows[0], "book_probs": {}}], source="sim") == []
+
+
+def test_recency_weights_newer_games_more():
+    rows = [{"sport": "NBA", "selection": "A", "market": "Points", "side": "Over", "prob": 0.5,
+             "result": "win", "commence_time": "2026-06-01T00:00:00+00:00"},
+            {"sport": "NBA", "selection": "A", "market": "Points", "side": "Over", "prob": 0.5,
+             "result": "win", "commence_time": "2026-12-01T00:00:00+00:00"}]
+    old, new = learn._player_items(rows)
+    assert new[6] == 1.0 and old[6] < 0.2
+
+
+def test_sim_correction_wired_before_blend():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "core.py")).read()
+    body = src[src.index("def _stamp_profile("):]
+    assert body.index('source="sim")') < body.index('r["p_cal"] = round((1 - _ws) * r["p_cal"] + _ws * _sim_p, 4)')
+    assert '"_meta_sim_adj_prob"' in src and 'fit_player_bias(oldest, source="sim")' in src
+    lsrc = open(os.path.join(os.path.dirname(__file__), "..", "learn.py")).read()
+    assert 's = _prob(bp.get("_meta_sim_adj_prob"))' in lsrc
+
+
+if __name__ == "__main__":
+    test_sim_learns_its_own_absence_errors_separately()
+    test_recency_weights_newer_games_more()
+    test_sim_correction_wired_before_blend()
+    test_returning_teammate_measured_and_opponent_absences_learned()
+    test_model_uses_vacancy_for_teammates_out()
+    test_pair_effects_measure_specific_teammates()
+    test_learns_which_absence_moves_teammates()
+    test_wired_into_pricing_learn_and_meta()
+    test_no_signal_adopts_nothing()
+    test_hot_player_learned_and_applied_both_sides()
+    test_teammates_out_learned()
+    test_unstamped_rows_never_count_as_zero_out_and_pre_player_used()
+    print("test_player_bias ok")

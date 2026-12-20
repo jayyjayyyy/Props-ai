@@ -203,7 +203,38 @@ def test_sim_bits_scorecard_and_one_game_grading():
     assert abs((datetime.now(timezone.utc) - cut).total_seconds()) < 60
 
 
+def test_bets_live_across_games():
+    now = datetime(2026, 12, 20, 1, 30, tzinfo=core.LOCAL_TZ)
+    def named(c, away, home):  # real names: matching is on team nicknames
+        for x in c["competitors"]:
+            x["team"]["displayName"] = away if x["homeAway"] == "away" else home
+        return c
+    board = {"events": [{"id": "3", "date": "2026-12-20T00:00Z",
+                         "competitions": [named(_comp("in", "Q3 6:00"), "Boston Celtics", "New York Knicks")]},
+                        {"id": "9", "date": "2026-12-20T03:00Z",
+                         "competitions": [named(_comp("pre", "10:00 PM", away=("LAL", "0"), home=("DEN", "0")),
+                                                "Los Angeles Lakers", "Denver Nuggets")]}]}
+    orig = (ls.scoreboard, ls.summary)
+    ls.scoreboard = lambda path, day: board
+    ls.summary = lambda path, gid: _summary()
+    try:
+        bets = [{"id": 1, "sport": "NBA", "game": "Boston Celtics @ New York Knicks", "market": "Rebounds",
+                 "selection": "Jayson Tatum", "side": "Over", "point": 6.5},
+                {"id": 2, "sport": "NBA", "game": "Los Angeles Lakers @ Denver Nuggets", "market": "Points",
+                 "selection": "LeBron James", "side": "Over", "point": 24.5},
+                {"id": 3, "sport": "NBA", "game": "Nobody @ Nowhere", "market": "Points",
+                 "selection": "X", "side": "Over", "point": 1.5}]
+        out = ls.bets_live(bets, now)
+        assert len(out) == 2
+        (g1, p1), (g2, p2) = out
+        assert g1["id"] == "3" and p1["tone"] == "hit" and p1["mine"]
+        assert g2["state"] == "pre" and p2["status"] == "Not started"
+    finally:
+        ls.scoreboard, ls.summary = orig
+
+
 if __name__ == "__main__":
+    test_bets_live_across_games()
     test_sim_bits_scorecard_and_one_game_grading()
     test_summary_minutes_and_new_hits()
     test_checks_passed_and_three_plus()

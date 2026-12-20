@@ -2,6 +2,14 @@
 Betting AI built with Streamlit.
 
 ## How it works
+Three pages along the top, each with a short row of views:
+- **🏟️ Games**: Upcoming (tonight's board), Live & final (scores, live props, box scores), Close calls.
+- **🎟️ My bets**: Slip & parlay, Live bets (every placed bet tonight, scored live), Recap, Record.
+- **🧰 Tools**: Scan, Check a prop, Analyze a bet, Sim. **⚙️** is Settings.
+
+Passcode: set `APP_PIN` in the Streamlit secrets, or `APP_LOCK = "off"` to run with no passcode
+(only safe when the app itself is private in Streamlit's sharing settings).
+
 1. **Tonight** lists the day's games (free call, no API credits).
 2. Tap a game: every player's over/under fair chance, every book's best price, and each
    side run through **the 5 gates**:
@@ -26,6 +34,11 @@ Betting AI built with Streamlit.
 - `jobs/pull.py` + `.github/workflows/pull-odds.yml` – scheduled odds pulls every 30 min
   (8 AM–1 AM ET): opening and pre-game boards for every game, line-movement snapshots,
   push alerts for new PLAY / HIGH % bets, auto-grading.
+- `jobs/live.py` + `.github/workflows/live-monitor.yml` – live monitor every 10 min in game hours
+  (5 PM–3 AM ET, plus Sunday afternoons): late-scratch pushes before tip for your bets and PLAY/HIGH
+  picks, pushes when a placed bet locks, busts or goes void mid-game,
+  grades finished games within ~10 minutes of the final, and retrains the sim's calibration on them.
+  No odds credits; same `SUPABASE_URL`, `SUPABASE_KEY`, `NTFY_TOPIC` secrets.
 - `jobs/grade.py` + `.github/workflows/grade-bets.yml` – grading only, every morning at 9 AM and noon ET:
   finished picks, placed bets and saved tickets, plus each finished game's board for learning. No odds
   credits; uses the same `SUPABASE_URL` and `SUPABASE_KEY` secrets.
@@ -46,6 +59,19 @@ Betting AI built with Streamlit.
   calibrated per sport and per market as results come in, then mixed 20% model / 80% books.
   That share does not grow with the number of graded bets; it moves only when a held-out
   slice of results shows a different mix scores better. **Check a prop** runs it on any player and line.
+- **Teammates out (NBA)**: a missing player's recent production is shared out across the players
+  left (usage vacancy), fitted and checked on four seasons of box scores; it beat the old flat
+  +2% per teammate about 2-3x on held-out seasons (SIM_REVIEW.md). Other sports keep the flat bump.
+- **Players and teammates out** (`learn.fit_player_bias`): adaptive corrections learned from graded
+  boards and kept only when the newest 30% of games say they help: an offset per player and market for
+  players who keep beating or missing their numbers (empirical-Bayes shrunk, so a short streak barely
+  moves him), one per count of teammates out (1, 2, 3+), and one per specific absent player for how his
+  teammates' props actually ran when he sat (on top of the measured effect), and one per specific
+  opponent out (a missing stopper or rim protector). Applied before the market guard. A teammate coming
+  back is measured the same way as one going out (with vs without him).
+  Recent games count more (60-day half-life). The same layers are also learned on the full-roster
+  sim's own chance and applied to the sim before it is blended in: the sim moves minutes when someone
+  sits but not usage, and graded results teach it which absences it misprices.
 - **Justin's profile** (the default) is a set of hard checks on every card: the model has to
   beat the Kalshi ask after fees, player props need a 70% model, last-5 / last-10 / season
   have to clear the live line, head-to-head defaults to 55%, a top-10 defense fails an over,

@@ -448,6 +448,14 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
             else:
                 own = {st: (1 - o["recW"]) * p["rate"][st] + o["recW"] * p["rrate"][st] for st in STATS}
             rate.append({st: k * own[st] + (1 - k) * pa[st] for st in STATS})
+        # Usage vacancy (vacU, per stat, off by default): with lost production share
+        # s["lost"] out, the players left take more of what minutes alone give them.
+        # Points are left to ptsScale below (the team's points are shared out anyway).
+        vu = o.get("vacU") or {}
+        if vu and s["lost"] > 0:
+            f_ = s["lost"] / max(1 - s["lost"], 0.3)
+            for i in range(len(rate)):
+                rate[i] = {st: rate[i][st] * (1 + float(vu.get(st, 0) or 0) * f_) for st in rate[i]}
         s["rate"] = rate
         s["env"] = {"reb": (T.get("oreb") or 1) ** 0.7, "ast": (T.get("oast") or 1) ** 0.7,
                     "fg3m": (T.get("o3") or 1) ** 0.7}

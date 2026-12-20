@@ -507,3 +507,64 @@ def grade_now(event_id):
             core.log_fail("live_scores.grade_now", exc)
     threading.Thread(target=work, name="live-grade", daemon=True).start()
     return True
+
+
+# ------------------------------------------------ your bets across games
+def find_game(games, matchup):
+    """The ESPN game for a bet's "Away @ Home" text, matched on nicknames."""
+    away, _, home = str(matchup or "").partition(" @ ")
+    if not home:
+        return None
+    want = {core.tkey(home), core.tkey(away)}
+    for g in games or []:
+        if {core.tkey(g["home"]["name"]), core.tkey(g["away"]["name"])} == want:
+            return g
+    return None
+
+
+def open_bets(now, hours=8, until=None):
+    """Placed singles still ungraded whose game started in the last `hours`
+    (or starts by `until`)."""
+    if not core.SB_ON:
+        return []
+    hi = until or now
+    try:
+        got = core.sb("GET", "props_bets", params={
+            "select": "id,sport,game,commence_time,market,selection,side,point,price,book,stake",
+            "result": "is.null",
+            "and": f"(commence_time.gte.{(now - timedelta(hours=hours)).isoformat()},"
+                   f"commence_time.lte.{hi.isoformat()})",
+            "limit": "200"}) or []
+        return [b for b in got if isinstance(b, dict) and b.get("market") not in core.TEAM_MARKETS]
+    except Exception as exc:
+        core.log_fail("live_scores.open_bets", exc, level="debug")
+        return []
+
+
+def bets_live(bets, now):
+    """[(game, live prop)] for each bet, scored off its game's live box score.
+    Games not started come back with state 'pre'."""
+    by_sport, boxes, out = {}, {}, []
+    for b in bets or []:
+        sport = b.get("sport")
+        if sport not in core.SPORTS:
+            continue
+        path = core.SPORTS[sport][1]
+        if sport not in by_sport:
+            day = None if sport in ("NFL", "NCAAF") else sports_day(now.astimezone(core.LOCAL_TZ))
+            by_sport[sport] = parse_games(scoreboard(path, day))
+        g = find_game(by_sport[sport], b.get("game"))
+        if not g:
+            continue
+        if g["state"] == "pre":
+            p = live_props([{**b, "_mine": True}], {}, "pre")
+            out.append((g, p[0] if p else None))
+            continue
+        if g["id"] not in boxes:
+            raw = summary(path, g["id"])
+            boxes[g["id"]] = (box_dict(raw), parse_box(raw))
+        bx, box = boxes[g["id"]]
+        frac = game_fraction(sport, box.get("period"), box.get("clock")) if box["state"] == "in" else None
+        p = live_props([{**b, "_mine": True}], bx, box["state"] or g["state"], frac)
+        out.append((g, p[0] if p else None))
+    return out

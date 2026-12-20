@@ -70,8 +70,8 @@ def test_price_gap_and_short_detail_are_safe_on_odd_values():
 
 def test_close_shots_is_a_section_and_routing_is_by_name():
     src = open(os.path.join(ROOT, "app.py")).read()
-    nav = src[src.index("SECTIONS = ["):]
-    assert '"🎯 Close shots"' in nav.split("]")[0]
+    nav = src[src.index("PAGES = {"):]
+    assert '"🎯 Close shots"' in nav.split("}")[0]  # a view on the Games page
     assert "SECTIONS[1]" not in nav and 'section == "🎯 Close shots":' in nav
     assert "close_shots_tab(sport, min_prob)" in nav
 

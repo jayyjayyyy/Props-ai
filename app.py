@@ -7700,6 +7700,11 @@ def sport_chip(sp):
     return f"{label} · {n}{day_text}"
 
 
+# Page navigation is drawn here, at the top (filled in further down, once the
+# sidebar settings it does not depend on are read), above the sport chips.
+_nav_slot = st.container(key="nav_top")
+with _nav_slot:
+    _topbar = st.empty()
 ui_guard.repair_choice_state(st.session_state, "sport_pills",
                              list(SPORTS), st.session_state.sport)
 # default= only on first render: passing it while repair_choice_state has
@@ -8263,6 +8268,42 @@ def _live_fragment(sport, espn_path, day, cfg=None):
         st.dataframe(pd.DataFrame(rows, columns=cols), hide_index=True, width="stretch")
 
 
+@st.fragment(run_every=30)
+def live_bets_tab():
+    """Every bet you placed for tonight, across sports, scored off the live box scores."""
+    st.caption("Your placed bets for today, every sport, updating every 30 seconds. "
+               "Settled bets are graded and added to your record once each game is final.")
+    if not SB_ON:
+        st.info("Turn on Supabase to track placed bets.")
+        return
+    now = datetime.now(timezone.utc)
+    bets = live_scores.open_bets(now, hours=10, until=now + timedelta(hours=18))
+    if not bets:
+        st.info("No open bets today. Save one with 📝 Place bet on a prop or your slip.")
+        return
+    pairs = live_scores.bets_live(bets, now)
+    if not pairs:
+        st.caption("Couldn't match your bets to today's games yet; the live feed retries on its own.")
+        return
+    props = [p for _, p in pairs if p]
+    c = live_scores.summary_counts(props)
+    st.markdown(f"✅ {c['hit']} won/locked · 🔵 {c['on']} on pace · 🟡 {c['off']} behind · "
+                f"⏳ {c['wait']} to go · ❌ {c['dead']} lost/out")
+    rank = {"in": 0, "pre": 1, "post": 2}
+    by_game = {}
+    for g, p in pairs:
+        if p:
+            by_game.setdefault(g["id"], (g, []))[1].append(p)
+    for g, ps in sorted(by_game.values(), key=lambda t: (rank.get(t[0]["state"], 3),
+                                                          t[0].get("start") or now)):
+        a, h = g["away"], g["home"]
+        head = (f'{a["abbr"]} @ {h["abbr"]} · {_live_status(g)}' if g["state"] == "pre"
+                else f'{a["abbr"]} {a["score"]}–{h["score"]} {h["abbr"]} · {_live_status(g)}')
+        st.html(_LIVE_CSS + f'<div style="font-weight:700;margin:12px 0 2px">{head}</div>'
+                + _live_prop_rows(ps))
+    st.caption(f"Updated {datetime.now(LOCAL_TZ).strftime('%-I:%M:%S %p')}")
+
+
 def live_tab(sport, cfg=None):
     espn_path = (SPORTS.get(sport) or (None, None))[1]
     st.caption("Live scores and full player box scores from ESPN. Free: uses no odds credits.")
@@ -8277,32 +8318,59 @@ def live_tab(sport, cfg=None):
     _live_fragment(sport, espn_path, day, cfg)
 
 
-SECTIONS = ["🏟️ Tonight", "📺 Live", "🎯 Close shots", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
-            "🔍 Scan", "🎰 Parlay", "🏁 Recap", "📈 Record", "⚙️ Settings"]
+# Three pages, each a short row of views. Every old section is still a view
+# routed by name below, so jumps (Tonight's Best -> Parlay) keep working.
+PAGES = {
+    "🏟️ Games": ["🏟️ Tonight", "📺 Live", "🎯 Close shots"],
+    "🎟️ My bets": ["🎰 Parlay", "📡 Live bets", "🏁 Recap", "📈 Record"],
+    "🧰 Tools": ["🔍 Scan", "🧮 Check a prop", "🧾 Analyze a bet", "🎲 Sim"],
+    "⚙️": ["⚙️ Settings"],
+}
+VIEW_LABEL = {"🏟️ Tonight": "Upcoming", "📺 Live": "Live & final", "🎯 Close shots": "Close calls",
+              "🎰 Parlay": "Slip & parlay", "📡 Live bets": "Live bets", "🏁 Recap": "Recap",
+              "📈 Record": "Record", "🔍 Scan": "Scan", "🧮 Check a prop": "Check a prop",
+              "🧾 Analyze a bet": "Analyze a bet", "🎲 Sim": "Sim", "⚙️ Settings": "Settings"}
+SECTIONS = [v for vs in PAGES.values() for v in vs]
+PAGE_OF = {v: p for p, vs in PAGES.items() for v in vs}
 # Apply a queued section jump (e.g. Tonight's Best 4 PLAYs -> parlay)
-# BEFORE the nav widget exists; assigning its key afterwards crashes.
+# BEFORE the nav widgets exist; assigning their keys afterwards crashes.
 _pending_section = st.session_state.pop("pending_section", None)
 if _pending_section in SECTIONS:
+    st.session_state.nav_page = PAGE_OF[_pending_section]
     st.session_state.section = _pending_section
 _last_section = st.session_state.get("last_section")
 if _last_section not in SECTIONS:
     _last_section = SECTIONS[0]
     st.session_state.last_section = _last_section
-ui_guard.repair_choice_state(st.session_state, "section",
-                             SECTIONS, _last_section)
-# Side menu instead of a swipeable pill row: all 10 sections in one list,
-# each a full-width row, so any of them is one tap away (the pill row hid
-# most of them off screen on a phone).
+ui_guard.repair_choice_state(st.session_state, "nav_page", list(PAGES), PAGE_OF[_last_section])
+with _nav_slot, st.container(key="nav_pages"):
+    page = st.segmented_control("Page", list(PAGES), key="nav_page", label_visibility="collapsed",
+                                width="stretch", required=True)
+if page not in PAGES:  # tapping the open page un-picks it: stay there
+    page = PAGE_OF[_last_section]
+views = PAGES[page]
+_page_last = st.session_state.get(f"last_view_{page}")
+ui_guard.repair_choice_state(st.session_state, "section", views,
+                             _last_section if _last_section in views else
+                             (_page_last if _page_last in views else views[0]))
+if len(views) > 1:
+    with _nav_slot, st.container(key="nav_views"):
+        section = st.segmented_control("View", views, key="section", format_func=VIEW_LABEL.get,
+                                       label_visibility="collapsed", width="stretch", required=True)
+else:
+    section = views[0]
+    st.session_state.section = section
+if section not in views:
+    section = _page_last if _page_last in views else views[0]
+st.session_state.last_section = section
+st.session_state[f"last_view_{page}"] = section
+# Menu button (filters, profile, saved views live in the side menu) and where you are.
+_topbar.html('<div class="bb-topbar"><button type="button" class="bb-menu-open">☰&nbsp;Menu</button>'
+             f'<span class="bb-where">{_esc(VIEW_LABEL.get(section, section))}</span></div>')
 with _menu_slot:
     st.markdown("### ☰ Menu")
-    section = st.radio("Section", SECTIONS, key="section", label_visibility="collapsed")
+    st.caption("Pages are along the top: Games, My bets, Tools and ⚙️ Settings.")
     st.divider()
-if section not in SECTIONS:
-    section = _last_section
-st.session_state.last_section = section
-# Main page: a Menu button that opens the side menu, and where you are.
-st.html(f'<div class="bb-topbar"><button type="button" class="bb-menu-open">☰&nbsp;Menu</button>'
-        f'<span class="bb-where">{_esc(section)}</span></div>')
 try:
     with st.container(key="js_side_menu"):
         st.html(_SIDE_MENU_JS, unsafe_allow_javascript=True)
@@ -8325,6 +8393,17 @@ for _pool_key in list(pools):
         continue
     pools[_pool_key] = ui_guard.render_rows(pools.get(_pool_key))[:300]
 if section == "🏟️ Tonight":
+    # Games already under way leave Upcoming: point at them instead of hiding them.
+    try:
+        _path = (SPORTS.get(sport) or (None, None))[1]
+        _day = None if sport in ("NFL", "NCAAF") else live_scores.sports_day()
+        _live_n = sum(1 for g in live_scores.parse_games(live_scores.scoreboard(_path, _day))
+                      if g["state"] == "in") if _path else 0
+    except Exception:
+        _live_n = 0
+    if _live_n:
+        st.button(f"● {_live_n} {sport} game{'s' if _live_n > 1 else ''} live now: scores and live props",
+                  key="goto_live", on_click=_go_section, args=("📺 Live",), width="stretch")
     pools[(sport, "tonight")] = ui_guard.render_rows(
         tonight_tab(sport, markets, sharp, exchanges, stale_min,
                     min_prob, alts))[:300]
@@ -8366,6 +8445,8 @@ elif section == "🎰 Parlay":
                    for r in pool.values()
                    if ui_guard.text(r.get("event_id"), 100)}) or 1
     parlay_tab(list(pool.values()), n_games)
+elif section == "📡 Live bets":
+    live_bets_tab()
 elif section == "🏁 Recap":
     recap_tab()
 elif section == "📈 Record":
