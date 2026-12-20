@@ -3,7 +3,6 @@
 Pure tests only: ui_guard plus ui_panels HTML helpers. No Streamlit
 runtime, network, Supabase, or live board is touched.
 """
-import math
 import os
 import sys
 import types

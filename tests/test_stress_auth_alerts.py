@@ -1,6 +1,5 @@
 """Stress round 3: auth/session, watchlist spam, bankroll caps, Kalshi
 matching, name matching, postponed/void/push grading, settings corruption."""
-import math
 import os
 import sys
 import time

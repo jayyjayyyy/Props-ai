@@ -1,6 +1,5 @@
 """Dec 17 2026 training round: big-gap fade, whole-board test-model
 grading, closing-line stand-ins and the Record tab training report."""
-import json
 import os
 import random
 import sys

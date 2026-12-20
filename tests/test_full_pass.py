@@ -1,6 +1,6 @@
 """Full-pass regressions: CAL sample, freshen, NFL prior gate, sim nesting,
 feeds weather, sim_dist NaN, validation leakage, auto_parlay tiers."""
-import math, os, sys
+import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import sim_cal, sim_dist, feeds, validation
 

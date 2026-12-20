@@ -1,7 +1,7 @@
 """See SIM_REVIEW.md, "Stats model and injuries (Dec 2026)". Needs the sportsdataverse NBA files
 (pb_YEAR.csv player box, team_YEAR.csv team box, sched_YEAR.csv schedule) in a folder,
 default ./data. Run: python3 scripts/<this file> 2026 <dates or cutoff> [folder]"""
-import sys, json, numpy as np
+import sys, numpy as np
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.dirname(__import__("os").path.abspath(__file__))))
 from bsim import nba
 from bsim.common import parse_csv, num

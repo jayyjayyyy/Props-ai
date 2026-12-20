@@ -1,6 +1,6 @@
 """NBA: home/away, back-to-backs, rest and a player's own home/away split against his next game
 (Dec 19 2026; SIM_REVIEW.md). Reads /tmp/sdv/player_box_{2024..2027}.csv. python -I scripts/nba_venue_rest_check.py"""
-import sys, collections
+import collections
 import numpy as np, pandas as pd
 d = pd.concat([pd.read_csv(f"/tmp/sdv/player_box_{y}.csv", low_memory=False, usecols=["game_id","season","season_type","game_date","athlete_id","team_id","minutes","points","rebounds","assists","three_point_field_goals_made","home_away"]) for y in (2024,2025,2026,2027)])
 d = d[d.season_type==2].dropna(subset=["athlete_id"]); d["minutes"]=pd.to_numeric(d["minutes"],errors="coerce").fillna(0)

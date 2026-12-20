@@ -7259,7 +7259,7 @@ def sim_flex(sport, D):
         st.button(f"🎲 Send all {n} to Parlay", type="primary", width="stretch", key=f"fx_add_{sport}",
                   on_click=add_all, args=(ent,))
     else:
-        st.markdown(H(f'<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>Best picks</b></div>'
+        st.markdown(H('<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>Best picks</b></div>'
                       + "".join(row(x, i + 1) for i, x in enumerate(ent))
                       + f'<div style="margin-top:8px">Only {len(ent)} pick{"" if len(ent) == 1 else "s"} clear the bar '
                         f'without conflicts, short of a {n}-pick entry. Waiting for more lines beats forcing weak picks in.'
@@ -8179,21 +8179,6 @@ _LIVE_CSS = """<style>
 .bb-leg{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:#8B94A5}
 .bb-leg span::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:var(--c)}
 </style>"""
-
-
-def _live_team_row(t, state):
-    lose = state == "post" and t.get("winner") is False
-    img = f'<img src="{_esc(t["logo"])}" alt="">' if t.get("logo") else ""
-    return (f'<div class="bb-lt{" lose" if lose else ""}">{img}<span class="a">{_esc(t["abbr"])}</span>'
-            f'<span class="r">{_esc(t["record"])}</span><b>{_esc(t["score"])}</b></div>')
-
-
-def _live_status(g):
-    if g["state"] == "in":
-        return f'<span class="live">● {_esc(g["short"])}</span>'
-    if g["state"] == "pre" and g.get("start"):
-        return _esc(g["start"].astimezone(LOCAL_TZ).strftime("%a %-I:%M %p"))
-    return _esc(g["short"])
 
 
 def _live_label(g):

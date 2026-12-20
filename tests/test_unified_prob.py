@@ -1,6 +1,5 @@
 """One shipped probability: prob/true_prob/p_canonical/ev all mirror p_cal.
 Run: python tests/test_unified_prob.py"""
-import math
 import os
 import sys
 

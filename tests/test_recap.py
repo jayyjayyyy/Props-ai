@@ -1,7 +1,6 @@
 """Recap tab: ESPN/stored normalization, merge, winner, pick markers."""
 import os
 import sys
-from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import feeds  # noqa: E402

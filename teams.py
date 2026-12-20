@@ -655,7 +655,7 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
                                          float(point or 0))
         checks[-1]["prob"] = p
         if float(point or 0).is_integer() and market != "Moneyline":
-            checks[-1]["detail"] += f" · a whole-number line can push, so this is the chance given no push"
+            checks[-1]["detail"] += " · a whole-number line can push, so this is the chance given no push"
     p = min(max(p, 0.02), 0.98)
     n = min(h["n"], a["n"])
     conf = "High" if n >= 25 else "Medium" if n >= 10 else "Low"
