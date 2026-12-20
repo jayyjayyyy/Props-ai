@@ -93,8 +93,11 @@ except Exception:  # stale/partial deploy: never let a scrubber import kill the 
         def redact(text):  # minimal local scrubber until the next clean deploy
             if text is None:
                 return ""
-            return re.sub(r"(?i)\b(api[_-]?key|token|secret|password|pin)([\"']?\s*[:=]\s*[\"']?)[^\s&;,\'\")\]}]+",
-                          r"\1\2***", str(text))
+            text = re.sub(r'(?i)\b(api[_-]?key|key|token|secret|password|pin|authorization)(["\']?\s*[:=]\s*["\']?)[^\s&;,\'")\]}]+',
+                          r'\1\2***', str(text))
+            text = re.sub(r'(?i)\bBearer\s+[^\s&;,\'")\]}]+', 'Bearer ***', text)
+            text = re.sub(r'\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', '***', text)
+            return re.sub(r'\bAIza[A-Za-z0-9_-]+', '***', text)
 for _mod in (core,):
     try:
         if os.path.getmtime(_mod.__file__) > getattr(_mod, "LOADED_AT", 0):
@@ -2239,7 +2242,7 @@ def parlay_chat_section(legs, summary):
                 try:
                     ans = core.parlay_chat(legs, summary, hist, ask, "/".join(sorted({l.get("sport", "") for l in legs if l.get("sport")})))
                 except Exception as e:
-                    ans = f"Couldn't reach Gemini: {e}"
+                    ans = f"Couldn't reach Gemini: {redact(e)}"
             st.markdown(ans)
         hist = ui_guard.chat_history(hist + [("user", ask), ("model", ans)])
         st.session_state["parlay_chat"] = hist
@@ -3850,11 +3853,11 @@ def refresh_tonight_board(sport, due, markets, sharp, exchanges, stale_min, min_
                 last_left = min(last_left, c)
         elif isinstance(e, requests.HTTPError):
             failed += 1
-            err = f"Odds API error: {e}"
+            err = f"Odds API error: {redact(e)}"
         else:
             failed += 1
             core.log_fail(f"{sport} board refresh", e)
-            err = f"{type(e).__name__}: {e}"
+            err = f"{type(e).__name__}: {redact(e)}"
     if last_left < AUTO_FLOOR:
         limited = limited or f"credits down to {last_left:,}"
     bar.progress(1.0)
@@ -5722,7 +5725,7 @@ def _save_key():
     try:
         core.save_setting("odds_api_key", k)
     except Exception as e:
-        st.session_state.key_msg = ("error", f"Couldn't save the key: {e}")
+        st.session_state.key_msg = ("error", f"Couldn't save the key: {redact(e)}")
         return
     core.get.clear()
     core.list_events.clear()
@@ -5738,7 +5741,7 @@ def _reset_key():
     try:
         core.clear_setting("odds_api_key")
     except Exception as e:
-        st.session_state.key_msg = ("error", f"Couldn't remove it: {e}")
+        st.session_state.key_msg = ("error", f"Couldn't remove it: {redact(e)}")
         return
     core.get.clear()
     st.cache_data.clear()
@@ -6700,7 +6703,7 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             else:
                 failed += 1
                 if isinstance(e, requests.HTTPError):
-                    box.write(f"Odds API error: {e}")
+                    box.write(f"Odds API error: {redact(e)}")
                 else:
                     # say why a game failed instead of failing quietly
                     core.log_fail(f"{sport} game pull", e)
