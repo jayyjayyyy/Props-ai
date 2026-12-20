@@ -233,3 +233,8 @@ def test_slate_date_is_eastern_and_rolls_over_at_nine():
     assert bp.slate_date(u(16, 17)) == "2026-12-20"    # 11 AM Sun
     assert bp.slate_date(u(23, 17)) == "2026-12-20"    # 6 PM Sun: still Sunday night's games
     assert bp.slate_date(u(2, 30, 21)) == "2026-12-21" # 9:30 PM Sun -> Monday
+
+
+def test_scheduled_nfl_pull_includes_receptions():
+    import pull
+    assert "player_receptions" in pull.sched_markets("NFL")
