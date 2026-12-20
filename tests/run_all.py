@@ -19,6 +19,9 @@ import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+# Tests never read the real GitHub warehouse (tests/test_warehouse_store.py
+# turns it back on against a fake release).
+os.environ["WAREHOUSE_OFF"] = "1"
 
 
 def compile_all():
