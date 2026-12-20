@@ -2658,11 +2658,12 @@ def grade_one(p, espn, e, comp, boxes):
             if period:
                 v = period_points(_lines(c), period, p["sport"])
             else:
-                # NHL totals and spreads drop the shootout goal ESPN adds to the winner.
-                v = grading.counting_score(display, c.get("linescores"), p.get("sport"), bm)
+                v = display
             sc.append((c["team"].get("displayName") or "", c.get("homeAway", ""), v))
         if any(v is None for _, _, v in sc):
             return None, None  # period scores not posted yet
+        # Full-game markets settle on the final score; for the NHL that includes the shootout
+        # winner's goal, as books and exchanges count it (grading module note).
         if bm == "Game Total":
             val = actual = sum(v for _, _, v in sc)
             line = pt

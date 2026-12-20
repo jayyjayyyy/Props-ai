@@ -58,24 +58,17 @@ def _num(v):
 
 
 def _nhl_counting(row):
-    """Regulation + overtime goals: ESPN's displayed NHL score adds the shootout
-    winner's goal, which books do not count for totals and puck lines."""
+    """(home, away, shootout) for a stored NHL game: the final score, which books settle totals
+    and puck lines on (the shootout winner's goal included), and whether it went to a shootout.
+    Until Dec 20 2026 the fit took the shootout goal off, so its NHL totals ran low."""
+    import grading
     ls = row.get("linescores") if isinstance(row.get("linescores"), dict) else {}
     h, a = ls.get("home"), ls.get("away")
     hs, as_ = _num(row.get("home_score")), _num(row.get("away_score"))
-    if isinstance(h, list) and isinstance(a, list) and len(h) >= 3 and len(h) == len(a):
-        try:
-            hr, ar = sum(float(x) for x in h), sum(float(x) for x in a)
-        except (TypeError, ValueError):
-            return hs, as_, False
-        # A shootout shows as an extra "period" of 0-0 (or 1-0 to the winner)
-        # after OT; the displayed score is one more than the counting score.
-        if hs is not None and as_ is not None and abs(hs - as_) == 1 and \
-                (hs + as_) - (hr + ar) == 1:
-            return hr, ar, True
-        if hs is not None and as_ is not None and hr + ar == hs + as_:
-            return hs, as_, False
-    return hs, as_, False
+    if not (isinstance(h, list) and isinstance(a, list) and len(h) >= 3 and len(h) == len(a)):
+        return hs, as_, False
+    post = str(row.get("season_type") or "") == "3"
+    return hs, as_, grading.nhl_shootout(hs, h, as_, a, postseason=post)
 
 
 class _Team:

@@ -762,13 +762,16 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         if s.get("goalie_played") is not None and s["goalie_played"].any():
             hsv = hsv[s["goalie_played"]]
         s["gStats"] = {"hsv": hsv}
-    # Moneyline margin includes shootout winner. Totals/spreads/team totals
-    # use counting score (regulation + ENG + OT, excluding shootout).
+    # Every full-game market settles on the final score, the shootout winner's goal included
+    # (books and Kalshi credit him one goal). Until Dec 20 2026 totals and puck lines used the
+    # score without it ("counting"), which read about one game in ten a goal low. The counting
+    # numbers are kept for the record; player stats never include the shootout.
     margin = (sides[0]["score"] - sides[1]["score"]).astype(np.int16)
     margin_counting = (sides[0]["score_count"] - sides[1]["score_count"]).astype(np.int16)
-    total = (sides[0]["score_count"] + sides[1]["score_count"]).astype(np.int16)
     total_final = (sides[0]["score"] + sides[1]["score"]).astype(np.int16)
+    total = total_final
+    total_counting = (sides[0]["score_count"] + sides[1]["score_count"]).astype(np.int16)
     return {"N": N, "sides": sides, "margin": margin, "margin_ml": margin,
             "margin_counting": margin_counting, "total": total,
-            "total_final": total_final,
+            "total_final": total_final, "total_counting": total_counting,
             "eh": sides[0]["eGoals"], "ea": sides[1]["eGoals"]}
