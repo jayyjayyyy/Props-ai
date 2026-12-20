@@ -98,7 +98,11 @@ def repo():
 
 
 def token():
-    """A read token: env first (Actions), then the app's Streamlit secrets."""
+    """A read token: env first (Actions), then the app's Streamlit secrets.
+    WAREHOUSE_OFF=1 turns the warehouse off (the test suite sets it, so tests
+    never reach the real release through a token the machine happens to have)."""
+    if (os.environ.get("WAREHOUSE_OFF") or "").strip() not in ("", "0"):
+        return None
     for k in ("WAREHOUSE_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"):
         v = (os.environ.get(k) or "").strip()
         if v:

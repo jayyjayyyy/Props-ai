@@ -59,12 +59,23 @@ def _setup():
     wb.build(src, out, log=lambda *a: None)
     os.environ["WAREHOUSE_CACHE"] = cache
     os.environ["WAREHOUSE_TOKEN"] = "test-not-a-token"
+    _ORIG["off"] = os.environ.pop("WAREHOUSE_OFF", None)   # on, against the fake release
     ws._STATE.update(manifest=None, manifest_at=0.0, assets={}, avgs={}, error=None)
-    return _FakeGitHub(out), g, p, out
+    fake = _FakeGitHub(out)
+    _ORIG["get"] = ws._get
+    ws._get = fake     # every call in these tests goes to the fake, never the real release
+    return fake, g, p, out
+
+
+_ORIG = {}
 
 
 def _teardown():
+    if "get" in _ORIG:
+        ws._get = _ORIG.pop("get")
     os.environ.pop("WAREHOUSE_TOKEN", None)
+    if _ORIG.get("off") is not None:
+        os.environ["WAREHOUSE_OFF"] = _ORIG.pop("off")
     ws._STATE.update(manifest=None, manifest_at=0.0, assets={}, avgs={}, error=None)
 
 
@@ -83,7 +94,6 @@ def test_build_splits_by_season_and_counts_match():
 def test_readers_download_once_verify_and_filter():
     fake, g, p, _ = _setup()
     try:
-        assert ws.seasons("games", "NBA", ) == [] or True     # before manifest load
         got = ws.games("NBA", [2023], get=fake)
         assert sorted(r["espn_event_id"] for r in got) == sorted(r["espn_event_id"] for r in g if r["season_year"] == 2023)
         n_calls = len(fake.calls)
@@ -115,8 +125,7 @@ def test_corrupt_download_is_rejected():
 
 def test_no_token_means_none_so_callers_fall_back():
     _teardown()
-    for k in ("GITHUB_TOKEN", "GH_TOKEN"):
-        os.environ.pop(k, None)
+    os.environ["WAREHOUSE_OFF"] = "1"
     assert ws.token() is None
     assert ws.games("NBA") is None and ws.players("NBA") is None and ws.season_averages("NBA", "x") is None
 
@@ -124,8 +133,6 @@ def test_no_token_means_none_so_callers_fall_back():
 def test_game_cal_reads_old_seasons_from_warehouse_and_current_from_supabase():
     import game_cal
     fake, g, _p, _ = _setup()
-    orig_get = ws._get
-    ws._get = fake
     try:
         class Core:
             def _paged(self, table, params, cap=None):
@@ -137,15 +144,13 @@ def test_game_cal_reads_old_seasons_from_warehouse_and_current_from_supabase():
         assert ids.count("3") == 1 and "cur1" in ids and len(rows) == len(g) + 1
         assert ids[-1] == "cur1"   # oldest first
     finally:
-        ws._get = orig_get
         _teardown()
 
 
 def test_shadow_trainer_load_uses_warehouse_then_supabase_for_missing_seasons():
     import shadow_trainer as stn
     fake, g, p, _ = _setup()
-    orig_get, orig_db = ws._get, stn._load_league_db
-    ws._get = fake
+    orig_db = stn._load_league_db
     asked = []
     stn._load_league_db = lambda sb, league, seasons, deadline, clock=None: (asked.append(seasons) or ([], []))
     try:
@@ -154,7 +159,7 @@ def test_shadow_trainer_load_uses_warehouse_then_supabase_for_missing_seasons():
         assert len(games) == len(g) and len(players) == len(p)
         assert games == sorted(games, key=lambda r: r["game_date"])
     finally:
-        ws._get, stn._load_league_db = orig_get, orig_db
+        stn._load_league_db = orig_db
         _teardown()
 
 
@@ -166,3 +171,19 @@ def test_initial_name_match_and_impossible_seasons():
     assert ws.market_average({"stats": {"points": {"mean": 20, "sd": 5}}}, "NBA", "Points") == (20.0, 5.0)
     assert ws.market_average({"stats": {}}, "NBA", "Points") is None
     assert ws.season_label("NBA", 2025) == "2024-25" and ws.season_label("NFL", 2025) == "2025"
+
+
+def test_warehouse_off_switch():
+    old = os.environ.get("WAREHOUSE_OFF")
+    os.environ["WAREHOUSE_TOKEN"] = "x"
+    try:
+        os.environ["WAREHOUSE_OFF"] = "1"
+        assert ws.token() is None
+        os.environ["WAREHOUSE_OFF"] = "0"
+        assert ws.token() == "x"
+    finally:
+        os.environ.pop("WAREHOUSE_TOKEN", None)
+        if old is None:
+            os.environ.pop("WAREHOUSE_OFF", None)
+        else:
+            os.environ["WAREHOUSE_OFF"] = old
