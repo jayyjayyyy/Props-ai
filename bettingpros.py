@@ -151,10 +151,14 @@ def infer_market_map(bp_rows, our_rows, min_matches=15, min_lead=2.0):
         ours.setdefault((r.get("sport"), r["pkey"]), []).append((r["market"], float(r["line"])))
     counts = {}
     for b in bp_rows:
-        for mkt, line in ours.get((b["sport"], b["pkey"]), []):
-            if abs(line - b["line"]) <= 0.5:
-                counts.setdefault(b["market_id"], {}).setdefault(mkt, 0)
-                counts[b["market_id"]][mkt] += 1
+        # One count per (their row, our market): our boards repeat the same
+        # player/line across sides, alts and days, and counting repeats let
+        # a single their-row clear min_matches on its own (Dec 20 audit).
+        matched = {mkt for mkt, line in ours.get((b["sport"], b["pkey"]), [])
+                   if abs(line - b["line"]) <= 0.5}
+        for mkt in matched:
+            counts.setdefault(b["market_id"], {}).setdefault(mkt, 0)
+            counts[b["market_id"]][mkt] += 1
     out = {}
     for mid, by in counts.items():
         ranked = sorted(by.items(), key=lambda kv: -kv[1])
