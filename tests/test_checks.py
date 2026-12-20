@@ -981,7 +981,7 @@ def test_skew_and_trial_checks_turn_on_only_when_graded_picks_agree():
     assert learn.fit_skew(flipped, {"Rec Yds"})[0] == {"Rec Yds"}
 
     trows = []
-    for _ in range(1500):
+    for _ in range(4000):
         true = rnd.uniform(0.15, 0.85)
         y = "win" if rnd.random() < true else "loss"
         base = min(0.95, max(0.05, true + rnd.gauss(0, 0.08)))

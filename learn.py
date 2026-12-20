@@ -92,11 +92,13 @@ def _sigmoid(z):
     return ez / (1 + ez)
 
 
-def fit_platt(ps, ys, steps=30, weights=None, prior_strength=8.0):
+def fit_platt(ps, ys, steps=30, weights=None, prior_strength=8.0, lean=True):
     """Regularized Platt: logit(p_hat)=a+b·logit(p), shrunk toward identity.
 
     The L2 prior (a=0, b=1) keeps small/separable buckets from producing
-    extreme slopes. prior_strength is in effective bets.
+    extreme slopes. prior_strength is in effective bets. lean=False holds a at 0
+    and fits the slope alone: how far to trust the model's distance from 50%,
+    with no tilt toward Overs or Unders.
     """
     a, b = 0.0, 1.0
     ps, ys = list(ps or []), list(ys or [])
@@ -125,6 +127,11 @@ def fit_platt(ps, ys, steps=30, weights=None, prior_strength=8.0):
         gb += prior_strength * (b - 1.0)
         haa += prior_strength
         hbb += prior_strength
+        if not lean:
+            if hbb < 1e-8:
+                break
+            b = min(max(b - gb / hbb, 0.15), 3.0)
+            continue
         det = haa * hbb - hab * hab
         if det < 1e-8:
             break
@@ -180,7 +187,11 @@ def fit_isotonic(ps, ys, weights=None):
     return predict
 
 
-DEFAULT_MODEL_W = 0.20  # 20% model, 80% pure market anchor, until a held-out slice says otherwise
+# 20% model, 80% pure market anchor, until a held-out slice says otherwise. Rechecked Dec 20
+# 2026 by replaying this step day by day on the graded boards (each day priced from earlier
+# days only; 83 games of player props, 105 of team lines): 10% and 20% scored the same within
+# game-to-game noise (20% a hair better on NBA props, 10% on NHL), so it stays.
+DEFAULT_MODEL_W = 0.20
 
 
 def _shrink(p_model, p_market, n, k=SHRINK_K, market_w=None):
@@ -320,6 +331,137 @@ def blocked_split(groups, frac=0.7):
     return train, hold
 
 
+# ---------- games are the unit of evidence ----------
+# One player's ladder counts once (group_weights), but the players in one game
+# do not win and lose on their own: a shootout sends every passer and receiver
+# Over together, an overtime lifts every counting stat, and a game's total,
+# team totals and half lines are one result seen five ways. On the graded
+# boards through Dec 19 2026 the spread of the average miss, worked out game by
+# game, was 1.3x (NBA, NHL and NFL player props) to 2x (team markets) what the
+# ladder count says. Every gate below that can move a chance away from the
+# books therefore also has to (1) span enough different games on both sides of
+# the cut and (2) beat the default by GAME_Z standard errors measured across
+# games. Before this an NFL "Overs run 3 points high" nudge and a "line moves
+# carry on in full" rule were switched on by one or two held-out games.
+MIN_GAMES_TRAIN = 30   # different games in the training slice
+MIN_GAMES_HOLD = 12    # ...and in the held-out slice
+GAME_Z = 2.0           # held-out gain needed, in game-level standard errors
+
+
+def n_games(groups):
+    """How many different games the rows come from (a row with no game id is its own)."""
+    seen, n = set(), 0
+    for g in groups or []:
+        if g in (None, ""):
+            n += 1
+            continue
+        k = _key(g)
+        if k not in seen:
+            seen.add(k)
+            n += 1
+    return n
+
+
+def game_se(vals, ws=None, groups=None):
+    """(weighted mean, its standard error with games as the unit, games).
+
+    Rows of one game are summed before the spread is taken, so twenty props that
+    hit together count as one swing instead of twenty agreeing votes."""
+    vals = list(vals or [])
+    ws = list(ws) if ws is not None else [1.0] * len(vals)
+    groups = list(groups) if groups is not None else [None] * len(vals)
+    rows = [(float(v), float(w), g) for v, w, g in zip(vals, ws, groups)
+            if _finite(v) is not None and _weight(w) is not None]
+    tot = sum(w for _, w, _ in rows)
+    if not rows or tot <= 0:
+        return 0.0, 0.0, 0
+    mean = sum(v * w for v, w, _ in rows) / tot
+    by = {}
+    for i, (v, w, g) in enumerate(rows):
+        k = ("__row__", i) if g in (None, "") else _key(g)
+        by[k] = by.get(k, 0.0) + w * (v - mean)
+    G = len(by)
+    if G < 2:
+        return mean, float("inf"), G
+    se = math.sqrt(G / (G - 1.0) * sum(d * d for d in by.values())) / tot
+    # Never tighter than the row-by-row figure: with few games the game-level
+    # spread is itself a noisy estimate and can come out too small by luck.
+    ne = n_eff([w for _, w, _ in rows])
+    if ne > 1:
+        se = max(se, math.sqrt(sum(w * (v - mean) ** 2 for v, w, _ in rows) / tot / ne))
+    return mean, se, G
+
+
+def game_gate(gains, ws=None, groups=None, train_groups=None, z=None, min_hold=None, min_train=None,
+              need_gain=True, moves=None):
+    """Did the candidate really beat the default on the held-out games?
+
+    gains: one per held-out row, the default's squared error minus the candidate's (above zero
+    = the candidate did better). moves: the candidate's chance minus the default's on the same
+    rows. Passes when the rows span min_hold games, the training slice spanned min_train, and
+    (need_gain) the candidate scored better on average AND its moves pointed the right way by z
+    game-level standard errors: with miss = result - default, gain = 2 x move x miss - move^2,
+    so (gain + move^2) / 2 is move x miss, which averages zero when the moves carry no
+    information. Testing that directly needs a quarter of the games that testing the gain
+    itself would. Without moves the gain itself has to clear z standard errors.
+    need_gain=False is for changes that only pull a chance back toward the books: they need
+    the games, not the proof. Returns (ok, info); info["reason"] starts with "need" when it is
+    a matter of more games."""
+    z = GAME_Z if z is None else z
+    # Pulling back toward the books is the safe direction: half the games will do.
+    min_hold = (MIN_GAMES_HOLD if need_gain else MIN_GAMES_HOLD // 2) if min_hold is None else min_hold
+    min_train = (MIN_GAMES_TRAIN if need_gain else MIN_GAMES_TRAIN // 2) if min_train is None else min_train
+    mean, se, G = game_se(gains, ws, groups)
+    info = {"games_holdout": G, "gain": round(mean, 6), "gain_se": None if se == float("inf") else round(se, 6)}
+    if train_groups is not None:
+        gt = n_games(train_groups)
+        info["games_train"] = gt
+        if gt < min_train:
+            return False, {**info, "reason": f"need {min_train} different games in the training slice, have {gt}"}
+    if G < min_hold:
+        return False, {**info, "reason": f"need {min_hold} different held-out games, have {G}"}
+    if need_gain:
+        if moves is not None:
+            gains, moves = list(gains), list(moves)
+            sm, sse, _g = game_se([(g_ + d * d) / 2.0 for g_, d in zip(gains, moves)], ws, groups)
+            # no spread at all (every row agrees) is as clear as it gets, not a zero
+            zz = (float("inf") if sm > 0 else 0.0) if sse == 0.0 else (0.0 if sse == float("inf") else sm / sse)
+            info["z"] = zz if zz == float("inf") else round(zz, 2)
+            if not (mean > 0 and zz >= z):
+                return False, {**info, "reason": "the held-out gain is inside the game-to-game noise"}
+        elif not (mean > 0 and mean >= z * se):
+            return False, {**info, "reason": "the held-out gain is inside the game-to-game noise"}
+    return True, info
+
+
+def lean_gate(train, hold, z=None, z_hold=1.0):
+    """For a plain Over/Under lean (the shipped or sim chance runs high or low by a few points).
+
+    A lean gains very little Brier even when it is real, so asking the held-out Brier gain to
+    clear two standard errors would need thousands of games. The lean is tested directly instead:
+    train and hold are (misses, weights, games) with miss = result minus chance. It passes when
+    the training lean is z game-level standard errors from zero, the held-out games lean the
+    same way by at least z_hold of theirs, and both slices span enough games.
+    Returns (ok, info)."""
+    z = GAME_Z if z is None else z
+    m_tr, se_tr, g_tr = game_se(*train)
+    m_ho, se_ho, g_ho = game_se(*hold)
+    def zof(m, se):
+        if se == float("inf"):
+            return 0.0
+        if se == 0.0:     # every game leaned the same way by the same amount
+            return 0.0 if m == 0 else math.copysign(99.0, m)
+        return m / se
+    z_tr, z_ho = zof(m_tr, se_tr), zof(m_ho, se_ho)
+    info = {"games_train": g_tr, "games_holdout": g_ho, "z": round(z_tr, 2), "z_holdout": round(z_ho, 2)}
+    if g_tr < MIN_GAMES_TRAIN or g_ho < MIN_GAMES_HOLD:
+        return False, {**info, "reason": f"need {MIN_GAMES_TRAIN} games to learn from and {MIN_GAMES_HOLD} to check, "
+                                         f"have {g_tr} and {g_ho}"}
+    if abs(z_tr) < z or m_tr * m_ho <= 0 or abs(z_ho) < z_hold:
+        return False, {**info, "reason": "no steady lean on the newest games"}
+    return True, info
+
+
 def _wlogloss(sample, fn, ws=None):
     """Weighted log-loss of fn(x) against x's hit (rows end with hit)."""
     sample = list(sample or [])
@@ -363,7 +505,8 @@ def pick_blend(pairs, prior=0.8, min_n=MIN_BLEND, weights=None, groups=None):
     keep = [x for x in keep if None not in x[:4]]
     usable = [x[:3] for x in keep]
     ws = [x[3] for x in keep]
-    tr_i, ho_i = blocked_split([x[4] for x in keep])
+    gs = [x[4] for x in keep]
+    tr_i, ho_i = blocked_split(gs)
     n_tr, n_ho = n_eff([ws[i] for i in tr_i]), n_eff([ws[i] for i in ho_i])
     info0 = {"n": round(n_eff(ws)), "n_train": round(n_tr), "n_holdout": round(n_ho),
              "split": "event-blocked" if groups is not None else "row"}
@@ -387,8 +530,17 @@ def pick_blend(pairs, prior=0.8, min_n=MIN_BLEND, weights=None, groups=None):
     base_ll, new_ll = logloss(prior, ho_i), logloss(best, ho_i)
     info = {**info0, "w": best, "holdout": new, "prior": base,
             "holdout_logloss": new_ll, "prior_logloss": base_ll}
+    mix = lambda w, x: min(0.99, max(0.01, w * x[0] + (1 - w) * x[1]))
+    # More weight on the first number (the books, or the number already shipped) is the safe
+    # direction and needs the games, not the proof; less weight on it has to clear the bar.
+    ok, ginfo = game_gate([(mix(prior, usable[i]) - usable[i][2]) ** 2 - (mix(best, usable[i]) - usable[i][2]) ** 2
+                           for i in ho_i], [ws[i] for i in ho_i], [gs[i] for i in ho_i], [gs[i] for i in tr_i],
+                          need_gain=best < prior, moves=[mix(best, usable[i]) - mix(prior, usable[i]) for i in ho_i])
+    info.update({k: v for k, v in ginfo.items() if k != "reason"})
     if new < base - 0.001 and new_ll <= base_ll + LOGLOSS_GUARD:
-        return best, {**info, "adopted": True}
+        if ok:
+            return best, {**info, "adopted": True}
+        return None, {**info, "adopted": False, "reason": ginfo["reason"]}
     return None, {**info, "adopted": False,
                   "reason": "held-out Brier did not beat the prior by the adoption margin"}
 
@@ -750,17 +902,19 @@ def fit_anchor_cal(rows, min_train=ANCHOR_MIN_TRAIN):
         # Paired margin: the mean per-row Brier gain must clear 2 of its own
         # standard errors (weighted, so one game's lines count once) and a
         # floor, like the sim refit. A fixed floor alone adopted noise fits.
-        diffs = [((p - y) ** 2 - (_anchor_apply(p, ab) - y) ** 2, w) for (p, y), w in zip(hold, hw)]
-        wsum = sum(w for _, w in diffs) or 1.0
-        mean = sum(d * w for d, w in diffs) / wsum
-        var = sum(w * (d - mean) ** 2 for d, w in diffs) / wsum
-        se = math.sqrt(var / max(1.0, n_eff(hw)))
-        margin = max(0.0005, 2.0 * se)
+        # ...and those standard errors are counted across games, not ladders:
+        # one game's props move together (see game_gate).
+        ok, ginfo = game_gate([(p - y) ** 2 - (_anchor_apply(p, ab) - y) ** 2 for p, y in hold], hw,
+                              [groups[i] for i in ho_i], [groups[i] for i in tr_i],
+                              moves=[_anchor_apply(p, ab) - p for p, _y in hold])
+        margin = max(0.0005, GAME_Z * (ginfo.get("gain_se") or 0.0))
         info.update({"a": round(ab[0], 4), "b": round(ab[1], 4), "holdout": new, "prior": base,
-                     "margin": round(margin, 5)})
-        if new < base - margin and new_ll <= base_ll + LOGLOSS_GUARD:
+                     "margin": round(margin, 5), **{k: v for k, v in ginfo.items() if k != "reason"}})
+        if ok and new < base - margin and new_ll <= base_ll + LOGLOSS_GUARD:
             out[key] = (round(ab[0], 4), round(ab[1], 4))
             report[key] = {**info, "adopted": True}
+        elif not ok and str(ginfo.get("reason", "")).startswith("need"):
+            report[key] = {**info, "adopted": False, "reason": ginfo["reason"]}
         else:
             if "|" in key:
                 out[key] = (0.0, 1.0)   # tested, nothing there: never inherit the sport's
@@ -1068,9 +1222,16 @@ def fit_move_edge(rows, min_n=MIN_BLEND):
         base, new = brier(0.0, ho_i), brier(best, ho_i)
         base_ll, new_ll = logloss(0.0, ho_i), logloss(best, ho_i)
         info.update({"lambda": best, "holdout": new, "prior": base})
-        if best > 0 and new < base - 0.0003 and new_ll <= base_ll + LOGLOSS_GUARD:
+        shift = lambda lam, x: min(0.99, max(0.01, x[0] + max(-MOVE_CAP_PP, min(MOVE_CAP_PP, lam * x[1])) / 100.0))
+        ok, ginfo = game_gate([(keep[i][0][0] - keep[i][0][2]) ** 2 - (shift(best, keep[i][0]) - keep[i][0][2]) ** 2
+                               for i in ho_i], [ws[i] for i in ho_i], [keep[i][2] for i in ho_i],
+                              [keep[i][2] for i in tr_i], moves=[shift(best, keep[i][0]) - keep[i][0][0] for i in ho_i])
+        info.update({k: v for k, v in ginfo.items() if k != "reason"})
+        if best > 0 and new < base - 0.0003 and new_ll <= base_ll + LOGLOSS_GUARD and ok:
             out[sport] = best
             report[sport] = {**info, "adopted": True}
+        elif best > 0 and new < base - 0.0003 and not ok:
+            report[sport] = {**info, "adopted": False, "reason": ginfo["reason"]}
         else:
             report[sport] = {**info, "adopted": False,
                              "reason": "held-out Brier did not beat the market by the margin"}
@@ -1180,7 +1341,8 @@ def pick_blend_close(rows, prior=0.8, min_n=60, weights=None, groups=None):
             for (m, s, h, c), w, g in zip(rows, ws_all, gs_all)]
     keep = [x for x in keep if None not in x[0] and x[1] is not None]
     usable, ws = [x for x, _, _ in keep], [w for _, w, _ in keep]
-    tr_i, ho_i = blocked_split([g for _, _, g in keep])
+    gs = [g for _, _, g in keep]
+    tr_i, ho_i = blocked_split(gs)
     n_tr, n_ho = n_eff([ws[i] for i in tr_i]), n_eff([ws[i] for i in ho_i])
     info0 = {"n": round(n_eff(ws)), "n_train": round(n_tr), "n_holdout": round(n_ho),
              "target": "close",
@@ -1201,8 +1363,15 @@ def pick_blend_close(rows, prior=0.8, min_n=60, weights=None, groups=None):
     base_y, new_y = brier(prior, ho_i, 2), brier(best, ho_i, 2)
     info = {**info0, "w": best, "holdout": new_c, "prior": base_c,
             "holdout_results": new_y, "prior_results": base_y}
+    mix = lambda w, x: min(0.99, max(0.01, w * x[0] + (1 - w) * x[1]))
+    ok, ginfo = game_gate([(mix(prior, usable[i]) - usable[i][3]) ** 2 - (mix(best, usable[i]) - usable[i][3]) ** 2
+                           for i in ho_i], [ws[i] for i in ho_i], [gs[i] for i in ho_i], [gs[i] for i in tr_i],
+                          need_gain=best < prior, moves=[mix(best, usable[i]) - mix(prior, usable[i]) for i in ho_i])
+    info.update({k: v for k, v in ginfo.items() if k != "reason"})
     if new_c < base_c - 0.0002 and new_y <= base_y + 0.002:
-        return best, {**info, "adopted": True}
+        if ok:
+            return best, {**info, "adopted": True}
+        return None, {**info, "adopted": False, "reason": ginfo["reason"]}
     return None, {**info, "adopted": False,
                   "reason": "held-out slice did not beat the prior on the close without losing on results"}
 
@@ -1450,6 +1619,12 @@ def book_weights(rows):
     if len(w) < 3 or n_ho < 100:
         return {}, {"adopted": False, **info0,
                     "reason": f"need {MIN_BOOK_N} shared bets for 3 books"}
+    g_tr, g_ho = n_games(_event_groups(train)), n_games(_event_groups(hold))
+    info0.update(games_train=g_tr, games_holdout=g_ho)
+    if g_tr < MIN_GAMES_TRAIN or g_ho < MIN_GAMES_HOLD:
+        return {}, {"adopted": False, **info0,
+                    "reason": f"need {MIN_GAMES_TRAIN} games to learn from and {MIN_GAMES_HOLD} to check, "
+                              f"have {g_tr} and {g_ho}"}
     base, base_ll = _consensus_scores(hold, {}, [gw[i] for i in ho_i])
     new, new_ll = _consensus_scores(hold, w, [gw[i] for i in ho_i])
     info = {**info0, "holdout": new, "equal": base,
@@ -1512,9 +1687,16 @@ def age_weights(times, half_life, now=None):
     return [0.5 ** (max(0.0, now - t) / 86400 / half_life) if t is not None else 1.0 for t in times]
 
 
-def _fit_cal(ps, ys, ws):
-    """A calibrator for one bucket. Weighted bets count by their effective sample size."""
+def _fit_cal(ps, ys, ws, lean=True):
+    """A calibrator for one bucket. Weighted bets count by their effective sample size.
+    lean=False (too few different games to say which way the bucket leans): a slope-only
+    curve, which can pull the model's chance toward 50% but cannot favour a side."""
     ne = n_eff(ws) if ws else 0
+    if not lean:
+        if ne >= MIN_PLATT:
+            _a, b = fit_platt(ps, ys, weights=ws, lean=False)
+            return {"kind": "platt", "a": 0.0, "b": b}
+        return {"kind": "shrink"}
     if ne >= MIN_ISO:
         return {"kind": "isotonic", "fn": fit_isotonic(ps, ys, ws)}
     if ne >= MIN_PLATT:
@@ -1609,9 +1791,15 @@ def fit(rows):
         ys = [x[1] for x in xs]
         gws = [x[4] for x in xs]
         n = n_eff(gws)
-        spec = {"n": round(n), "rows": len(xs), "kind": "shrink", "over_space": any(x[5] for x in xs)}
-        spec.update(_fit_cal(ps, ys, gws))
-        if n >= MIN_PLATT:
+        games = n_games([x[6] for x in xs])
+        spec = {"n": round(n), "rows": len(xs), "kind": "shrink", "over_space": any(x[5] for x in xs),
+                "games": games}
+        # A curve fitted to a handful of games mostly learns which way those games
+        # went (six NFL games of Overs made every NFL Over read 3-5 points higher):
+        # under MIN_GAMES_TRAIN different games the bucket's curve may only say how
+        # far to trust the model's distance from 50%, never which side to favour.
+        spec.update(_fit_cal(ps, ys, gws, lean=games >= MIN_GAMES_TRAIN))
+        if n >= MIN_PLATT and games >= MIN_GAMES_TRAIN:
             # Rows come oldest first. Refit with recent bets counting more only when that
             # beat equal weights on the newest 30%.
             hl, rinfo = pick_half_life([(x[0], x[1], x[3]) for x in xs], weights=gws,
@@ -1636,9 +1824,10 @@ def fit(rows):
         if not xs:
             return None
         ps = [x[0] for x in xs]; ys = [x[1] for x in xs]; gws = [x[4] for x in xs]
+        games = n_games([x[6] for x in xs])
         spec = {"n": round(n_eff(gws)), "rows": len(xs), "kind": "shrink",
-                "over_space": any(x[5] for x in xs)}
-        spec.update(_fit_cal(ps, ys, gws))
+                "over_space": any(x[5] for x in xs), "games": games}
+        spec.update(_fit_cal(ps, ys, gws, lean=games >= MIN_GAMES_TRAIN))
         return spec
     sport_buckets = defaultdict(list)
     all_xs = []
@@ -1700,10 +1889,15 @@ def fit_skew(rows, skew_markets):
         s_h = _wbrier([(x[1], x[2]) for x in hold], lambda x: x[0], wh)
         ok = (n_eff(wh) >= 30 and s_all < b_all - SHAPE_MARGIN
               and s_h < b_h - SHAPE_MARGIN)
-        report[mk] = {"adopted": ok, "n": n, "n_holdout": round(n_eff(wh)),
+        gok, ginfo = game_gate([(x[0] - x[2]) ** 2 - (x[1] - x[2]) ** 2 for x in hold], wh, [x[4] for x in hold],
+                               [xs[i][4] for i in _tr_i], moves=[x[1] - x[0] for x in hold])
+        report[mk] = {"adopted": ok and gok, "n": n, "n_holdout": round(n_eff(wh)),
                       "bell": round(b_all, 5), "skew": round(s_all, 5),
                       "bell_holdout": round(b_h, 5), "skew_holdout": round(s_h, 5),
-                      "split": "event-blocked"}
+                      "split": "event-blocked", **{k: v for k, v in ginfo.items() if k != "reason"}}
+        if ok and not gok:
+            report[mk]["reason"] = ginfo["reason"]
+        ok = ok and gok
         if ok:
             on.add(mk)
     return on, report
@@ -1756,7 +1950,14 @@ def fit_trials(rows, keys, share):
         off_h, on_h, flat_h = br(hold, wh, 0), br(hold, wh, 1), br(hold, wh, 3)
         ok = (n_eff(wh) >= 30 and on_a < min(off_a, flat_a) - TRIAL_MARGIN
               and on_h < min(off_h, flat_h) - TRIAL_MARGIN)
+        _b = 0 if off_h <= flat_h else 3     # the better of "off" and "pull to 50" on the held-out slice
+        gok, ginfo = game_gate([(x[_b] - x[2]) ** 2 - (x[1] - x[2]) ** 2 for x in hold], wh,
+                               [x[5] for x in hold], [xs[i][5] for i in _tr_i], moves=[x[1] - x[_b] for x in hold])
+        why = ginfo.get("reason") if ok and not gok else None
+        ok = ok and gok
         report[k] = {"adopted": ok, "n": n, "n_holdout": round(n_eff(wh)),
+                     **({"reason": why} if why else {}),
+                     **{kk: vv for kk, vv in ginfo.items() if kk != "reason"},
                      "off": round(off_a, 5), "on": round(on_a, 5),
                      "pull_to_50": round(flat_a, 5),
                      "off_holdout": round(off_h, 5), "on_holdout": round(on_h, 5),
@@ -2087,6 +2288,19 @@ def walk_forward(rows, base_weights, min_train=MIN_TRAIN, user_weights=None):
     report["base_logloss"] = base_ll
     report["train"] = len(train)
     report["holdout"] = len(hold)
+    def _p(wts, checks):
+        q = reconstruct_prob(checks, base_weights, multipliers=wts, user_weights=user_weights)
+        return None if q is None else min(0.995, max(0.005, q))
+    _ones = {k: 1.0 for k in weights}
+    _g = [(_p(_ones, ch), _p(weights, ch), y, c, eid) for ch, y, c, eid in hold]
+    _g = [x for x in _g if x[0] is not None and x[1] is not None]
+    gok, ginfo = game_gate([(a - y) ** 2 - (b - y) ** 2 for a, b, y, _c, _e in _g], [x[3] for x in _g],
+                           [x[4] for x in _g], [x[3] for x in train], moves=[b - a for a, b, _y, _c, _e in _g])
+    report.update({k: v for k, v in ginfo.items() if k != "reason"})
+    if new_b < base_b - 0.001 and new_ll <= base_ll + LOGLOSS_GUARD and not gok:
+        report["reason"] = ginfo["reason"] + "; weights left at 1"
+        LAST_WF = report
+        return None, report
     if new_b < base_b - 0.001 and new_ll <= base_ll + LOGLOSS_GUARD:
         report["adopted"] = True
         report["reason"] = (f"held-out Brier {new_b:.4f} vs {base_b:.4f} at equal weights "
@@ -2520,6 +2734,19 @@ def _pick_guard(xs, ws, groups, min_n, dcap=None):
                 default=round(base, 5) if base is not None else None)
     if best != (dcap, 1.0) and n_bind >= 20 and new is not None and base is not None \
             and new < base - ADOPT_MARGIN_BRIER and new_ll <= base_ll + LOGLOSS_GUARD:
+        # A tighter guard only pulls the chance back toward the books, so it needs the games
+        # but not the proof; a looser one lets the chance stray further and has to clear the
+        # game-level bar like everything else that moves away from the books.
+        tighter = best[0] <= dcap and best[1] <= 1.0
+        ok, ginfo = game_gate([(_guard_raw(xs[i][0], xs[i][1], dcap, 1.0) - xs[i][2]) ** 2
+                               - (_guard_raw(xs[i][0], xs[i][1], *best) - xs[i][2]) ** 2 for i in bind],
+                              [ws[i] for i in bind], [groups[i] for i in bind], [groups[i] for i in tr],
+                              need_gain=not tighter,
+                              moves=[_guard_raw(xs[i][0], xs[i][1], *best) - _guard_raw(xs[i][0], xs[i][1], dcap, 1.0)
+                                     for i in bind])
+        info.update({k: v for k, v in ginfo.items() if k != "reason"})
+        if not ok:
+            return None, {**info, "adopted": False, "reason": ginfo["reason"]}
         return {"cap": best[0], "k": best[1]}, {**info, "adopted": True}
     return None, {**info, "adopted": False, "reason": "the default guard did as well on the newest games"}
 
@@ -2654,6 +2881,12 @@ def _pick_fade(xs, ws, groups, min_n):
     off_ll, new_ll = score(None, 1.0, ho, _wlogloss), score(*best, ho, _wlogloss)
     info.update(gap=best[0], keep=best[1], holdout=round(new, 5), off=round(off, 5))
     if new < off - ADOPT_MARGIN_BRIER and new_ll <= off_ll + LOGLOSS_GUARD:
+        # A fade only pulls a far-off chance back toward the books: it needs the games, not the proof.
+        ok, ginfo = game_gate([0.0 for _ in ho], [ws[i] for i in ho], [groups[i] for i in ho],
+                              [groups[i] for i in tr], need_gain=False)
+        info.update(games_train=ginfo.get("games_train"), games_holdout=ginfo.get("games_holdout"))
+        if not ok:
+            return None, {**info, "adopted": False, "reason": ginfo["reason"]}
         return {"gap": best[0], "keep": best[1]}, {**info, "adopted": True}
     return None, {**info, "adopted": False, "reason": "no fade did better on the newest games"}
 
@@ -2991,8 +3224,13 @@ def _fit_lean(xs, ws, groups, min_n):
     base = _wbrier(hold, lambda x: x[0], hw)
     new = _wbrier(hold, lambda x: min(0.98, max(0.02, x[0] + d)), hw)
     info.update(shift=round(d, 4), holdout=round(new, 5), before=round(base, 5))
+    ok, ginfo = lean_gate(([xs[i][1] - xs[i][0] for i in tr], [ws[i] for i in tr], [groups[i] for i in tr]),
+                          ([x[1] - x[0] for x in hold], hw, [groups[i] for i in ho]))
+    info.update({k: v for k, v in ginfo.items() if k != "reason"})
     if abs(d) >= 0.005 and new < base - ADOPT_MARGIN_BRIER:
-        return round(d, 4), {**info, "adopted": True}
+        if ok:
+            return round(d, 4), {**info, "adopted": True}
+        return None, {**info, "adopted": False, "reason": ginfo["reason"]}
     return None, {**info, "adopted": False, "reason": "no steady lean on the newest games"}
 
 
@@ -3121,12 +3359,15 @@ def _fit_nudge(xs, ws, groups, min_n, cap=None):
     # A pure lean gains little Brier even when it is real, so the bar is a
     # clear lean on the training slice (2+ standard errors) that the newest
     # games share and score better with, not the usual Brier margin.
-    var = sum(ws[i] * xs[i][0] * (1 - xs[i][0]) for i in tr) / tw if tw else 0.0
-    z = raw * math.sqrt(n_tr / var) if var > 0 and n_tr > 0 else 0.0
-    info["z"] = round(z, 2)
-    if abs(d) >= 0.005 and abs(z) >= NUDGE_Z and lean_ho * d > 0 and new < base \
-            and new_ll <= base_ll + LOGLOSS_GUARD:
-        return round(d, 4), {**info, "adopted": True}
+    # The lean is tested across games, on both slices: one game's props lean together, so
+    # the ladder count overstates how much evidence a lean rests on (see lean_gate).
+    ok, ginfo = lean_gate(([xs[i][2] - xs[i][0] for i in tr], [ws[i] for i in tr], [groups[i] for i in tr]),
+                          ([x[2] - x[0] for x in hold], hw, [groups[i] for i in ho]), z=NUDGE_Z)
+    info.update({k: v for k, v in ginfo.items() if k != "reason"})
+    if abs(d) >= 0.005 and lean_ho * d > 0 and new < base and new_ll <= base_ll + LOGLOSS_GUARD:
+        if ok:
+            return round(d, 4), {**info, "adopted": True}
+        return None, {**info, "adopted": False, "reason": ginfo["reason"]}
     return None, {**info, "adopted": False, "reason": "no steady lean on the newest games"}
 
 
@@ -3402,17 +3643,17 @@ def _gate(items, tr_i, ho_i, fit_fn, apply_fn, base_fn=None):
     new = _wbrier([(b, y) for (_, b), y in pairs], lambda x: x[0], hw)
     base_ll = _wlogloss([(a, y) for (a, _), y in pairs], lambda x: x[0], hw)
     new_ll = _wlogloss([(b, y) for (_, b), y in pairs], lambda x: x[0], hw)
-    diffs = [((a - y) ** 2 - (b - y) ** 2, w) for ((a, b), y), w in zip(pairs, hw)]
-    wsum = sum(w for _, w in diffs) or 1.0
-    mean = sum(d * w for d, w in diffs) / wsum
-    var = sum(w * (d - mean) ** 2 for d, w in diffs) / wsum
-    se = math.sqrt(var / max(1.0, n_eff(hw)))
-    margin = max(ADOPT_MARGIN_BRIER, 2.0 * se)
+    ev = lambda it: (it[2].get("event_id") or None) if isinstance(it[2], dict) else None
+    gok, ginfo = game_gate([(a - y) ** 2 - (b - y) ** 2 for (a, b), y in pairs], hw, [ev(it) for it in ho],
+                           [ev(it) for it in tr], moves=[b - a for (a, b), _y in pairs])
+    margin = max(ADOPT_MARGIN_BRIER, GAME_Z * (ginfo.get("gain_se") or 0.0))
     touched = sum(1 for (a, b), _ in pairs if abs(a - b) > 1e-9)
     info = {"keys": len(offs), "holdout": base if base is None else round(new, 5),
             "prior": base if base is None else round(base, 5), "margin": round(margin, 5),
-            "holdout_rows_moved": touched}
-    ok = base is not None and new < base - margin and new_ll <= base_ll + LOGLOSS_GUARD
+            "holdout_rows_moved": touched, **{k: v for k, v in ginfo.items() if k != "reason"}}
+    ok = base is not None and new < base - margin and new_ll <= base_ll + LOGLOSS_GUARD and gok
+    if not gok and base is not None and new < base:
+        info["reason"] = ginfo["reason"]
     return ok, info
 
 

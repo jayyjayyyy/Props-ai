@@ -37,7 +37,7 @@ def test_nfl_catch_spread_and_version():
     from bsim import engine, nfl
     import sim_cal
     assert nfl.DEFAULTS["catchSd"] == 0.6 and nfl.OLD_SHAPE["catchSd"] == 0.75
-    assert nfl.VERSION == 3 and sim_cal.MIN_SIM_V["NFL"] == 3 == engine.SIM_VERSION["NFL"]
+    assert nfl.VERSION == 4 and sim_cal.MIN_SIM_V["NFL"] == 4 == engine.SIM_VERSION["NFL"]
     D, g = _nfl_fixture()
     wide = nfl.simulate(D, g, n=6000, seed=2, catchSd=0.75)
     tight = nfl.simulate(D, g, n=6000, seed=2)

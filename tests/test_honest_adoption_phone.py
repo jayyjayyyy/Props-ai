@@ -36,7 +36,7 @@ def test_blocked_split_never_straddles_a_game():
 def test_pick_blend_grouped_adoption_and_n_eff_gate():
     rnd = random.Random(11)
     pairs, groups, rows = [], [], []
-    for g in range(160):
+    for g in range(960):
         true = rnd.uniform(0.3, 0.7)
         hit = 1.0 if rnd.random() < true else 0.0
         for alt in range(4):                               # alt lines, one outcome
@@ -48,8 +48,8 @@ def test_pick_blend_grouped_adoption_and_n_eff_gate():
     gw = learn.group_weights(rows)
     w, info = learn.pick_blend(pairs, prior=1.0, min_n=80, weights=gw, groups=groups)
     assert info["split"] == "event-blocked" and w is not None and w < 0.7, info
-    # Same rows, threshold above the n_eff (~160 games, not 640 rows): refuse.
-    w2, info2 = learn.pick_blend(pairs, prior=1.0, min_n=400, weights=gw, groups=groups)
+    # Same rows, threshold above the n_eff (~960 games, not 3,840 rows): refuse.
+    w2, info2 = learn.pick_blend(pairs, prior=1.0, min_n=1200, weights=gw, groups=groups)
     assert w2 is None and "need" in info2["reason"], info2
     # Close variant reports the blocked split too.
     quads = [(m, s, h, s) for m, s, h in pairs]

@@ -304,7 +304,7 @@ def _row(sport="NBA", market="Points", pulled="2026-12-16T18:00:00+00:00", v=Non
 
 def test_generation_stamp_and_filter():
     assert nba.VERSION == 3 and nhl.VERSION >= 3
-    assert engine.SIM_VERSION == {"NBA": 3, "NHL": 6, "NFL": 3}
+    assert engine.SIM_VERSION == {"NBA": 3, "NHL": 6, "NFL": 4}
     assert sim_cal.MIN_SIM_V == engine.SIM_VERSION
     with open(os.path.join(ROOT, "core.py"), encoding="utf-8") as fh:
         assert '"_meta_sim_v": sim.get("v")' in fh.read()
@@ -491,7 +491,7 @@ def test_nfl_unlisted_players_take_their_share():
 
 def test_nfl_defaults_and_generation():
     from bsim import nfl
-    assert nfl.VERSION == 3 and engine.SIM_VERSION["NFL"] == 3
+    assert nfl.VERSION == 4 and engine.SIM_VERSION["NFL"] == 4
     assert nfl.OLD_SHAPE["othT"] == 0.0 and nfl.OLD_SHAPE["prW"] == 1.0 and nfl.OLD_SHAPE["catchScale"] == 1.0
     assert (nfl.DEFAULTS["othT"], nfl.DEFAULTS["othC"], nfl.DEFAULTS["defTd"]) == (0.13, 0.085, 0.10)
     new, old = _nfl_sums(), _nfl_sums(**nfl.OLD_SHAPE)
@@ -541,10 +541,13 @@ def test_correction_curves_match_the_fixed_sims():
     assert {k: list(v) for k, v in sim_cal.DEFAULT_CAL.items()} == {k: list(v) for k, v in dfs.CAL.items()}
     # The old leans made up for sims that ran low (NBA threes, NHL points) or high (NFL catches).
     # With the level fixed they would now push the other way, so they are close to zero.
-    for k, (was, now) in {"fg3m": (0.151, 0.087), "hpts": (0.164, 0.015), "rec": (-0.167, 0.028),
+    for k, (was, now) in {"fg3m": (0.151, 0.087), "hpts": (0.164, 0.015), "rec": (-0.167, 0.15),
                           "ryds+recyds": (-0.17, 0.013), "ptd": (-0.156, 0.012)}.items():
         assert dfs.OLD_CAL[k][0] == was and dfs.CAL[k][0] == now
-    small = [k for k in dfs.CAL if k not in ("td", "hsv", "hg", "hhit")]
+    # NFL catches (Dec 20 refit, sim version 4): players who played beat the sim's median 56% of
+    # the time in 2024-25 and again in the held-out 2026 weeks, so its lean is no longer near zero.
+    assert 0.1 < dfs.CAL["rec"][0] <= 0.2 and 0.52 < dfs.calibrate(0.5, "rec") < 0.55
+    small = [k for k in dfs.CAL if k not in ("td", "hsv", "hg", "hhit", "rec")]
     # Hits: three seasons of walk-forward close calls ran 1.5-3.6 points over (Dec 19 refit).
     assert -0.12 < dfs.CAL["hhit"][0] < -0.09
     assert all(abs(dfs.CAL[k][0]) <= 0.1 for k in small), [(k, dfs.CAL[k][0]) for k in small]

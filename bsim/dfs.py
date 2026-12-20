@@ -267,6 +267,12 @@ def flex_need(n, pays):
 # curves"): the lean is refit on the walk-forward games at lines the sim sees as close calls,
 # and each slope is the old one divided by how much less extreme the fixed sim's raw chances are.
 # OLD_CAL is the set fitted for the sims before the fix (hsv is unchanged: saves did not move).
+# Dec 20 2026: the four NFL leans (pyds, ryds, rec, recyds) refit for NFL sim version 4, which keeps
+# each player's share through the run-to-run noise and prices a prop on the games he plays. How
+# often the real number beat the sim's median, 2024-25 weeks 5-18 then 2026 weeks 5-15 (held out):
+# passing 53% / 56%, rushing 47% / 48%, catches 56% / 56%, receiving yards 53% / 54% among players
+# with a box-score line, and 2-3 points lower counting active players with none (some of those
+# never took the field, which voids the bet). The leans sit between the two counts. Slopes unchanged.
 OLD_CAL = {"pyds": [-0.073, 0.645, 0.323], "ryds": [-0.181, 0.468, 0.594], "rec": [-0.167, 0.445, 0.746],
            "recyds": [-0.133, 0.436, 0.661], "ptd": [-0.156, 0.885, 0.631], "td": [-0.35, 0.745, 0.718],
            "ryds+recyds": [-0.17, 0.532, 0.614], "pyds+ryds": [-0.16, 0.792, 0.28],
@@ -277,8 +283,8 @@ OLD_CAL = {"pyds": [-0.073, 0.645, 0.323], "ryds": [-0.181, 0.468, 0.594], "rec"
            "stl+blk": [-0.017, 0.789, 0.812], "tov": [-0.014, 0.896, 0.878], "ha": [-0.004, 0.912, 0.929],
            "hblk": [-0.037, 0.841, 1.11], "hg": [0, 1, 1], "hhit": [-0.015, 0.69, 0.739],
            "hpts": [0.164, 0.982, 1.144], "hsog": [0.104, 1.087, 1.129], "hsv": [0.088, 1.294, 1.528]}
-CAL = {"pyds": [0.077, 0.681, 0.681], "ryds": [-0.05, 0.49, 0.623], "rec": [0.028, 0.445, 0.746],
-       "recyds": [-0.035, 0.436, 0.661], "ptd": [0.012, 0.885, 0.631], "td": [-0.3, 0.745, 0.718],
+CAL = {"pyds": [0.1, 0.681, 0.681], "ryds": [-0.08, 0.49, 0.623], "rec": [0.15, 0.445, 0.746],
+       "recyds": [0.06, 0.436, 0.661], "ptd": [0.012, 0.885, 0.631], "td": [-0.3, 0.745, 0.718],
        "ryds+recyds": [0.013, 0.532, 0.614], "pyds+ryds": [0.028, 0.837, 0.837],
        "ast": [0.034, 0.841, 0.893], "blk": [-0.072, 1.0, 1.005], "fg3m": [0.087, 0.965, 1.0],
        "pts": [0.011, 0.631, 0.601], "pts+ast": [0.037, 0.621, 0.65], "pts+reb": [0.015, 0.645, 0.616],
