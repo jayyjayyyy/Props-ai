@@ -11,6 +11,8 @@ Betting AI built with Streamlit.
    - **Matchup** – last 10, home/away split and this season vs tonight's opponent vs break-even.
    - **Situation** – back-to-backs, wind/rain/cold.
    - **Risk** – devil's-advocate list + ¼ Kelly sizing capped at 2 units.
+   **📺 Live** (side menu) shows live scores and full player box scores for any game, from ESPN's
+   free feed (no odds credits). It refreshes itself every 15 seconds.
 3. ✅ PLAY = passes all 5. 🔥 HIGH % = high market chance and clears matchup + situation, but
    the price is short. Both are logged and graded in the track record (with closing line value).
 
