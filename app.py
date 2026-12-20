@@ -8019,6 +8019,8 @@ def _live_status(g):
 
 def _live_label(g):
     a, h = g["away"], g["home"]
+    if g["state"] == "in":
+        return f'LIVE · {a["abbr"]} {a["score"]}–{h["score"]} {h["abbr"]} · {g["short"]}'
     if g["state"] == "pre":
         return f'{a["abbr"]} @ {h["abbr"]} · {g["start"].astimezone(LOCAL_TZ).strftime("%-I:%M %p") if g.get("start") else ""}'
     return f'{a["abbr"]} {a["score"]} – {h["abbr"]} {h["score"]} · {g["short"]}'
@@ -8034,6 +8036,8 @@ def _live_prop_rows(props):
         tag = ('<small class="me">YOUR BET</small>' if p["mine"]
                else f"<small>{_esc(p['verdict'])}</small>" if p["verdict"] in ("PLAY", "HIGH") else "")
         extra = []
+        if p.get("checks") is not None and not p["mine"]:
+            extra.append(f"{p['checks']}/5 checks")
         if p.get("prob") is not None and not p["mine"]:
             extra.append(f"{p['prob'] * 100:.0f}% pre-game")
         if p["pace"] is not None:
@@ -8048,7 +8052,34 @@ def _live_prop_rows(props):
     return "".join(out)
 
 
-def _live_props_section(sport, gid, box, raw):
+def _live_pull(sport, box, cfg, refresh=False):
+    """Pull (or update) one upcoming game's props board, exactly as Tonight does."""
+    start = box.get("start")
+    ev = live_scores.odds_event(sport, (box["home"] or {}).get("name"),
+                                (box["away"] or {}).get("name"), start)
+    if not ev:
+        st.warning("The odds feed doesn't list this game yet. Try again closer to game day.")
+        return False
+    with st.spinner("Pulling this game's props…"):
+        try:
+            if refresh:
+                core.evict_cached_odds(ev["id"])
+                core.refresh_game(sport, ev, cfg["markets"], cfg["sharp"], cfg["exchanges"],
+                                  cfg["stale_min"], cfg["min_prob"], alts=cfg["alts"],
+                                  team_props=st.session_state.get("team_props", True))
+            else:
+                load_game(sport, ev, cfg["markets"], cfg["sharp"], cfg["exchanges"],
+                          cfg["stale_min"], cfg["min_prob"], alts=cfg["alts"],
+                          team_props=st.session_state.get("team_props", True))
+        except requests.HTTPError as e:
+            st.error(f"Odds API error: {redact(e)}")
+            return False
+    live_scores.board_rows.clear()
+    _boards_clear()
+    return True
+
+
+def _live_props_section(sport, gid, box, raw, cfg):
     """Props for this game, scored live off the box score. Board = the game's saved
     pre-game board (headline line per player/market, the side the app liked);
     Your bets = what's saved in props_bets for this game."""
@@ -8061,23 +8092,45 @@ def _live_props_section(sport, gid, box, raw):
     frac = live_scores.game_fraction(sport, box.get("period"), box.get("clock")) \
         if box["state"] == "in" else None
     st.markdown("#### 🎯 Player props — live")
+    pre = box["state"] == "pre"
     if not cards and not bets:
-        st.caption("No saved props board for this game. Props show here for games the app pulled "
-                   "on Tonight (or the scheduled pull) before tip-off.")
+        if pre and cfg:
+            cost = credits_per_game(cfg["markets"], cfg["sharp"], cfg["exchanges"], cfg["alts"])
+            st.caption("This game's props haven't been pulled yet.")
+            if st.button(f"⚡ Pull this game's props (~{cost} credits)", key=f"live_pull_{sport}_{gid}",
+                         type="primary", width="stretch"):
+                if _live_pull(sport, box, cfg):
+                    st.rerun(scope="fragment")
+        elif box["state"] == "in":
+            st.caption("No pre-game props board for this game. Props are tracked for games pulled "
+                       "before tip-off, so live lines never get logged into your record as pre-game picks.")
+        else:
+            st.caption("No props board was pulled for this game.")
         return
+    if pre and cfg and st.button("🔄 Update lines (pulls only markets that moved)",
+                                 key=f"live_upd_{sport}_{gid}", width="stretch"):
+        if _live_pull(sport, box, cfg, refresh=True):
+            st.rerun(scope="fragment")
     mine = live_scores.live_props(bets, bx, box["state"], frac)
     bet_keys = {(core.pkey(b.get("selection") or ""), b.get("market"), b.get("side")) for b in bets}
     board = [p for p in live_scores.live_props(live_scores.best_side(cards), bx, box["state"], frac)
              if (core.pkey(p["player"]), p["market"], p["side"]) not in bet_keys]
-    views = (["Your bets"] if mine else []) + ["PLAY & HIGH", "All props"]
+    three = [p for p in board if (p["checks"] or 0) >= 3]
+    views = ["3+ checks"] + (["Your bets"] if mine else []) + ["PLAY & HIGH", "All props"]
     vkey = f"live_pv_{sport}_{gid}"
     if st.session_state.get(vkey) not in views:
-        st.session_state[vkey] = views[0]
-    view = st.radio("Props", views, horizontal=True, key=vkey, label_visibility="collapsed")
+        st.session_state[vkey] = "Your bets" if mine and not three else views[0]
+    view = st.radio("Props", views, horizontal=True, key=vkey, label_visibility="collapsed",
+                    format_func=lambda v: f"{v} ({len(three)})" if v == "3+ checks" else v)
     q = st.text_input("Find a player", key=f"live_pq_{sport}_{gid}", placeholder="Find a player",
                       label_visibility="collapsed").strip().lower()
     if view == "Your bets":
         shown = mine
+    elif view == "3+ checks":
+        shown = sorted(three, key=lambda p: (-(p["checks"] or 0), -(p["prob"] or 0)))
+        if not pre:  # live: same order as elsewhere (hit, on pace, ...) within the 3+ set
+            rank = {"hit": 0, "on": 1, "wait": 2, "off": 3, "dead": 4}
+            shown.sort(key=lambda p: (rank.get(p["tone"], 5), -(p["checks"] or 0)))
     elif view == "PLAY & HIGH":
         shown = [p for p in board if p["verdict"] in ("PLAY", "HIGH")]
     else:
@@ -8085,11 +8138,15 @@ def _live_props_section(sport, gid, box, raw):
     if q:
         shown = [p for p in shown if q in p["player"].lower()]
     if not shown:
-        st.caption("Nothing here yet." if view != "PLAY & HIGH" else
-                   "No PLAY or HIGH props on this game's board. Try All props.")
+        st.caption({"3+ checks": "No prop on this game's board passes 3 of the 5 checks. Try All props.",
+                    "PLAY & HIGH": "No PLAY or HIGH props on this game's board. Try All props."}
+                   .get(view, "Nothing here yet."))
         return
+    if view == "3+ checks":
+        st.caption("Props that passed at least 3 of the 5 checks (Lineup, Price, Matchup, "
+                   "Situation, Risk) on the pre-game board.")
     hits = sum(1 for p in shown if p["tone"] == "hit")
-    if box["state"] != "pre":
+    if not pre:
         st.caption(f"{hits} of {len(shown)} hit so far · pace = his number now ÷ share of the game played")
     cap = 80
     st.html(_LIVE_CSS + _live_prop_rows(shown[:cap]))
@@ -8098,7 +8155,7 @@ def _live_props_section(sport, gid, box, raw):
 
 
 @st.fragment(run_every=15)
-def _live_fragment(sport, espn_path, day):
+def _live_fragment(sport, espn_path, day, cfg=None):
     """Re-runs on its own every 15s (only this block, not the whole app)."""
     import pandas as pd
     games = live_scores.parse_games(live_scores.scoreboard(espn_path, day))
@@ -8106,20 +8163,20 @@ def _live_fragment(sport, espn_path, day):
     if not games:
         st.info("No games on this day (or the live feed didn't answer; it retries on its own).")
         return
-    cards = "".join(
-        f'<div class="bb-lg {g["state"]}">{_live_team_row(g["away"], g["state"])}'
-        f'{_live_team_row(g["home"], g["state"])}'
-        + (f'<div class="bb-sit">{_esc(g["situation"])}</div>' if g["situation"] else "")
-        + f'<div class="bb-ls"><span>{_live_status(g)}</span><span>{_esc(g["tv"]) if g["state"] == "pre" else ""}</span></div></div>'
-        for g in games)
-    st.html(_LIVE_CSS + f'<div class="bb-live">{cards}</div>')
-
     by_id = {g["id"]: g for g in games if g["id"]}
     ids = list(by_id)
     key = f"live_game_{sport}"
+    last = st.session_state.get(f"{key}_last")
     if st.session_state.get(key) not in ids:
-        st.session_state[key] = ids[0]
-    gid = st.selectbox("Box score", ids, format_func=lambda i: _live_label(by_id[i]), key=key)
+        # A tap on the picked game un-picks a pill: keep showing that game.
+        st.session_state[key] = last if last in ids else ids[0]
+    st.caption("Tap a game for its live score, player props and box score.")
+    with st.container(key="live_games"):
+        gid = st.pills("Games", ids, format_func=lambda i: _live_label(by_id[i]), key=key,
+                       label_visibility="collapsed")
+    if gid not in ids:
+        gid = last if last in ids else ids[0]
+    st.session_state[f"{key}_last"] = gid
     raw = live_scores.summary(espn_path, gid)
     box = live_scores.parse_box(raw)
     a, h = box["away"] or by_id[gid]["away"], box["home"] or by_id[gid]["home"]
@@ -8140,7 +8197,7 @@ def _live_fragment(sport, espn_path, day):
         st.dataframe(pd.DataFrame(line_rows, columns=["Team"] + labs + ["T"]), hide_index=True, width="stretch")
 
     try:
-        _live_props_section(sport, gid, box, raw)
+        _live_props_section(sport, gid, box, raw, cfg)
     except Exception as exc:  # props are extra: never take the scores down with them
         core.log_fail("app.live_props", exc)
         st.caption("Live props couldn't load this time; they retry on the next refresh.")
@@ -8166,7 +8223,7 @@ def _live_fragment(sport, espn_path, day):
         st.dataframe(pd.DataFrame(rows, columns=cols), hide_index=True, width="stretch")
 
 
-def live_tab(sport):
+def live_tab(sport, cfg=None):
     espn_path = (SPORTS.get(sport) or (None, None))[1]
     st.caption("Live scores and full player box scores from ESPN. Free: uses no odds credits.")
     if not espn_path:
@@ -8177,7 +8234,7 @@ def live_tab(sport):
     else:
         day = st.date_input("Day", value=live_scores.sports_day(), key=f"live_day_{sport}",
                             format="MM/DD/YYYY")
-    _live_fragment(sport, espn_path, day)
+    _live_fragment(sport, espn_path, day, cfg)
 
 
 SECTIONS = ["🏟️ Tonight", "📺 Live", "🎯 Close shots", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
@@ -8232,7 +8289,8 @@ if section == "🏟️ Tonight":
         tonight_tab(sport, markets, sharp, exchanges, stale_min,
                     min_prob, alts))[:300]
 elif section == "📺 Live":
-    live_tab(sport)
+    live_tab(sport, {"markets": markets, "sharp": sharp, "exchanges": exchanges,
+                     "stale_min": stale_min, "min_prob": min_prob, "alts": alts})
 elif section == "🎯 Close shots":
     close_shots_tab(sport, min_prob)
 elif section == "🎲 Sim":
