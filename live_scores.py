@@ -229,6 +229,38 @@ def game_fraction(sport, period, clock):
     return min(((per - 1) * mins + (mins - left)) / (mins * periods), 1.0)
 
 
+def minutes_left(sport, period, clock):
+    """Regulation minutes left (rounded), or None where it doesn't apply."""
+    f = game_fraction(sport, period, clock)
+    if f is None:
+        return None
+    mins, periods = _CLOCK[sport]
+    return max(int(round((1 - f) * mins * periods)), 0)
+
+
+def summary_counts(props):
+    """{hit, on, off, dead, wait} counts for a list of live props."""
+    out = {"hit": 0, "on": 0, "off": 0, "dead": 0, "wait": 0}
+    for p in props or []:
+        out[p.get("tone") if p.get("tone") in out else "wait"] += 1
+    return out
+
+
+def prop_key(p):
+    return f'{core.pkey(p.get("player") or "")}|{p.get("market")}|{p.get("side")}|{p.get("line")}'
+
+
+def new_hits(props, seen):
+    """Props that turned to hit since the last refresh. seen: the set of
+    keys already hit (updated in place). First call for a game returns []."""
+    now = {prop_key(p) for p in props or [] if p.get("tone") == "hit"}
+    if seen is None:
+        return []
+    fresh = [p for p in props if p.get("tone") == "hit" and prop_key(p) not in seen]
+    seen |= now
+    return fresh
+
+
 def prop_status(side, line, now, state, frac=None):
     """{need, pace, status, tone} for one prop given the player's live number.
     need: how many more an Over needs (Under: room left before it loses).

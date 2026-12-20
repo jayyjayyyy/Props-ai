@@ -150,7 +150,24 @@ def test_checks_passed_and_three_plus():
     assert ls.best_side(cards)[0]["side"] == "Under"
 
 
+def test_summary_minutes_and_new_hits():
+    assert ls.minutes_left("NBA", 3, "6:00") == 18
+    assert ls.minutes_left("MLB", 3, "") is None
+    props = [{"player": "A", "market": "Points", "side": "Over", "line": 20.5, "tone": "hit"},
+             {"player": "B", "market": "Points", "side": "Over", "line": 9.5, "tone": "on"},
+             {"player": "C", "market": "Points", "side": "Under", "line": 9.5, "tone": "dead"}]
+    assert ls.summary_counts(props) == {"hit": 1, "on": 1, "off": 0, "dead": 1, "wait": 0}
+    seen = set()
+    assert ls.new_hits(props, None) == []
+    ls.new_hits(props, seen)  # baseline
+    assert ls.new_hits(props, seen) == []
+    props[1]["tone"] = "hit"
+    fresh = ls.new_hits(props, seen)
+    assert [p["player"] for p in fresh] == ["B"] and ls.new_hits(props, seen) == []
+
+
 if __name__ == "__main__":
+    test_summary_minutes_and_new_hits()
     test_checks_passed_and_three_plus()
     test_box_dict_and_live_props()
     test_game_fraction_and_best_side()

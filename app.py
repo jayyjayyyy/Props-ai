@@ -8116,6 +8116,17 @@ def _live_props_section(sport, gid, box, raw, cfg):
     board = [p for p in live_scores.live_props(live_scores.best_side(cards), bx, box["state"], frac)
              if (core.pkey(p["player"]), p["market"], p["side"]) not in bet_keys]
     three = [p for p in board if (p["checks"] or 0) >= 3]
+    if box["state"] == "in":
+        skey = f"live_hits_{sport}_{gid}"
+        first = skey not in st.session_state
+        seen = st.session_state.setdefault(skey, set())
+        fresh = live_scores.new_hits(mine + three, None if first else seen)
+        if first:
+            live_scores.new_hits(mine + three, seen)  # baseline: no alerts for props already hit
+        for p in fresh[:4]:
+            side = {"Over": "O", "Under": "U"}.get(p["side"], p["side"])
+            who = "Your bet" if p["mine"] else f"{p['checks']}/5 checks"
+            st.toast(f"✅ {p['player']} hit {side} {p['line']:g} {p['market']} ({who})")
     views = ["3+ checks"] + (["Your bets"] if mine else []) + ["PLAY & HIGH", "All props"]
     vkey = f"live_pv_{sport}_{gid}"
     if st.session_state.get(vkey) not in views:
@@ -8145,9 +8156,17 @@ def _live_props_section(sport, gid, box, raw, cfg):
     if view == "3+ checks":
         st.caption("Props that passed at least 3 of the 5 checks (Lineup, Price, Matchup, "
                    "Situation, Risk) on the pre-game board.")
-    hits = sum(1 for p in shown if p["tone"] == "hit")
     if not pre:
-        st.caption(f"{hits} of {len(shown)} hit so far · pace = his number now ÷ share of the game played")
+        c = live_scores.summary_counts(shown)
+        left = live_scores.minutes_left(sport, box.get("period"), box.get("clock")) \
+            if box["state"] == "in" else None
+        bits = [f"✅ {c['hit']} hit"]
+        if box["state"] == "in":
+            bits += [f"🔵 {c['on']} on pace", f"🟡 {c['off']} behind"]
+        bits.append(f"❌ {c['dead']} {'lost' if box['state'] == 'post' else 'out'}")
+        st.markdown(" · ".join(bits))
+        st.caption((f"~{left} min of regulation left · " if left is not None else "")
+                   + "pace = his number now ÷ share of the game played")
     cap = 80
     st.html(_LIVE_CSS + _live_prop_rows(shown[:cap]))
     if len(shown) > cap:
