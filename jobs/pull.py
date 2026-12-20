@@ -82,10 +82,12 @@ TEAM_PROPS = env("PULL_TEAM_PROPS", "0") == "1"   # 0 PLAYs in 3 weeks; ~40% of 
 # NFL anytime TD (0 of 554) and pass yds (0 of 85), NBA threes (1 of 55)
 # cost a credit per game per pull and never played. Override one sport
 # with PULL_MARKETS_<SPORT>="player_points,player_assists".
+# NFL receptions were added back on Dec 20 2026 at Justin's request: about
+# one more credit per region per NFL board pull (~33% more per NFL board).
 SCHED_PROPS = {
     "NBA": ["player_points", "player_rebounds", "player_assists", "player_points_rebounds_assists"],
     "NHL": ["player_points", "player_assists"],
-    "NFL": ["player_reception_yds", "player_rush_yds"],
+    "NFL": ["player_reception_yds", "player_rush_yds", "player_receptions"],   # receptions added Dec 20 2026
     "MLB": ["batter_hits", "pitcher_strikeouts", "batter_total_bases"],
 }
 
