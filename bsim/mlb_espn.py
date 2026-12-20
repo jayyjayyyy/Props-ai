@@ -137,6 +137,31 @@ def _num(v):
         return None
 
 
+def _reconcile(line, box, n_key):
+    """Where the play-by-play missed an outcome the box score counts (about 1% of hits, walks
+    and strikeouts over the 2026 season, mostly narratives worded some other way), the box
+    score wins: those plate appearances were counted as outs. Extra hits of unknown type count
+    as singles; plate appearances (batters faced) are never lowered."""
+    vals = {f: _num(box.get(k)) for f, k in (("H", "hits"), ("HR", "homeRuns"), ("BB", "walks"),
+                                             ("SO", "strikeouts"), ("AB", "atBats"))}
+    if vals["HR"] is not None and vals["HR"] > line["HR"]:
+        d = vals["HR"] - line["HR"]
+        line["HR"] += d
+        line["H"] += d
+    if vals["H"] is not None and vals["H"] > line["H"]:
+        line["H"] = vals["H"]          # the rest are singles: H - 2B - 3B - HR grows
+    for f in ("BB", "SO"):
+        if vals[f] is not None and vals[f] > line[f]:
+            if f == "BB" and "AB" in line:
+                line["AB"] = max(0, line["AB"] - (vals[f] - line[f]))
+            line[f] = vals[f]
+    if "AB" in line and vals["AB"] is not None and vals["AB"] > line["AB"]:
+        line["AB"] = vals["AB"]
+    used = line["H"] + line["BB"] + line["SO"] + line.get("HBP", 0)
+    if used > line[n_key]:
+        line[n_key] = used
+
+
 def game_lines(summary):
     """Per-game batting and pitching lines from one ESPN MLB summary (see the module doc).
     Also "check": box-score totals the play-by-play missed, {(id, field): (box, plays)}."""
@@ -164,12 +189,14 @@ def game_lines(summary):
     check = {}
     for aid, r in box.items():
         if "batting" in r and aid in bat:
-            bat[aid]["team"] = bat[aid].get("team") or r["team"]
-            bat[aid]["order"] = r.get("order")
+            bl = bat[aid]
+            bl["team"] = bl.get("team") or r["team"]
+            bl["order"] = r.get("order")
             for f, k in (("AB", "atBats"), ("H", "hits"), ("HR", "homeRuns"), ("BB", "walks"), ("SO", "strikeouts")):
                 v = _num(r["batting"].get(k))
-                if v is not None and v != bat[aid][f]:
-                    check[(aid, f)] = (v, bat[aid][f])
+                if v is not None and v != bl[f]:
+                    check[(aid, f)] = (v, bl[f])
+            _reconcile(bl, r["batting"], "PA")
         if "pitching" in r:
             pl = pit.setdefault(aid, {"TBF": 0, "H": 0, "2B": 0, "3B": 0, "HR": 0, "BB": 0, "SO": 0, "HBP": 0})
             pl["team"] = r["team"]
@@ -178,6 +205,7 @@ def game_lines(summary):
                 v = _num(r["pitching"].get(k))
                 if v is not None and v != pl[f]:
                     check[(aid, f)] = (v, pl[f])
+            _reconcile(pl, r["pitching"], "TBF")
             if r.get("throws"):
                 hands[aid] = ((hands.get(aid) or (None, None))[0], r["throws"])
     for aid in list(pit):

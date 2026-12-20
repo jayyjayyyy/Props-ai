@@ -532,6 +532,10 @@ def my_books(profile_id=None):
 LEARNED_WEIGHT = {}  # filled from the track record once enough picks are graded
 SIM_W = 0.25  # how much the game simulation moves the stats model's chance on a prop
 RSIM_SPORTS = {"NFL", "NBA", "NHL"}  # props priced by the full-roster simulator (bsim)
+# MLB Hits / Total Bases / Strikeouts from the plate-appearance sim (bsim/mlb_props.py). It
+# beat the stats model on all three in the 2025 and 2026 walk-forwards (docs/MLB_SIM.md);
+# it needs the season history file and probable starters, and leaves a row alone without them.
+MLB_FULL_SIM = True
 USER_W = {}   # your own weight per check (Settings → Model weights); 1 = default
 
 
@@ -3249,12 +3253,19 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
     # NFL / NBA / NHL props: the full-roster simulator (from Betting Sim) replaces the light game-script sim's
     # number. It plays every snap / possession / shift with tonight's actual lineups and is calibrated on
     # 2022-26 stat lines. The light sim's inputs stay on the row, so parlays still replay the same games.
-    if sport in RSIM_SPORTS:
+    if sport in RSIM_SPORTS or (sport == "MLB" and MLB_FULL_SIM):
         by_ev = {}
         for r in rows:
             by_ev.setdefault(r["event_id"], []).append(r)
         for rs in by_ev.values():
             try:
+                if sport == "MLB":
+                    # Plate-appearance sim (bsim/mlb.py) on tonight's probable starters and
+                    # lineups; rows it can't place keep the stats model and light sim.
+                    from bsim import mlb_props
+                    mlb_props.prop_checks(rs, ctx.get(rs[0]["event_id"], {}),
+                                          rs[0].get("home", ""), rs[0].get("away", ""))
+                    continue
                 __import__('bsim.engine', fromlist=['prop_checks']).prop_checks(sport, rs, rs[0].get("home", ""), rs[0].get("away", ""))
             except Exception as _exc:
                 log_fail("core", _exc)

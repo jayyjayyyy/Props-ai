@@ -81,3 +81,50 @@ def test_stored_rows_build_the_sim_and_play_a_game():
     R = mlb.simulate(D, g, n=2000, seed=3)
     assert 6 < float(R["total"].mean()) < 12
     assert set(mlb_espn.PARK.values()) <= set(mlb.tables()["park"]) | {"OAK"}
+
+
+def test_board_rows_get_a_full_roster_sim_number():
+    from bsim import mlb_props
+    from core import tkey
+    rows, sb = _rows()
+    got = mlb_props.load(date(2026, 9, 16), rows=[{**r, "stats": {k: v for k, v in r["stats"].items()}} for r in rows])
+    D, names, bat = got
+    ev = [e for e in sb["events"] if e["id"] == "401816943"][0]
+    comp = ev["competitions"][0]
+    ctx = {"abbr": {}, "probable_ids": {}}
+    home = away = None
+    for c in comp["competitors"]:
+        nm = c["team"]["displayName"]
+        ctx["abbr"][tkey(nm)] = c["team"]["abbreviation"]
+        ath = c["probables"][0]["athlete"]
+        ctx["probable_ids"][tkey(nm)] = {"id": ath["id"], "name": ath["displayName"]}
+        if c["homeAway"] == "home":
+            home = nm
+        else:
+            away = nm
+    sp_name = comp["competitors"][0]["probables"][0]["athlete"]["displayName"]
+    lineup = mlb_espn.usual_lineup(bat, "TB", date(2026, 9, 16))
+    batter = next(r["player_name"] for r in rows if r["player_id"] == lineup[0])
+    board = [{"market": "Hits", "selection": batter, "side": "Over", "point": 0.5, "home": home, "away": away},
+             {"market": "Total Bases", "selection": batter, "side": "Under", "point": 1.5},
+             {"market": "Strikeouts", "selection": sp_name, "side": "Over", "point": 4.5},
+             {"market": "Hits", "selection": "Nobody Here", "side": "Over", "point": 0.5}]
+    n = mlb_props.prop_checks(board, ctx, home, away, today=date(2026, 9, 16), n=3000, data=got)
+    assert n == 3
+    assert 30 < board[0]["rsim"]["prob"] < 85 and board[0]["rsim"]["src"] == "full rosters"
+    assert 20 < board[1]["rsim"]["prob"] < 90
+    assert 10 < board[2]["rsim"]["prob"] < 95
+    assert "rsim" not in board[3]
+    # No probable starters: nothing is priced, the board keeps its own numbers.
+    assert mlb_props.prop_checks([dict(board[0])], {"abbr": ctx["abbr"]}, home, away,
+                                 today=date(2026, 9, 16), n=500, data=got) == 0
+
+
+def test_season_history_file_loads_and_has_a_full_season():
+    from bsim import mlb_props
+    rows = mlb_props.history_rows()
+    assert len(rows) > 60000
+    bat, pit, hands = mlb_espn.logs_from_rows(rows)
+    assert len(bat) > 600 and len(pit) > 500
+    pa = sum(x[2]["PA"] for v in bat.values() for x in v)
+    assert 175000 < pa < 190000
