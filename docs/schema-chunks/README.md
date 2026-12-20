@@ -34,6 +34,7 @@ can never drift apart silently.
    | 12-rls-and-grants | RLS enable + revoke/grant on all tables |
 | 13-execution-price | seen_price/seen_book/executed_at on bets+tickets (only needed if 01-12 ran before Dec 15, 2026; fresh installs get it from 05/06) |
 | 14-schedule | OPTIONAL: Supabase starts the odds pull and morning grading on time (pg_cron); needs a GitHub token saved in Vault first, see the chunk's header |
+| 15-bettingpros | OPTIONAL: table for BettingPros projections saved by jobs/bp_pull.py (collection only; tested by scripts/bp_eval.py) |
 
 ## Phone paste rules (each chunk header repeats these)
 
