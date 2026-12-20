@@ -228,3 +228,16 @@ tickets stack the same game/player or a ticket has correlated same-game
 legs. Record adds a bankroll curve from graded tickets/bets with ROI and
 max drawdown. Logic is pure in `bankroll.py`; tests:
 `python tests/test_bankroll.py`.
+
+## BettingPros projections (collection only)
+
+`jobs/bp_pull.py` (workflow **BettingPros projections**, about 11 AM, 4 PM and 6 PM Eastern) saves
+BettingPros' projection for each prop to `props_bp_projections`. Nothing in the app reads it yet:
+their API has no history, so the only fair test is to collect their pre-game numbers now and score
+them against ours once props are graded: `python scripts/bp_eval.py NBA 30`.
+
+Setup: add a GitHub secret `BETTINGPROS_API_KEY` (never in a file or chat). The job does nothing
+until it exists. The Free plan hides their picks (probability comes back empty), so the test needs
+Plus or Elite. Requests stay under 90 a day. The docs name only market id 157; to ask for more
+markets, save a list in the `bp_market_ids_v1` setting, e.g. `{"NBA": [157, 151], "NFL": [...]}`.
+`bp_eval.py` works out which of our markets each id is by matching lines.

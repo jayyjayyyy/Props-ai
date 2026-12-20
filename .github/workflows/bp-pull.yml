@@ -1,0 +1,29 @@
+name: BettingPros projections
+
+on:
+  schedule:
+    - cron: "17 16,21,23 * * *"   # about 11 AM, 4 PM and 6 PM Eastern, before tip-offs
+  workflow_dispatch:
+
+concurrency:
+  group: bp-pull
+  cancel-in-progress: false
+
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: jobs/requirements.txt
+      - run: pip install -r jobs/requirements.txt
+      - run: python jobs/bp_pull.py
+        env:
+          BETTINGPROS_API_KEY: ${{ secrets.BETTINGPROS_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          BP_SPORTS: ${{ vars.BP_SPORTS }}
