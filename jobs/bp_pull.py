@@ -11,6 +11,7 @@ Needs SUPABASE_URL, SUPABASE_KEY, BETTINGPROS_API_KEY.
 import os
 os.environ.setdefault("PROPS_JOB", "1")
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -19,6 +20,7 @@ import core  # noqa: E402
 
 SPORTS = [s.strip() for s in (os.environ.get("BP_SPORTS") or "NBA,NFL").split(",") if s.strip()]
 DISCOVER_MIN_ROWS = 5   # an id that returns fewer props when probed is not worth a request a day
+PAUSE_S = float(os.environ.get("BP_PAUSE_S") or 1.5)   # back-to-back calls got errors on Dec 19
 
 
 def _our_lines(sports, now, sb):
@@ -80,17 +82,25 @@ def run(now=None, fetch=bp.fetch, sb=None, setting=None, save_setting=None, disc
     errors = []
     seen = {}
 
+    meta = {}
+
     def one(sport, mid):
         nonlocal budget, calls, saved
         if bp.budget_left(budget, today) <= 0:
             errors.append("daily request budget used up")
             return None
         budget = bp.budget_spend(budget, today)
+        if calls and PAUSE_S > 0 and fetch is bp.fetch:
+            time.sleep(PAUSE_S)
         calls += 1
         try:
-            rows = bp.parse_props(fetch(sport, mid, key), sport, stamp)
+            payload = fetch(sport, mid, key)
+            rows = bp.parse_props(payload, sport, stamp)
+            meta[f"{sport} {mid}"] = bp.reply_meta(payload)
         except Exception as exc:  # one market failing never stops the rest
-            errors.append(f"{sport} {mid}: {type(exc).__name__}")
+            code = getattr(exc, "status_code", None)
+            errors.append(f"{sport} {mid}: {type(exc).__name__}" + (f" {code}" if code else ""))
+            meta[f"{sport} {mid}"] = f"error {code or type(exc).__name__}"
             return None
         for r in rows:
             r["slot"] = slot
@@ -114,6 +124,7 @@ def run(now=None, fetch=bp.fetch, sb=None, setting=None, save_setting=None, disc
             keep = sorted(int(k) for k, n in counts.items() if n >= DISCOVER_MIN_ROWS)
             if keep:
                 markets[sport] = sorted(set(bp.market_ids(markets, sport)) | set(keep))
+        found["_last_probe"] = {"at": stamp, "replies": meta, "errors": errors[:40]}
         save_setting(bp.SETTING_DISCOVERY, found)
         save_setting(bp.SETTING_MARKETS, markets)
 

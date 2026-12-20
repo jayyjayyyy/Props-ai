@@ -207,13 +207,26 @@ def card_note(card, idx):
             + (f" ({agree})" if agree else ""))
 
 
-def fetch(sport, market_id, key, timeout=20):
+def reply_meta(payload, limit=400):
+    """The reply's fields other than props (paging hints), as short text, for the discovery log."""
+    if not isinstance(payload, dict):
+        return ""
+    import json as _json
+    meta = {k: v for k, v in payload.items() if k != "props"}
+    return _json.dumps(meta, default=str)[:limit]
+
+
+def fetch(sport, market_id, key, timeout=20, page=None):
     """One /v3/props call (market_id None asks without one). Raises on HTTP errors; never logs the key."""
     import requests
     params = {"sport": sport}
     if market_id is not None:
         params["market_id"] = market_id
+    if page:
+        params["page"] = page
     r = requests.get(API_URL, params=params, headers={"x-api-key": key}, timeout=timeout)
     if r.status_code >= 400:
-        raise requests.HTTPError(f"BettingPros HTTP {r.status_code}", response=r)
+        err = requests.HTTPError(f"BettingPros HTTP {r.status_code}", response=r)
+        err.status_code = r.status_code
+        raise err
     return r.json()
