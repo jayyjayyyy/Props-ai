@@ -124,7 +124,7 @@ def _job_checks(bp_pull):
     store.pop(bp.SETTING_BUDGET)
     out = bp_pull.run(now=now, fetch=flaky, sb=lambda *a, **k: None,
                       setting=store.get, save_setting=lambda k, v: None)
-    assert out["saved"] == 3 and out["errors"] == ["NBA 157: RuntimeError"]
+    assert out["saved"] == 3 and out["errors"] == ["NBA 157 p1: RuntimeError"]
 
 
 def test_eval_join_uses_last_fetch_before_tip_only():
@@ -205,3 +205,23 @@ def test_settings_saved_as_text_are_read_as_dicts():
         assert store[bp.SETTING_BUDGET]["used"] == 37 + out["requests"]
     finally:
         _restore(old)
+
+
+def test_job_pages_until_a_short_page():
+    import bp_pull
+    old, old_sports = _env("test-not-a-key"), bp_pull.SPORTS
+    bp_pull.SPORTS = ["NFL"]
+    try:
+        pages = []
+        def fetch(sport, mid, key, page=None):
+            pages.append(page or 1)
+            n = 100 if (page or 1) == 1 else 7
+            return {"props": [{"market_id": mid, "participant": {"name": f"P{page}-{i}"},
+                               "over": {"line": 50.5}, "projection": {}} for i in range(n)]}
+        store = {bp.SETTING_MARKETS: {"NFL": [103]}}
+        out = bp_pull.run(now=datetime(2026, 12, 20, 5, 0, tzinfo=timezone.utc), fetch=fetch,
+                          sb=lambda *a, **k: [], setting=store.get, save_setting=store.__setitem__)
+        assert pages == [1, 2] and out["requests"] == 2 and out["saved"] == 107
+    finally:
+        _restore(old)
+        bp_pull.SPORTS = old_sports

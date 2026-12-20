@@ -84,31 +84,37 @@ def run(now=None, fetch=bp.fetch, sb=None, setting=None, save_setting=None, disc
 
     meta = {}
 
-    def one(sport, mid):
+    def one(sport, mid, pages=1):
+        """Fetch up to `pages` pages of one market; rows saved, or None if the first call failed."""
         nonlocal budget, calls, saved
-        if bp.budget_left(budget, today) <= 0:
-            errors.append("daily request budget used up")
-            return None
-        budget = bp.budget_spend(budget, today)
-        if calls and PAUSE_S > 0 and fetch is bp.fetch:
-            time.sleep(PAUSE_S)
-        calls += 1
-        try:
-            payload = fetch(sport, mid, key)
-            rows = bp.parse_props(payload, sport, stamp)
-            meta[f"{sport} {mid}"] = bp.reply_meta(payload)
-        except Exception as exc:  # one market failing never stops the rest
-            code = getattr(exc, "status_code", None)
-            errors.append(f"{sport} {mid}: {type(exc).__name__}" + (f" {code}" if code else ""))
-            meta[f"{sport} {mid}"] = f"error {code or type(exc).__name__}"
-            return None
-        for r in rows:
-            r["slot"] = slot
-        for i in range(0, len(rows), 500):
-            sb("POST", bp.TABLE, params={"on_conflict": "sport,market_id,pkey,line,slot"},
-               json=rows[i:i + 500], prefer="resolution=ignore-duplicates,return=minimal")
-        saved += len(rows)
-        return rows
+        got = None
+        for page in range(1, pages + 1):
+            if bp.budget_left(budget, today) <= 0:
+                errors.append("daily request budget used up")
+                break
+            budget = bp.budget_spend(budget, today)
+            if calls and PAUSE_S > 0 and fetch is bp.fetch:
+                time.sleep(PAUSE_S)
+            calls += 1
+            try:
+                payload = fetch(sport, mid, key) if page == 1 else fetch(sport, mid, key, page=page)
+                rows = bp.parse_props(payload, sport, stamp)
+                meta[f"{sport} {mid} p{page}"] = bp.reply_meta(payload)
+            except Exception as exc:  # one market failing never stops the rest
+                code = getattr(exc, "status_code", None)
+                errors.append(f"{sport} {mid} p{page}: {type(exc).__name__}" + (f" {code}" if code else ""))
+                meta[f"{sport} {mid} p{page}"] = f"error {code or type(exc).__name__}"
+                break
+            for r in rows:
+                r["slot"] = slot
+            for i in range(0, len(rows), 500):
+                sb("POST", bp.TABLE, params={"on_conflict": "sport,market_id,pkey,line,slot"},
+                   json=rows[i:i + 500], prefer="resolution=ignore-duplicates,return=minimal")
+            saved += len(rows)
+            got = (got or []) + rows
+            if len(rows) < 20:   # short page: nothing more (20 is the API's smallest page)
+                break
+        return got
 
     # Discovery: probe a range of ids once; keep the ones that answer with props.
     if probe:
@@ -131,7 +137,7 @@ def run(now=None, fetch=bp.fetch, sb=None, setting=None, save_setting=None, disc
     for sport in SPORTS:
         for mid in bp.market_ids(markets, sport):
             if mid not in seen.get(sport, ()):
-                one(sport, mid)
+                one(sport, mid, pages=bp.MAX_PAGES)
     save_setting(bp.SETTING_BUDGET, budget)
     mapped = {}
     if saved:

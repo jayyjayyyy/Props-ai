@@ -227,7 +227,11 @@ def reply_meta(payload, limit=400):
     return _json.dumps(meta, default=str)[:limit]
 
 
-def fetch(sport, market_id, key, timeout=20, page=None):
+PAGE_SIZE = 100   # the API defaults to 20 a page (its reply echoes limit and page)
+MAX_PAGES = 3
+
+
+def fetch(sport, market_id, key, timeout=20, page=None, limit=PAGE_SIZE):
     """One /v3/props call (market_id None asks without one). Raises on HTTP errors; never logs the key."""
     import requests
     params = {"sport": sport}
@@ -235,6 +239,8 @@ def fetch(sport, market_id, key, timeout=20, page=None):
         params["market_id"] = market_id
     if page:
         params["page"] = page
+    if limit:
+        params["limit"] = limit
     r = requests.get(API_URL, params=params, headers={"x-api-key": key}, timeout=timeout)
     if r.status_code >= 400:
         err = requests.HTTPError(f"BettingPros HTTP {r.status_code}", response=r)
