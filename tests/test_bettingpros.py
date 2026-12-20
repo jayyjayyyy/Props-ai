@@ -186,3 +186,22 @@ def test_job_discovery_keeps_ids_that_answer():
     finally:
         _restore(old)
         bp_pull.SPORTS = old_sports
+
+
+def test_settings_saved_as_text_are_read_as_dicts():
+    """props_settings handed these back as JSON text on Dec 20; the probe crashed on it."""
+    assert bp.as_obj('{"day": "2026-12-20", "used": 37}') == {"day": "2026-12-20", "used": 37}
+    assert bp.as_obj("not json") == {} and bp.as_obj(None) == {} and bp.as_obj([1]) == {}
+    assert bp.budget_left(bp.as_obj('{"day": "2026-12-20", "used": 89}'), "2026-12-20") == 1
+    import bp_pull
+    old = _env("test-not-a-key")
+    try:
+        store = {bp.SETTING_DISCOVERY: '{"NFL": {"100": 20}}', bp.SETTING_MARKETS: '{"NFL": [100]}',
+                 bp.SETTING_BUDGET: '{"day": "2026-12-20", "used": 37}'}
+        out = bp_pull.run(now=datetime(2026, 12, 20, 5, 0, tzinfo=timezone.utc),
+                          fetch=lambda s, m, k: {"props": []}, sb=lambda *a, **k: [],
+                          setting=store.get, save_setting=store.__setitem__, discover="NFL:103-104")
+        assert out["requests"] >= 2
+        assert store[bp.SETTING_BUDGET]["used"] == 37 + out["requests"]
+    finally:
+        _restore(old)

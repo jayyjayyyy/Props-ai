@@ -102,6 +102,17 @@ def over_prob(row):
     return p if row["rec_side"] == "over" else 1 - p
 
 
+def as_obj(v):
+    """A saved setting as a dict: props_settings can hand values back as JSON text."""
+    if isinstance(v, str):
+        import json as _json
+        try:
+            v = _json.loads(v)
+        except ValueError:
+            return {}
+    return v if isinstance(v, dict) else {}
+
+
 def budget_left(state, today, cap=DAILY_CAP):
     used = state.get("used", 0) if isinstance(state, dict) and state.get("day") == today else 0
     return max(cap - int(used or 0), 0)

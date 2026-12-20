@@ -1091,7 +1091,7 @@ def _bp_index(sport):
     if not core.SB_ON or not sport:
         return {}
     try:
-        mmap = core.setting(bettingpros.SETTING_MAP) or {}
+        mmap = bettingpros.as_obj(core.setting(bettingpros.SETTING_MAP))
         if not mmap.get(sport):
             return {}
         since = (datetime.now(timezone.utc) - timedelta(hours=30)).isoformat()

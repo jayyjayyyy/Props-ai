@@ -50,7 +50,7 @@ def _update_map(sports, now, sb, setting, save_setting):
     """Work out which of our markets each BettingPros id is, from three days of their rows."""
     since = (now - timedelta(days=3)).isoformat()
     ours = _our_lines(sports, now, sb)
-    saved = setting(bp.SETTING_MAP) or {}
+    saved = bp.as_obj(setting(bp.SETTING_MAP))
     for sport in sports:
         theirs = sb("GET", bp.TABLE, params={
             "select": "sport,market_id,pkey,line", "sport": f"eq.{sport}",
@@ -75,8 +75,8 @@ def run(now=None, fetch=bp.fetch, sb=None, setting=None, save_setting=None, disc
     today = now.strftime("%Y-%m-%d")
     stamp = now.replace(microsecond=0).isoformat()
     slot = now.strftime("%Y-%m-%dT%H")
-    budget = setting(bp.SETTING_BUDGET) or {}
-    markets = setting(bp.SETTING_MARKETS) or {}
+    budget = bp.as_obj(setting(bp.SETTING_BUDGET))
+    markets = bp.as_obj(setting(bp.SETTING_MARKETS))
     probe = bp.parse_range(os.environ.get("BP_DISCOVER", "") if discover is None else discover)
     saved = calls = 0
     errors = []
@@ -112,7 +112,7 @@ def run(now=None, fetch=bp.fetch, sb=None, setting=None, save_setting=None, disc
 
     # Discovery: probe a range of ids once; keep the ones that answer with props.
     if probe:
-        found = setting(bp.SETTING_DISCOVERY) or {}
+        found = bp.as_obj(setting(bp.SETTING_DISCOVERY))
         for sport, ids in probe.items():
             counts = found.setdefault(sport, {})
             for mid in ids:
