@@ -1,0 +1,55 @@
+name: Warehouse
+
+# Run by hand. Builds the history warehouse release ("warehouse"): the
+# Dec 17 archive's old-season rows split into one file per league and
+# season, plus per-player season averages, so jobs and the app download
+# only what a request needs (warehouse_store.py). Then downloads every file
+# back and checks it against the manifest. Reads nothing from Supabase.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "Archive release to build from"
+        required: true
+        default: "history-archive-2026-12-17"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: warehouse
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download the archive
+        run: gh release download "$SRC" -D src
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SRC: ${{ inputs.source }}
+      - name: Build per-league, per-season files
+        run: python scripts/warehouse_build.py build src out
+      - name: Publish to the "warehouse" release (replacing its files)
+        run: |
+          if gh release view warehouse >/dev/null 2>&1; then
+            gh release upload warehouse out/* --clobber
+          else
+            gh release create warehouse out/* --latest=false --title "History warehouse" \
+              --notes "Old-season games, box scores and season averages, one file per league and season. manifest.json lists rows and sha256 for every file. Read by warehouse_store.py."
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Download it back and verify
+        run: |
+          gh release download warehouse -D dl --clobber
+          python scripts/warehouse_build.py verify out dl
+        env:
+          GH_TOKEN: ${{ github.token }}

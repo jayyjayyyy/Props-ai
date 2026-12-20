@@ -102,7 +102,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -118,6 +118,7 @@ import ui_panels  # noqa: E402
 import close_shots  # noqa: E402
 import live_scores  # noqa: E402
 import bettingpros  # noqa: E402
+import warehouse_store  # noqa: E402
 import validation  # noqa: E402
 import experience  # noqa: E402
 import ease  # noqa: E402
@@ -4760,6 +4761,50 @@ def log_chart(log, line):
     </svg></div>""")
 
 
+def past_seasons_panel(sport, name, market):
+    """Past seasons for one player and stat, loaded from the GitHub warehouse
+    only when asked (warehouse_store.season_averages)."""
+    if not (warehouse_store.MARKET_STATS.get(sport) or {}).get(market):
+        return
+    flag = f"ps_open_{sport}_{core.pkey(name)}"
+    with st.expander("Past seasons", expanded=bool(st.session_state.get(flag))):
+        if not warehouse_store.token():
+            st.caption("Past seasons live in the GitHub warehouse. Add a read-only WAREHOUSE_TOKEN "
+                       "to the app's secrets to load them here.")
+            return
+        if not st.session_state.get(flag):
+            if st.button("Load past seasons", key=f"ps_btn_{sport}_{core.pkey(name)}"):
+                st.session_state[flag] = True
+                st.rerun()
+            st.caption("Downloads this league's season averages once, then they're kept.")
+            return
+        with st.spinner("Loading past seasons…"):
+            rows = warehouse_store.season_averages(sport, core.pkey(name))
+        if rows is None:
+            st.caption("Couldn't reach the warehouse right now. Try again in a few minutes.")
+            return
+        lines, mixed = [], 0
+        for r in rows:
+            if not warehouse_store.plausible(r, sport):
+                mixed += 1
+                continue
+            got = warehouse_store.market_average(r, sport, market)
+            if got is None:
+                continue
+            mean, sd = got
+            lines.append({"Season": warehouse_store.season_label(sport, r.get("season")),
+                          "Games": r.get("games"), f"{market} a game": mean,
+                          **({"Spread (SD)": sd} if sd is not None else {})})
+        if not lines:
+            st.caption(f"No past seasons on file for {name} in {market}.")
+            return
+        st.dataframe(lines, hide_index=True, use_container_width=True)
+        if mixed:
+            st.caption(f"{mixed} season{'s' if mixed != 1 else ''} left out: the source mixes two players "
+                       "with this name there.")
+        st.caption("From the warehouse of past seasons. The model's numbers above use this season's games.")
+
+
 def check_tab(sport):
     st.subheader("🧮 Check any prop")
     st.caption("Pick any player, stat and line. The stats model runs every check on his games and, "
@@ -4838,6 +4883,10 @@ def check_tab(sport):
         or markets[0]
     if mk not in markets:
         mk = markets[0]
+    try:
+        past_seasons_panel(sport, prof.get("name") or pick["name"], mk)
+    except Exception as _exc:
+        core.log_fail("app.past_seasons", _exc, level="debug")
     market_row = board_row_for(sport, prof["name"] or pick["name"], mk,
                                nxt=nxt, team_name=prof.get("team_name"))
     vals = [v for g in games
@@ -5697,7 +5746,27 @@ def _reset_key():
     st.session_state.key_msg = ("success", "Removed. Back to the key in the server settings.")
 
 
+def _warehouse_status_line():
+    """One line on whether past seasons can be loaded from the GitHub warehouse."""
+    if not warehouse_store.token():
+        st.caption("Past seasons: add a read-only WAREHOUSE_TOKEN to the app's secrets to load "
+                   "them from the GitHub warehouse (Check a prop → Past seasons).")
+        return
+    if st.button("Check the past-seasons warehouse", key="wh_check"):
+        warehouse_store.manifest(force=True)
+    s = warehouse_store.status()
+    if s["loaded"]:
+        st.caption(f"Past seasons: connected · {s['files']} files, {s['rows']:,} rows "
+                   f"(built {str(s['created_at'] or '')[:10]}).")
+    elif s["error"]:
+        st.caption(f"Past seasons: token set but the warehouse couldn't be read ({s['error']}).")
+
+
 def settings_tab():
+    try:
+        _warehouse_status_line()
+    except Exception as _exc:
+        core.log_fail("app.warehouse_status", _exc, level="debug")
     st.subheader("🎨 Appearance")
     st.caption("Look and text size for this app on your phone. Saved "
                "with your other settings, so it follows you.")
