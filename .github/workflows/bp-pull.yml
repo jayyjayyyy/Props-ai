@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: "17 16,21,23 * * *"   # about 11 AM, 4 PM and 6 PM Eastern, before tip-offs
   workflow_dispatch:
+    inputs:
+      discover:
+        description: "Market ids to probe once, e.g. NFL:95-130 (each id is one request)"
+        required: false
+        default: ""
+      sports:
+        description: "Sports to pull this run (default NBA,NFL)"
+        required: false
+        default: ""
 
 concurrency:
   group: bp-pull
@@ -26,4 +35,5 @@ jobs:
           BETTINGPROS_API_KEY: ${{ secrets.BETTINGPROS_API_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-          BP_SPORTS: ${{ vars.BP_SPORTS }}
+          BP_SPORTS: ${{ github.event.inputs.sports || vars.BP_SPORTS }}
+          BP_DISCOVER: ${{ github.event.inputs.discover }}

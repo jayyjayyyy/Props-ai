@@ -26,6 +26,8 @@ from names import player_key
 API_URL = "https://api.bettingpros.com/v3/props"
 SETTING_MARKETS = "bp_market_ids_v1"     # {"NBA": [157, ...], "NFL": [...]}
 SETTING_BUDGET = "bp_request_budget_v1"  # {"day": "YYYY-MM-DD", "used": n}
+SETTING_MAP = "bp_market_map_v1"         # {"NBA": {"157": "Rebounds"}, ...}, worked out by matching lines
+SETTING_DISCOVERY = "bp_discovery_v1"    # {"NFL": {"101": 37, ...}}: props each id returned when probed
 DEFAULT_MARKETS = {"NBA": [157]}         # the one id the docs show
 DAILY_CAP = 90                           # under the Free/Plus 100 a day, room for retries
 TABLE = "props_bp_projections"
@@ -100,6 +102,17 @@ def over_prob(row):
     return p if row["rec_side"] == "over" else 1 - p
 
 
+def as_obj(v):
+    """A saved setting as a dict: props_settings can hand values back as JSON text."""
+    if isinstance(v, str):
+        import json as _json
+        try:
+            v = _json.loads(v)
+        except ValueError:
+            return {}
+    return v if isinstance(v, dict) else {}
+
+
 def budget_left(state, today, cap=DAILY_CAP):
     used = state.get("used", 0) if isinstance(state, dict) and state.get("day") == today else 0
     return max(cap - int(used or 0), 0)
@@ -119,15 +132,17 @@ def market_ids(setting_value, sport):
     return list(DEFAULT_MARKETS.get(sport, []))
 
 
-def infer_market_map(bp_rows, our_rows, min_matches=15, min_share=0.8):
+def infer_market_map(bp_rows, our_rows, min_matches=15, min_lead=2.0):
     """{market_id: our market name} where their lines agree with ours.
 
     our_rows: dicts with sport, pkey, market, line from our saved boards. For
     each BettingPros id we count, per our market, how many of their
     (player, line) pairs we also offered at the same line (within half a
-    point). An id is mapped only when one market holds at least min_share of
-    its matches and there are at least min_matches, so a coincidence
-    never maps a market.
+    point). An id is mapped only when its top market has at least
+    min_matches and at least min_lead times the runner-up. Low lines (2.5,
+    3.5) repeat across stats by chance, so a share rule fails on real data:
+    the first real pull (Dec 19) matched id 157 to Rebounds 26 times,
+    Assists 7, Points 6.
     """
     ours = {}
     for r in our_rows:
@@ -142,18 +157,144 @@ def infer_market_map(bp_rows, our_rows, min_matches=15, min_share=0.8):
                 counts[b["market_id"]][mkt] += 1
     out = {}
     for mid, by in counts.items():
-        tot = sum(by.values())
-        best, n = max(by.items(), key=lambda kv: kv[1])
-        if n >= min_matches and n / tot >= min_share:
+        ranked = sorted(by.items(), key=lambda kv: -kv[1])
+        best, n = ranked[0]
+        second = ranked[1][1] if len(ranked) > 1 else 0
+        if n >= min_matches and n >= min_lead * second:
             out[mid] = best
     return out
 
 
-def fetch(sport, market_id, key, timeout=20):
-    """One /v3/props call. Raises on HTTP errors; never logs the key."""
+def parse_range(spec):
+    """"NFL:95-130,NBA:150-165" -> {"NFL": [95..130], "NBA": [150..165]}; bad parts skipped."""
+    out = {}
+    for part in (spec or "").split(","):
+        if ":" not in part:
+            continue
+        sport, rng = part.split(":", 1)
+        lo, _, hi = rng.partition("-")
+        if lo.strip().isdigit() and (hi or lo).strip().isdigit():
+            a, b = int(lo), int(hi or lo)
+            if 0 < a <= b and b - a <= 60:
+                out.setdefault(sport.strip().upper(), []).extend(range(a, b + 1))
+    return out
+
+
+def merge_map(saved, sport, found):
+    """Saved market map with this sport's newly matched ids added (strings as keys)."""
+    out = {k: dict(v) for k, v in (saved or {}).items() if isinstance(v, dict)}
+    out.setdefault(sport, {}).update({str(k): v for k, v in found.items()})
+    return out
+
+
+def lookup_index(rows, market_map):
+    """{(sport, our market, pkey, line): latest row} for showing their pick on a card."""
+    idx = {}
+    for r in rows:
+        mkt = (market_map.get(r.get("sport")) or {}).get(str(r.get("market_id")))
+        if not mkt or r.get("line") is None:
+            continue
+        k = (r["sport"], mkt, r.get("pkey"), float(r["line"]))
+        if k not in idx or str(r.get("fetched_at")) > str(idx[k].get("fetched_at")):
+            idx[k] = r
+    return idx
+
+
+def card_note(card, idx):
+    """Short text for a prop card, or "" when BettingPros has nothing on this exact line."""
+    try:
+        k = (card.get("sport"), card.get("market"), player_key(card.get("selection") or ""),
+             float(card.get("point")))
+    except (TypeError, ValueError):
+        return ""
+    b = idx.get(k)
+    if not b or b.get("rec_side") not in ("over", "under") or b.get("prob") is None:
+        return ""
+    side = (card.get("side") or "").lower()
+    rec = b["rec_side"]
+    stars = f" · {int(b['bet_rating'])}/5" if b.get("bet_rating") is not None else ""
+    agree = "agrees" if side == rec else "leans the other way" if side in ("over", "under") else ""
+    return (f"BettingPros: {rec.title()} {b['prob'] * 100:.0f}%{stars}"
+            + (f" ({agree})" if agree else ""))
+
+
+def reply_meta(payload, limit=400):
+    """The reply's fields other than props (paging hints), as short text, for the discovery log."""
+    if not isinstance(payload, dict):
+        return ""
+    import json as _json
+    meta = {k: v for k, v in payload.items() if k != "props"}
+    return _json.dumps(meta, default=str)[:limit]
+
+
+PAGE_SIZE = 100   # the API defaults to 20 a page (its reply echoes limit and page)
+MAX_PAGES = 3
+
+
+def slate_date(now_utc):
+    """The day whose games a pull is for, in Eastern time: from 9 PM on, that is tomorrow."""
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+    et = now_utc.astimezone(ZoneInfo("America/New_York"))
+    return (et + timedelta(days=1 if et.hour >= 21 else 0)).strftime("%Y-%m-%d")
+
+
+def fetch(sport, market_id, key, timeout=20, page=None, limit=PAGE_SIZE, date=None):
+    """One /v3/props call (market_id None asks without one). Raises on HTTP errors; never logs the key."""
     import requests
-    r = requests.get(API_URL, params={"sport": sport, "market_id": market_id},
-                     headers={"x-api-key": key}, timeout=timeout)
+    params = {"sport": sport}
+    if market_id is not None:
+        params["market_id"] = market_id
+    if page:
+        params["page"] = page
+    if limit:
+        params["limit"] = limit
+    if date:
+        params["date"] = date
+    r = requests.get(API_URL, params=params, headers={"x-api-key": key}, timeout=timeout)
     if r.status_code >= 400:
-        raise requests.HTTPError(f"BettingPros HTTP {r.status_code}", response=r)
+        err = requests.HTTPError(f"BettingPros HTTP {r.status_code}", response=r)
+        err.status_code = r.status_code
+        raise err
     return r.json()
+
+
+def history_index(rows, market_map):
+    """{(sport, our market, pkey, line): [(fetched_at, over chance), ...] oldest first}."""
+    idx = {}
+    for r in rows:
+        mkt = (market_map.get(r.get("sport")) or {}).get(str(r.get("market_id")))
+        p = over_prob(r)
+        if not mkt or p is None or r.get("line") is None or not r.get("fetched_at"):
+            continue
+        idx.setdefault((r["sport"], mkt, r.get("pkey"), float(r["line"])), []).append(
+            (str(r["fetched_at"]).replace(" ", "T"), p))
+    for v in idx.values():
+        v.sort()
+    return idx
+
+
+def over_before(idx, row):
+    """BettingPros' Over chance on this graded row's exact line, from their last pull before tip."""
+    try:
+        k = (row.get("sport"), row.get("market"), player_key(row.get("selection") or ""),
+             float(row.get("point")))
+    except (TypeError, ValueError):
+        return None
+    tip = str(row.get("commence_time") or "").replace(" ", "T")
+    if not tip:
+        return None
+    from datetime import datetime
+    try:
+        t_tip = datetime.fromisoformat(tip.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    best = None
+    for at, p in idx.get(k, []):
+        try:
+            t = datetime.fromisoformat(at.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if t < t_tip:
+            best = p
+    return best

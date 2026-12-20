@@ -11,16 +11,59 @@ Needs SUPABASE_URL, SUPABASE_KEY, BETTINGPROS_API_KEY.
 import os
 os.environ.setdefault("PROPS_JOB", "1")
 import sys
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import bettingpros as bp  # noqa: E402
 import core  # noqa: E402
 
 SPORTS = [s.strip() for s in (os.environ.get("BP_SPORTS") or "NBA,NFL").split(",") if s.strip()]
+DISCOVER_MIN_ROWS = 5   # an id that returns fewer props when probed is not worth a request a day
+PAUSE_S = float(os.environ.get("BP_PAUSE_S") or 1.5)   # back-to-back calls got errors on Dec 19
 
 
-def run(now=None, fetch=bp.fetch, sb=None, setting=None, save_setting=None):
+def _our_lines(sports, now, sb):
+    """(sport, pkey, market, line) we priced: upcoming saved boards plus two weeks of graded props."""
+    from names import player_key
+    out = []
+    lo, hi = (now - timedelta(hours=6)).isoformat(), (now + timedelta(hours=40)).isoformat()
+    for sport in sports:
+        boards = sb("GET", "props_board", params={
+            "select": "rows", "sport": f"eq.{sport}",
+            "and": f"(commence_time.gte.{lo},commence_time.lte.{hi})", "limit": "40"}) or []
+        for b in boards:
+            for r in core.unpack_board_rows((b or {}).get("rows")) or []:
+                if isinstance(r, dict) and r.get("point") is not None and r.get("selection"):
+                    out.append({"sport": sport, "pkey": player_key(r["selection"]),
+                                "market": r.get("market"), "line": r["point"]})
+        since = (now - timedelta(days=14)).isoformat()
+        got = sb("GET", "props_outcomes", params={
+            "select": "selection,market,point", "sport": f"eq.{sport}", "side": "eq.Over",
+            "commence_time": f"gte.{since}", "limit": "20000"}) or []
+        out += [{"sport": sport, "pkey": player_key(g["selection"]), "market": g["market"],
+                 "line": g["point"]} for g in got if g.get("point") is not None and g.get("selection")]
+    return out
+
+
+def _update_map(sports, now, sb, setting, save_setting):
+    """Work out which of our markets each BettingPros id is, from three days of their rows."""
+    since = (now - timedelta(days=3)).isoformat()
+    ours = _our_lines(sports, now, sb)
+    saved = bp.as_obj(setting(bp.SETTING_MAP))
+    for sport in sports:
+        theirs = sb("GET", bp.TABLE, params={
+            "select": "sport,market_id,pkey,line", "sport": f"eq.{sport}",
+            "fetched_at": f"gte.{since}", "limit": "20000"}) or []
+        found = bp.infer_market_map([{**t, "line": float(t["line"])} for t in theirs],
+                                    [o for o in ours if o["sport"] == sport])
+        if found:
+            saved = bp.merge_map(saved, sport, found)
+    save_setting(bp.SETTING_MAP, saved)
+    return saved
+
+
+def run(now=None, fetch=bp.fetch, sb=None, setting=None, save_setting=None, discover=None):
     sb = sb or core.sb
     setting = setting or core.setting
     save_setting = save_setting or core.save_setting
@@ -32,31 +75,99 @@ def run(now=None, fetch=bp.fetch, sb=None, setting=None, save_setting=None):
     today = now.strftime("%Y-%m-%d")
     stamp = now.replace(microsecond=0).isoformat()
     slot = now.strftime("%Y-%m-%dT%H")
-    budget = setting(bp.SETTING_BUDGET) or {}
-    markets = setting(bp.SETTING_MARKETS)
+    budget = bp.as_obj(setting(bp.SETTING_BUDGET))
+    markets = bp.as_obj(setting(bp.SETTING_MARKETS))
+    probe = bp.parse_range(os.environ.get("BP_DISCOVER", "") if discover is None else discover)
     saved = calls = 0
     errors = []
-    for sport in SPORTS:
-        for mid in bp.market_ids(markets, sport):
+    seen = {}
+
+    meta = {}
+
+    day = bp.slate_date(now) if os.environ.get("BP_USE_DATE", "1") != "0" else None
+    date_ok = {}   # sport -> False once a dated call came back empty (then ask without it)
+
+    def one(sport, mid, pages=1):
+        """Fetch up to `pages` pages of one market; rows saved, or None if the first call failed."""
+        nonlocal budget, calls, saved
+        got = None
+        for page in range(1, pages + 1):
             if bp.budget_left(budget, today) <= 0:
                 errors.append("daily request budget used up")
                 break
             budget = bp.budget_spend(budget, today)
+            if calls and PAUSE_S > 0 and fetch is bp.fetch:
+                time.sleep(PAUSE_S)
             calls += 1
             try:
-                rows = bp.parse_props(fetch(sport, mid, key), sport, stamp)
+                kw = {} if page == 1 else {"page": page}
+                if day and date_ok.get(sport, True) and fetch is bp.fetch:
+                    kw["date"] = day
+                payload = fetch(sport, mid, key, **kw)
+                rows = bp.parse_props(payload, sport, stamp)
+                if not rows and page == 1 and "date" in kw and sport not in date_ok:
+                    # first dated call empty: the filter may not work that way; ask without it
+                    date_ok[sport] = False
+                    errors.append(f"{sport}: date filter returned nothing; asking without it")
+                    if bp.budget_left(budget, today) <= 0:
+                        break
+                    budget = bp.budget_spend(budget, today)
+                    calls += 1
+                    time.sleep(PAUSE_S)
+                    kw.pop("date")
+                    payload = fetch(sport, mid, key, **kw)
+                    rows = bp.parse_props(payload, sport, stamp)
+                elif rows and "date" in kw:
+                    date_ok[sport] = True
+                meta[f"{sport} {mid} p{page}"] = bp.reply_meta(payload)
             except Exception as exc:  # one market failing never stops the rest
-                errors.append(f"{sport} {mid}: {type(exc).__name__}")
-                continue
+                code = getattr(exc, "status_code", None)
+                errors.append(f"{sport} {mid} p{page}: {type(exc).__name__}" + (f" {code}" if code else ""))
+                meta[f"{sport} {mid} p{page}"] = f"error {code or type(exc).__name__}"
+                break
             for r in rows:
                 r["slot"] = slot
             for i in range(0, len(rows), 500):
                 sb("POST", bp.TABLE, params={"on_conflict": "sport,market_id,pkey,line,slot"},
                    json=rows[i:i + 500], prefer="resolution=ignore-duplicates,return=minimal")
             saved += len(rows)
+            got = (got or []) + rows
+            if len(rows) < 20:   # short page: nothing more (20 is the API's smallest page)
+                break
+        return got
+
+    # Discovery: probe a range of ids once; keep the ones that answer with props.
+    if probe:
+        found = bp.as_obj(setting(bp.SETTING_DISCOVERY))
+        for sport, ids in probe.items():
+            counts = found.setdefault(sport, {})
+            for mid in ids:
+                rows = one(sport, mid)
+                if rows is None:
+                    continue
+                counts[str(mid)] = len([r for r in rows if r["market_id"] == mid])
+                seen.setdefault(sport, set()).add(mid)
+            keep = sorted(int(k) for k, n in counts.items() if n >= DISCOVER_MIN_ROWS)
+            if keep:
+                markets[sport] = sorted(set(bp.market_ids(markets, sport)) | set(keep))
+        found["_last_probe"] = {"at": stamp, "replies": meta, "errors": errors[:40]}
+        save_setting(bp.SETTING_DISCOVERY, found)
+        save_setting(bp.SETTING_MARKETS, markets)
+
+    for sport in SPORTS:
+        for mid in bp.market_ids(markets, sport):
+            if mid not in seen.get(sport, ()):
+                one(sport, mid, pages=bp.MAX_PAGES)
     save_setting(bp.SETTING_BUDGET, budget)
-    print(f"BettingPros: {calls} requests, {saved} rows" + (f"; {'; '.join(errors)}" if errors else ""))
-    return {"saved": saved, "requests": calls, "errors": errors}
+    mapped = {}
+    if saved:
+        try:
+            mapped = _update_map(SPORTS, now, sb, setting, save_setting)
+        except Exception as exc:  # the rows are saved; the map is redone next run
+            errors.append(f"map: {type(exc).__name__}")
+    print(f"BettingPros: {calls} requests, {saved} rows; markets {markets}; map {mapped}"
+          + (f"; {'; '.join(errors)}" if errors else ""))
+    return {"saved": saved, "requests": calls, "errors": errors, "markets": markets, "map": mapped}
 
 
 if __name__ == "__main__":
