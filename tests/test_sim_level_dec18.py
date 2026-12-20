@@ -304,7 +304,7 @@ def _row(sport="NBA", market="Points", pulled="2026-12-16T18:00:00+00:00", v=Non
 
 def test_generation_stamp_and_filter():
     assert nba.VERSION == 3 and nhl.VERSION >= 3
-    assert engine.SIM_VERSION == {"NBA": 3, "NHL": 6, "NFL": 4}
+    assert engine.SIM_VERSION == {"NBA": 3, "NHL": 6, "NFL": 7}
     assert sim_cal.MIN_SIM_V == engine.SIM_VERSION
     with open(os.path.join(ROOT, "core.py"), encoding="utf-8") as fh:
         assert '"_meta_sim_v": sim.get("v")' in fh.read()
@@ -491,11 +491,13 @@ def test_nfl_unlisted_players_take_their_share():
 
 def test_nfl_defaults_and_generation():
     from bsim import nfl
-    assert nfl.VERSION == 4 and engine.SIM_VERSION["NFL"] == 4
+    assert nfl.VERSION == 7 and engine.SIM_VERSION["NFL"] == 7
     assert nfl.OLD_SHAPE["othT"] == 0.0 and nfl.OLD_SHAPE["prW"] == 1.0 and nfl.OLD_SHAPE["catchScale"] == 1.0
     assert (nfl.DEFAULTS["othT"], nfl.DEFAULTS["othC"], nfl.DEFAULTS["defTd"]) == (0.13, 0.085, 0.10)
+    assert (nfl.DEFAULTS["catchScale"], nfl.DEFAULTS["cmpScale"]) == (1.0, 0.965)
     new, old = _nfl_sums(), _nfl_sums(**nfl.OLD_SHAPE)
-    assert new["rec"] < 0.88 * old["rec"] and new["car"] < 0.95 * old["car"] and new["td"] < 0.85 * old["td"]
+    # Catches: 13% of targets to unlisted players, the receivers' own catch rate (1.0 since Dec 20).
+    assert new["rec"] < 0.92 * old["rec"] and new["car"] < 0.95 * old["car"] and new["td"] < 0.85 * old["td"]
     assert abs(new["total"] - old["total"]) < 1.5              # the game itself barely moves
     # The pass rate keeps half its gap to the league: a pass-heavy team throws a little less.
     D, g = _nfl_fixture()
@@ -541,13 +543,15 @@ def test_correction_curves_match_the_fixed_sims():
     assert {k: list(v) for k, v in sim_cal.DEFAULT_CAL.items()} == {k: list(v) for k, v in dfs.CAL.items()}
     # The old leans made up for sims that ran low (NBA threes, NHL points) or high (NFL catches).
     # With the level fixed they would now push the other way, so they are close to zero.
-    for k, (was, now) in {"fg3m": (0.151, 0.087), "hpts": (0.164, 0.015), "rec": (-0.167, 0.15),
+    for k, (was, now) in {"fg3m": (0.151, 0.087), "hpts": (0.164, 0.015), "rec": (-0.167, 0.08),
                           "ryds+recyds": (-0.17, 0.013), "ptd": (-0.156, 0.012)}.items():
         assert dfs.OLD_CAL[k][0] == was and dfs.CAL[k][0] == now
-    # NFL catches (Dec 20 refit, sim version 4): players who played beat the sim's median 56% of
-    # the time in 2024-25 and again in the held-out 2026 weeks, so its lean is no longer near zero.
-    assert 0.1 < dfs.CAL["rec"][0] <= 0.2 and 0.52 < dfs.calibrate(0.5, "rec") < 0.55
-    small = [k for k in dfs.CAL if k not in ("td", "hsv", "hg", "hhit", "rec")]
+    # NFL catches (Dec 20 refit, sim version 5): players who played beat the sim's median about
+    # 53% of the time in 2024-25 and in the held-out 2026 weeks.
+    assert 0.05 < dfs.CAL["rec"][0] <= 0.2 and 0.51 < dfs.calibrate(0.5, "rec") < 0.55
+    # NFL passing yards (version 7): real results beat the sim's median 55-57% of the time.
+    assert 0.15 <= dfs.CAL["pyds"][0] <= 0.3
+    small = [k for k in dfs.CAL if k not in ("td", "hsv", "hg", "hhit", "rec", "pyds")]
     # Hits: three seasons of walk-forward close calls ran 1.5-3.6 points over (Dec 19 refit).
     assert -0.12 < dfs.CAL["hhit"][0] < -0.09
     assert all(abs(dfs.CAL[k][0]) <= 0.1 for k in small), [(k, dfs.CAL[k][0]) for k in small]

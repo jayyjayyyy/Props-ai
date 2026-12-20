@@ -240,19 +240,78 @@ def test_void_days_are_left_out_of_a_players_own_line():
 
 
 def test_nfl_generation_and_leans():
-    assert nfl.VERSION == 4 == engine.SIM_VERSION["NFL"] == sim_cal.MIN_SIM_V["NFL"]
+    assert nfl.VERSION == 7 == engine.SIM_VERSION["NFL"] == sim_cal.MIN_SIM_V["NFL"]
     assert nfl.DEFAULTS["shareFix"] and nfl.DEFAULTS["idleVoid"]
     assert not nfl.OLD_SHAPE["shareFix"] and not nfl.OLD_SHAPE["idleVoid"]
-    # Players who played beat the fixed sim's median: catches most, receiving and passing yards
-    # a little, rushing yards slightly less than half the time.
+    # Players who played beat the fixed sim's median a little more than half the time on catches,
+    # receiving and passing yards, a little less than half on rushing yards.
     lean = {k: dfs.CAL[k][0] for k in ("rec", "recyds", "pyds", "ryds")}
-    assert lean["rec"] > lean["pyds"] > lean["recyds"] > 0 > lean["ryds"]
+    assert min(lean["rec"], lean["recyds"], lean["pyds"]) > 0 > lean["ryds"] and lean["rec"] > lean["recyds"]
     assert {k: list(v) for k, v in sim_cal.DEFAULT_CAL.items()} == {k: list(v) for k, v in dfs.CAL.items()}
     # Slopes were not touched.
     for k in ("rec", "recyds", "pyds", "ryds"):
         assert dfs.CAL[k][1:] == {"rec": [0.445, 0.746], "recyds": [0.436, 0.661], "pyds": [0.681, 0.681],
                                   "ryds": [0.49, 0.623]}[k]
 
+
+def test_receivers_catch_their_own_rate_and_completions_stay_level():
+    D, g = _fixture()
+    old = nfl.simulate(D, g, n=12000, seed=11, catchScale=0.96, cmpScale=1.0)["sides"][0]
+    new = nfl.simulate(D, g, n=12000, seed=11)["sides"][0]
+    rec = lambda s: sum(float(np.mean(st["rec"])) for j, st in enumerate(s["stats"]) if j != s["qbIdx"])
+    yds = lambda s: sum(float(np.mean(st["recyds"])) for j, st in enumerate(s["stats"]) if j != s["qbIdx"])
+    assert 1.03 < rec(new) / rec(old) < 1.05           # catches: 1.0 / 0.96 of the rate
+    assert abs(yds(new) / yds(old) - 1) < 0.02          # receiving yards do not depend on it
+    q = new["qbIdx"]
+    cmp_new, cmp_old = float(np.mean(new["stats"][q]["cmp"])), float(np.mean(old["stats"][q]["cmp"]))
+    assert abs(cmp_new / cmp_old - 1) < 0.015           # completions keep their level
+
+
+def test_targets_lean_toward_top_receivers_within_each_position():
+    D, g = _fixture()
+    flat = nfl.simulate(D, g, n=8000, seed=11, tgtPowPos={})["sides"][0]
+    new = nfl.simulate(D, g, n=8000, seed=11)["sides"][0]
+    act = new["c"]["active"]
+    pos = lambda p: "RB" if p["pos"] == "FB" else p["pos"]
+    for grp, up in (("WR", True), ("RB", False)):
+        idx = [j for j, p in enumerate(act) if pos(p) == grp and flat["tgtSh"][j] > 0]
+        top = max(idx, key=lambda j: flat["tgtSh"][j])
+        assert (new["tgtSh"][top] > flat["tgtSh"][top]) == up
+        # The group's share of the team's targets does not change.
+        assert abs(sum(new["tgtSh"][j] for j in idx) - sum(flat["tgtSh"][j] for j in idx)) < 1e-9
+    assert nfl.DEFAULTS["recentW"] == 0.2 and nfl.OLD_SHAPE["recentW"] == 0.4
+
+
+def test_unlisted_receivers_get_fewer_yards_a_catch():
+    D, g = _fixture()
+    old = nfl.simulate(D, g, n=8000, seed=11, othYpr=0.92, recScale=1.0)["sides"][0]
+    new = nfl.simulate(D, g, n=8000, seed=11)["sides"][0]
+    q = new["qbIdx"]
+    listed = lambda s: sum(float(np.mean(st["recyds"])) for j, st in enumerate(s["stats"]) if j != q)
+    qb = lambda s: float(np.mean(s["stats"][q]["pyds"]))
+    assert 1.015 < listed(new) / listed(old) < 1.025       # listed receivers +2%
+    assert qb(new) < qb(old)                               # the quarterback loses the unlisted excess
+
+
+def test_receptions_are_a_default_nfl_market():
+    import core
+    from jobs import pull
+    default = core.PROP_MARKETS["NFL"][:core.DEFAULT_PROPS["NFL"]]
+    assert "player_receptions" in default and core.MARKET_NAMES["player_receptions"] == "Receptions"
+    assert {"player_pass_yds", "player_rush_yds", "player_reception_yds", "player_anytime_td"} <= set(default)
+    assert "player_receptions" in pull.sched_markets("NFL")
+    # A saved list that is the old default picks up receptions once; a list someone chose is left alone.
+    old = ["player_pass_yds", "player_rush_yds", "player_reception_yds", "player_anytime_td"]
+    up = core.upgrade_saved_markets("NFL", list(old))
+    assert up[:4] == old and "player_receptions" in up
+    assert core.upgrade_saved_markets("NFL", up) == up
+    mine = ["player_rush_yds"]
+    assert core.upgrade_saved_markets("NFL", mine) == mine
+    assert core.upgrade_saved_markets("NBA", ["player_points"]) == ["player_points"]
+    assert core.upgrade_saved_markets("NFL", None) is None
+    # The sim and grading know the market.
+    assert dfs.MARKET_KEY["NFL"]["Receptions"] == "rec"
+    assert core.STAT_KEYS["Receptions"] == ["receptions"]
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):

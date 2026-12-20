@@ -44,6 +44,18 @@ def main(argv=None):
             sys.path.insert(0, p)
     only = set(argv or [])
     compile_failed = compile_all()
+    # Tests never read the live history warehouse. With a GitHub token in the environment
+    # (GITHUB_TOKEN / GH_TOKEN) and network access, warehouse_store would download the real
+    # release and five tests saw real seasons instead of their fixtures; on CI the request
+    # happened to fail, so they passed there. A test that wants data passes its own get=.
+    try:
+        import warehouse_store as _ws
+
+        def _no_network(*_a, **_k):
+            raise RuntimeError("tests do not read the live warehouse")
+        _ws._get = _no_network
+    except Exception:
+        pass
     failed, ran = [], 0
     for path in sorted(glob.glob(os.path.join(HERE, "test_*.py"))):
         name = os.path.basename(path)[:-3]

@@ -7895,6 +7895,10 @@ with st.sidebar:
     _markets_pref = _prefs.get("markets") \
         if isinstance(_prefs.get("markets"), dict) else {}
     _saved_mk = _markets_pref.get(f"{sport}:{profile_name}")
+    try:
+        _saved_mk = core.upgrade_saved_markets(sport, _saved_mk)
+    except Exception:
+        pass
     if isinstance(_saved_mk, list):
         _prop_default = [m for m in _saved_mk if m in _prop_opts]
     ui_guard.repair_choices_state(

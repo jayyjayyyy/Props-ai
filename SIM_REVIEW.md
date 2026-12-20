@@ -1080,3 +1080,51 @@ Not checked against live lines: the public nflverse files reachable from the bui
 a different week-16 schedule from the live board, so today's lines could not be replayed. On the
 live board the sim's median sat at 71% of the rushing line and 81% of the receiving line; this
 fix closes roughly 5 points of that. The rest is the books pricing roles that changed this week.
+
+### NFL catches and receptions (Dec 20 2026, later; sim version 5)
+
+Split by what goes into a catch, receivers who played (2024-26 walk-forward): the team's total
+targets match real games, but the sim gave every target band 2-3 points too low a catch rate
+(7.5+ targets 61.9% vs 64.7%, tight ends 69.8% vs 71.4%, backs 76.6% vs 79.3%). `catchScale` 0.96
+had been fitted on every listed player, including those who never got into the game.
+
+| Receptions (players who played) | 2024-25 before | after | 2026 before | after |
+|---|---|---|---|---|
+| 7.5+ targets, level | -9.9% | -6.1% | -9.4% | -5.6% |
+| TE 3.5-5.5 targets, level | -9.1% | -5.4% | -0.6% | +3.6% |
+| All receivers, CRPS | 1.1079 | 1.1040 | 1.0589 | 1.0541 |
+| Receiving yards, CRPS | 14.913 | 14.897 | 14.843 | 14.811 |
+
+`catchScale` is 1.0. With it, quarterback completions ran about 4% high, so `cmpScale` 0.965
+holds them where they were (-0.7% / +0.8% after). The catches lean in `dfs.CAL` went 0.15 to 0.08
+(players who played beat the new median 53.6% / 53.2%). Pass-catching backs with 3.5+ targets now
+run 9% high on catches; that and the top receivers' remaining 5-6% are a matter of how targets are
+split by position, and the two ways tried (more weight on the top shares; a no-show's touches to
+his teammates) each made the held-out season worse somewhere, so neither ships.
+
+Receptions are a default market on the game screen's NFL pull (the scheduled pull took them from
+#177). A saved market list that is exactly the old default picks them up once; a list chosen by
+hand is left alone. Graded receptions show in the record's "By market" breakdowns like any other.
+
+### NFL targets by position and recent form (Dec 20 2026, version 6)
+
+Swept on the same walk-forward (2024-25 fitted, 2026 held out, CRPS per stat and role):
+usage noise 0.35 / 0.55, rushing noise 5 / 8 and the recent-form weight 0 to 0.6. Only the
+recent-form weight helped in both periods: 0.1, 0.2 and 0.3 all beat the shipped 0.4, and 0.2
+was best held out (-0.32% average CRPS, lower in 9 of 11 stat groups). It is 0.2.
+
+`tgtPowPos` then leans each position group's targets toward its top wide receivers (power 1.15)
+and tight ends (1.1) and away from its top pass-catching backs (0.85), keeping each group's total.
+A stronger lean (1.25 / 1.2 / 0.75) was worse held out.
+
+| Players who played, level (sim / actual) | Start of Dec 20, 2024-25 | now | Start of Dec 20, 2026 | now |
+|---|---|---|---|---|
+| 7.5+ targets: catches | -13.8% | -2.5% | -11.8% | +0.5% |
+| 7.5+ targets: rec yds | -12.6% | -5.0% | -13.8% | -5.9% |
+| 5.5-7.5 targets: rec yds | -6.6% | -1.1% | -8.9% | -4.0% |
+| RB 10+ carries: rush yds | -6.2% | -1.1% | -6.6% | -1.4% |
+| QB: pass yds | +1.1% | +1.2% | +1.7% | +1.7% |
+
+CRPS for 7.5+ target receivers' yards 23.24 -> 22.71 (fitted) and 26.81 -> 26.24 (held out). The
+NFL leans in `dfs.CAL` were checked against the new sim and sit between the fitted and held-out
+values, so they stay. Rerun with `scripts/nfl_role_walkforward.py`.

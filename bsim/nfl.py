@@ -168,15 +168,37 @@ def _cat(rng, W, mask):
 # 4% from a lead back and gave it to the small roles), and idleVoid prices his line on the games he
 # plays (a prop is void when he does not). Lead backs' rushing yards went from 6.3% / 6.7% low to
 # 0.9% / 1.5% low, receivers with 5.5+ targets from 7-13% low to 3-9% low, CRPS lower in both.
+# Dec 20 2026, later (version 5): catchScale 0.96 -> 1.0. Receivers who played caught 2-3 points
+# more of their targets than the sim gave them in every target band (7.5+ targets: 64.7% vs
+# 61.9%). The 0.96 had been fitted on every listed player, including the ones who never got into
+# the game. Receptions CRPS lower in 2024-25 and in the held-out 2026 weeks (1.108 -> 1.104,
+# 1.059 -> 1.054); receiving yards do not depend on it. Quarterback completions would then run
+# about 4% high (the catches the listed players gain are not all extra completions), so
+# cmpScale 0.965 keeps completions where they were. Tried and dropped: concentrating targets on
+# the top receivers (fixed the top band, worse pooled on the held-out season) and handing a
+# no-show's touches to his teammates (overshot the small roles).
+# Version 6 (same day): recentW 0.4 -> 0.2 (a player's last few games counted less against his
+# season; CRPS lower in 9 of 11 stat groups on the held-out 2026 weeks, 0.1-0.3 all beat 0.4 in
+# both periods) and tgtPowPos: within each position, targets lean toward the top wide receivers
+# (1.15) and tight ends (1.1) and away from the top pass-catching backs (0.85). Top receivers'
+# catches went from about 6% short to 2% short (2024-25 and 2026), backs with 3.5+ targets from 9%
+# to 6% high; pooled CRPS -0.17% fitted, -0.29% held out.
+# Version 7: receivers too small to be listed averaged 15.9 yards a catch in the sim and 10.1 in
+# the games (2024-26), which put about 5 yards a team-game too many on the quarterback and too few
+# on the listed receivers. othYpr 0.92 -> 0.70 of the listed rate, recScale 1.02 for the listed:
+# quarterback passing yards +1.1% / +1.8% -> -0.5% / +0.1% (2024-25 / 2026), every receiver band
+# about 2 points closer, CRPS level.
 # OLD_SHAPE is the set before the Dec 18 pass, kept so scripts can replay it side by side.
 OLD_SHAPE = {"othT": 0.0, "othC": 0.0, "othTd": 0.0, "othRtd": 0.0, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
-             "effW": 1.0, "prW": 1.0, "defTd": 0.0, "catchScale": 1.0, "idle": (0.0, 0.0), "vacPos": 0.5,
+             "effW": 1.0, "prW": 1.0, "defTd": 0.0, "catchScale": 1.0, "cmpScale": 1.0, "idle": (0.0, 0.0), "vacPos": 0.5,
+             "recentW": 0.4, "tgtPowPos": {}, "othYpr": 0.92, "recScale": 1.0,
              "qbExit": 0.028, "catchSd": 0.75, "anchorPrice": False, "shareFix": False, "idleVoid": False}
 DEFAULTS = {"othT": 0.13, "othC": 0.085, "othTd": 0.135, "othRtd": 0.05, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
-            "effW": 1.0, "prW": 0.5, "defTd": 0.10, "catchScale": 0.96, "idle": (0.07, 0.03), "vacPos": 0.25,
+            "effW": 1.0, "prW": 0.5, "defTd": 0.10, "catchScale": 1.0, "cmpScale": 0.965, "idle": (0.07, 0.03), "vacPos": 0.25,
+            "recentW": 0.2, "tgtPowPos": {"WR": 1.15, "TE": 1.1, "RB": 0.85}, "othYpr": 0.70, "recScale": 1.02,
             "qbExit": 0.055, "catchSd": 0.6, "anchorPrice": True, "shareFix": True, "idleVoid": True}
-OTH_YPR = 0.92          # an unlisted receiver's yards per catch next to the listed ones'
-VERSION = 4             # bumped when the level changes enough that old graded results no longer describe it (4: Dec 20 2026)
+OTH_YPR = 0.92          # an unlisted receiver's yards per catch next to the listed ones' (pre-Dec 20; DEFAULTS["othYpr"])
+VERSION = 7             # bumped when the level changes enough that old graded results no longer describe it (7: Dec 20 2026, unlisted yards)
 
 def _mean_keeping(share, noise, rounds=3):
     """Weights that keep each player's average share where it was set.
@@ -215,14 +237,14 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
         from .common import game_seed
         seed = game_seed("NFL", g.get("id"), g.get("home"), g.get("away"), g.get("day"))
     rng = np.random.default_rng(seed)
-    RW = opts.get("recentW", 0.4)
+    RW = float(opts.get("recentW", DEFAULTS["recentW"]))
     TN = opts.get("teamNoise", 0.1)
     UN = opts.get("usageNoise", 0.45)
     RN = opts.get("rushNoise", 6.5)
     BK = opts.get("breakaway", 0.25)
     QBS = opts.get("qbScale", DEFAULTS["qbScale"])
     EX = opts.get("exitP", 0.04)
-    RUSHS, RECS = opts.get("rushScale", DEFAULTS["rushScale"]), opts.get("recScale", 1)
+    RUSHS, RECS = opts.get("rushScale", DEFAULTS["rushScale"]), float(opts.get("recScale", DEFAULTS["recScale"]))
     # Players too minor to be listed still catch passes and take carries (see DEFAULTS).
     OTH_T, OTH_C = float(opts.get("othT", DEFAULTS["othT"])), float(opts.get("othC", DEFAULTS["othC"]))
     OTH_TD, OTH_RTD = float(opts.get("othTd", DEFAULTS["othTd"])), float(opts.get("othRtd", DEFAULTS["othRtd"]))
@@ -312,6 +334,19 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
                         W[j] += VP * lost[gname] * base[j] / tot
             give(tgt_w, grp_t, lambda p: _blend(p.get("tgt") or 0, p.get("r_tgt") or 0, p["gp"], RW))
             give(car_w, grp_c, lambda p: _blend(p.get("car") or 0, p.get("r_car") or 0, p["gp"], RW))
+        TPP = opts.get("tgtPowPos", DEFAULTS["tgtPowPos"]) or {}
+        if TPP:
+            # Within each position group, a power above 1 hands more of the group's targets to its
+            # top players and below 1 spreads them out; the group's total does not change.
+            for gname, pw in TPP.items():
+                idx = [j for j, p in enumerate(act) if ("RB" if p["pos"] == "FB" else p["pos"]) == gname and tgt_w[j] > 0]
+                tot = jsum(tgt_w[j] for j in idx)
+                if len(idx) < 2 or not tot > 0 or float(pw) == 1.0:
+                    continue
+                powd = [tgt_w[j] ** float(pw) for j in idx]
+                ps = jsum(powd)
+                for j, v in zip(idx, powd):
+                    tgt_w[j] = tot * v / ps
         sT, sC = jsum(tgt_w) or 1, jsum(car_w) or 1
         s["tgtSh"] = np.array([x / sT for x in tgt_w])
         s["carSh"] = np.array([x / sC for x in car_w])
@@ -459,13 +494,13 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
         if OTH_T > 0 and act:
             # The unlisted receivers' catches and yards still count for the quarterback.
             cr_o = float(np.clip(np.sum(s["tgtSh"] * s["catch"]), 0.4, 0.9))
-            per_o = OTH_YPR * (team_ypt / cr_o) * s["yptScale"] * RECS * wx["pass"] * score_f
+            per_o = float(opts.get("othYpr", DEFAULTS["othYpr"])) * (team_ypt / cr_o) * s["yptScale"] * RECS * wx["pass"] * score_f
             rc_o = rng.binomial(rng.poisson(team_tgt * (OTH_T + (1 - OTH_T) * idle_t)), cr_o)
             team_rec_yds += np.maximum(0, rc_o * per_o + per_o * 0.87 * np.sqrt(rc_o) * rng.standard_normal(N))
             team_cmp += rc_o
         if s["qbIdx"] >= 0:
             st["pyds"][s["qbIdx"]] = team_rec_yds * QBS * qbF
-            st["cmp"][s["qbIdx"]] = np.floor(team_cmp * QBS * qbF + 0.5)
+            st["cmp"][s["qbIdx"]] = np.floor(team_cmp * QBS * qbF * float(opts.get("cmpScale", DEFAULTS["cmpScale"])) + 0.5)
         # touchdowns: passing (to a receiver, and to the QB if he was still in) or rushing
         pass_share = min(0.85, c["passTdShare"] * wx["pass"])
         ptdA = np.where(on, s["ptdW"][:, None], 0).T            # N x P

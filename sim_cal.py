@@ -62,8 +62,8 @@ MARKET_KEY = {
             "Saves": "hsv", "Blocked Shots": "hblk"},
 }
 # Mirrors bsim.dfs.CAL defaults, used only when dfs is not importable.
-DEFAULT_CAL = {"pyds": [0.1, 0.681, 0.681], "ryds": [-0.08, 0.49, 0.623], "rec": [0.15, 0.445, 0.746],
-               "recyds": [0.06, 0.436, 0.661], "ptd": [0.012, 0.885, 0.631], "td": [-0.3, 0.745, 0.718],
+DEFAULT_CAL = {"pyds": [0.2, 0.681, 0.681], "ryds": [-0.08, 0.49, 0.623], "rec": [0.08, 0.445, 0.746],
+               "recyds": [0.04, 0.436, 0.661], "ptd": [0.012, 0.885, 0.631], "td": [-0.3, 0.745, 0.718],
                "ryds+recyds": [0.013, 0.532, 0.614], "pyds+ryds": [0.028, 0.837, 0.837],
                "ast": [0.034, 0.841, 0.893], "blk": [-0.072, 1.0, 1.005], "fg3m": [0.087, 0.965, 1.0],
                "pts": [0.011, 0.631, 0.601], "pts+ast": [0.037, 0.621, 0.65], "pts+reb": [0.015, 0.645, 0.616],
@@ -147,7 +147,7 @@ def _full_raw_row(row, bp):
 # the new sim is stamped (_meta_sim_v); the old one never stamped, and its rows all
 # fall in OLD_SIM_WINDOW (first saved raw numbers to the last pulls before the stamp).
 # Mirrors the bsim VERSIONs (sim_cal stays import-light).
-MIN_SIM_V = {"NBA": 3, "NHL": 6, "NFL": 4}
+MIN_SIM_V = {"NBA": 3, "NHL": 6, "NFL": 7}
 OLD_SIM_WINDOW = ("2026-12-12T00:00:00+00:00", "2027-01-05T00:00:00+00:00")
 
 
