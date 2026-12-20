@@ -7986,6 +7986,19 @@ _LIVE_CSS = """<style>
 .bb-hero img{width:44px;height:44px;object-fit:contain}.bb-hero .n{font-weight:700;font-size:13px}
 .bb-hero .s{font-size:36px;font-weight:800;font-variant-numeric:tabular-nums}
 .bb-hst{text-align:center;font-size:13px;opacity:.8;margin-bottom:6px}
+.bb-pr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:8px 2px;border-bottom:1px solid rgba(128,128,128,.2)}
+.bb-pr .p{font-weight:700;font-size:14px}.bb-pr .p small{font-weight:600;font-size:11px;padding:1px 6px;border-radius:8px;margin-left:6px;background:rgba(224,168,0,.2)}
+.bb-pr .p small.me{background:rgba(64,140,255,.25)}
+.bb-pr .m{font-size:12px;opacity:.75}
+.bb-pr .n{grid-row:1/3;grid-column:2;text-align:right;font-size:22px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.1}
+.bb-pr .n span{display:block;font-size:11px;font-weight:600;opacity:.65}
+.bb-pr .bar{grid-column:1/3;height:6px;border-radius:3px;background:rgba(128,128,128,.2);overflow:hidden}
+.bb-pr .bar i{display:block;height:100%;border-radius:3px;background:#8a96a6}
+.bb-pr .s{grid-column:1/3;font-size:12px;font-weight:600}
+.t-hit .bar i{background:#22b357}.t-hit .s{color:#22b357}
+.t-on .bar i{background:#3b8cff}.t-on .s{color:#3b8cff}
+.t-off .bar i{background:#e0a800}.t-off .s{color:#c08f00}
+.t-dead{opacity:.55}.t-dead .bar i{background:#e5484d}.t-dead .s{color:#e5484d}
 </style>"""
 
 
@@ -8011,6 +8024,79 @@ def _live_label(g):
     return f'{a["abbr"]} {a["score"]} – {h["abbr"]} {h["score"]} · {g["short"]}'
 
 
+def _live_prop_rows(props):
+    """Live prop lines as rows: player, the bet, his number now, a progress bar and where it stands."""
+    out = []
+    for p in props:
+        side = {"Over": "O", "Under": "U", "Yes": "", "No": "No"}.get(p["side"], p["side"])
+        line = "" if p["line"] is None else f"{p['line']:g}"
+        bet = f"{side} {line} {p['market']}".strip()
+        tag = ('<small class="me">YOUR BET</small>' if p["mine"]
+               else f"<small>{_esc(p['verdict'])}</small>" if p["verdict"] in ("PLAY", "HIGH") else "")
+        extra = []
+        if p.get("prob") is not None and not p["mine"]:
+            extra.append(f"{p['prob'] * 100:.0f}% pre-game")
+        if p["pace"] is not None:
+            extra.append(f"pace {p['pace']:g}")
+        now = "–" if p["now"] is None else f"{p['now']:g}"
+        pct = 0 if (p["now"] is None or not p["line"]) else min(p["now"] / p["line"] * 100, 100)
+        out.append(f'<div class="bb-pr t-{p["tone"]}"><div class="p">{_esc(p["player"])}{tag}</div>'
+                   f'<div class="n">{now}<span>of {_esc(line)}</span></div>'
+                   f'<div class="m">{_esc(bet)}{" · " + _esc(" · ".join(extra)) if extra else ""}</div>'
+                   f'<div class="bar"><i style="width:{pct:.0f}%"></i></div>'
+                   f'<div class="s">{_esc(p["status"])}</div></div>')
+    return "".join(out)
+
+
+def _live_props_section(sport, gid, box, raw):
+    """Props for this game, scored live off the box score. Board = the game's saved
+    pre-game board (headline line per player/market, the side the app liked);
+    Your bets = what's saved in props_bets for this game."""
+    start = box.get("start")
+    eid, cards = live_scores.board_rows(sport, (box["home"] or {}).get("name"),
+                                        (box["away"] or {}).get("name"),
+                                        start.isoformat() if start else None)
+    bets = live_scores.my_bets(eid)
+    bx = live_scores.box_dict(raw)
+    frac = live_scores.game_fraction(sport, box.get("period"), box.get("clock")) \
+        if box["state"] == "in" else None
+    st.markdown("#### 🎯 Player props — live")
+    if not cards and not bets:
+        st.caption("No saved props board for this game. Props show here for games the app pulled "
+                   "on Tonight (or the scheduled pull) before tip-off.")
+        return
+    mine = live_scores.live_props(bets, bx, box["state"], frac)
+    bet_keys = {(core.pkey(b.get("selection") or ""), b.get("market"), b.get("side")) for b in bets}
+    board = [p for p in live_scores.live_props(live_scores.best_side(cards), bx, box["state"], frac)
+             if (core.pkey(p["player"]), p["market"], p["side"]) not in bet_keys]
+    views = (["Your bets"] if mine else []) + ["PLAY & HIGH", "All props"]
+    vkey = f"live_pv_{sport}_{gid}"
+    if st.session_state.get(vkey) not in views:
+        st.session_state[vkey] = views[0]
+    view = st.radio("Props", views, horizontal=True, key=vkey, label_visibility="collapsed")
+    q = st.text_input("Find a player", key=f"live_pq_{sport}_{gid}", placeholder="Find a player",
+                      label_visibility="collapsed").strip().lower()
+    if view == "Your bets":
+        shown = mine
+    elif view == "PLAY & HIGH":
+        shown = [p for p in board if p["verdict"] in ("PLAY", "HIGH")]
+    else:
+        shown = board
+    if q:
+        shown = [p for p in shown if q in p["player"].lower()]
+    if not shown:
+        st.caption("Nothing here yet." if view != "PLAY & HIGH" else
+                   "No PLAY or HIGH props on this game's board. Try All props.")
+        return
+    hits = sum(1 for p in shown if p["tone"] == "hit")
+    if box["state"] != "pre":
+        st.caption(f"{hits} of {len(shown)} hit so far · pace = his number now ÷ share of the game played")
+    cap = 80
+    st.html(_LIVE_CSS + _live_prop_rows(shown[:cap]))
+    if len(shown) > cap:
+        st.caption(f"Showing {cap} of {len(shown)}. Search a player to see the rest.")
+
+
 @st.fragment(run_every=15)
 def _live_fragment(sport, espn_path, day):
     """Re-runs on its own every 15s (only this block, not the whole app)."""
@@ -8034,7 +8120,8 @@ def _live_fragment(sport, espn_path, day):
     if st.session_state.get(key) not in ids:
         st.session_state[key] = ids[0]
     gid = st.selectbox("Box score", ids, format_func=lambda i: _live_label(by_id[i]), key=key)
-    box = live_scores.parse_box(live_scores.summary(espn_path, gid))
+    raw = live_scores.summary(espn_path, gid)
+    box = live_scores.parse_box(raw)
     a, h = box["away"] or by_id[gid]["away"], box["home"] or by_id[gid]["home"]
     mid = "vs" if box["state"] == "pre" else f'{_esc(a["score"])}–{_esc(h["score"])}'
     def side(t):
@@ -8052,6 +8139,13 @@ def _live_fragment(sport, espn_path, day):
         line_rows = [[t["abbr"]] + (list(t.get("lines") or []) + [""] * n)[:n] + [t["score"]] for t in (a, h)]
         st.dataframe(pd.DataFrame(line_rows, columns=["Team"] + labs + ["T"]), hide_index=True, width="stretch")
 
+    try:
+        _live_props_section(sport, gid, box, raw)
+    except Exception as exc:  # props are extra: never take the scores down with them
+        core.log_fail("app.live_props", exc)
+        st.caption("Live props couldn't load this time; they retry on the next refresh.")
+
+    st.markdown("#### 📋 Box score")
     teams = [t for t in box["teams"] if t["groups"]]
     if not teams:
         st.caption("Player stats show up once the game starts.")
