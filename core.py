@@ -2683,14 +2683,17 @@ def _num(x, scale=1.0):
 GRADE_LIST_LIMIT = 300
 
 
-def grade_boards(max_games=20):
+def grade_boards(max_games=20, event_id=None):
     """After each game finishes, grade EVERY bet on its last pre-game board (not just the picks) and save
     the board's numbers next to the result in props_outcomes. learn() trains on these, so the model's
     check weights, book weights and calibration learn from the whole board instead of only the bets
     it already liked. Returns (games graded, bets saved)."""
     if not SB_ON:
         return 0, 0
-    cutoff = (datetime.now(timezone.utc) - timedelta(hours=4)).isoformat()
+    # event_id: grade one game the moment the Live tab sees it final (its
+    # outcomes reach learn()/sim_cal hours sooner). The completed check
+    # below still guards it; the 4-hour wait is only for the sweep.
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=0 if event_id else 4)).isoformat()
     try:
         # List the boards WITHOUT their rows. An NBA board is ~1 MB of rows,
         # and asking for 20 of them at once timed out in the database every
@@ -2698,6 +2701,7 @@ def grade_boards(max_games=20):
         boards = sb("GET", "props_board", params={
             "select": "event_id,sport,home_team,away_team,commence_time,pulled_at",
             "graded_at": "is.null", "commence_time": f"lt.{cutoff}",
+            **({"event_id": f"eq.{event_id}"} if event_id else {}),
             "order": "commence_time.asc", "limit": str(max(max_games, GRADE_LIST_LIMIT))}) or []
     except Exception as _exc:
         log_fail("core", _exc)

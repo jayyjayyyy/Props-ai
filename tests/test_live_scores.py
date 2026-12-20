@@ -166,7 +166,45 @@ def test_summary_minutes_and_new_hits():
     assert [p["player"] for p in fresh] == ["B"] and ls.new_hits(props, seen) == []
 
 
+def test_sim_bits_scorecard_and_one_game_grading():
+    assert ls._sim_bits({"sim": {"prob": 62.0, "median": 24.0}, "model": {"proj": 24.8}}) == \
+        {"_sim": 0.62, "_sim_med": 24.0, "_proj": 24.8}
+    assert ls._sim_bits({"sim": {"prob": "x"}}) == {}
+    raw = _summary(state="post")
+    bx = ls.box_dict(raw)
+    rows = [
+        {"selection": "Jayson Tatum", "market": "Points", "side": "Over", "point": 20.5, "_p": 0.6, "_sim": 0.7, "_proj": 24.0, "_g": 4},
+        {"selection": "Jayson Tatum", "market": "Rebounds", "side": "Under", "point": 6.5, "_p": 0.55, "_sim": 0.4, "_proj": 6.0, "_g": 3},
+        {"selection": "Jayson Tatum", "market": "Assists", "side": "Over", "point": 3.5, "_p": 0.5, "_g": 1},
+        {"selection": "Nobody", "market": "Points", "side": "Over", "point": 3.5, "_p": 0.5},
+    ]
+    props = ls.live_props(rows, bx, "post")
+    pts = [p for p in props if p["market"] == "Points" and p["player"] == "Jayson Tatum"][0]
+    assert pts["sim"] == 0.7 and pts["proj"] == 24.0
+    sc = ls.scorecard(props)
+    # Points 22>20.5 won, Rebounds 8>6.5 Under lost, Assists 4>3.5 won; Nobody has no stat
+    assert sc["n"] == 3 and sc["won"] == 2 and sc["three_n"] == 2 and sc["three_won"] == 1
+    assert sc["sim_brier"] == (round(((0.7 - 1) ** 2 + (0.4 - 0) ** 2) / 2, 3), 2)
+    assert sc["app_brier"] == (round(((0.6 - 1) ** 2 + (0.55 - 0) ** 2) / 2, 3), 2)  # same 2 props
+    assert sc["proj_mae"] == 2.0 and sc["proj_n"] == 2
+    assert ls.scorecard([]) is None
+    # grade_boards(event_id=...) asks for that one board with no 4-hour wait
+    seen = {}
+    orig_sb, orig_on = core.sb, core.SB_ON
+    core.sb = lambda method, table, params=None, **k: seen.update(params or {}) or []
+    core.SB_ON = True
+    try:
+        core.grade_boards(max_games=1, event_id="ev9")
+    finally:
+        core.sb, core.SB_ON = orig_sb, orig_on
+    assert seen.get("event_id") == "eq.ev9"
+    from datetime import timezone
+    cut = datetime.fromisoformat(seen["commence_time"][3:])
+    assert abs((datetime.now(timezone.utc) - cut).total_seconds()) < 60
+
+
 if __name__ == "__main__":
+    test_sim_bits_scorecard_and_one_game_grading()
     test_summary_minutes_and_new_hits()
     test_checks_passed_and_three_plus()
     test_box_dict_and_live_props()

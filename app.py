@@ -8040,6 +8040,10 @@ def _live_prop_rows(props):
             extra.append(f"{p['checks']}/5 checks")
         if p.get("prob") is not None and not p["mine"]:
             extra.append(f"{p['prob'] * 100:.0f}% pre-game")
+        if p.get("sim") is not None and not p["mine"]:
+            extra.append(f"sim {p['sim'] * 100:.0f}%")
+        if p.get("proj") is not None:
+            extra.append(f"proj {p['proj']:g}")
         if p["pace"] is not None:
             extra.append(f"pace {p['pace']:g}")
         now = "–" if p["now"] is None else f"{p['now']:g}"
@@ -8116,6 +8120,23 @@ def _live_props_section(sport, gid, box, raw, cfg):
     board = [p for p in live_scores.live_props(live_scores.best_side(cards), bx, box["state"], frac)
              if (core.pkey(p["player"]), p["market"], p["side"]) not in bet_keys]
     three = [p for p in board if (p["checks"] or 0) >= 3]
+    if box["state"] == "post":
+        live_scores.grade_now(eid)  # this game's results go to the sim's training now, not hours later
+        sc = live_scores.scorecard(board)
+        if sc:
+            sb_, sn = sc["sim_brier"]
+            ab_, an = sc["app_brier"]
+            parts = [f"{sc['won']} of {sc['n']} board props won"]
+            if sc["three_n"]:
+                parts.append(f"3+ checks: {sc['three_won']} of {sc['three_n']}")
+            if sb_ is not None and ab_ is not None:
+                parts.append(f"on {sn} props with a sim read, Brier sim {sb_:.3f} vs app {ab_:.3f} "
+                             "(lower is better)")
+            if sc["proj_mae"] is not None:
+                parts.append(f"projections missed by {sc['proj_mae']:g} on average")
+            st.markdown("**📊 How the pre-game numbers did**  \n" + " · ".join(parts))
+            st.caption("This game's results are sent to grading as soon as it's final, so the sim's "
+                       "calibration and the model's weights train on it without waiting for the nightly job.")
     if box["state"] == "in":
         skey = f"live_hits_{sport}_{gid}"
         first = skey not in st.session_state
