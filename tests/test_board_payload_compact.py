@@ -144,8 +144,12 @@ def test_save_then_load_roundtrip_and_old_board_loads():
         assert core.save_board(gv) is True
         # The live rows were not mutated by packing.
         assert gv["rows"] == rows and "_d" not in gv["rows"][0]
-        assert saved["rows"]["v"] == 2
+        assert saved["rows"]["v"] == 3 and isinstance(saved["rows"]["z"], str)
         assert len(json.dumps(saved["rows"])) < len(json.dumps(rows))
+        # The v2 board saved before compression still loads.
+        fake_v2, _, _ = _fake_board_db(core.pack_board_rows(json.loads(json.dumps(rows))))
+        core.sb = fake_v2
+        assert core.load_boards("NBA", ["abc123"])["abc123"]["rows"] == rows
         # Load the packed board back through load_boards.
         fake2, _, _ = _fake_board_db(saved["rows"])
         core.sb = fake2
