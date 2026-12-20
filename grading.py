@@ -50,8 +50,50 @@ def regulation_score(display, linescores):
     return display
 
 
+def _period_values(linescores):
+    """[(period number or None, goals)] in order; None when a value is unreadable."""
+    out = []
+    for i, x in enumerate(linescores or []):
+        if isinstance(x, dict):
+            per = x.get("period")
+            if isinstance(per, str) and per.strip().upper() in ("SO", "SHOOTOUT", "S/O"):
+                per_n = 99.0
+            else:
+                per_n = _num(per)
+            v = _num(x.get("value", x.get("displayValue")))
+        else:
+            per_n, v = float(i + 1), _num(x)
+        if v is None:
+            return None
+        out.append((per_n if per_n is not None else float(i + 1), v))
+    return out
+
+
+def nhl_counting_pair(home_display, home_lines, away_display, away_lines, postseason=False):
+    """(home, away) goals that settle NHL totals, team totals and puck lines.
+
+    A shootout adds one goal to the winner's displayed score. It is one only when the game is
+    in the regular season (playoff overtime never ends in a shootout; a fifth period there is a
+    second overtime), the final margin is one goal, and the two teams' regulation-plus-overtime
+    goals (periods 1-4) are level. Then each side counts those goals. Anything else is the
+    displayed score: a two-goal win whose period scores happen to be a goal short (ESPN missed
+    an empty-net goal in two games in Nov 2026) is not a shootout."""
+    h, a = _num(home_display), _num(away_display)
+    if h is None or a is None or postseason or abs(h - a) != 1:
+        return h, a
+    hp, ap = _period_values(home_lines), _period_values(away_lines)
+    if not hp or not ap:
+        return h, a
+    hr = sum(v for per, v in hp if per < 5)
+    ar = sum(v for per, v in ap if per < 5)
+    if hr == ar and min(h, a) == hr:
+        return hr, ar
+    return h, a
+
+
 def counting_score(display, linescores, sport, base_market):
-    """Score that settles this market. NHL totals and spreads drop the shootout goal."""
+    """Score that settles this market for one team on its own. NHL totals and spreads drop the
+    shootout goal. Grading uses nhl_counting_pair, which sees both teams."""
     if sport == "NHL" and base_market in ("Game Total", "Team Total", "Spread"):
         return regulation_score(display, linescores)
     return _num(display)
