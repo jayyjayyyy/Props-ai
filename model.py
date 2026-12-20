@@ -1553,43 +1553,93 @@ VACANCY_MAX_SHARE = 0.6
 VACANCY_WINDOW = 20
 
 
-def vacancy(market, mate_named, value_fn, my_game_ids=None, recent=20):
-    """(scale, share, [(name, avg, weight)]) for NBA teammates out, or None.
+# NFL (scripts/nfl_vacancy_backtest.py, nflverse 2022-26, fit 2022-24, judged 2025-26):
+# a runner out hands his teammates carries (rush yards: +27.6 [+9.4, +48.7] squared error
+# against a level-only baseline, a = 0.30). Pass-catchers: no reliable gain, and the old
+# flat +2% per teammate (always at its +6% cap on an NFL injury report) made receptions
+# and receiving yards worse, so they get no bump. Quarterbacks throw for LESS when their
+# receivers are out (passing yards 0.89 / 0.84 of normal with 30%+ of receiving yards
+# missing, both periods), so QB_LOST trims the passing markets instead of raising them.
+# NHL (scripts/nhl_vacancy_backtest.py, 2023-27): the flat bump made shots worse
+# (-0.0044 [-0.0067, -0.0018]) and a vacancy bump was not distinguishable from nothing,
+# so NHL skaters get no teammates-out bump.
+NFL_VACANCY_A = {"Rush Yds": 0.30}
+NFL_TEAM_TOTAL = {"Rush Yds": 115.0, "Rec Yds": 228.0}
+QB_MARKETS = {"Pass Yds", "Completions", "Pass TDs"}
+QB_LOST_FROM, QB_LOST_SLOPE, QB_LOST_FLOOR = 0.15, 0.35, 0.88
+NO_FLAT_BUMP = {"NFL", "NHL"}      # sports where the flat +2% per teammate out was tested and hurt
+RETURN_A = 0.40                    # NBA, a teammate's first game back (scripts/returning_backtest.py)
 
-    Each absent teammate counts for the share of this player's last
-    VACANCY_WINDOW games that he PLAYED in (my_game_ids, newest first). A
-    teammate out for the whole stretch counts for nothing: the player's own
-    recent numbers already are life without him. Without this, on everyone an
-    injury report lists (scripts/vacancy_longterm.py, 2025-27 held out), the
-    bump was worse than no adjustment (points -0.42) because long absences
-    were counted twice; weighted, it is +0.60. my_game_ids None: full weight."""
-    a, total = VACANCY_A.get(market), NBA_TEAM_TOTAL.get(market)
-    if not a or not total:
-        return None
-    mine = [g for g in (my_game_ids or [])][:VACANCY_WINDOW]
+
+def _lost_share(market, mate_named, value_fn, my_game_ids, total, window, min_games, missed=False):
+    """(share, [(name, avg, weight)]): absent (or, missed=True, returning) teammates'
+    recent average of the stat over a team's total, each weighted by the share of this
+    player's last `window` games he played in (missed=True: did NOT play in)."""
+    mine = [g for g in (my_game_ids or [])][:window]
     lost, who = 0.0, []
     for name, ml in mate_named or ():
         vals = []
-        for g in (ml or [])[:recent]:
+        for g in (ml or [])[:window]:
             try:
                 v = value_fn(market, g.get("stats") or {})
             except Exception:
                 v = None
             if v is not None:
                 vals.append(float(v))
-        if len(vals) < 5:
+        if len(vals) < min_games:
             continue
-        w = 1.0
+        w = 0.0 if missed else 1.0
         if mine:
             played = {g.get("id") for g in (ml or []) if isinstance(g, dict)}
-            w = sum(1 for gid in mine if gid in played) / len(mine)
+            w = sum(1 for gid in mine if (gid in played) != missed) / len(mine)
         avg = sum(vals) / len(vals)
         lost += avg * w
         who.append((name, avg, w))
+    return min(VACANCY_MAX_SHARE, lost / total), who
+
+
+def vacancy(market, mate_named, value_fn, my_game_ids=None, recent=20, sport="NBA"):
+    """(scale, share, [(name, avg, weight)]) for teammates out, or None.
+
+    Each absent teammate counts for the share of this player's last games
+    (NBA 20, NFL 8) that he PLAYED in (my_game_ids, newest first). A
+    teammate out for the whole stretch counts for nothing: the player's own
+    recent numbers already are life without him. Without this, on everyone an
+    injury report lists (scripts/vacancy_longterm.py, 2025-27 held out), the
+    bump was worse than no adjustment (points -0.42) because long absences
+    were counted twice; weighted, it is +0.60. my_game_ids None: full weight."""
+    if sport == "NFL":
+        a, total, window, need = NFL_VACANCY_A.get(market), NFL_TEAM_TOTAL.get(market), 8, 3
+    else:
+        a, total, window, need = VACANCY_A.get(market), NBA_TEAM_TOTAL.get(market), VACANCY_WINDOW, 5
+    if not a or not total:
+        return None
+    share, who = _lost_share(market, mate_named, value_fn, my_game_ids, total, window, need)
     if not who:
         return None
-    share = min(VACANCY_MAX_SHARE, lost / total)
     return 1 + a * share / (1 - share), share, who
+
+
+def qb_receivers_lost(mate_named, value_fn, my_game_ids=None):
+    """(scale <= 1, share, who) for a quarterback whose pass-catchers are out, or None."""
+    share, who = _lost_share("Rec Yds", mate_named, value_fn, my_game_ids, NFL_TEAM_TOTAL["Rec Yds"], 8, 3)
+    who = [w for w in who if w[1] * w[2] >= 10]
+    if not who or share <= QB_LOST_FROM:
+        return None
+    return max(QB_LOST_FLOOR, 1 - QB_LOST_SLOPE * (share - QB_LOST_FROM)), share, who
+
+
+def returning_cut(market, returning, value_fn, my_game_ids):
+    """(scale <= 1, share, who) for NBA teammates back tonight, or None: each returner's
+    recent average, weighted by the share of this player's last 20 games he MISSED."""
+    total = NBA_TEAM_TOTAL.get(market)
+    if not total or not my_game_ids:
+        return None
+    share, who = _lost_share(market, returning, value_fn, my_game_ids, total, VACANCY_WINDOW, 5, missed=True)
+    who = [w for w in who if w[2] >= 0.05]
+    if not who or share <= 0:
+        return None
+    return max(0.6, 1 - RETURN_A * share), share, who
 
 
 def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None, opp_id=None,
@@ -1952,7 +2002,16 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     # A teammate returning tonight usually takes some of his share. (A per-
     # teammate with/without measure was tried Dec 19 2026 and lost to no
     # adjustment on held-out seasons; this ratio has graded support: slope +0.24.)
-    if returning and market not in ("Saves",):
+    rcut = returning_cut(market, returning, value, [g.get("id") for g, _ in rows]) if sport == "NBA" and returning else None
+    if rcut:
+        # NBA: his share shrinks by what the returner brings back, for the games he
+        # was missing (beat the with/all ratio below on held-out seasons, pooled).
+        scale_r, share_r, who_r = rcut
+        if 1 - scale_r >= 0.005:
+            scaled("mateback", "Teammate returning", scale_r, 0.12,
+                   ", ".join(f"{n.split()[-1]} ({v:.1f}, missed {w:.0%} of his last 20)" for n, v, w in who_r[:2])
+                   + f" back tonight → {scale_r - 1:+.0%} to his projection", len(who_r))
+    elif returning and market not in ("Saves",):
         with_ = []
         for _, ml in returning:
             played = {g["id"] for g in (ml or [])}
@@ -2153,13 +2212,22 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     # usage, and only when the game-environment check hasn't already re-cut his share from
     # games those teammates missed. It goes into the blend like every other check.
     pair_out = []
-    vac = vacancy(market, mate_named, value, [g.get("id") for g, _ in rows]) \
-        if kind == "nba" and mate_named else None
+    my_ids = [g.get("id") for g, _ in rows]
+    vac = vacancy(market, mate_named, value, my_ids, sport=sport) \
+        if sport in ("NBA", "NFL") and mate_named else None
+    qbl = qb_receivers_lost(mate_named, value, my_ids) \
+        if sport == "NFL" and market in QB_MARKETS and mate_named else None
+    if qbl:
+        scale_q, share_q, who_q = qbl
+        scaled("mates", "Receivers out", scale_q, 0.12,
+               ", ".join(f"{n.split()[-1]} ({v:.0f} yds)" for n, v, _ in who_q[:3])
+               + f" out: {share_q:.0%} of a team's receiving yards missing → {scale_q - 1:+.0%} to his projection",
+               len(who_q))
     if vac:
         scale_v, share_v, who_v = vac
         fresh = [(n, v, w) for n, v, w in who_v if w >= 0.05]
         if fresh and scale_v - 1 >= 0.002:
-            names_v = ", ".join(f"{n.split()[-1]} ({v:.1f}" + ("" if w >= 0.95 else f", in {w:.0%} of his last 20") + ")"
+            names_v = ", ".join(f"{n.split()[-1]} ({v:.1f}" + ("" if w >= 0.95 else f", in {w:.0%} of his recent games") + ")"
                                 for n, v, w in fresh[:3])
             scaled("mates", "Teammates out", scale_v, 0.12,
                    f"{names_v} out: {share_v:.0%} of a team's {market.lower()} to share → "
@@ -2170,7 +2238,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                          + " out for all of his recent games: already in his numbers, no extra bump")
         pair_out = [{"name": n, "n_wo": 0, "raw": 0.0, "shrunk": round(math.log(scale_v) / len(who_v), 4)}
                     for n, _, _ in who_v]
-    elif mates_out and market in ENV_MARKETS and not env_out_done:
+    elif mates_out and market in ENV_MARKETS and not env_out_done and sport not in NO_FLAT_BUMP:
         bump = min(0.02 * len(mates_out), 0.06)
         scaled("mates", "Teammates out", 1 + bump, 0.12,
                f"{len(mates_out)} out → +{bump:.0%} to projection (no games apart to measure)")

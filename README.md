@@ -64,6 +64,9 @@ Passcode: set `APP_PIN` in the Streamlit secrets, or `APP_LOCK = "off"` to run w
   +2% per teammate about 2-3x on held-out seasons (SIM_REVIEW.md). Other sports keep the flat bump.
   Each absent player counts for the share of the teammate's last 20 games he played in, so a player out
   for weeks (already in everyone's recent numbers) adds nothing.
+  NFL: a runner out lifts his teammates' rush yards, receivers out trim the quarterback's passing, and
+  pass-catchers get no bump; NHL skaters get none (the old flat bump made both worse on past seasons).
+  NBA: a teammate's first game back trims the others by what he brings back.
 - **Players and teammates out** (`learn.fit_player_bias`): adaptive corrections learned from graded
   boards and kept only when the newest 30% of games say they help: an offset per player and market for
   players who keep beating or missing their numbers (empirical-Bayes shrunk, so a short streak barely

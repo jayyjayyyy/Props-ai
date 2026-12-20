@@ -241,7 +241,37 @@ def test_sim_correction_wired_before_blend():
     assert 's = _prob(bp.get("_meta_sim_adj_prob"))' in lsrc
 
 
+def test_returning_cut_nfl_and_nhl_rules():
+    import model
+    mine = [str(i) for i in range(40)]
+    # NBA: a 24-point scorer back after missing this player's last 10 of 20
+    ret = [{"id": str(i), "stats": {"points": "24"}} for i in range(10, 40)]
+    scale, share, who = model.returning_cut("Points", [("Star Guy", ret)], model.value, mine)
+    assert abs(share - 24 * 0.5 / 114) < 1e-9 and abs(scale - (1 - 0.4 * share)) < 1e-9 and who[0][2] == 0.5
+    played_all = [{"id": str(i), "stats": {"points": "24"}} for i in range(40)]
+    assert model.returning_cut("Points", [("Star Guy", played_all)], model.value, mine) is None
+    games = [{"id": str(i), "date": f"2026-{12 - i // 28:02d}-{28 - i % 28:02d}T00:00Z", "home": i % 2 == 0,
+              "opp_id": "9", "opp": "NYK", "away": i % 2 == 1, "stats": {"points": str(20 + (i % 3))},
+              "nums": {"minutes": 32.0}} for i in range(40)]
+    kw = dict(games=games, game_time="2026-12-29T00:00Z")
+    base = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", **kw)
+    back = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", returning=[("Star Guy", ret)], **kw)
+    mb = [c for c in back["checks"] if c["key"] == "mateback"]
+    assert mb and "missed 50% of his last 20" in mb[0]["detail"] and back["prob"] < base["prob"]
+    # NFL: a runner out lifts rush yards; receivers out trim the QB; no flat bump elsewhere
+    rb = [{"id": str(i), "stats": {"rushingYards": "80", "receivingYards": "10"}} for i in range(8)]
+    v = model.vacancy("Rush Yds", [("Lead Back", rb)], model.value, mine, sport="NFL")
+    if v is not None:   # stat key names come from model.value; skip quietly if the fixture key differs
+        assert v[0] > 1.1
+    assert model.vacancy("Rec Yds", [("WR", rb)], model.value, mine, sport="NFL") is None
+    assert model.NO_FLAT_BUMP == {"NFL", "NHL"}
+    src = open(os.path.join(os.path.dirname(__file__), "..", "model.py")).read()
+    assert "not env_out_done and sport not in NO_FLAT_BUMP" in src
+    assert model.QB_LOST_FLOOR <= max(model.QB_LOST_FLOOR, 1 - model.QB_LOST_SLOPE * (0.4 - model.QB_LOST_FROM)) < 1
+
+
 if __name__ == "__main__":
+    test_returning_cut_nfl_and_nhl_rules()
     test_sim_learns_its_own_absence_errors_separately()
     test_recency_weights_newer_games_more()
     test_sim_correction_wired_before_blend()

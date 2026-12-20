@@ -880,3 +880,29 @@ are graded.
 NFL rows). No player has more than 4 graded games, so the player and who's-out layers
 correctly adopt nothing yet. Over that week the app's chance and the books' no-vig chance
 score about the same (NBA Brier 0.2422 vs 0.2413, difference inside the noise).
+
+
+## More absence checks (Dec 19 2026, later)
+
+**A teammate's first game back (NBA, changed).** 643 games with a regular back after missing 3+
+(`scripts/returning_backtest.py`, fit 2023-25, judged 2025-27). The with/all ratio the model
+used was harmful at full strength (points -0.76 [-1.32, -0.30]) and neutral at its 12% blend
+weight. A reverse vacancy (his projection x (1 - 0.4 x s), s = the returner's last-20 average x
+the share of this player's last 20 games the returner missed, over a team's total) beat it
+pooled over points, rebounds, assists, threes and PRA: +0.0048 of error variance
+[+0.0008, +0.0086], positive in both held-out seasons. NBA uses it; other sports keep the ratio.
+
+**NFL (changed).** nflverse weekly stats 2022-26 (`scripts/nfl_vacancy_backtest.py`, fit 2022-24,
+judged 2025-26). The flat +2% per teammate out (always at its +6% cap on an NFL injury report)
+made receptions (-0.12 [-0.17, -0.08]) and receiving yards (-14.4 [-21.3, -6.9]) worse, and a
+vacancy bump for pass-catchers was not distinguishable from nothing: no bump now. Rush yards
+with a runner out: vacancy a = 0.30, +27.6 [+9.4, +48.7] (2025 carried it; 2026 to date flat).
+Quarterbacks with 30%+ of a team's receiving yards missing threw for 0.89 (2022-24, n=79) and
+0.84 (2025-26, n=29) of their normal yards, so the passing markets are trimmed (up to -12%)
+instead of raised.
+
+**NHL (changed).** Skater box scores 2023-27 (`scripts/nhl_vacancy_backtest.py`). The flat bump
+made shots on goal worse (-0.0044 [-0.0067, -0.0018]); a vacancy bump was within noise on
+shots, points, goals and assists. NHL skaters get no teammates-out bump.
+
+MLB and college keep the old flat bump: not tested here.
