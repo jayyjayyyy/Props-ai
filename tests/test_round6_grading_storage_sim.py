@@ -123,7 +123,7 @@ def test_trim_only_clears_rows_of_boards_already_saved_for_learning():
     q = gets[0]
     assert q["graded_at"] == "not.is.null" and q["rows"] == "not.is.null"
     cutoff = datetime.fromisoformat(q["commence_time"][3:])
-    assert cutoff == now - timedelta(days=7)
+    assert cutoff == now - timedelta(days=core.TRIM_BOARDS_AFTER_DAYS) == now - timedelta(days=1)
     assert patches == [("props_board", {"event_id": "eq.learned", "graded_at": "not.is.null"},
                         {"rows": None})]
 
