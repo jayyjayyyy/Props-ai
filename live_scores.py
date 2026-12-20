@@ -307,6 +307,27 @@ def checks_passed(r):
                if isinstance(g.get(name), (list, tuple)) and g[name] and g[name][0] == "pass")
 
 
+def _sim_bits(r):
+    """The sim's chance for this side (0-1) and the projections, kept on the trimmed card."""
+    sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+    m = r.get("model") if isinstance(r.get("model"), dict) else {}
+    out = {}
+    try:
+        p = float(sm.get("prob"))
+        if 0 < p < 100:
+            out["_sim"] = p / 100
+    except (TypeError, ValueError):
+        pass
+    for src, k, dst in ((sm, "median", "_sim_med"), (m, "proj", "_proj")):
+        try:
+            v = float(src.get(k))
+            if math.isfinite(v):
+                out[dst] = v
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
 def _prob(r):
     if isinstance(r, dict) and r.get("_p") is not None:
         return r["_p"]
@@ -347,6 +368,8 @@ def live_props(rows, box, state, frac=None):
                     "line": line, "now": now, **stt,
                     "verdict": r.get("verdict") or "", "prob": prob,
                     "checks": checks_passed(r),
+                    "sim": r.get("_sim") if r.get("_sim") is not None else _sim_bits(r).get("_sim"),
+                    "proj": r.get("_proj", r.get("_sim_med")),
                     "mine": bool(r.get("_mine")),
                     "price": r.get("price"), "book": r.get("book") or ""})
     rank = {"hit": 0, "on": 1, "wait": 2, "off": 3, "dead": 4}
@@ -400,7 +423,7 @@ def board_rows(sport, home, away, start_iso):
         # The chance is computed here, on the full card: canonical_prob reads
         # calibration fields that the trimmed copy below leaves out.
         return eid, [{**{k: c.get(k) for k in keep if k in c}, "_p": _prob(c),
-                      "_g": checks_passed(c)} for c in cards]
+                      "_g": checks_passed(c), **_sim_bits(c)} for c in cards]
     except Exception as exc:
         core.log_fail("live_scores.board_rows", exc, level="debug")
         return None, []
@@ -438,3 +461,49 @@ def odds_event(sport, home, away, start):
     except Exception as exc:
         core.log_fail("live_scores.odds_event", exc, level="debug")
     return None
+
+
+def scorecard(props):
+    """How the pre-game numbers did on a finished game: settled props only
+    (pushes and no-stat rows out). Brier: lower is better."""
+    done = [p for p in props or [] if p.get("tone") in ("hit", "dead") and p.get("now") is not None
+            and p.get("status") in ("✅ Won", "❌ Lost")]
+    if not done:
+        return None
+    y = [1.0 if p["status"] == "✅ Won" else 0.0 for p in done]
+    # Sim vs app on the same props only, so the two numbers are comparable.
+    both = [p.get("sim") is not None and p.get("prob") is not None for p in done]
+
+    def brier(key):
+        pairs = [(p[key], t) for p, t, ok in zip(done, y, both) if ok]
+        return (round(sum((q - t) ** 2 for q, t in pairs) / len(pairs), 3), len(pairs)) if pairs else (None, 0)
+    errs = {}
+    for p in done:
+        if p.get("proj") is not None:
+            errs[(core.pkey(p["player"]), p["market"])] = abs(p["proj"] - p["now"])
+    three = [t for p, t in zip(done, y) if (p.get("checks") or 0) >= 3]
+    return {"n": len(done), "won": int(sum(y)),
+            "sim_brier": brier("sim"), "app_brier": brier("prob"),
+            "proj_mae": round(sum(errs.values()) / len(errs), 2) if errs else None, "proj_n": len(errs),
+            "three_won": int(sum(three)), "three_n": len(three)}
+
+
+_GRADED = set()
+
+
+def grade_now(event_id):
+    """Grade a just-finished game's board in the background, once per process,
+    so its outcomes feed learn() and the sim calibration hours sooner."""
+    if not core.SB_ON or not event_id or event_id in _GRADED:
+        return False
+    _GRADED.add(event_id)
+    import threading
+
+    def work():
+        try:
+            core.grade_boards(max_games=1, event_id=event_id)
+        except Exception as exc:
+            _GRADED.discard(event_id)  # retry on a later refresh
+            core.log_fail("live_scores.grade_now", exc)
+    threading.Thread(target=work, name="live-grade", daemon=True).start()
+    return True
