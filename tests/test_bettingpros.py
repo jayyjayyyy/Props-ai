@@ -107,7 +107,7 @@ def _job_checks(bp_pull):
                       sb=lambda *a, **k: posts.append((a, k)), setting=store.get,
                       save_setting=lambda k, v: saved.__setitem__(k, v))
     assert out["requests"] == 2 and out["saved"] == 6
-    assert all(r["slot"] == "2026-12-19T16" for _, k in posts for r in k["json"])
+    assert all(r["slot"] == "2026-12-19T16" for _, k in posts if "json" in k for r in k["json"])
     assert saved[bp.SETTING_BUDGET] == {"day": "2026-12-19", "used": 2}
     # budget gone: no calls
     store[bp.SETTING_BUDGET] = {"day": "2026-12-19", "used": bp.DAILY_CAP}
@@ -144,3 +144,45 @@ def test_eval_join_uses_last_fetch_before_tip_only():
     res = bp_eval.score(pairs, n_boot=50)
     assert abs(res["ours"][0] - 0.2025) < 1e-9 and res["ours"][1] == 0
     assert res["bp"][1] < 0   # 0.70 on a win beats 0.55
+
+
+def test_discovery_range_and_map_merge():
+    assert bp.parse_range("NFL:100-103, NBA:156") == {"NFL": [100, 101, 102, 103], "NBA": [156]}
+    assert bp.parse_range("NFL:1-500,junk,NFL:x-y") == {}      # too wide / malformed
+    assert bp.merge_map({"NBA": {"157": "Rebounds"}}, "NFL", {102: "Pass Yds"}) == {
+        "NBA": {"157": "Rebounds"}, "NFL": {"102": "Pass Yds"}}
+
+
+def test_card_note_matches_exact_line_and_says_if_it_agrees():
+    rows = [{"sport": "NFL", "market_id": 102, "pkey": bp.player_key("Joe Burrow"), "line": 245.5,
+             "rec_side": "over", "prob": 0.58, "bet_rating": 4, "fetched_at": "2026-12-20T16:00:00"},
+            {"sport": "NFL", "market_id": 102, "pkey": bp.player_key("Joe Burrow"), "line": 245.5,
+             "rec_side": "under", "prob": 0.52, "bet_rating": 2, "fetched_at": "2026-12-20T11:00:00"}]
+    idx = bp.lookup_index(rows, {"NFL": {"102": "Pass Yds"}})
+    card = {"sport": "NFL", "market": "Pass Yds", "selection": "Joe Burrow", "point": 245.5, "side": "Over"}
+    assert bp.card_note(card, idx) == "BettingPros: Over 58% · 4/5 (agrees)"          # latest fetch wins
+    assert "other way" in bp.card_note({**card, "side": "Under"}, idx)
+    assert bp.card_note({**card, "point": 249.5}, idx) == ""                           # different line
+    assert bp.card_note(card, bp.lookup_index(rows, {})) == ""                         # unmapped id
+
+
+def test_job_discovery_keeps_ids_that_answer():
+    import bp_pull
+    old, old_sports = _env("test-not-a-key"), bp_pull.SPORTS
+    bp_pull.SPORTS = ["NFL"]
+    try:
+        store, posts = {}, []
+        def fetch(sport, mid, key):
+            if mid == 102:
+                return {"props": [{"market_id": 102, "participant": {"name": f"QB {i}"},
+                                   "over": {"line": 220.5 + i}, "projection": {}} for i in range(8)]}
+            return {"props": []}
+        out = bp_pull.run(now=datetime(2026, 12, 20, 4, 30, tzinfo=timezone.utc), fetch=fetch,
+                          sb=lambda *a, **k: posts.append(a) or [], setting=store.get,
+                          save_setting=store.__setitem__, discover="NFL:100-104")
+        assert out["requests"] == 5                      # probed once each, not fetched twice
+        assert store[bp.SETTING_MARKETS] == {"NFL": [102]}
+        assert store[bp.SETTING_DISCOVERY]["NFL"] == {"100": 0, "101": 0, "102": 8, "103": 0, "104": 0}
+    finally:
+        _restore(old)
+        bp_pull.SPORTS = old_sports

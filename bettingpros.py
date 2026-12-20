@@ -26,6 +26,8 @@ from names import player_key
 API_URL = "https://api.bettingpros.com/v3/props"
 SETTING_MARKETS = "bp_market_ids_v1"     # {"NBA": [157, ...], "NFL": [...]}
 SETTING_BUDGET = "bp_request_budget_v1"  # {"day": "YYYY-MM-DD", "used": n}
+SETTING_MAP = "bp_market_map_v1"         # {"NBA": {"157": "Rebounds"}, ...}, worked out by matching lines
+SETTING_DISCOVERY = "bp_discovery_v1"    # {"NFL": {"101": 37, ...}}: props each id returned when probed
 DEFAULT_MARKETS = {"NBA": [157]}         # the one id the docs show
 DAILY_CAP = 90                           # under the Free/Plus 100 a day, room for retries
 TABLE = "props_bp_projections"
@@ -152,11 +154,66 @@ def infer_market_map(bp_rows, our_rows, min_matches=15, min_lead=2.0):
     return out
 
 
+def parse_range(spec):
+    """"NFL:95-130,NBA:150-165" -> {"NFL": [95..130], "NBA": [150..165]}; bad parts skipped."""
+    out = {}
+    for part in (spec or "").split(","):
+        if ":" not in part:
+            continue
+        sport, rng = part.split(":", 1)
+        lo, _, hi = rng.partition("-")
+        if lo.strip().isdigit() and (hi or lo).strip().isdigit():
+            a, b = int(lo), int(hi or lo)
+            if 0 < a <= b and b - a <= 60:
+                out.setdefault(sport.strip().upper(), []).extend(range(a, b + 1))
+    return out
+
+
+def merge_map(saved, sport, found):
+    """Saved market map with this sport's newly matched ids added (strings as keys)."""
+    out = {k: dict(v) for k, v in (saved or {}).items() if isinstance(v, dict)}
+    out.setdefault(sport, {}).update({str(k): v for k, v in found.items()})
+    return out
+
+
+def lookup_index(rows, market_map):
+    """{(sport, our market, pkey, line): latest row} for showing their pick on a card."""
+    idx = {}
+    for r in rows:
+        mkt = (market_map.get(r.get("sport")) or {}).get(str(r.get("market_id")))
+        if not mkt or r.get("line") is None:
+            continue
+        k = (r["sport"], mkt, r.get("pkey"), float(r["line"]))
+        if k not in idx or str(r.get("fetched_at")) > str(idx[k].get("fetched_at")):
+            idx[k] = r
+    return idx
+
+
+def card_note(card, idx):
+    """Short text for a prop card, or "" when BettingPros has nothing on this exact line."""
+    try:
+        k = (card.get("sport"), card.get("market"), player_key(card.get("selection") or ""),
+             float(card.get("point")))
+    except (TypeError, ValueError):
+        return ""
+    b = idx.get(k)
+    if not b or b.get("rec_side") not in ("over", "under") or b.get("prob") is None:
+        return ""
+    side = (card.get("side") or "").lower()
+    rec = b["rec_side"]
+    stars = f" · {int(b['bet_rating'])}/5" if b.get("bet_rating") is not None else ""
+    agree = "agrees" if side == rec else "leans the other way" if side in ("over", "under") else ""
+    return (f"BettingPros: {rec.title()} {b['prob'] * 100:.0f}%{stars}"
+            + (f" ({agree})" if agree else ""))
+
+
 def fetch(sport, market_id, key, timeout=20):
-    """One /v3/props call. Raises on HTTP errors; never logs the key."""
+    """One /v3/props call (market_id None asks without one). Raises on HTTP errors; never logs the key."""
     import requests
-    r = requests.get(API_URL, params={"sport": sport, "market_id": market_id},
-                     headers={"x-api-key": key}, timeout=timeout)
+    params = {"sport": sport}
+    if market_id is not None:
+        params["market_id"] = market_id
+    r = requests.get(API_URL, params=params, headers={"x-api-key": key}, timeout=timeout)
     if r.status_code >= 400:
         raise requests.HTTPError(f"BettingPros HTTP {r.status_code}", response=r)
     return r.json()

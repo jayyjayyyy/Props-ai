@@ -1190,5 +1190,6 @@ BASE_CSS = """
   .mast .wm {background: none !important; -webkit-text-fill-color: var(--chalk) !important; color: var(--chalk) !important;
       text-shadow: none !important; filter: none !important; font-family: var(--display) !important; font-weight: 800 !important;}
   .mast .dt b {font-family: var(--display) !important;}
+  .tk-bp {font-size: .8rem; color: var(--fog); margin: 4px 0 2px;}
 </style>
 """

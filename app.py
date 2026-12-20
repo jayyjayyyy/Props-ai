@@ -102,7 +102,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "bettingpros"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -117,6 +117,7 @@ import ui_guard  # noqa: E402
 import ui_panels  # noqa: E402
 import close_shots  # noqa: E402
 import live_scores  # noqa: E402
+import bettingpros  # noqa: E402
 import validation  # noqa: E402
 import experience  # noqa: E402
 import ease  # noqa: E402
@@ -1081,6 +1082,35 @@ def scores_for_games(sport, games):
         return {}
 
 
+@st.cache_data(ttl=600, show_spinner=False, max_entries=6)
+def _bp_index(sport):
+    """BettingPros' latest picks for this sport (last 30 hours), keyed to our markets.
+
+    Display only: their number never enters our probability or verdict until
+    scripts/bp_eval.py shows it helps on graded props."""
+    if not core.SB_ON or not sport:
+        return {}
+    try:
+        mmap = core.setting(bettingpros.SETTING_MAP) or {}
+        if not mmap.get(sport):
+            return {}
+        since = (datetime.now(timezone.utc) - timedelta(hours=30)).isoformat()
+        rows = core.sb("GET", bettingpros.TABLE, params={
+            "select": "sport,market_id,pkey,line,rec_side,prob,bet_rating,fetched_at",
+            "sport": f"eq.{sport}", "fetched_at": f"gte.{since}", "limit": "5000"}) or []
+        return bettingpros.lookup_index(rows, mmap)
+    except Exception as exc:
+        core.log_fail("app.bp_index", exc)
+        return {}
+
+
+def bp_note_html(r):
+    note = bettingpros.card_note(
+        {**r, "sport": r.get("sport") or st.session_state.get("sport")},
+        _bp_index(r.get("sport") or st.session_state.get("sport")))
+    return f'<div class="tk-bp">{_esc(note)}</div>' if note else ""
+
+
 def card_title(r):
     """(big title, line under it). Players: name / "Points Over 27.5".
     Team bets lead with the team so the card says who you're backing:
@@ -1157,6 +1187,7 @@ def card(r, highlight, compact=False, score=None):
         {ui_panels.vs_books_html(r)}
         <div class="tk-odds">{ui_panels.price_line(r)}</div>
         {ui_panels.kalshi_line(r)}
+        {bp_note_html(r)}
         {ui_panels.options_html(r)}
         {edge}
         {ui_panels.tags_html(r)}
@@ -1176,6 +1207,7 @@ def card(r, highlight, compact=False, score=None):
         {ui_panels.vs_books_html(r)}
         <div class="tk-odds">{ui_panels.price_line(r)}</div>
         {ui_panels.kalshi_line(r)}
+        {bp_note_html(r)}
         {ui_panels.options_html(r)}
         {edge}
         {ui_panels.tags_html(r)}
