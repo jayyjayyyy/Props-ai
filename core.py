@@ -7124,7 +7124,7 @@ def kalshi_board(sport):
         quotes, warnings = kalshi_client.load(sport)
     except Exception as exc:
         log_fail("kalshi board", exc)
-        KALSHI_WARNINGS = [str(exc)]
+        KALSHI_WARNINGS = [redact(exc)]
         return []
     KALSHI_WARNINGS = warnings
     for w in warnings:
@@ -7177,7 +7177,7 @@ def save_imported_picks(rows):
                prefer="resolution=merge-duplicates,return=minimal")
     except Exception as exc:
         log_fail("import picks", exc)
-        return f"Couldn't save the log: {exc}"
+        return f"Couldn't save the log: {redact(exc)}"
     return None
 
 

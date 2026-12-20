@@ -143,3 +143,19 @@ def test_notify_redacts_push_body():
         assert KEY not in sent["message"] and sent["topic"] == "test-topic"
     finally:
         core.requests.post, core.NTFY_TOPIC = orig_post, orig_topic
+
+
+def test_no_unredacted_exception_sinks_in_app_or_core():
+    """Dec 20 audit: a few error messages printed the raw exception, bypassing
+    redact(). Safe only because the raiser pre-scrubbed -- pin them all."""
+    import pathlib
+    import re
+    root = pathlib.Path(__file__).resolve().parent.parent
+    bad = []
+    for name in ("app.py", "core.py"):
+        src = (root / name).read_text()
+        for m in re.finditer(r'\{(?:e|exc)\}', src):
+            bad.append(f"{name}:{src[:m.start()].count(chr(10)) + 1}")
+        if "KALSHI_WARNINGS = [str(exc)]" in src:
+            bad.append(f"{name}:KALSHI_WARNINGS")
+    assert not bad, f"unredacted exception sinks: {bad}"
