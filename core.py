@@ -393,13 +393,29 @@ PROP_MARKETS = {
                          "player_steals", "player_turnovers"],
     "NHL": ["player_shots_on_goal", "player_points", "player_assists", "player_goals",
             "player_total_saves", "player_blocked_shots", "player_power_play_points"],
-    "NFL": _NFL_PROPS + ["player_receptions", "player_rush_reception_yds", "player_pass_tds",
-                         "player_pass_completions"],
+    # Receptions sit with the default NFL markets (Dec 20 2026: Justin wants to see and track
+    # them; the scheduled pull already takes them).
+    "NFL": _NFL_PROPS[:3] + ["player_receptions"] + _NFL_PROPS[3:]
+           + ["player_rush_reception_yds", "player_pass_tds", "player_pass_completions"],
     "NCAAB": ["player_points", "player_rebounds", "player_assists", "player_threes"],
     "NCAAF": ["player_pass_yds", "player_rush_yds", "player_reception_yds", "player_anytime_td"],
     "MLB": ["batter_hits", "pitcher_strikeouts", "batter_total_bases"],
 }
-DEFAULT_PROPS = {"NBA": 5, "NHL": 4, "NFL": 4, "NCAAB": 4, "NCAAF": 4, "MLB": 3}
+DEFAULT_PROPS = {"NBA": 5, "NHL": 4, "NFL": 5, "NCAAB": 4, "NCAAF": 4, "MLB": 3}
+# A saved market list that is exactly an older default gets the markets added since, once:
+# a list you chose yourself is left alone.
+OLD_DEFAULT_PROPS = {"NFL": [_NFL_PROPS]}
+
+
+def upgrade_saved_markets(sport, saved):
+    """A saved prop-market list, with the current default markets added when it is an old default."""
+    if not isinstance(saved, list):
+        return saved
+    for old in OLD_DEFAULT_PROPS.get(sport, []):
+        if list(saved) == list(old):
+            new = PROP_MARKETS[sport][:DEFAULT_PROPS[sport]]
+            return list(saved) + [m for m in new if m not in saved]
+    return saved
 OUTDOOR_SPORTS = {"NFL", "MLB", "NCAAF"}
 B2B_SPORTS = {"NBA", "NHL", "NCAAB"}
 SPREAD_SPORTS = {"NFL", "NBA", "NCAAB", "NCAAF"}

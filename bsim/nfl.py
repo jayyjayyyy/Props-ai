@@ -168,15 +168,24 @@ def _cat(rng, W, mask):
 # 4% from a lead back and gave it to the small roles), and idleVoid prices his line on the games he
 # plays (a prop is void when he does not). Lead backs' rushing yards went from 6.3% / 6.7% low to
 # 0.9% / 1.5% low, receivers with 5.5+ targets from 7-13% low to 3-9% low, CRPS lower in both.
+# Dec 20 2026, later (version 5): catchScale 0.96 -> 1.0. Receivers who played caught 2-3 points
+# more of their targets than the sim gave them in every target band (7.5+ targets: 64.7% vs
+# 61.9%). The 0.96 had been fitted on every listed player, including the ones who never got into
+# the game. Receptions CRPS lower in 2024-25 and in the held-out 2026 weeks (1.108 -> 1.104,
+# 1.059 -> 1.054); receiving yards do not depend on it. Quarterback completions would then run
+# about 4% high (the catches the listed players gain are not all extra completions), so
+# cmpScale 0.965 keeps completions where they were. Tried and dropped: concentrating targets on
+# the top receivers (fixed the top band, worse pooled on the held-out season) and handing a
+# no-show's touches to his teammates (overshot the small roles).
 # OLD_SHAPE is the set before the Dec 18 pass, kept so scripts can replay it side by side.
 OLD_SHAPE = {"othT": 0.0, "othC": 0.0, "othTd": 0.0, "othRtd": 0.0, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
-             "effW": 1.0, "prW": 1.0, "defTd": 0.0, "catchScale": 1.0, "idle": (0.0, 0.0), "vacPos": 0.5,
+             "effW": 1.0, "prW": 1.0, "defTd": 0.0, "catchScale": 1.0, "cmpScale": 1.0, "idle": (0.0, 0.0), "vacPos": 0.5,
              "qbExit": 0.028, "catchSd": 0.75, "anchorPrice": False, "shareFix": False, "idleVoid": False}
 DEFAULTS = {"othT": 0.13, "othC": 0.085, "othTd": 0.135, "othRtd": 0.05, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
-            "effW": 1.0, "prW": 0.5, "defTd": 0.10, "catchScale": 0.96, "idle": (0.07, 0.03), "vacPos": 0.25,
+            "effW": 1.0, "prW": 0.5, "defTd": 0.10, "catchScale": 1.0, "cmpScale": 0.965, "idle": (0.07, 0.03), "vacPos": 0.25,
             "qbExit": 0.055, "catchSd": 0.6, "anchorPrice": True, "shareFix": True, "idleVoid": True}
 OTH_YPR = 0.92          # an unlisted receiver's yards per catch next to the listed ones'
-VERSION = 4             # bumped when the level changes enough that old graded results no longer describe it (4: Dec 20 2026)
+VERSION = 5             # bumped when the level changes enough that old graded results no longer describe it (5: Dec 20 2026, catches)
 
 def _mean_keeping(share, noise, rounds=3):
     """Weights that keep each player's average share where it was set.
@@ -465,7 +474,7 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
             team_cmp += rc_o
         if s["qbIdx"] >= 0:
             st["pyds"][s["qbIdx"]] = team_rec_yds * QBS * qbF
-            st["cmp"][s["qbIdx"]] = np.floor(team_cmp * QBS * qbF + 0.5)
+            st["cmp"][s["qbIdx"]] = np.floor(team_cmp * QBS * qbF * float(opts.get("cmpScale", DEFAULTS["cmpScale"])) + 0.5)
         # touchdowns: passing (to a receiver, and to the QB if he was still in) or rushing
         pass_share = min(0.85, c["passTdShare"] * wx["pass"])
         ptdA = np.where(on, s["ptdW"][:, None], 0).T            # N x P
