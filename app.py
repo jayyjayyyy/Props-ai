@@ -102,7 +102,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -116,6 +116,7 @@ import ui_auth  # noqa: E402
 import ui_guard  # noqa: E402
 import ui_panels  # noqa: E402
 import close_shots  # noqa: E402
+import live_scores  # noqa: E402
 import validation  # noqa: E402
 import experience  # noqa: E402
 import ease  # noqa: E402
@@ -7968,7 +7969,124 @@ _SIDE_MENU_JS = """<script>
 })();
 </script>"""
 
-SECTIONS = ["🏟️ Tonight", "🎯 Close shots", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
+_LIVE_CSS = """<style>
+.bb-live{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:8px;margin:4px 0 10px}
+.bb-lg{border:1px solid rgba(128,128,128,.3);border-radius:12px;padding:10px 12px}
+.bb-lg.in{border-color:rgba(255,59,59,.6)}
+.bb-lt{display:flex;align-items:center;gap:8px;padding:2px 0}
+.bb-lt img{width:24px;height:24px;object-fit:contain}
+.bb-lt .a{font-weight:700}.bb-lt .r{opacity:.6;font-size:12px}
+.bb-lt b{margin-left:auto;font-size:20px;font-variant-numeric:tabular-nums}
+.bb-lt.lose{opacity:.5}
+.bb-ls{font-size:12px;opacity:.75;margin-top:4px;display:flex;justify-content:space-between;gap:6px}
+.bb-ls .live{color:#ff3b3b;font-weight:700;opacity:1}
+.bb-sit{font-size:12px;color:#e0a800;margin-top:2px}
+.bb-hero{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;text-align:center;gap:8px;
+ border:1px solid rgba(128,128,128,.3);border-radius:14px;padding:12px;margin:6px 0}
+.bb-hero img{width:44px;height:44px;object-fit:contain}.bb-hero .n{font-weight:700;font-size:13px}
+.bb-hero .s{font-size:36px;font-weight:800;font-variant-numeric:tabular-nums}
+.bb-hst{text-align:center;font-size:13px;opacity:.8;margin-bottom:6px}
+</style>"""
+
+
+def _live_team_row(t, state):
+    lose = state == "post" and t.get("winner") is False
+    img = f'<img src="{_esc(t["logo"])}" alt="">' if t.get("logo") else ""
+    return (f'<div class="bb-lt{" lose" if lose else ""}">{img}<span class="a">{_esc(t["abbr"])}</span>'
+            f'<span class="r">{_esc(t["record"])}</span><b>{_esc(t["score"])}</b></div>')
+
+
+def _live_status(g):
+    if g["state"] == "in":
+        return f'<span class="live">● {_esc(g["short"])}</span>'
+    if g["state"] == "pre" and g.get("start"):
+        return _esc(g["start"].astimezone(LOCAL_TZ).strftime("%a %-I:%M %p"))
+    return _esc(g["short"])
+
+
+def _live_label(g):
+    a, h = g["away"], g["home"]
+    if g["state"] == "pre":
+        return f'{a["abbr"]} @ {h["abbr"]} · {g["start"].astimezone(LOCAL_TZ).strftime("%-I:%M %p") if g.get("start") else ""}'
+    return f'{a["abbr"]} {a["score"]} – {h["abbr"]} {h["score"]} · {g["short"]}'
+
+
+@st.fragment(run_every=15)
+def _live_fragment(sport, espn_path, day):
+    """Re-runs on its own every 15s (only this block, not the whole app)."""
+    import pandas as pd
+    games = live_scores.parse_games(live_scores.scoreboard(espn_path, day))
+    st.caption(f"Updated {datetime.now(LOCAL_TZ).strftime('%-I:%M:%S %p')} · refreshes every 15s")
+    if not games:
+        st.info("No games on this day (or the live feed didn't answer; it retries on its own).")
+        return
+    cards = "".join(
+        f'<div class="bb-lg {g["state"]}">{_live_team_row(g["away"], g["state"])}'
+        f'{_live_team_row(g["home"], g["state"])}'
+        + (f'<div class="bb-sit">{_esc(g["situation"])}</div>' if g["situation"] else "")
+        + f'<div class="bb-ls"><span>{_live_status(g)}</span><span>{_esc(g["tv"]) if g["state"] == "pre" else ""}</span></div></div>'
+        for g in games)
+    st.html(_LIVE_CSS + f'<div class="bb-live">{cards}</div>')
+
+    by_id = {g["id"]: g for g in games if g["id"]}
+    ids = list(by_id)
+    key = f"live_game_{sport}"
+    if st.session_state.get(key) not in ids:
+        st.session_state[key] = ids[0]
+    gid = st.selectbox("Box score", ids, format_func=lambda i: _live_label(by_id[i]), key=key)
+    box = live_scores.parse_box(live_scores.summary(espn_path, gid))
+    a, h = box["away"] or by_id[gid]["away"], box["home"] or by_id[gid]["home"]
+    mid = "vs" if box["state"] == "pre" else f'{_esc(a["score"])}–{_esc(h["score"])}'
+    def side(t):
+        img = f'<img src="{_esc(t["logo"])}" alt="">' if t.get("logo") else ""
+        return f'<div>{img}<div class="n">{_esc(t["name"] or t["abbr"])}</div></div>'
+    status = f'<span style="color:#ff3b3b;font-weight:700">● {_esc(box["detail"])}</span>' \
+        if box["state"] == "in" else _esc(box["detail"] or by_id[gid]["short"])
+    sit = f' · {_esc(box["situation"])}' if box["situation"] else ""
+    st.html(_LIVE_CSS + f'<div class="bb-hero">{side(a)}<div class="s">{mid}</div>{side(h)}</div>'
+            f'<div class="bb-hst">{status}{sit}</div>')
+
+    n = max(len(a.get("lines") or []), len(h.get("lines") or []))
+    if n:
+        labs = live_scores.period_labels(n, sport)
+        line_rows = [[t["abbr"]] + (list(t.get("lines") or []) + [""] * n)[:n] + [t["score"]] for t in (a, h)]
+        st.dataframe(pd.DataFrame(line_rows, columns=["Team"] + labs + ["T"]), hide_index=True, width="stretch")
+
+    teams = [t for t in box["teams"] if t["groups"]]
+    if not teams:
+        st.caption("Player stats show up once the game starts.")
+        return
+    tkey = f"live_team_{sport}_{gid}"
+    names = [t["abbr"] or f"Team {i + 1}" for i, t in enumerate(teams)]
+    pick = st.radio("Team", names, horizontal=True, key=tkey, label_visibility="collapsed")
+    team = teams[names.index(pick)] if pick in names else teams[0]
+    for grp in team["groups"]:
+        cols, seen = [], {}
+        for c in grp["columns"]:  # dataframes need unique column names
+            seen[c] = seen.get(c, 0) + 1
+            cols.append(c if seen[c] == 1 else f"{c} ({seen[c]})")
+        rows = grp["rows"] + ([grp["totals"]] if grp["totals"] else [])
+        if not rows:
+            continue
+        st.markdown(f"**{_esc(grp['title'])}**")
+        st.dataframe(pd.DataFrame(rows, columns=cols), hide_index=True, width="stretch")
+
+
+def live_tab(sport):
+    espn_path = (SPORTS.get(sport) or (None, None))[1]
+    st.caption("Live scores and full player box scores from ESPN. Free: uses no odds credits.")
+    if not espn_path:
+        st.info("No live feed for this sport.")
+        return
+    if sport in ("NFL", "NCAAF"):
+        day = None  # ESPN's NFL scoreboard defaults to the current week
+    else:
+        day = st.date_input("Day", value=live_scores.sports_day(), key=f"live_day_{sport}",
+                            format="MM/DD/YYYY")
+    _live_fragment(sport, espn_path, day)
+
+
+SECTIONS = ["🏟️ Tonight", "📺 Live", "🎯 Close shots", "🎲 Sim", "🧾 Analyze a bet", "🧮 Check a prop",
             "🔍 Scan", "🎰 Parlay", "🏁 Recap", "📈 Record", "⚙️ Settings"]
 # Apply a queued section jump (e.g. Tonight's Best 4 PLAYs -> parlay)
 # BEFORE the nav widget exists; assigning its key afterwards crashes.
@@ -8019,6 +8137,8 @@ if section == "🏟️ Tonight":
     pools[(sport, "tonight")] = ui_guard.render_rows(
         tonight_tab(sport, markets, sharp, exchanges, stale_min,
                     min_prob, alts))[:300]
+elif section == "📺 Live":
+    live_tab(sport)
 elif section == "🎯 Close shots":
     close_shots_tab(sport, min_prob)
 elif section == "🎲 Sim":
