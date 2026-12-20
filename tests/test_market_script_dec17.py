@@ -721,14 +721,14 @@ def test_move_edge_learned_and_applied():
     rows = []
     # The market under-reacts to its own moves by half: a +6 move means the
     # side is really 3 pts better than the market says.
-    for i in range(1200):
+    for i in range(9600):
         m = rng.uniform(0.4, 0.6)
         mv = rng.choice([0.0, 0.0, 0.0, 4.0, -4.0, 6.0, -6.0])
         truth = m + 0.5 * mv / 100
         y = 1.0 if rng.random() < truth else 0.0
         rows.append({"sport": "NBA", "side": "Over", "event_id": f"e{i // 4}", "selection": f"p{i}",
                      "market": "Points", "result": "win" if y else "loss", "market_prob": m,
-                     "commence_time": f"2026-11-{1 + i // 50:02d}T00:00:00Z",
+                     "commence_time": f"2026-11-{1 + i // 400:02d}T00:00:00Z",
                      "book_probs": {"_meta_move_pp": mv}})
     out = learn.fit_move_edge(rows)
     assert 0.3 <= out.get("NBA", 0) <= 0.8, learn.LAST_MOVE

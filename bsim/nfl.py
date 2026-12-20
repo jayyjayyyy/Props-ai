@@ -163,15 +163,39 @@ def _cat(rng, W, mask):
 # passing and receiving yards CRPS better in both seasons. anchorPrice: with the market blend on,
 # lean toward the books' price along the sim's own spread of scores, not the line number; the
 # sim on a closing total called the Under 51% (games went Over 51.3%), now 50.0%.
-# OLD_SHAPE is the set before, kept so scripts can replay it side by side.
+# Dec 20 2026 (2024-25 fitted, 2026 held out; players who played): shareFix keeps a player's average
+# share of targets and carries where it was set (scaling the noisy shares back to one took about
+# 4% from a lead back and gave it to the small roles), and idleVoid prices his line on the games he
+# plays (a prop is void when he does not). Lead backs' rushing yards went from 6.3% / 6.7% low to
+# 0.9% / 1.5% low, receivers with 5.5+ targets from 7-13% low to 3-9% low, CRPS lower in both.
+# OLD_SHAPE is the set before the Dec 18 pass, kept so scripts can replay it side by side.
 OLD_SHAPE = {"othT": 0.0, "othC": 0.0, "othTd": 0.0, "othRtd": 0.0, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
              "effW": 1.0, "prW": 1.0, "defTd": 0.0, "catchScale": 1.0, "idle": (0.0, 0.0), "vacPos": 0.5,
-             "qbExit": 0.028, "catchSd": 0.75, "anchorPrice": False}
+             "qbExit": 0.028, "catchSd": 0.75, "anchorPrice": False, "shareFix": False, "idleVoid": False}
 DEFAULTS = {"othT": 0.13, "othC": 0.085, "othTd": 0.135, "othRtd": 0.05, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
             "effW": 1.0, "prW": 0.5, "defTd": 0.10, "catchScale": 0.96, "idle": (0.07, 0.03), "vacPos": 0.25,
-            "qbExit": 0.055, "catchSd": 0.6, "anchorPrice": True}
+            "qbExit": 0.055, "catchSd": 0.6, "anchorPrice": True, "shareFix": True, "idleVoid": True}
 OTH_YPR = 0.92          # an unlisted receiver's yards per catch next to the listed ones'
-VERSION = 3             # bumped when the level changes enough that old graded results no longer describe it (3: Dec 19 2026)
+VERSION = 4             # bumped when the level changes enough that old graded results no longer describe it (4: Dec 20 2026)
+
+def _mean_keeping(share, noise, rounds=3):
+    """Weights that keep each player's average share where it was set.
+
+    Shares are multiplied by run-to-run noise and then scaled to add up to one. That scaling
+    takes from the big roles and gives to the small ones: a back set at 60% of the carries
+    averaged about 57.5% across the runs, a 30% receiver about 28.5%. These weights undo it,
+    so the average over the runs is the share that was asked for."""
+    share = np.asarray(share, dtype=float)
+    w = share.copy()
+    if not np.any(share > 0):
+        return w
+    for _ in range(rounds):
+        u = w[:, None] * noise
+        tot = u.sum(axis=0)
+        got = (u / np.where(tot > 0, tot, 1)).mean(axis=1)
+        w = np.where(got > 0, w * share / np.where(got > 0, got, 1), w)
+    return w
+
 
 RUSH_YDS_FLOOR = -10.0   # a rusher's game total essentially never goes below this
 
@@ -370,8 +394,11 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
         on = (pp >= 1) | (rng.random((P, N)) < pp)
         a_ = np.exp(UN * rng.standard_normal((P, N)))
         b_ = np.exp(UN * rng.standard_normal((P, N)))
-        uT = np.where(on, s["tgtSh"][:, None] * a_, 0)
-        uC = np.where(on, s["carSh"][:, None] * b_, 0)
+        wT, wC = s["tgtSh"], s["carSh"]
+        if opts.get("shareFix", DEFAULTS["shareFix"]):
+            wT, wC = _mean_keeping(s["tgtSh"], a_), _mean_keeping(s["carSh"], b_)
+        uT = np.where(on, wT[:, None] * a_, 0)
+        uC = np.where(on, wC[:, None] * b_, 0)
         # Starter sitting in blowouts: high-share players lose late usage
         # when leading big (and, less, when trailing big late).
         blow = np.clip((np.abs(lead) - 17) / 14.0, 0, 1)
@@ -404,7 +431,7 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
             idle_t = np.where(idle, uT, 0.0).sum(axis=0)      # share of targets that moves to unlisted players
             uT, uC = np.where(idle, 0.0, uT), np.where(idle, 0.0, uC)
         else:
-            idle_t = 0.0
+            idle_t, idle = 0.0, None
         team_rec_yds = np.zeros(N)
         team_cmp = np.zeros(N)
         for j in range(P):
@@ -461,6 +488,21 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
         s["stats"] = [{k: st[k][j] for k in st} for j in range(P)]
         # a player who might not play: his numbers only count in the games he played
         s["played"] = [on[j] if s["pp"][j] < 1 else None for j in range(P)]
+        if idle is not None and opts.get("idleVoid", DEFAULTS["idleVoid"]):
+            # A prop is void when the player does not play, so his line is priced on the games
+            # he took part in. The days he got nothing still moved his touches to other players
+            # above; in his own numbers each of those runs takes one of his other games instead
+            # (the same one for every stat), so every player keeps one number per run and
+            # run-by-run links between players are untouched in the other 93-97% of runs.
+            for j in range(P):
+                if j == s["qbIdx"]:
+                    continue
+                gone = np.flatnonzero(idle[j])
+                ok = np.flatnonzero(~idle[j] & on[j])
+                if len(gone) and len(ok):
+                    src = ok[rng.integers(0, len(ok), size=len(gone))]
+                    for v in s["stats"][j].values():
+                        v[gone] = v[src]
         for j in range(P):
             if s["played"][j] is not None and s["played"][j].any():
                 s["stats"][j] = {k: v[s["played"][j]] for k, v in s["stats"][j].items()}

@@ -971,3 +971,112 @@ home edge is +1 to +2.5% on assists and threes, under 1% on points and rebounds.
 suit up on a back-to-back did slightly better, not worse (points +1.7% / +3.8%, minutes +2%:
 the ones who play get the minutes of the ones who rest), and 3+ days of rest showed no lift.
 That agrees with the rest check already being switched off and the venue check's low weight.
+
+
+## Games are the unit of evidence; NFL shares (Dec 20 2026)
+
+### What the graded record showed
+
+Every graded board bet through Dec 19 (32,539 rows, 305 games) was replayed through the learners
+as shipped. On the Dec 20 NFL slate the app was reading almost every NFL player Over 3-5 points
+above the books (rushing yards 53.2% against 49.5%, receiving yards 54.0% against 49.6%, 185
+lines) while its own sim said 41-42% and its stats model 49%. Three learned layers had each
+picked up the same thing: NFL Overs hit in the handful of NFL games graded so far.
+
+- The calibration nudge switched on `NFL +3 points on every Over` from 21 games, checked on 3.
+- The line-move rule switched on `NFL: add the whole move again` from 4 games, checked on 2.
+- The per-market calibration curves (15 ladders minimum, no hold-out) learned the same lean.
+
+One player's ladder already counted once. But players in one game do not win and lose on their
+own. Measured game by game, the spread of the average miss was 1.3x (NBA, NHL and NFL player
+props) to 2x (team markets: a game's total, team totals and half lines are one result) what the
+ladder count gives, so a "2 standard error" lean was really 1 to 1.5.
+
+### Changed (learn.py)
+
+- `game_se`, `game_gate`, `lean_gate`: the standard error is taken across games (never smaller
+  than the ladder figure), and a rule that moves a chance away from the books needs 30 different
+  games to learn from, 12 to check on, and 2 game-level standard errors. For a blend or a curve
+  the test is whether its moves pointed the right way (move x miss), which needs a quarter of the
+  games that testing the Brier gain itself would. For a plain Over/Under lean the lean itself is
+  tested on both slices.
+- Wired into: stats-model share, sharp-book tilt, sim share, BettingPros share, closing-line
+  blend, the books' corrected number, line-move rule, sim lean, calibration nudge, check weights,
+  curve shape, trial checks, player and who's-out layers, book weights.
+- Rules that only pull a chance back toward the books (a tighter market guard, the big-gap fade,
+  more weight on the books) need half the games and no proof.
+- A calibration curve for a bucket with fewer than 30 different games is slope only: it can pull
+  the stats model toward 50%, it cannot favour Overs or Unders.
+
+On the real record, before / after: the NFL nudge, NFL and NHL line-move rules, two sim leans
+(NBA game total +5.8, NHL first-period total -2.7) and the NBA rebounds sim share (60%) are off
+until more games agree; the NHL guard (1 point, 60%) and NHL team fade stay on (toward the
+books); NBA check weights stay on (they clear the game-level bar).
+
+Replay of the calibrate-and-mix step, each day priced from earlier days only (Brier, lower is
+better; old code, then new):
+
+| | Games | Books | Old | New |
+|---|---|---|---|---|
+| Player props, all | 83 | 0.2363 | 0.2362 | 0.2361 |
+| Team lines, all | 105 | 0.2390 | 0.2398 | 0.2395 |
+| NBA props | 49 | 0.2410 | 0.2407 | 0.2407 |
+| NHL props | 26 | 0.2222 | 0.2227 | 0.2221 |
+| NFL props | 6 | 0.2479 | 0.2480 | 0.2485 |
+
+None of those gaps is outside game-to-game noise (largest 1.2 standard errors). The change is
+not that the new number scored better on this record; it is that a few games can no longer move
+every line in a sport. A stats-model share of 10% was tried against the 20% that ships: the same
+within noise, so 20% stays.
+
+Still true: over these 84 games of props and 158 of team lines the app's full move away from the
+books cost Brier in NBA, NHL and NFL (-0.0006 props, -0.0014 team lines, each about 1 standard
+error). Plays have beaten the closing line 19% of the time (142 with a close, average -1.1
+points). There is no measured edge over the books yet; the best price at a book you can use is
+the part of a bet's value that does not depend on the model being right.
+
+### NFL sim: lead roles were short (bsim/nfl.py, version 4)
+
+`scripts/nfl_role_walkforward.py`: 2024-25 fitted, 2026 weeks 5-15 held out, players with a
+box-score line. The pooled check in `nfl_walkforward.py` was level; split by role it was not.
+
+| Level (sim / actual) | 2024-25 before | after | 2026 before | after |
+|---|---|---|---|---|
+| RB, 10+ carries: rush yds | -6.2% | -0.9% | -6.6% | -1.5% |
+| RB, 10+ carries: carries | -8.7% | -3.5% | -10.6% | -5.6% |
+| 7.5+ targets: rec yds | -12.6% | -8.4% | -13.8% | -9.5% |
+| 7.5+ targets: catches | -13.8% | -9.6% | -11.8% | -7.3% |
+| 5.5-7.5 targets: rec yds | -6.6% | -2.8% | -8.9% | -5.3% |
+| 3.5-5.5 targets: rec yds | -6.0% | -2.7% | -5.6% | -2.3% |
+| RB, 3-10 carries: rush yds | +1.6% | +4.2% | +0.5% | +2.3% |
+| QB: pass yds | +1.1% | +1.2% | +1.7% | +1.8% |
+
+Real results beat the sim's median for lead backs' rushing yards 53.6% / 54.2% of the time
+before and 50.5% / 51.1% after; for 7.5+ target receivers 62.7% / 61.5% before and 60.6% / 59.9%
+after. CRPS: receiving yards lower in both periods (7.5+ targets 23.24 to 22.89 and 26.81 to
+26.51), rushing yards level within run-to-run noise.
+
+Two causes, both fixed:
+
+- `shareFix`: shares are multiplied by run-to-run noise, then scaled to add up to one. The
+  scaling takes from big shares and gives to small ones (a 60% back averaged 57.5%). The weights
+  are now set so each player's average share across the runs is the share that was asked for.
+- `idleVoid`: a listed player is active and gets nothing 3-7% of days. Those days still move his
+  touches to other players, but his own line is priced on the days he played, since the bet is
+  void when he does not. Each such run takes one of his other games (the same one for every
+  stat), so every player keeps one number per run.
+
+Left: top receivers are still 7-10% short and small-role backs 2-4% high. By share of targets the
+miss is by position (wide receivers and tight ends in the middle of the range short, pass-catching
+backs high), which a single scale cannot fix; not changed.
+
+The four NFL leans in `bsim.dfs.CAL` were refit for the new sim (how often players who played
+beat its median: catches 56%, receiving yards 53%, passing yards 53-56%, rushing yards 47-48%,
+and 2-3 points lower counting active players with no box-score line): rec 0.028 to 0.15, recyds
+-0.035 to 0.06, pyds 0.077 to 0.10, ryds -0.05 to -0.08. Slopes unchanged. `sim_cal.MIN_SIM_V`
+NFL is 4, so results graded on the old sim do not train the curve.
+
+Not checked against live lines: the public nflverse files reachable from the build machine carry
+a different week-16 schedule from the live board, so today's lines could not be replayed. On the
+live board the sim's median sat at 71% of the rushing line and 81% of the receiving line; this
+fix closes roughly 5 points of that. The rest is the books pricing roles that changed this week.

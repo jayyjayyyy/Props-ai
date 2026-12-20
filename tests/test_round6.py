@@ -55,13 +55,18 @@ def test_one_game_counts_once_however_many_lines_were_graded():
     w = learn.group_weights(rows)
     assert all(abs(x - 1 / 6) < 1e-9 for x in w[:6])
     assert w[6] == 1.0 and w[7] == w[8] == 0.5 and w[9] == 1.0
-    # 15 games graded at 20 lines each is 15 games of evidence, not 300.
+    # 30 games graded at 20 lines each is 30 games of evidence, not 600.
     many = [{"event_id": f"g{g}", "sport": "NBA", "market": "Points", "selection": "Al", "side": "Over",
              "point": 10.5 + k, "model_prob": 0.3 + 0.02 * k, "result": "win" if (g + k) % 2 else "loss"}
-            for g in range(15) for k in range(20)]
+            for g in range(30) for k in range(20)]
     learn.fit(many)
     spec = learn.STATE["models"][("NBA", "Points")]
-    assert spec["n"] == 15 and spec["rows"] == 300 and spec["kind"] == "platt"
+    assert spec["n"] == 30 and spec["rows"] == 600 and spec["kind"] == "platt"
+    # ...and under 30 different games a bucket's curve cannot favour Overs or Unders.
+    learn.fit([r for r in many if int(r["event_id"][1:]) < 20])
+    few = learn.STATE["models"][("NBA", "Points")]
+    assert few["games"] == 20 and few["kind"] == "platt" and few["a"] == 0.0      # slope only: no lean to a side
+    assert abs(learn._apply_cal(few, 0.5) - 0.5) < 1e-12
     learn.STATE["models"] = {}
 
 
