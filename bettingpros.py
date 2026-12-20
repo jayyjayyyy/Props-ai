@@ -119,15 +119,17 @@ def market_ids(setting_value, sport):
     return list(DEFAULT_MARKETS.get(sport, []))
 
 
-def infer_market_map(bp_rows, our_rows, min_matches=15, min_share=0.8):
+def infer_market_map(bp_rows, our_rows, min_matches=15, min_lead=2.0):
     """{market_id: our market name} where their lines agree with ours.
 
     our_rows: dicts with sport, pkey, market, line from our saved boards. For
     each BettingPros id we count, per our market, how many of their
     (player, line) pairs we also offered at the same line (within half a
-    point). An id is mapped only when one market holds at least min_share of
-    its matches and there are at least min_matches, so a coincidence
-    never maps a market.
+    point). An id is mapped only when its top market has at least
+    min_matches and at least min_lead times the runner-up. Low lines (2.5,
+    3.5) repeat across stats by chance, so a share rule fails on real data:
+    the first real pull (Dec 19) matched id 157 to Rebounds 26 times,
+    Assists 7, Points 6.
     """
     ours = {}
     for r in our_rows:
@@ -142,9 +144,10 @@ def infer_market_map(bp_rows, our_rows, min_matches=15, min_share=0.8):
                 counts[b["market_id"]][mkt] += 1
     out = {}
     for mid, by in counts.items():
-        tot = sum(by.values())
-        best, n = max(by.items(), key=lambda kv: kv[1])
-        if n >= min_matches and n / tot >= min_share:
+        ranked = sorted(by.items(), key=lambda kv: -kv[1])
+        best, n = ranked[0]
+        second = ranked[1][1] if len(ranked) > 1 else 0
+        if n >= min_matches and n >= min_lead * second:
             out[mid] = best
     return out
 

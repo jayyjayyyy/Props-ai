@@ -58,6 +58,12 @@ def test_infer_market_map_needs_clear_agreement():
     m = bp.infer_market_map(bp_rows, ours)
     assert m == {157: "Points"}       # 999 splits between two markets: not mapped
     assert bp.infer_market_map(bp_rows[:5], ours) == {}   # too few to trust
+    # the real Dec 19 shape: 26 Rebounds, 7 Assists, 6 Points -> Rebounds
+    mix = ([("Rebounds", i) for i in range(26)] + [("Assists", i) for i in range(26, 33)]
+           + [("Points", i) for i in range(33, 39)])
+    rows = [{"sport": "NBA", "market_id": 157, "pkey": f"q{i}", "line": 3.5} for _, i in mix]
+    ours2 = [{"sport": "NBA", "pkey": f"q{i}", "market": m, "line": 3.5} for m, i in mix]
+    assert bp.infer_market_map(rows, ours2) == {157: "Rebounds"}
 
 
 def _env(value):
