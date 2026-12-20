@@ -84,6 +84,9 @@ def run(now=None, fetch=bp.fetch, sb=None, setting=None, save_setting=None, disc
 
     meta = {}
 
+    day = bp.slate_date(now) if os.environ.get("BP_USE_DATE", "1") != "0" else None
+    date_ok = {}   # sport -> False once a dated call came back empty (then ask without it)
+
     def one(sport, mid, pages=1):
         """Fetch up to `pages` pages of one market; rows saved, or None if the first call failed."""
         nonlocal budget, calls, saved
@@ -97,8 +100,25 @@ def run(now=None, fetch=bp.fetch, sb=None, setting=None, save_setting=None, disc
                 time.sleep(PAUSE_S)
             calls += 1
             try:
-                payload = fetch(sport, mid, key) if page == 1 else fetch(sport, mid, key, page=page)
+                kw = {} if page == 1 else {"page": page}
+                if day and date_ok.get(sport, True) and fetch is bp.fetch:
+                    kw["date"] = day
+                payload = fetch(sport, mid, key, **kw)
                 rows = bp.parse_props(payload, sport, stamp)
+                if not rows and page == 1 and "date" in kw and sport not in date_ok:
+                    # first dated call empty: the filter may not work that way; ask without it
+                    date_ok[sport] = False
+                    errors.append(f"{sport}: date filter returned nothing; asking without it")
+                    if bp.budget_left(budget, today) <= 0:
+                        break
+                    budget = bp.budget_spend(budget, today)
+                    calls += 1
+                    time.sleep(PAUSE_S)
+                    kw.pop("date")
+                    payload = fetch(sport, mid, key, **kw)
+                    rows = bp.parse_props(payload, sport, stamp)
+                elif rows and "date" in kw:
+                    date_ok[sport] = True
                 meta[f"{sport} {mid} p{page}"] = bp.reply_meta(payload)
             except Exception as exc:  # one market failing never stops the rest
                 code = getattr(exc, "status_code", None)

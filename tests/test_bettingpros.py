@@ -225,3 +225,11 @@ def test_job_pages_until_a_short_page():
     finally:
         _restore(old)
         bp_pull.SPORTS = old_sports
+
+
+def test_slate_date_is_eastern_and_rolls_over_at_nine():
+    u = lambda h, m=0, d=20: datetime(2026, 12, d, h, m, tzinfo=timezone.utc)
+    assert bp.slate_date(u(4, 50)) == "2026-12-20"     # 11:50 PM Sat ET -> Sunday's games
+    assert bp.slate_date(u(16, 17)) == "2026-12-20"    # 11 AM Sun
+    assert bp.slate_date(u(23, 17)) == "2026-12-20"    # 6 PM Sun: still Sunday night's games
+    assert bp.slate_date(u(2, 30, 21)) == "2026-12-21" # 9:30 PM Sun -> Monday

@@ -231,7 +231,15 @@ PAGE_SIZE = 100   # the API defaults to 20 a page (its reply echoes limit and pa
 MAX_PAGES = 3
 
 
-def fetch(sport, market_id, key, timeout=20, page=None, limit=PAGE_SIZE):
+def slate_date(now_utc):
+    """The day whose games a pull is for, in Eastern time: from 9 PM on, that is tomorrow."""
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+    et = now_utc.astimezone(ZoneInfo("America/New_York"))
+    return (et + timedelta(days=1 if et.hour >= 21 else 0)).strftime("%Y-%m-%d")
+
+
+def fetch(sport, market_id, key, timeout=20, page=None, limit=PAGE_SIZE, date=None):
     """One /v3/props call (market_id None asks without one). Raises on HTTP errors; never logs the key."""
     import requests
     params = {"sport": sport}
@@ -241,6 +249,8 @@ def fetch(sport, market_id, key, timeout=20, page=None, limit=PAGE_SIZE):
         params["page"] = page
     if limit:
         params["limit"] = limit
+    if date:
+        params["date"] = date
     r = requests.get(API_URL, params=params, headers={"x-api-key": key}, timeout=timeout)
     if r.status_code >= 400:
         err = requests.HTTPError(f"BettingPros HTTP {r.status_code}", response=r)
