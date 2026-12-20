@@ -809,3 +809,36 @@ every learn (older 70% of nights by date, newest 30% held out), and a rule is su
 held-out bets number 30+ and don't lose money. Then the board gets a "🛡️ Lowest-loss bets" section
 with tonight's matches and the rule's held-out record; until then the Record section and sidebar
 say what the best candidate did and why it isn't on the board.
+
+
+## Teammates out: what the data said (Dec 19 2026)
+
+Four NBA seasons of sportsdataverse box scores (2023-24 to 2026-27 to date), walk-forward:
+every player-game where a regular teammate (6+ of the team's last 10 games this season at
+20+ minutes) did not play, 155,947 player-game-stats. Each was predicted from earlier games
+only, then adjusted. Fit on 2023-24 and 2024-25, judged on 2025-26 and 2026-27 to date.
+Numbers are the drop in mean squared error against no adjustment, 95% game-blocked bootstrap
+interval (`scripts/vacancy_backtest.py`, `scripts/vacancy_eval.py`).
+
+| Points | 2025-26 | 2026-27 |
+|---|---|---|
+| Old flat +2% per teammate | +0.44 [+0.33, +0.56] | +0.31 [+0.16, +0.50] |
+| Per-teammate with/without, shrunk (tau 0.15) | -1.21 [-1.69, -0.77] | -1.93 [-3.03, -0.86] |
+| Usage vacancy, full lineup known | +1.32 [+0.93, +1.70] | +0.87 [+0.35, +1.53] |
+| Usage vacancy, team-average denominator (shipped) | +0.91 | +0.63 |
+
+Rebounds, assists, threes and points+rebounds+assists line up the same way. The
+per-teammate with/without measure, briefly shipped earlier the same night, was worse than
+doing nothing on every stat in both held-out seasons (too few games apart; mostly noise),
+so it is no longer used for pricing. The stats model now uses the usage vacancy:
+scale = 1 + a * s / (1 - s), s = the absent players' last-20 average of the stat over a
+team's average total, a = 0.25 (threes 0.15), NBA only. Other sports keep the flat bump.
+The returning-teammate check was put back to its original form.
+
+The full-roster sim was checked the same way (`scripts/sim_vacancy_check.py`: sim rebuilt
+before each date, real outs given to it; 33 dates of 2025-26 to fit, 26 of 2026-27 held out).
+On nights a team lost 12%+ of its production, the sim's error on teammates was already near
+zero (points +0.16, rebounds -0.10, assists 0.00, threes +0.03 in 2026-27): its minutes
+redistribution and points sharing already handle absences. A usage bump on rebounds,
+assists and threes (`vacU`, 0.15 to 0.5) pushed every one of them too high and worsened
+CRPS and Brier in both seasons, so `vacU` stays off.

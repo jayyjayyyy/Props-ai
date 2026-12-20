@@ -141,30 +141,30 @@ def test_learns_which_absence_moves_teammates():
     assert up > 0.54
 
 
-def test_model_uses_measured_teammate_effect():
+def test_model_uses_vacancy_for_teammates_out():
     import model
-    # 40 games; the star missed every 4th, and he scores ~8 more in those.
     games = [{"id": str(i), "date": f"2026-{12 - i // 28:02d}-{28 - i % 28:02d}T00:00Z",
               "home": i % 2 == 0, "opp_id": "9", "opp": "NYK", "away": i % 2 == 1,
-              "stats": {"points": str((28 if i % 4 == 0 else 20) + (i % 3))}, "nums": {"minutes": 32.0}}
-             for i in range(40)]
-    star = [{"id": str(i)} for i in range(40) if i % 4]
+              "stats": {"points": str(20 + (i % 3))}, "nums": {"minutes": 32.0}} for i in range(40)]
+    star = [{"id": f"s{i}", "stats": {"points": "28"}} for i in range(20)]   # a 28-point scorer
     kw = dict(games=games, game_time="2026-12-29T00:00Z")
-    base = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 23.5, "Over", **kw)
-    out = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 23.5, "Over", mates_out=["Star Guy"],
+    base = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", **kw)
+    out = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", mates_out=["Star Guy"],
                          mate_named=[("Star Guy", star)], **kw)
     mates = [c for c in out["checks"] if c["key"] == "mates"]
-    assert mates and "Guy out: " in mates[0]["detail"] and "without vs" in mates[0]["detail"]
-    assert out["prob"] > base["prob"] and out["pair"] and out["pair"][0]["n_wo"] == 10
-    # no logs for the teammate: the old flat bump, labelled as such
-    flat = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 23.5, "Over", mates_out=["Unknown"], **kw)
+    assert mates and "Guy (28.0) out" in mates[0]["detail"] and "to share" in mates[0]["detail"]
+    assert out["prob"] > base["prob"]
+    scale, share, who = model.vacancy("Points", [("Star Guy", star)], model.value)
+    assert abs(share - 28 / 114) < 1e-9 and abs(scale - (1 + 0.25 * share / (1 - share))) < 1e-9
+    # no usable logs: the old flat bump, labelled as such
+    flat = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", mates_out=["Unknown"], **kw)
     fm = [c for c in flat["checks"] if c["key"] == "mates"]
-    assert fm and "no games apart" in fm[0]["detail"] and flat["pair"] == []
-
+    assert fm and "no games apart" in fm[0]["detail"]
+    # other sports keep the flat bump (the vacancy fit is NBA only)
+    assert model.vacancy("Pass Yds", [("QB", star)], model.value) is None
 
 def test_returning_teammate_measured_and_opponent_absences_learned():
     import model
-    # He scores ~6 more in the 12 games the star missed; the star is back tonight.
     games = [{"id": str(i), "date": f"2026-{12 - i // 28:02d}-{28 - i % 28:02d}T00:00Z",
               "home": i % 2 == 0, "opp_id": "9", "opp": "NYK", "away": i % 2 == 1,
               "stats": {"points": str((26 if i < 12 else 20) + (i % 3))}, "nums": {"minutes": 32.0}}
@@ -174,7 +174,7 @@ def test_returning_teammate_measured_and_opponent_absences_learned():
     back = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 23.5, "Over",
                           returning=[("Star Guy", star)], **kw)
     mb = [c for c in back["checks"] if c["key"] == "mateback"]
-    assert mb and "Guy back: " in mb[0]["detail"] and "with him vs" in mb[0]["detail"]
+    assert mb and "back tonight" in mb[0]["detail"]   # the original graded-support check
     # opponents out: props against a team missing its stopper run over
     rnd = random.Random(31)
     rows = []
@@ -248,7 +248,7 @@ if __name__ == "__main__":
     test_recency_weights_newer_games_more()
     test_sim_correction_wired_before_blend()
     test_returning_teammate_measured_and_opponent_absences_learned()
-    test_model_uses_measured_teammate_effect()
+    test_model_uses_vacancy_for_teammates_out()
     test_pair_effects_measure_specific_teammates()
     test_learns_which_absence_moves_teammates()
     test_wired_into_pricing_learn_and_meta()

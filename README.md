@@ -59,10 +59,9 @@ Passcode: set `APP_PIN` in the Streamlit secrets, or `APP_LOCK = "off"` to run w
   calibrated per sport and per market as results come in, then mixed 20% model / 80% books.
   That share does not grow with the number of graded bets; it moves only when a held-out
   slice of results shows a different mix scores better. **Check a prop** runs it on any player and line.
-- **Who's out, teammate by teammate** (`model.pair_effects`): tonight's absences are measured from each
-  player's own games with and without that specific teammate (only since they first shared a floor),
-  shrunk by sample size, so a star out moves his teammates and a bench player out barely does. This
-  replaced the flat +2% per teammate and the 50/50 share re-cut in the game-environment check.
+- **Teammates out (NBA)**: a missing player's recent production is shared out across the players
+  left (usage vacancy), fitted and checked on four seasons of box scores; it beat the old flat
+  +2% per teammate about 2-3x on held-out seasons (SIM_REVIEW.md). Other sports keep the flat bump.
 - **Players and teammates out** (`learn.fit_player_bias`): adaptive corrections learned from graded
   boards and kept only when the newest 30% of games say they help: an offset per player and market for
   players who keep beating or missing their numbers (empirical-Bayes shrunk, so a short streak barely
