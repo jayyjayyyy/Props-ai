@@ -315,7 +315,18 @@ def test_nba_points_curve_and_nfl_regression():
     assert "Rec Yds" not in model.REGRESS_MEAN["NFL"] and "Receptions" in model.REGRESS_MEAN["NFL"]
 
 
+def test_defense_slope_by_sport():
+    import model
+    assert model.defense_slope("NBA", "Points", "logs") == 0.28 and model.defense_slope("NBA", "Assists", "logs") == 0.40
+    assert model.defense_slope("NBA", "Points", None) == 0.12          # last-few-games factor: mostly noise
+    assert model.defense_slope("NFL", "Rec Yds", "logs") == 0.45 and model.defense_slope("NFL", "Rec Yds") == 0.45
+    assert model.defense_slope("NHL", "Shots on Goal", "logs") == 0.6  # untested sports unchanged
+    src = open(os.path.join(os.path.dirname(__file__), "..", "model.py")).read()
+    assert 'defense_slope(sport, market, dfn.get("source")) * (dfn["factor"] - 1)' in src
+
+
 if __name__ == "__main__":
+    test_defense_slope_by_sport()
     test_nba_points_curve_and_nfl_regression()
     test_return_tiers_and_opponents_out_rules()
     test_returning_cut_nfl_and_nhl_rules()

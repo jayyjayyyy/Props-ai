@@ -952,3 +952,22 @@ for the top third of projections. `REGRESS_MEAN` (share of the way back, level) 
 (+0.0012 / -0.0006) and rush+rec yards (+0.0013 / +0.0001) were not consistent and are left
 out. After it, the Over chance at the projection line reads said 0.43 went 0.43 on
 receptions and said 0.47 went 0.48 on passing yards.
+
+
+## Opponent defense, venue and rest (Dec 19 2026)
+
+**Defense vs position was applied about twice too hard for the NBA (changed).**
+`scripts/dvp_slope.py` fits actual = base x (1 + b x (factor - 1)) with the factor built as
+`model.defense_factor` builds it; the model used b = 0.6. NBA 2023-27, 192,301
+player-game-stats, older / newer seasons: points 0.30 / 0.20, threes 0.25 / 0.20, rebounds
+0.16 / 0.31, assists 0.48 / 0.30 on a season-to-date factor; 0.07-0.21 on a factor from the
+opponent's last 6 games. Now 0.28 (assists 0.40), and 0.12 when the factor comes from the
+last-few-games fallback. NFL 2022-26: pass yards 0.54 / 0.34, receiving yards 0.47 / 0.34,
+receptions 0.41 / 0.50, rush yards 0.64 / 0.36; now 0.45. Other sports keep 0.6 (not tested).
+
+**Venue and rest (checked, not changed).** `scripts/nba_venue_rest_check.py`. A player's own
+home/away split carried almost nothing into his next game (b = 0.00 to 0.08); the league-wide
+home edge is +1 to +2.5% on assists and threes, under 1% on points and rebounds. Players who
+suit up on a back-to-back did slightly better, not worse (points +1.7% / +3.8%, minutes +2%:
+the ones who play get the minutes of the ones who rest), and 3+ days of rest showed no lift.
+That agrees with the rest check already being switched off and the venue check's low weight.

@@ -1146,6 +1146,21 @@ def league_allowed(espn_path, kind, grp, market):
 
 
 OPP_ADJ_K = 3  # games' worth of league average each team's number is pulled toward
+# How much of a defense-vs-position factor reaches his next game (scripts/dvp_slope.py: actual
+# = base x (1 + b x (factor - 1)), fitted separately on older and newer seasons). The model
+# applied b = 0.6 everywhere. NBA 2023-27 (192,301 player-game-stats), season-to-date factor:
+# points 0.30 / 0.20, threes 0.25 / 0.20, rebounds 0.16 / 0.31, assists 0.48 / 0.30; a factor
+# from only the last 6 games carried 0.07-0.21. NFL 2022-26: pass yards 0.54 / 0.34, receiving
+# yards 0.47 / 0.34, receptions 0.41 / 0.50, rush yards 0.64 / 0.36.
+DEF_SLOPE = {"NBA": {"Assists": 0.40, "*": 0.28}, "NFL": {"*": 0.45}}
+DEF_SLOPE_SHORT = {"NBA": 0.12}     # factor built from the opponent's last few games only
+
+
+def defense_slope(sport, market, source=None):
+    if source != "logs" and sport in DEF_SLOPE_SHORT:
+        return DEF_SLOPE_SHORT[sport]
+    by = DEF_SLOPE.get(sport)
+    return by.get(market, by["*"]) if by else 0.6
 
 
 def _defense_rank(espn_path, kind, opp_id, grp, market, league_ids):
@@ -2173,7 +2188,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                    "baseline": dfn["baseline"] if isinstance(dfn.get("baseline"), (int, float))
                    and math.isfinite(dfn["baseline"]) and dfn["baseline"] else 1.0,
                    "games": dfn.get("games") or 0}
-            scale = 1 + 0.6 * (dfn["factor"] - 1)
+            scale = 1 + defense_slope(sport, market, dfn.get("source")) * (dfn["factor"] - 1)
             stack.append((f"{opp_abbr or 'Opponent'} defense", scale))
             p_def, _ = model_prob(vals[:20], line, side, market, scale, sport=sport, **mp_kw)
             blend.append((p_def, W("defense", 0.18)))
