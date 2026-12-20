@@ -5,6 +5,7 @@ name: Live monitor
 # calibration on them. No odds credits. Exits in seconds when nothing is on.
 on:
   schedule:
+    - cron: "*/10 22-23 * * *"   # 5 - 7 PM Eastern: late-scratch watch before the night slate
     - cron: "*/10 0-7 * * *"     # 7 PM - 3 AM Eastern (night games, West Coast finals)
     - cron: "*/10 17-23 * * 0"   # Sunday noon - 7 PM Eastern (NFL early and late windows)
   workflow_dispatch:

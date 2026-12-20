@@ -3,6 +3,9 @@
 Watches ESPN's live scoreboards so grading happens as games play out, with no
 app open and no odds credits:
 
+0. Before tip (2 hours out): when a player is newly ruled OUT and it touches
+   your bets or tonight's PLAY/HIGH picks, one push: his bets void, his
+   teammates were priced with him playing (re-pull with Update lines).
 1. Bets you placed: each run reads the live box score. The moment one is
    settled mid-game (an Over already cleared, an Under already passed, a
    player ruled out) you get a phone push. One push per bet, ever.
@@ -33,6 +36,7 @@ REFIT_KEY = "live_sim_refit_at_v1"
 REFIT_EVERY_H = 2
 GRADE_MIN_AGE_H = 0.75   # earliest a game could be final; ESPN's completed flag decides
 RECENT_FINAL_H = 8
+SCRATCH_WINDOW_MIN = 120  # watch injury reports this long before tip
 
 
 def _sports():
@@ -116,6 +120,106 @@ def watch_bets(by_sport, now, ledger, notify=core.notify):
     return sent
 
 
+def board_for(sport, g):
+    """(odds event id, ctx, players out when the board was pulled) for an ESPN game."""
+    if not g.get("start"):
+        return None, {}, set()
+    lo = (g["start"] - timedelta(hours=8)).isoformat()
+    hi = (g["start"] + timedelta(hours=8)).isoformat()
+    try:
+        got = core.sb("GET", "props_board", params={
+            "select": "event_id,home_team,away_team,ctx", "sport": f"eq.{sport}",
+            "and": f"(commence_time.gte.{lo},commence_time.lte.{hi})", "limit": "40"}) or []
+    except Exception as e:
+        print("board read failed:", core.redact(e))
+        return None, {}, set()
+    want = {core.tkey(g["home"]["name"]), core.tkey(g["away"]["name"])}
+    for b in got:
+        if isinstance(b, dict) and {core.tkey(b.get("home_team") or ""),
+                                    core.tkey(b.get("away_team") or "")} == want:
+            c = b.get("ctx") if isinstance(b.get("ctx"), dict) else {}
+            was = {core.pkey(i.get("player", "")) for i in (c.get("inj") or [])
+                   if isinstance(i, dict) and core.status_kind(i.get("status")) == "out"}
+            return b["event_id"], (c.get("ctx") or {}).get(b["event_id"]) or {}, was
+    return None, {}, set()
+
+
+def scratch_watch(by_sport, now, ledger, notify=core.notify, injuries=None):
+    """Before tip: push when a player is newly ruled OUT and it touches your
+    bets or tonight's PLAY/HIGH picks (his own voids; teammates were priced
+    with him in). One push per player per game. Returns pushes sent."""
+    injuries = injuries or core.injuries
+    sent = 0
+    soon = now + timedelta(minutes=SCRATCH_WINDOW_MIN)
+    bets = None
+    for sport, games in by_sport.items():
+        path = core.SPORTS[sport][1]
+        for g in games:
+            if g["state"] != "pre" or not g.get("start") or not (now <= g["start"] <= soon):
+                continue
+            eid, ctx, was_out = board_for(sport, g)
+            if not eid:
+                continue
+            outs = [i for i in injuries(path, (g["home"]["name"], g["away"]["name"]))
+                    if core.status_kind(i.get("status")) == "out"
+                    and core.pkey(i.get("player", "")) not in was_out]
+            outs = [i for i in outs if f"scratch|{eid}|{core.pkey(i['player'])}" not in ledger]
+            if not outs:
+                continue
+            try:
+                picks = core.sb("GET", "props_picks", params={
+                    "select": "selection,market,side,point,verdict", "event_id": f"eq.{eid}",
+                    "verdict": "in.(PLAY,HIGH)", "result": "is.null", "limit": "200"}) or []
+            except Exception:
+                picks = []
+            if bets is None:
+                bets = [b for b in open_bets_window(now, soon)]
+            my = [b for b in bets if find_game([g], b.get("game"))]
+            idx = core.player_index(path, ctx) if ctx else {}
+            for i in outs:
+                who = core.pkey(i["player"])
+                team = idx.get(who, (None, None))[1]
+                mine = [b for b in my if core.pkey(b.get("selection") or "") == who]
+                own = [p for p in picks if core.pkey(p.get("selection") or "") == who]
+                mates = [p for p in picks + my if team and core.pkey(p.get("selection") or "") != who
+                         and idx.get(core.pkey(p.get("selection") or ""), (None, None))[1] == team]
+                if not (mine or own or mates):
+                    continue
+                lines = []
+                if mine:
+                    lines.append("Your bet on him should void: " + ", ".join(_leg(b) for b in mine[:3]))
+                if own:
+                    lines.append("His picks are off: " + ", ".join(_leg(p) for p in own[:3]))
+                if mates:
+                    names = sorted({p.get("selection") for p in mates})[:4]
+                    lines.append("Priced with him playing: " + ", ".join(names)
+                                 + ". Open the game in Live and tap Update lines.")
+                title = f"🚑 {i['player']} OUT: {g['away']['abbr']} @ {g['home']['abbr']}"
+                if notify(title, "\n".join(lines), tags="ambulance"):
+                    ledger[f"scratch|{eid}|{who}"] = now.isoformat()
+                    sent += 1
+    return sent
+
+
+def _leg(b):
+    side = {"Over": "O", "Under": "U"}.get(b.get("side"), b.get("side") or "")
+    pt = b.get("point")
+    return f"{side} {'' if pt is None else f'{float(pt):g} '}{b.get('market') or ''}".strip()
+
+
+def open_bets_window(lo, hi):
+    try:
+        got = core.sb("GET", "props_bets", params={
+            "select": "id,sport,game,commence_time,market,selection,side,point",
+            "result": "is.null",
+            "and": f"(commence_time.gte.{lo.isoformat()},commence_time.lte.{hi.isoformat()})",
+            "limit": "200"}) or []
+        return [b for b in got if isinstance(b, dict)]
+    except Exception as e:
+        print("upcoming bets read failed:", core.redact(e))
+        return []
+
+
 def load_ledger(now):
     try:
         led = core.setting(LEDGER_KEY)
@@ -165,13 +269,23 @@ def main(now=None):
         live_n += sum(1 for g in games if g["state"] == "in")
         final_n += sum(1 for g in games if g["state"] == "post" and g.get("start")
                        and g["start"] >= now - timedelta(hours=RECENT_FINAL_H))
-    print(f"live games: {live_n}, finished in the last {RECENT_FINAL_H}h: {final_n}")
-    out = {"live": live_n, "final": final_n, "pushes": 0, "boards": 0}
-    if not live_n and not final_n:
+    soon_n = sum(1 for gs in by_sport.values() for g in gs if g["state"] == "pre" and g.get("start")
+                 and now <= g["start"] <= now + timedelta(minutes=SCRATCH_WINDOW_MIN))
+    print(f"live games: {live_n}, finished in the last {RECENT_FINAL_H}h: {final_n}, "
+          f"starting within {SCRATCH_WINDOW_MIN} min: {soon_n}")
+    out = {"live": live_n, "final": final_n, "soon": soon_n, "pushes": 0, "scratches": 0, "boards": 0}
+    if not live_n and not final_n and not soon_n:
         return out
     ledger = load_ledger(now)
-    out["pushes"] = watch_bets(by_sport, now, ledger)
-    if out["pushes"]:
+    if live_n or final_n:
+        out["pushes"] = watch_bets(by_sport, now, ledger)
+    if soon_n:
+        try:
+            out["scratches"] = scratch_watch(by_sport, now, ledger)
+        except Exception as e:
+            print("scratch watch failed:", core.redact(e))
+        print("late-scratch pushes sent:", out["scratches"])
+    if out["pushes"] or out["scratches"]:
         try:
             core.save_setting(LEDGER_KEY, ledger)
         except Exception as e:

@@ -601,6 +601,9 @@ def prob_meta(r):
         "_meta_p_pre_fade": _finite_prob(r.get("p_pre_fade")),
         "_meta_p_pre_sim_share": _finite_prob(r.get("p_pre_sim_share")),
         "_meta_p_pre_move": _finite_prob(r.get("p_pre_move")),
+        # Before the player / teammates-out offsets: what fit_player_bias learns from.
+        "_meta_p_pre_player": _finite_prob(r.get("p_pre_player")),
+        "_meta_mates_out": int(r["mates_out_n"]) if isinstance(r.get("mates_out_n"), int) else None,
         # Blocking checks' pass/fail, so learn.fit_check_value can tell
         # which checks actually separate winners from losers.
         "_meta_checks": ({c["key"]: c["status"][0] for c in r["profile_checks"]
@@ -3138,6 +3141,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         if r["event_id"] not in pace_memo:
             pace_memo[r["event_id"]] = pace_ratio(espn, c, totals.get(r["event_id"]))
         s_ = status.get(pkey(r["selection"]))
+        r["mates_out_n"] = len(mates)  # teammates ruled out tonight (learn.fit_player_bias)
         try:
             r["model"] = model.evaluate(
                 sport, hit[0], r["selection"], hit[2], r["market"], r["point"], r["side"],
@@ -3835,6 +3839,18 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         if _mv and learn_mod.move_lambda(sport):
             r["p_cal"] = round(learn_mod.move_adjust(r["p_cal"], _mv, sport), 4)
             r["move_edge_w"] = learn_mod.move_lambda(sport)
+        # Players and teammates out (learn.fit_player_bias): a held-out-gated
+        # offset for this player's market and for how many teammates are out.
+        # Before the guard, which still bounds the distance from the books.
+        r["p_pre_player"] = r["p_cal"]
+        if r.get("market") not in TEAM_MARKETS:
+            _pa = learn_mod.player_adjust(r["p_cal"], sport, r.get("selection"), r.get("market"),
+                                          r.get("side"), r.get("mates_out_n"))
+            if _pa is not None and abs(_pa - r["p_cal"]) >= 0.0005:
+                r["player_adj_pp"] = round((_pa - r["p_cal"]) * 100, 1)
+                r["p_cal"] = _pa
+            else:
+                r.pop("player_adj_pp", None)
         # Market guard: graded boards lose when the number strays far from the
         # books, so it is held within the learned (default 5-point) distance
         # of the no-vig market and pulled toward it when results say so. The
@@ -5849,6 +5865,14 @@ def _learn_impl():
                                      "info": dict(learn_mod.LAST_MOVE)}
     except Exception as _exc:
         log_fail("move edge", _exc)
+    # Players running hot/cold vs their numbers, and teammates-out spots
+    # (learn.fit_player_bias): held out per sport, defaults (no offset) otherwise.
+    try:
+        LEARN_REPORT["player_bias"] = {"adopted": learn_mod.fit_player_bias(oldest),
+                                       "info": dict(learn_mod.LAST_PLAYER),
+                                       "top": learn_mod.player_bias_top()}
+    except Exception as _exc:
+        log_fail("player bias", _exc)
     # Share of the shipped chance the full-roster sim takes (learn.fit_sim_share).
     try:
         LEARN_REPORT["sim_share"] = {"w": learn_mod.fit_sim_share(oldest),

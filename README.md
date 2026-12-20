@@ -27,7 +27,8 @@ Betting AI built with Streamlit.
   (8 AM–1 AM ET): opening and pre-game boards for every game, line-movement snapshots,
   push alerts for new PLAY / HIGH % bets, auto-grading.
 - `jobs/live.py` + `.github/workflows/live-monitor.yml` – live monitor every 10 min in game hours
-  (7 PM–3 AM ET, plus Sunday afternoons): pushes when a placed bet locks, busts or goes void mid-game,
+  (5 PM–3 AM ET, plus Sunday afternoons): late-scratch pushes before tip for your bets and PLAY/HIGH
+  picks, pushes when a placed bet locks, busts or goes void mid-game,
   grades finished games within ~10 minutes of the final, and retrains the sim's calibration on them.
   No odds credits; same `SUPABASE_URL`, `SUPABASE_KEY`, `NTFY_TOPIC` secrets.
 - `jobs/grade.py` + `.github/workflows/grade-bets.yml` – grading only, every morning at 9 AM and noon ET:
@@ -50,6 +51,11 @@ Betting AI built with Streamlit.
   calibrated per sport and per market as results come in, then mixed 20% model / 80% books.
   That share does not grow with the number of graded bets; it moves only when a held-out
   slice of results shows a different mix scores better. **Check a prop** runs it on any player and line.
+- **Players and teammates out** (`learn.fit_player_bias`): two adaptive corrections learned from graded
+  boards and kept only when the newest 30% of games say they help: an offset per player and market for
+  players who keep beating or missing their numbers (empirical-Bayes shrunk, so a short streak barely
+  moves him), and one per count of teammates out (1, 2, 3+) for whether the stats model's teammate-out
+  bump is too big or too small. Applied before the market guard.
 - **Justin's profile** (the default) is a set of hard checks on every card: the model has to
   beat the Kalshi ask after fees, player props need a 70% model, last-5 / last-10 / season
   have to clear the live line, head-to-head defaults to 55%, a top-10 defense fails an over,

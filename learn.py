@@ -3040,3 +3040,247 @@ def nudge(p, side, sport, market):
     po = p if over else 1 - p
     po = min(0.99, max(0.01, po + d))
     return round(po if over else 1 - po, 4)
+
+
+# ---------- players and teammates out (fit_player_bias) ----------
+# Every graded board row has the player, his market, the side, the chance
+# the app shipped and the result. Two adaptive corrections come out of that,
+# both in over space (an Under row is its Over mirrored) and both held out:
+#
+# OUT_BIAS: when teammates are out the stats model adds a fixed +2% per
+#   teammate to his projection (model.py) and leans on games they missed.
+#   Whether that over- or under-shoots is learned per sport and per count
+#   out (1, 2, 3+), from rows stamped _meta_mates_out (saved since this was
+#   added; older rows carry no count and are left out, never read as zero).
+# PLAYER_BIAS: some players' props run hotter or colder than their numbers
+#   for a stretch (a role change, a minutes cap, books shading a star). Each
+#   (sport, player, market) gets a logit offset = one Newton step of a
+#   logistic intercept from 0 with a Gaussian prior of strength PLAYER_K,
+#   so a player with a few games barely moves and only a long, consistent
+#   streak earns a real offset (capped). His alt lines in one game count as
+#   one game. Fitted on top of OUT_BIAS so the two never count one effect twice.
+#
+# Gate (per sport, each correction on its own): fit on the oldest 70% of
+# games (event-blocked), adopt only if the newest 30% beats the uncorrected
+# chance on Brier by 2 paired SEs and a floor, without losing log-loss.
+# Adopted offsets are then refit on all rows. The fit reads the chance from
+# before this step (_meta_p_pre_player), so it never learns from itself.
+PLAYER_BIAS = {}      # "sport|player|market" -> over-space logit offset
+OUT_BIAS = {}         # "sport|1" / "sport|2" / "sport|3" -> over-space logit offset
+PLAYER_K = 40.0       # prior strength (effective games) toward no offset
+PLAYER_MIN_GAMES = 8  # games before a player can carry an offset at all
+PLAYER_CAP = 0.35     # largest offset, logit (about 8.5 points at 50%)
+OUT_K = 60.0
+OUT_MIN_ROWS = 150.0  # effective rows per sport in the training slice
+LAST_PLAYER = {}
+
+
+def _norm_name(s):
+    return "".join(ch for ch in str(s or "").lower() if ch.isalnum())
+
+
+def _out_bucket(n):
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return None
+    return None if n < 0 else (0 if n == 0 else min(n, 3))
+
+
+def _base_market(mk):
+    # "1st Quarter Points" style period markets keep their own key.
+    return _key(mk)
+
+
+def player_key(sport, player, market):
+    return f"{_key(sport)}|{_norm_name(player)}|{_base_market(market)}"
+
+
+def player_offset(sport, player, market, n_out=None):
+    """Total over-space logit offset for this player/market tonight."""
+    d = PLAYER_BIAS.get(player_key(sport, player, market), 0.0)
+    b = _out_bucket(n_out)
+    if b:
+        d += OUT_BIAS.get(f"{_key(sport)}|{b}", 0.0)
+    return d
+
+
+def player_adjust(p, sport, player, market, side, n_out=None):
+    """The chance after the learned player / teammates-out offsets (0-1)."""
+    p = _finite(p)
+    if p is None or not (0 < p < 1) or side not in OU_SIDES:
+        return p
+    d = player_offset(sport, player, market, n_out)
+    if not d:
+        return p
+    over = side in ("Over", "Yes")
+    po = p if over else 1 - p
+    po = _sigmoid(_logit(min(0.99, max(0.01, po))) + d)
+    return round(min(0.99, max(0.01, po if over else 1 - po)), 4)
+
+
+def _player_items(rows):
+    """[(over p, over y, row, n_out bucket or None)] oldest first."""
+    out = []
+    for r in rows or []:
+        res, side = r.get("result"), r.get("side")
+        if res not in ("win", "loss", "hit") or side not in OU_SIDES or not r.get("selection"):
+            continue
+        bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+        p = _prob(bp.get("_meta_p_pre_player"))
+        if p is None:
+            p = _prob(r.get("prob"))
+        if p is None:
+            continue
+        y = 1.0 if res in ("win", "hit") else 0.0
+        over = side in ("Over", "Yes")
+        out.append((p if over else 1 - p, y if over else 1 - y, r, _out_bucket(bp.get("_meta_mates_out"))))
+    return out
+
+
+def _intercepts(items, key_fn, k, min_groups, cap, base_fn=None):
+    """{key: offset}: one Newton step per key of a logistic intercept from 0,
+    shrunk by a Gaussian prior. Rows of one game for a key share weight 1.
+
+    The prior strength is empirical Bayes: tau^2 (how much true offsets vary
+    between keys) is estimated from the spread of the raw offsets minus their
+    sampling noise, and K = 1/tau^2, never below k. When the raw offsets are
+    no wider than noise, tau^2 is 0 and nothing gets an offset."""
+    acc = {}
+    for i, it in enumerate(items):
+        key = key_fn(it)
+        if key is None:
+            continue
+        ev = it[2].get("event_id") or ("row", i)
+        acc.setdefault(key, {}).setdefault(ev, []).append(it)
+    stats = {}
+    for key, evs in acc.items():
+        if len(evs) < min_groups:
+            continue
+        num = den = 0.0
+        for rows_ in evs.values():
+            w = 1.0 / len(rows_)
+            for it in rows_:
+                p = base_fn(it) if base_fn else it[0]
+                num += w * (it[1] - p)
+                den += w * p * (1 - p)
+        if den > 0:
+            stats[key] = (num, den)
+    if not stats:
+        return {}
+    # Method of moments: E[raw^2] = tau^2 + 1/den.
+    excess = [(n / d) ** 2 - 1.0 / d for n, d in stats.values()]
+    tau2 = sum(excess) / len(excess)
+    if tau2 <= 0:
+        return {}
+    kk = max(k, 1.0 / tau2)
+    out = {}
+    for key, (num, den) in stats.items():
+        d = num / (den + kk)
+        if abs(d) >= 0.005:
+            out[key] = max(-cap, min(cap, d))
+    return out
+
+
+def _gate(items, tr_i, ho_i, fit_fn, apply_fn, base_fn=None):
+    """Fit on train indices, judge on holdout against base_fn (default: the
+    chance as shipped). Returns (adopted, info)."""
+    tr = [items[i] for i in tr_i]
+    ho = [items[i] for i in ho_i]
+    offs = fit_fn(tr)
+    hw = group_weights([it[2] for it in ho])
+    pairs = [(((base_fn(it) if base_fn else it[0]), apply_fn(it, offs)), it[1]) for it in ho]
+    base = _wbrier([(a, y) for (a, _), y in pairs], lambda x: x[0], hw)
+    new = _wbrier([(b, y) for (_, b), y in pairs], lambda x: x[0], hw)
+    base_ll = _wlogloss([(a, y) for (a, _), y in pairs], lambda x: x[0], hw)
+    new_ll = _wlogloss([(b, y) for (_, b), y in pairs], lambda x: x[0], hw)
+    diffs = [((a - y) ** 2 - (b - y) ** 2, w) for ((a, b), y), w in zip(pairs, hw)]
+    wsum = sum(w for _, w in diffs) or 1.0
+    mean = sum(d * w for d, w in diffs) / wsum
+    var = sum(w * (d - mean) ** 2 for d, w in diffs) / wsum
+    se = math.sqrt(var / max(1.0, n_eff(hw)))
+    margin = max(ADOPT_MARGIN_BRIER, 2.0 * se)
+    touched = sum(1 for (a, b), _ in pairs if abs(a - b) > 1e-9)
+    info = {"keys": len(offs), "holdout": base if base is None else round(new, 5),
+            "prior": base if base is None else round(base, 5), "margin": round(margin, 5),
+            "holdout_rows_moved": touched}
+    ok = base is not None and new < base - margin and new_ll <= base_ll + LOGLOSS_GUARD
+    return ok, info
+
+
+def fit_player_bias(rows):
+    """Learn OUT_BIAS then PLAYER_BIAS per sport (see the block comment).
+    Rows oldest first. Returns {sport: {"out": adopted, "player": adopted}}."""
+    items = _player_items(rows)
+    by = {}
+    for it in items:
+        by.setdefault(_key(it[2].get("sport")), []).append(it)
+    out_all, pl_all, report = {}, {}, {}
+    for sport, its in by.items():
+        groups = [it[2].get("event_id") or None for it in its]
+        tr_i, ho_i = blocked_split(groups)
+        gw = group_weights([it[2] for it in its])
+        n_tr = n_eff([gw[i] for i in tr_i])
+        n_ho = n_eff([gw[i] for i in ho_i])
+        rep = {"n": len(its), "n_train": round(n_tr), "n_holdout": round(n_ho)}
+
+        def out_key(it):
+            return f"{sport}|{it[3]}" if it[3] else None
+
+        def fit_out(sub):
+            return _intercepts(sub, out_key, OUT_K, 30, PLAYER_CAP)
+
+        def apply_out(it, offs):
+            d = offs.get(out_key(it), 0.0) if out_key(it) else 0.0
+            return _sigmoid(_logit(min(0.99, max(0.01, it[0]))) + d) if d else it[0]
+
+        stamped = [i for i in range(len(its)) if its[i][3] is not None]
+        out_offs = {}
+        if n_eff([gw[i] for i in stamped if i in set(tr_i)]) >= OUT_MIN_ROWS and \
+                sum(1 for i in ho_i if its[i][3] is not None) >= 50:
+            ok, info = _gate(its, tr_i, ho_i, fit_out, apply_out)
+            rep["out"] = {**info, "adopted": ok}
+            if ok:
+                out_offs = fit_out(its)
+        else:
+            rep["out"] = {"adopted": False, "reason": "need more graded rows with teammates-out stamped"}
+
+        def pl_key(it):
+            return f"{sport}|{_norm_name(it[2].get('selection'))}|{_base_market(it[2].get('market'))}"
+
+        def fit_pl(sub, oo=None):
+            oo = out_offs if oo is None else oo
+            return _intercepts(sub, pl_key, PLAYER_K, PLAYER_MIN_GAMES, PLAYER_CAP,
+                               base_fn=lambda it: apply_out(it, oo))
+
+        def apply_pl(it, offs):
+            p = apply_out(it, out_offs)
+            d = offs.get(pl_key(it), 0.0)
+            return _sigmoid(_logit(min(0.99, max(0.01, p))) + d) if d else p
+
+        if n_tr >= MIN_TRAIN * 3 and n_ho >= MIN_TRAIN:
+            # Judged against the out-adjusted chance: the player offset has
+            # to earn its own keep on top of the teammates-out correction.
+            ok, info = _gate(its, tr_i, ho_i, fit_pl, apply_pl, base_fn=lambda it: apply_out(it, out_offs))
+            rep["player"] = {**info, "adopted": ok}
+            if ok:
+                pl_all.update(fit_pl(its))
+        else:
+            rep["player"] = {"adopted": False, "reason": "need more graded rows"}
+        out_all.update(out_offs)
+        report[sport] = rep
+    OUT_BIAS.clear()
+    OUT_BIAS.update(out_all)
+    PLAYER_BIAS.clear()
+    PLAYER_BIAS.update(pl_all)
+    LAST_PLAYER.clear()
+    LAST_PLAYER.update(report)
+    return {s: {"out": bool(r.get("out", {}).get("adopted")),
+                "player": bool(r.get("player", {}).get("adopted"))} for s, r in report.items()}
+
+
+def player_bias_top(sport=None, n=10):
+    """The biggest adopted player offsets, for the Settings report."""
+    items = [(k, v) for k, v in PLAYER_BIAS.items() if not sport or k.startswith(f"{_key(sport)}|")]
+    items.sort(key=lambda kv: -abs(kv[1]))
+    return items[:n]

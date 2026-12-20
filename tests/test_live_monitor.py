@@ -93,7 +93,46 @@ def test_main_grades_only_when_games_finished():
         os.environ.pop("PULL_SPORTS", None)
 
 
+def test_scratch_watch_pushes_once_for_new_outs():
+    now = datetime(2026, 12, 19, 23, 0, tzinfo=timezone.utc)
+    g = _games("pre")
+    g[0]["start"] = now + timedelta(minutes=60)
+    pushes = []
+    saved = (job.board_for, job.open_bets_window, core.sb, core.player_index)
+    job.board_for = lambda sport, gm: ("ev1", {"team_map": {"bos": "2"}}, {core.pkey("Old Injury")})
+    job.open_bets_window = lambda lo, hi: [{"id": 7, "sport": "NBA", "game": "BOS Team @ NYK Team",
+                                            "market": "Points", "selection": "Hurt Guy", "side": "Over", "point": 12.5}]
+    core.sb = lambda method, table, params=None, **k: [
+        {"selection": "Hurt Guy", "market": "Rebounds", "side": "Over", "point": 4.5, "verdict": "PLAY"},
+        {"selection": "Jayson Tatum", "market": "Points", "side": "Over", "point": 26.5, "verdict": "HIGH"},
+        {"selection": "Other Team Guy", "market": "Points", "side": "Under", "point": 10.5, "verdict": "PLAY"}] \
+        if table == "props_picks" else []
+    core.player_index = lambda path, ctx: {core.pkey("Hurt Guy"): (1, "bos", "F", ""),
+                                           core.pkey("Jayson Tatum"): (2, "bos", "F", ""),
+                                           core.pkey("Other Team Guy"): (3, "nyk", "G", "")}
+    inj = lambda path, teams: [{"player": "Hurt Guy", "status": "Out", "team": "BOS Team"},
+                               {"player": "Old Injury", "status": "Out", "team": "BOS Team"},
+                               {"player": "Maybe Guy", "status": "Questionable", "team": "BOS Team"}]
+    try:
+        ledger = {}
+        n = job.scratch_watch({"NBA": g}, now, ledger, notify=lambda t, b, tags="": pushes.append((t, b)) or True,
+                              injuries=inj)
+        assert n == 1, pushes
+        title, body = pushes[0]
+        assert title.startswith("🚑 Hurt Guy OUT")
+        assert "Your bet on him should void: O 12.5 Points" in body
+        assert "His picks are off: O 4.5 Rebounds" in body
+        assert "Priced with him playing: Jayson Tatum" in body and "Other Team Guy" not in body
+        assert job.scratch_watch({"NBA": g}, now, ledger, notify=lambda *a, **k: pushes.append(a) or True,
+                                 injuries=inj) == 0  # once only
+        g[0]["start"] = now + timedelta(hours=5)  # outside the window: not watched
+        assert job.scratch_watch({"NBA": g}, now, {}, notify=lambda *a, **k: True, injuries=inj) == 0
+    finally:
+        job.board_for, job.open_bets_window, core.sb, core.player_index = saved
+
+
 if __name__ == "__main__":
+    test_scratch_watch_pushes_once_for_new_outs()
     test_find_game_by_nicknames()
     test_watch_bets_pushes_once_and_handles_void()
     test_main_grades_only_when_games_finished()
