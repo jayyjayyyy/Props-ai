@@ -124,7 +124,7 @@ for _sel in (".tk.v-no)", ".tk.v-pending)", ".tk.v-out)",
              ".hc {white-space: normal; line-height: 1.15;}",
              ".ck {overflow-wrap: anywhere;}",
              ".kx {padding: 8px 10px; margin-top: 6px;}", ".kx-ask {font-size: 1.35rem;}",
-             ".status-strip .ss-best", "rgba(245,193,74,.35) !important",
+             ".status-strip .ss-best", "rgba(210,255,60,.35) !important",
              '[data-testid="stSpinner"] {color: var(--gold);}'):
     assert _sel in _css, _sel
 assert _css.rstrip().endswith("}") and \

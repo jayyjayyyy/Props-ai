@@ -45,7 +45,7 @@ def test_app_injects_the_moved_stylesheet_once():
     app = _src("app.py")
     assert app.count('st.markdown("<style>" + FONTS + app_style.BASE_CSS, unsafe_allow_html=True)') == 1
     assert app_style.BASE_CSS.rstrip().endswith("</style>")
-    assert "--night: #070D14" in app_style.BASE_CSS and "--night: #070D14" not in app
+    assert "--night: #0B0D11" in app_style.BASE_CSS and "--night: #0B0D11" not in app
     assert "@font-face" in app_style.FONTS
     # Both new modules are reloaded when they change on disk, like the others.
     assert '"board_pack"' in app and '"app_style"' in app
