@@ -268,7 +268,6 @@ def fit_league(games, league, prior=None, today=None):
             counts[g["season_year"]] += 1
     full = sorted(s for s, c in counts.items() if c >= JUDGE_MIN)
     newest = full[-1] if full else (max(counts) if counts else None)
-    best_half, best_mse, prior_mse_new, best_mse_new = cfg["half"], None, None, None
     cand = {}
     for hl in sorted(set(HALF_GRID) | {cfg["half"]}):
         res = _replay(games, hl, cfg)

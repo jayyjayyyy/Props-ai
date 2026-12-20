@@ -9,7 +9,7 @@ sys.path.insert(0, ROOT)
 import model  # noqa: E402
 import sim  # noqa: E402
 import teams  # noqa: E402
-from bsim import dfs, nba, nfl, nhl  # noqa: E402
+from bsim import nba, nfl, nhl  # noqa: E402
 from bsim.common import game_seed  # noqa: E402
 
 

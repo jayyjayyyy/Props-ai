@@ -1,7 +1,6 @@
 """Round 9: hockey totals (empty nets, tie goal, goalie note), starters, weather, whole-number
 scores, and each player's spread from the books' ladder of lines."""
 import importlib.util
-import math
 import os
 import sys
 from unittest import mock

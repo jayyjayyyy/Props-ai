@@ -4,7 +4,6 @@ edge/EV/Kalshi fee math, steam/stale, CLV closing capture, slippage.
 The theme is fail-closed: a corrupted threshold, fee rate, fair_prob or
 timestamp must never silently become a PLAY, a fake edge, or fake CLV.
 """
-import copy
 import math
 from datetime import datetime, timedelta, timezone
 

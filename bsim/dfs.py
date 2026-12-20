@@ -183,42 +183,6 @@ def _dollars(d, c):
     return b / 100 if b is not None else None
 
 
-def kalshi_price(m):
-    """The YES ask. The bid/ask mid is not a price anyone can buy."""
-    ask = _dollars(m.get("yes_ask_dollars"), m.get("yes_ask"))
-    if ask and 0 < ask < 1:
-        return ask
-    return None
-
-
-def over_point(m, k, text):
-    # The title / yes_sub_title wins. A ticker suffix is not a line.
-    try:
-        import kalshi_client
-        line = kalshi_client.line_from_text(m.get("yes_sub_title"), m.get("title"), text)
-        if line is not None:
-            return line
-    except Exception:
-        pass
-    fs, st = _numv(m.get("floor_strike")), str(m.get("strike_type") or "").lower()
-    if fs is not None and st == "greater":
-        return fs
-    if fs is not None and st in ("greater_or_equal", "greater_or_equal_to"):
-        return fs - 0.5
-    if st and st != "greater" and not st.startswith("greater") and st not in ("custom", "structured"):
-        return None
-    x = re.search(r"(\d+(?:\.\d+)?)\s*\+", text)
-    if x:
-        return float(x.group(1)) - 0.5
-    x = re.search(r"(?:over|more than|at least)\s+(\d+(?:\.\d+)?)", text)
-    if x:
-        return float(x.group(1)) - 0.5 if "at least" in x.group(0) else float(x.group(1))
-    if k in ("td", "hg", "ha", "hpts"):
-        return 0.5
-    return None
-
-
-
 def _ladder(ks, name, k):
     nn = norm(name)
     if not nn or not ks:

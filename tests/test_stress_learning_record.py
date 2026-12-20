@@ -1,5 +1,4 @@
 """Stress round 8: learning adoption, calibration refit, folds, CIs, record."""
-import math
 
 import bankroll
 import experience

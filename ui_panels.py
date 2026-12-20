@@ -400,7 +400,7 @@ def kalshi_no_label(r, kq):
         if other and other.lower() not in sel.lower():
             return (f"Kalshi · {other} to win",
                     f"NO on {other} wins if {sel} wins. That's your bet.")
-        return (f"Kalshi · {sel} to win", f"NO is the other side of this contract.")
+        return (f"Kalshi · {sel} to win", "NO is the other side of this contract.")
     if side.lower() == "under":
         point = ui_guard.finite(r.get("point"), None)
         line = f" {point:g}" if point is not None else ""

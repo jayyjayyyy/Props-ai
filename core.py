@@ -8438,7 +8438,7 @@ def line_history(sport, name, team_name, market, games, n=8, sharp=False):
         return [], 0
     key = SPORTS[sport][0]
     pk_ = pkey(name)
-    recent = [g for g in games if (v := model.value(market, g["stats"])) is not None][:n]
+    recent = [g for g in games if model.value(market, g["stats"]) is not None][:n]
     have = {}
     if SB_ON and recent:
         try:

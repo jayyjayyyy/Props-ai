@@ -1,5 +1,4 @@
 """Team ratings per sport, football key numbers, margin range from the total, alt lines in order."""
-import math
 import os
 import sys
 from unittest import mock

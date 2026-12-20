@@ -1,7 +1,6 @@
 """Stress round 4: combined-card grouping, quick-add paste fuzz,
 analyze-slip (Gemini) cleaning, share-card generation, saved
 views/favorites corruption, appearance prefs, recap markers."""
-import math
 import os
 import sys
 from datetime import datetime, timezone

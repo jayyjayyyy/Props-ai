@@ -143,7 +143,7 @@ def _w(day, today, half, prior, season_start):
 
 def bat_counts(g):
     """Outcome counts for one game's batting line (ROE sits inside OUT: box scores count it as an out)."""
-    pa, ab, h = g.get("PA", 0), g.get("AB", 0), g.get("H", 0)
+    pa, h = g.get("PA", 0), g.get("H", 0)
     d2, d3, hr = g.get("2B", 0), g.get("3B", 0), g.get("HR", 0)
     bb, so, hbp = g.get("BB", 0), g.get("SO", 0), g.get("HBP", 0)
     s1 = max(0, h - d2 - d3 - hr)
@@ -268,10 +268,6 @@ def matchup(b, p, T, park=None, plat=None, pw=None):
     if park is not None:
         x = x * park
     return x / x.sum()
-
-
-def _lg_bat(T):
-    return T["lg"].copy()
 
 
 def simulate(D, g, n=10000, seed=None, out=None, **kw):

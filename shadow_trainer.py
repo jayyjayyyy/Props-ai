@@ -1009,34 +1009,6 @@ def grade_shadow_picks(shadow_rows, graded_by_key):
     return shadow_rows, newly
 
 
-def shadow_report(shadow_rows, history_rows_by_league=None):
-    """Per league/market gate report from graded live shadow picks,
-    using the shared history_backtest gate. History walk-forward rows
-    are reported separately (no market/current comparison exists for
-    them, so they can never pass the gate alone)."""
-    live = []
-    for r in shadow_rows or []:
-        if r.get("result") not in ("win", "loss"):
-            continue
-        live.append({
-            "league": r.get("sport"), "market": r.get("market"),
-            "commence_time": r.get("commence_time"),
-            "event_id": r.get("event_id"),
-            "outcome": 1 if r["result"] == "win" else 0,
-            "current_prob": r.get("current_prob"),
-            "market_prob": r.get("market_prob"),
-            "challenger_prob": r.get("challenger_prob"),
-            "feature_cutoff": r.get("made_at"),
-        })
-    report = history_backtest.walk_forward_by_group(live) if live else None
-    history = {}
-    for league, rows in (history_rows_by_league or {}).items():
-        if rows:
-            history[league] = history_backtest.walk_forward(rows)
-    return {"live": report, "history": history,
-            "graded_live": len(live)}
-
-
 # ---------- pull integration ----------
 
 def _paged(sb, table, params, cap, deadline, clock=time.monotonic):

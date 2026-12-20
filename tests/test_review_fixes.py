@@ -1,6 +1,5 @@
 """Code review fixes (Dec 16): pull crash, grade on open, parlay price."""
 import ast
-import math
 import os
 import sys
 

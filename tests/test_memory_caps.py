@@ -71,7 +71,7 @@ def test_app_caches_capped_and_no_duplicate_layer():
     for fn in ("_record_picks_fetch", "_bets_fetch", "_tickets_fetch",
                "_watchlist_fetch", "_boards_fetch"):
         assert f"def {fn}" in src
-        assert f"_session_memo" in src
+        assert "_session_memo" in src
     assert "_boards_fetch.clear" not in src
     assert "_record_picks_fetch.clear" not in src
     # session memo + pools caps present
