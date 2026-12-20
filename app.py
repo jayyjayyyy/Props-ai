@@ -8063,6 +8063,28 @@ _CENTER_PILLS_JS = """<script>
 })();
 </script>"""
 
+# Phones that draw the page edge to edge (Android Chrome since Android 15,
+# iPhone home-screen apps) put their own navigation bar over anything fixed
+# to the bottom, and report its height through env(safe-area-inset-bottom)
+# only when the page opts in with viewport-fit=cover. Streamlit's page does
+# not, so the tab bar sat under the phone's bar. Installs once per page.
+_VIEWPORT_JS = """<script>
+(function () {
+  const doc = window.parent && window.parent.document ? window.parent.document : document;
+  const win = doc.defaultView || window;
+  if (win.__bbViewport) return;
+  win.__bbViewport = true;
+  let m = doc.querySelector('meta[name="viewport"]');
+  if (!m) {
+    m = doc.createElement("meta");
+    m.name = "viewport";
+    m.content = "width=device-width, initial-scale=1";
+    doc.head.appendChild(m);
+  }
+  if (!/viewport-fit/.test(m.content)) m.content = m.content + ", viewport-fit=cover";
+})();
+</script>"""
+
 # Menu button opens the side menu; picking a section on a phone closes it
 # again so the section shows. Installs once per page.
 _SIDE_MENU_JS = """<script>
@@ -8582,11 +8604,12 @@ _topbar.html('<div class="bb-topbar"><button type="button" class="bb-menu-open">
              f'<span class="bb-where">{_esc(VIEW_LABEL.get(section, section))}</span></div>')
 with _menu_slot:
     st.markdown("### ☰ Menu")
-    st.caption("Pages are along the top: Games, My bets, Tools and ⚙️ Settings.")
+    st.caption("Pages are along the bottom: Games, My bets, Tools and Settings.")
     st.divider()
 try:
     with st.container(key="js_side_menu"):
         st.html(_SIDE_MENU_JS, unsafe_allow_javascript=True)
+        st.html(_VIEWPORT_JS, unsafe_allow_javascript=True)
 except Exception:
     pass
 if section == "🏟️ Tonight":

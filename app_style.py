@@ -1144,7 +1144,7 @@ BASE_CSS = """
   /* page navigation: a bottom tab bar on every screen size */
   .st-key-nav_pages {position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 999992; margin: 0 !important;
       background: var(--rink); border-top: 1px solid var(--line);
-      padding: 6px max(10px, calc((100% - 760px) / 2)) calc(8px + env(safe-area-inset-bottom, 0px));}
+      padding: 6px max(10px, calc((100% - 760px) / 2)) calc(12px + env(safe-area-inset-bottom, 0px));}
   .st-key-nav_pages [data-testid="stButtonGroup"], .st-key-nav_pages [data-testid="stButtonGroup"] > div {width: 100%; gap: 0 !important;}
   .st-key-nav_pages button {flex: 1 1 0 !important; min-height: 52px !important; background: transparent !important;
       border: 0 !important; border-radius: 0 !important; box-shadow: none !important; position: relative;}
@@ -1174,13 +1174,13 @@ BASE_CSS = """
       background: var(--rink2) !important; border-color: var(--brand) !important;}
   .st-key-sport_nav button[aria-checked="true"] p, .st-key-sport_nav button[aria-pressed="true"] p {color: var(--chalk) !important; font-weight: 700;}
   /* the slip sits above the tab bar, its two buttons side by side */
-  .slip {bottom: calc(132px + env(safe-area-inset-bottom, 0px)) !important; background: var(--rink2) !important;
+  .slip {bottom: calc(136px + env(safe-area-inset-bottom, 0px)) !important; background: var(--rink2) !important;
       color: var(--chalk) !important; border: 1px solid var(--line) !important; border-radius: 16px !important;
       box-shadow: 0 10px 28px rgba(0,0,0,.55) !important; animation: none !important;}
   .slip * {color: var(--chalk) !important;} .slip .pay b, .slip b {color: var(--chalk) !important;}
   .slip .chips i {background: var(--rink) !important; border: 1px solid var(--line) !important;}
   .st-key-slip_open_parlay, .st-key-slip_place_bet {position: fixed !important; z-index: 999991;
-      bottom: calc(76px + env(safe-area-inset-bottom, 0px)); width: min(274px, calc(50% - 16px)) !important; transform: none !important;}
+      bottom: calc(80px + env(safe-area-inset-bottom, 0px)); width: min(274px, calc(50% - 16px)) !important; transform: none !important;}
   .st-key-slip_open_parlay {left: auto !important; right: calc(50% + 4px);}
   .st-key-slip_place_bet {left: calc(50% + 4px);}
   .block-container {padding-bottom: calc(15rem + env(safe-area-inset-bottom, 0px)) !important;}
