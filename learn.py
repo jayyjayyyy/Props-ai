@@ -16,6 +16,7 @@ improve the held-out part. Under 80 training picks, the weights stay at 1.
 import csv
 import io
 import math
+from datetime import datetime
 from collections import defaultdict
 
 MIN_PLATT = 15
@@ -510,7 +511,11 @@ def fit_sim_share(rows, min_n=MIN_BLEND):
         bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
         if not bp.get("_meta_cal_bucket"):
             continue
-        s = _prob(r.get("sim_prob"))
+        # The sim's number after its own who's-out correction when one was
+        # applied (that is what gets blended), else its raw number.
+        s = _prob(bp.get("_meta_sim_adj_prob"))
+        if s is None:
+            s = _prob(r.get("sim_prob"))
         p = _prob(bp.get("_meta_p_pre_sim_share"))
         if p is None:
             p = _prob(r.get("prob"))
@@ -3077,6 +3082,19 @@ PLAYER_CAP = 0.35     # largest offset, logit (about 8.5 points at 50%)
 OUT_K = 60.0
 OUT_MIN_ROWS = 150.0  # effective rows per sport in the training slice
 LAST_PLAYER = {}
+PLAYER_HALF_LIFE_D = 60.0  # older graded games count less (roles, rotations and shading change)
+# The same four layers learned on the full-roster sim's own chance (its saved
+# post-CAL number, before any of this), applied to the sim before it is blended
+# in: the sim moves minutes when someone sits but not usage, and this is where
+# graded results teach it which absences it under- or over-prices.
+SIM_OUT_BIAS, SIM_ABSENT_BIAS, SIM_OPP_ABSENT_BIAS, SIM_PLAYER_BIAS = {}, {}, {}, {}
+LAST_SIM_PLAYER = {}
+STORES = {
+    "shipped": {"out": OUT_BIAS, "absent": ABSENT_BIAS, "opp": OPP_ABSENT_BIAS, "player": PLAYER_BIAS,
+                "report": LAST_PLAYER},
+    "sim": {"out": SIM_OUT_BIAS, "absent": SIM_ABSENT_BIAS, "opp": SIM_OPP_ABSENT_BIAS,
+            "player": SIM_PLAYER_BIAS, "report": LAST_SIM_PLAYER},
+}
 
 
 def _norm_name(s):
@@ -3104,27 +3122,30 @@ def absent_key(sport, absent, market):
     return f"{_key(sport)}|{_norm_name(absent)}|{_base_market(market)}"
 
 
-def player_offset(sport, player, market, n_out=None, out_keys=None, opp_keys=None):
+def player_offset(sport, player, market, n_out=None, out_keys=None, opp_keys=None, source="shipped"):
     """Total over-space logit offset for this player/market tonight: his own,
     the count of teammates out, each specific teammate out, and each
-    specific opponent out (a missing stopper or rim protector)."""
-    d = PLAYER_BIAS.get(player_key(sport, player, market), 0.0)
+    specific opponent out (a missing stopper or rim protector).
+    source "sim": the offsets learned on the full-roster sim's own chance."""
+    st_ = STORES.get(source) or STORES["shipped"]
+    d = st_["player"].get(player_key(sport, player, market), 0.0)
     b = _out_bucket(n_out)
     if b:
-        d += OUT_BIAS.get(f"{_key(sport)}|{b}", 0.0)
+        d += st_["out"].get(f"{_key(sport)}|{b}", 0.0)
     for k in out_keys or ():
-        d += ABSENT_BIAS.get(absent_key(sport, k, market), 0.0)
+        d += st_["absent"].get(absent_key(sport, k, market), 0.0)
     for k in opp_keys or ():
-        d += OPP_ABSENT_BIAS.get(absent_key(sport, k, market), 0.0)
+        d += st_["opp"].get(absent_key(sport, k, market), 0.0)
     return max(-2 * PLAYER_CAP, min(2 * PLAYER_CAP, d))
 
 
-def player_adjust(p, sport, player, market, side, n_out=None, out_keys=None, opp_keys=None):
+def player_adjust(p, sport, player, market, side, n_out=None, out_keys=None, opp_keys=None,
+                  source="shipped"):
     """The chance after the learned player / who's-out offsets (0-1)."""
     p = _finite(p)
     if p is None or not (0 < p < 1) or side not in OU_SIDES:
         return p
-    d = player_offset(sport, player, market, n_out, out_keys, opp_keys)
+    d = player_offset(sport, player, market, n_out, out_keys, opp_keys, source)
     if not d:
         return p
     over = side in ("Over", "Yes")
@@ -3133,17 +3154,29 @@ def player_adjust(p, sport, player, market, side, n_out=None, out_keys=None, opp
     return round(min(0.99, max(0.01, po if over else 1 - po)), 4)
 
 
-def _player_items(rows):
-    """[(over p, over y, row, n_out bucket or None, absent keys or None)] oldest first."""
+def _age_days(r, newest):
+    try:
+        t = datetime.fromisoformat(str(r.get("commence_time")).replace("Z", "+00:00"))
+        return max(0.0, (newest - t).total_seconds() / 86400)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _player_items(rows, source="shipped"):
+    """[(over p, over y, row, n_out bucket, teammate keys, opponent keys, recency weight)]
+    oldest first. source "sim": the full-roster sim's saved chance (rows without one skip)."""
     out = []
     for r in rows or []:
         res, side = r.get("result"), r.get("side")
         if res not in ("win", "loss", "hit") or side not in OU_SIDES or not r.get("selection"):
             continue
         bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
-        p = _prob(bp.get("_meta_p_pre_player"))
-        if p is None:
-            p = _prob(r.get("prob"))
+        if source == "sim":
+            p = _prob(bp.get("_meta_raw_sim_prob"))
+        else:
+            p = _prob(bp.get("_meta_p_pre_player"))
+            if p is None:
+                p = _prob(r.get("prob"))
         if p is None:
             continue
         y = 1.0 if res in ("win", "hit") else 0.0
@@ -3154,7 +3187,15 @@ def _player_items(rows):
         oks = tuple(_norm_name(k) for k in oks if k) if isinstance(oks, (list, tuple)) else None
         out.append((p if over else 1 - p, y if over else 1 - y, r, _out_bucket(bp.get("_meta_mates_out")),
                     ks, oks))
-    return out
+    times = []
+    for it in out:
+        try:
+            times.append(datetime.fromisoformat(str(it[2].get("commence_time")).replace("Z", "+00:00")))
+        except (TypeError, ValueError):
+            pass
+    newest = max(times) if times else None
+    return [it + ((0.5 ** (_age_days(it[2], newest) / PLAYER_HALF_LIFE_D)) if newest else 1.0,)
+            for it in out]
 
 
 def _intercepts(items, key_fn, k, min_groups, cap, base_fn=None):
@@ -3174,7 +3215,8 @@ def _intercepts(items, key_fn, k, min_groups, cap, base_fn=None):
         ev = it[2].get("event_id") or ("row", i)
         for key in keys:
             # A row with two absences splits its weight between them.
-            acc.setdefault(key, {}).setdefault(ev, []).append((it, 1.0 / len(keys)))
+            rw = it[6] if len(it) > 6 else 1.0
+            acc.setdefault(key, {}).setdefault(ev, []).append((it, rw / len(keys)))
     stats = {}
     for key, evs in acc.items():
         if len(evs) < min_groups:
@@ -3230,10 +3272,11 @@ def _gate(items, tr_i, ho_i, fit_fn, apply_fn, base_fn=None):
     return ok, info
 
 
-def fit_player_bias(rows):
-    """Learn OUT_BIAS then PLAYER_BIAS per sport (see the block comment).
-    Rows oldest first. Returns {sport: {"out": adopted, "player": adopted}}."""
-    items = _player_items(rows)
+def fit_player_bias(rows, source="shipped"):
+    """Learn the who's-out layers then PLAYER_BIAS per sport (see the block
+    comment), on the shipped chance or (source "sim") the sim's own chance.
+    Rows oldest first. Returns {sport: {layer: adopted}}."""
+    items = _player_items(rows, source)
     by = {}
     for it in items:
         by.setdefault(_key(it[2].get("sport")), []).append(it)
@@ -3340,16 +3383,11 @@ def fit_player_bias(rows):
         ab_all.update(ab_offs)
         op_all.update(op_offs)
         report[sport] = rep
-    OUT_BIAS.clear()
-    OUT_BIAS.update(out_all)
-    ABSENT_BIAS.clear()
-    ABSENT_BIAS.update(ab_all)
-    OPP_ABSENT_BIAS.clear()
-    OPP_ABSENT_BIAS.update(op_all)
-    PLAYER_BIAS.clear()
-    PLAYER_BIAS.update(pl_all)
-    LAST_PLAYER.clear()
-    LAST_PLAYER.update(report)
+    st_ = STORES[source]
+    for name, vals in (("out", out_all), ("absent", ab_all), ("opp", op_all), ("player", pl_all),
+                       ("report", report)):
+        st_[name].clear()
+        st_[name].update(vals)
     return {s: {"out": bool(r.get("out", {}).get("adopted")),
                 "absent": bool(r.get("absent", {}).get("adopted")),
                 "opp": bool(r.get("opp", {}).get("adopted")),

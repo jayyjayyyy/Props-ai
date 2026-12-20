@@ -71,7 +71,7 @@ def test_wired_into_pricing_learn_and_meta():
     src = open(os.path.join(os.path.dirname(__file__), "..", "core.py")).read()
     body = src[src.index("def _stamp_profile("):]
     mv = body.index('learn_mod.move_adjust(r["p_cal"], _mv, sport)')
-    pl = body.index("learn_mod.player_adjust(r[\"p_cal\"]") if False else body.index("learn_mod.player_adjust(")
+    pl = body.index('r["p_pre_player"] = r["p_cal"]')
     gd = body.index('learn_mod.guard(r["p_cal"], anchor_p, sport, r.get("market"))')
     assert mv < pl < gd  # after the line move, before the market guard
     assert 'r["p_pre_player"] = r["p_cal"]' in body
@@ -197,7 +197,56 @@ def test_returning_teammate_measured_and_opponent_absences_learned():
     assert learn.absent_bias_top(opp=True)[0][0] == "NBA|stopper|Points"
 
 
+def test_sim_learns_its_own_absence_errors_separately():
+    """The sim misprices one star's absence; the shipped chance doesn't."""
+    rnd = random.Random(41)
+    rows = []
+    for g in range(1400):
+        star_out = rnd.random() < 0.25
+        for j in range(5):
+            p = rnd.uniform(0.4, 0.6)            # shipped: right
+            sim = min(0.95, max(0.05, p - (0.12 if star_out else 0)))  # sim: too low on Overs when he sits
+            side = "Over"
+            y = 1.0 if rnd.random() < p else 0.0
+            rows.append({"sport": "NBA", "event_id": f"g{g}", "selection": f"Mate {j}", "market": "Points",
+                         "side": side, "prob": round(p, 4), "result": "win" if y else "loss",
+                         "commence_time": f"2026-{10 + g // 600:02d}-{1 + (g % 600) // 21:02d}T00:00:00+00:00",
+                         "book_probs": {"_meta_mates_out": 1 if star_out else 0,
+                                        "_meta_mates_out_keys": ["star"] if star_out else [],
+                                        "_meta_raw_sim_prob": round(sim, 4)}})
+    shipped = learn.fit_player_bias(rows)
+    sim = learn.fit_player_bias(rows, source="sim")
+    assert not any(shipped["NBA"].values()), learn.LAST_PLAYER["NBA"]
+    assert sim["NBA"]["absent"] or sim["NBA"]["out"], learn.LAST_SIM_PLAYER["NBA"]
+    fixed = learn.player_adjust(0.40, "NBA", "Mate 1", "Points", "Over", 1, ["star"], [], source="sim")
+    assert fixed > 0.45
+    assert learn.player_adjust(0.40, "NBA", "Mate 1", "Points", "Over", 1, ["star"], []) == 0.40
+    # rows without a saved sim number are simply not part of the sim fit
+    assert learn._player_items([{**rows[0], "book_probs": {}}], source="sim") == []
+
+
+def test_recency_weights_newer_games_more():
+    rows = [{"sport": "NBA", "selection": "A", "market": "Points", "side": "Over", "prob": 0.5,
+             "result": "win", "commence_time": "2026-06-01T00:00:00+00:00"},
+            {"sport": "NBA", "selection": "A", "market": "Points", "side": "Over", "prob": 0.5,
+             "result": "win", "commence_time": "2026-12-01T00:00:00+00:00"}]
+    old, new = learn._player_items(rows)
+    assert new[6] == 1.0 and old[6] < 0.2
+
+
+def test_sim_correction_wired_before_blend():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "core.py")).read()
+    body = src[src.index("def _stamp_profile("):]
+    assert body.index('source="sim")') < body.index('r["p_cal"] = round((1 - _ws) * r["p_cal"] + _ws * _sim_p, 4)')
+    assert '"_meta_sim_adj_prob"' in src and 'fit_player_bias(oldest, source="sim")' in src
+    lsrc = open(os.path.join(os.path.dirname(__file__), "..", "learn.py")).read()
+    assert 's = _prob(bp.get("_meta_sim_adj_prob"))' in lsrc
+
+
 if __name__ == "__main__":
+    test_sim_learns_its_own_absence_errors_separately()
+    test_recency_weights_newer_games_more()
+    test_sim_correction_wired_before_blend()
     test_returning_teammate_measured_and_opponent_absences_learned()
     test_model_uses_measured_teammate_effect()
     test_pair_effects_measure_specific_teammates()

@@ -608,6 +608,7 @@ def prob_meta(r):
         # so learn.fit_player_bias can learn which absences really move teammates.
         "_meta_mates_out_keys": list(r["mates_out_keys"]) if isinstance(r.get("mates_out_keys"), list) else None,
         "_meta_opp_out_keys": list(r["opp_out_keys"]) if isinstance(r.get("opp_out_keys"), list) else None,
+        "_meta_sim_adj_prob": _finite_prob(r.get("sim_adj_prob")),
         "_meta_pair_shrunk": (round(sum(_num(e.get("shrunk")) or 0 for e in (r.get("model") or {}).get("pair") or []), 4)
                               if isinstance(r.get("model"), dict) and (r["model"].get("pair") or []) else None),
         # Blocking checks' pass/fail, so learn.fit_check_value can tell
@@ -3836,6 +3837,17 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         # so the fit never sees its own output.
         _sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
         _sim_p = _pct_prob(_sm.get("prob")) if _sm.get("src") == "full rosters" else None
+        # The sim's own who's-out / player correction (learn.fit_player_bias on
+        # the sim's saved chance), before it is blended in. r["sim"] keeps the
+        # sim's raw number, so the next fit never trains on its own output.
+        r.pop("sim_adj_prob", None)
+        if _sim_p is not None and r.get("market") not in TEAM_MARKETS:
+            _sa = learn_mod.player_adjust(_sim_p, sport, r.get("selection"), r.get("market"), r.get("side"),
+                                          r.get("mates_out_n"), r.get("mates_out_keys"),
+                                          r.get("opp_out_keys"), source="sim")
+            if _sa is not None and abs(_sa - _sim_p) >= 0.0005:
+                r["sim_adj_prob"] = _sa
+                _sim_p = _sa
         _ws = learn_mod.sim_share(sport, r.get("market"))
         r["p_pre_sim_share"] = r["p_cal"]
         if _sim_p is not None and _ws > 0:
@@ -5886,6 +5898,13 @@ def _learn_impl():
                                        "opp_absences": learn_mod.absent_bias_top(opp=True)}
     except Exception as _exc:
         log_fail("player bias", _exc)
+    # The same who's-out / player layers on the full-roster sim's own chance:
+    # graded results teach the sim which absences it misprices.
+    try:
+        LEARN_REPORT["sim_player_bias"] = {"adopted": learn_mod.fit_player_bias(oldest, source="sim"),
+                                           "info": dict(learn_mod.LAST_SIM_PLAYER)}
+    except Exception as _exc:
+        log_fail("sim player bias", _exc)
     # Share of the shipped chance the full-roster sim takes (learn.fit_sim_share).
     try:
         LEARN_REPORT["sim_share"] = {"w": learn_mod.fit_sim_share(oldest),
