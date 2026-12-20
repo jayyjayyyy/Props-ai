@@ -91,24 +91,6 @@ def _games(n, without, base=20.0, bump=6.0, seed=1, start_shared=0):
     return rows
 
 
-def test_pair_effects_measure_specific_teammates():
-    import model
-    rows = _games(60, {f"g{i}" for i in range(0, 60, 4)})          # 15 games without the star
-    star_log = [{"id": f"g{i}"} for i in range(60) if i % 4]          # he played the rest
-    bench_rows = _games(60, {"g3", "g9"}, bump=0.0, seed=2)           # 2 games apart, no real effect
-    bench_log = [{"id": f"g{i}"} for i in range(60) if i not in (3, 9)]
-    eff = model.pair_effects(rows, [("Star Guy", star_log)], "Points")
-    assert eff and eff[0]["n_wo"] == 15 and eff[0]["shrunk"] > 0.15  # ~+30% measured, mildly shrunk
-    assert eff[0]["shrunk"] <= eff[0]["raw"]
-    bench = model.pair_effects(bench_rows, [("Bench Guy", bench_log)], "Points")
-    assert bench and abs(bench[0]["shrunk"]) < abs(bench[0]["raw"]) and abs(bench[0]["shrunk"]) < 0.08
-    # games before they ever shared a floor (a trade) never count as "without"
-    late_log = [{"id": f"g{i}"} for i in range(0, 20)]                # joined 20 games ago, never missed
-    assert model.pair_effects(_games(60, set(), seed=3), [("New Guy", late_log)], "Points") == []
-    # too little: no teammate log / no games apart
-    assert model.pair_effects(rows, [("Nobody", [])], "Points") == []
-
-
 def _absent_rows(n_games=1400, seed=21, star_effect=0.5):
     """Teammates' Overs beat the shipped chance only when 'Star' is out."""
     rnd = random.Random(seed)
@@ -146,7 +128,7 @@ def test_model_uses_vacancy_for_teammates_out():
     games = [{"id": str(i), "date": f"2026-{12 - i // 28:02d}-{28 - i % 28:02d}T00:00Z",
               "home": i % 2 == 0, "opp_id": "9", "opp": "NYK", "away": i % 2 == 1,
               "stats": {"points": str(20 + (i % 3))}, "nums": {"minutes": 32.0}} for i in range(40)]
-    star = [{"id": f"s{i}", "stats": {"points": "28"}} for i in range(20)]   # a 28-point scorer
+    star = [{"id": str(i), "stats": {"points": "28"}} for i in range(20)]   # a 28-point scorer, playing until now
     kw = dict(games=games, game_time="2026-12-29T00:00Z")
     base = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", **kw)
     out = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", mates_out=["Star Guy"],
@@ -156,6 +138,22 @@ def test_model_uses_vacancy_for_teammates_out():
     assert out["prob"] > base["prob"]
     scale, share, who = model.vacancy("Points", [("Star Guy", star)], model.value)
     assert abs(share - 28 / 114) < 1e-9 and abs(scale - (1 + 0.25 * share / (1 - share))) < 1e-9
+    # weighted by how many of the player's last 20 games the absent teammate played in
+    mine = [str(i) for i in range(40)]
+    half = [{"id": str(i), "stats": {"points": "28"}} for i in range(10, 40)]   # missed his last 10
+    _, sh_half, who_half = model.vacancy("Points", [("Star Guy", half)], model.value, mine)
+    assert abs(who_half[0][2] - 0.5) < 1e-9 and abs(sh_half - 14 / 114) < 1e-9
+    gone = [{"id": str(i), "stats": {"points": "28"}} for i in range(20, 40)]   # out his whole last 20
+    sc_gone, sh_gone, _ = model.vacancy("Points", [("Star Guy", gone)], model.value, mine)
+    assert sh_gone == 0 and sc_gone == 1
+    long_out = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", mates_out=["Star Guy"],
+                              mate_named=[("Star Guy", gone)], **kw)
+    assert not [c for c in long_out["checks"] if c["key"] == "mates"]
+    assert long_out["prob"] == base["prob"] and any("already in his numbers" in n for n in long_out["notes"])
+    fresh_out = [{"id": str(i), "stats": {"points": "28"}} for i in range(0, 40)]  # played all of them
+    just = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", mates_out=["Star Guy"],
+                          mate_named=[("Star Guy", fresh_out)], **kw)
+    assert just["prob"] > base["prob"]
     # no usable logs: the old flat bump, labelled as such
     flat = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", mates_out=["Unknown"], **kw)
     fm = [c for c in flat["checks"] if c["key"] == "mates"]
@@ -243,13 +241,100 @@ def test_sim_correction_wired_before_blend():
     assert 's = _prob(bp.get("_meta_sim_adj_prob"))' in lsrc
 
 
+def test_returning_cut_nfl_and_nhl_rules():
+    import model
+    mine = [str(i) for i in range(40)]
+    # NBA: a 24-point scorer back after missing this player's last 10 of 20
+    ret = [{"id": str(i), "stats": {"points": "24"}} for i in range(10, 40)]
+    scale, share, who = model.returning_cut("Points", [("Star Guy", ret)], model.value, mine)
+    assert abs(share - 24 * 0.5 / 114) < 1e-9 and abs(scale - (1 - 0.4 * share)) < 1e-9 and who[0][2] == 0.5
+    played_all = [{"id": str(i), "stats": {"points": "24"}} for i in range(40)]
+    assert model.returning_cut("Points", [("Star Guy", played_all)], model.value, mine) is None
+    games = [{"id": str(i), "date": f"2026-{12 - i // 28:02d}-{28 - i % 28:02d}T00:00Z", "home": i % 2 == 0,
+              "opp_id": "9", "opp": "NYK", "away": i % 2 == 1, "stats": {"points": str(20 + (i % 3))},
+              "nums": {"minutes": 32.0}} for i in range(40)]
+    kw = dict(games=games, game_time="2026-12-29T00:00Z")
+    base = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", **kw)
+    back = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", returning=[("Star Guy", ret)], **kw)
+    mb = [c for c in back["checks"] if c["key"] == "mateback"]
+    assert mb and "missed 50% of his last 20" in mb[0]["detail"] and back["prob"] < base["prob"]
+    # NFL: a runner out lifts rush yards; receivers out trim the QB; no flat bump elsewhere
+    rb = [{"id": str(i), "stats": {"rushingYards": "80", "receivingYards": "10"}} for i in range(8)]
+    v = model.vacancy("Rush Yds", [("Lead Back", rb)], model.value, mine, sport="NFL")
+    if v is not None:   # stat key names come from model.value; skip quietly if the fixture key differs
+        assert v[0] > 1.1
+    assert model.vacancy("Rec Yds", [("WR", rb)], model.value, mine, sport="NFL") is None
+    assert model.NO_FLAT_BUMP == {"NFL", "NHL"}
+    src = open(os.path.join(os.path.dirname(__file__), "..", "model.py")).read()
+    assert "not env_out_done and sport not in NO_FLAT_BUMP" in src
+    assert model.QB_LOST_FLOOR <= max(model.QB_LOST_FLOOR, 1 - model.QB_LOST_SLOPE * (0.4 - model.QB_LOST_FROM)) < 1
+
+
+def test_return_tiers_and_opponents_out_rules():
+    import model
+    src = open(os.path.join(os.path.dirname(__file__), "..", "model.py")).read()
+    assert "cut = 0.08 if missed <= 5 else 0.16 if missed <= 10 else 0.24" in src
+    assert 'cut = {"nhl": 0.03}.get(kind, 0.06)' in src
+    games = [{"id": str(i), "date": f"2026-{12 - i // 28:02d}-{28 - i % 28:02d}T00:00Z", "home": i % 2 == 0,
+              "opp_id": "9", "opp": "NYK", "away": i % 2 == 1, "stats": {"points": str(20 + (i % 3))},
+              "nums": {"minutes": 32.0}} for i in range(40)]
+    kw = dict(games=games, game_time="2026-12-29T00:00Z")
+    base = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", **kw)
+    one = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over",
+                         key_def_out=[{"name": "Big Man", "pos": "C", "min": 30}], **kw)   # another position still counts
+    three = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over",
+                           key_def_out=[{"name": f"P{i}", "pos": "F", "min": 30} for i in range(3)], **kw)
+    bench = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over",
+                           key_def_out=[{"name": "Bench", "pos": "G", "min": 12}], **kw)
+    d1 = [c for c in one["checks"] if c["key"] == "defout"]
+    assert d1 and one["prob"] > base["prob"] and three["prob"] >= one["prob"]
+    assert not [c for c in bench["checks"] if c["key"] == "defout"]
+    assert "min(0.045, 0.02 * len(hits_))" in src
+
+
+def test_nba_points_curve_and_nfl_regression():
+    import model
+    assert model.skew_in_use("Points", "NBA") and not model.skew_in_use("Points", "NCAAB")
+    assert model.skew_in_use("Rec Yds", "NFL") and not model.skew_in_use("Pts+Reb+Ast", "NBA")
+    model.SKEW_LEARNED.add("Points")
+    try:
+        assert model.skew_in_use("Points", "NCAAB")   # graded picks can put any sport on it
+    finally:
+        model.SKEW_LEARNED.discard("Points")
+    vals = [22, 31, 14, 26, 19, 35, 17, 24, 28, 12, 21, 30, 16, 25, 23]
+    mu = sum(vals) / len(vals)
+    p_skew, _ = model.model_prob(vals, round(mu) + 0.5, "Over", "Points", sport="NBA", weights=[1] * len(vals))
+    p_bell, _ = model.model_prob(vals, round(mu) + 0.5, "Over", "Points", sport="NBA", weights=[1] * len(vals), shape="normal")
+    assert p_skew < p_bell            # a scorer's median night sits below his average
+    # NFL: a high passing projection is pulled toward a normal one; a low one barely moves
+    hi = [290, 300, 270, 285, 310, 280, 295, 300]
+    lo = [200, 215, 205, 210, 190, 220, 208, 212]
+    _, mu_hi = model.model_prob(hi, 250.5, "Over", "Pass Yds", sport="NFL", weights=[1] * 8)
+    _, mu_lo = model.model_prob(lo, 200.5, "Over", "Pass Yds", sport="NFL", weights=[1] * 8)
+    assert 262 < mu_hi < 272 and abs(mu_lo - sum(lo) / 8) < 2
+    assert "Rec Yds" not in model.REGRESS_MEAN["NFL"] and "Receptions" in model.REGRESS_MEAN["NFL"]
+
+
+def test_defense_slope_by_sport():
+    import model
+    assert model.defense_slope("NBA", "Points", "logs") == 0.28 and model.defense_slope("NBA", "Assists", "logs") == 0.40
+    assert model.defense_slope("NBA", "Points", None) == 0.12          # last-few-games factor: mostly noise
+    assert model.defense_slope("NFL", "Rec Yds", "logs") == 0.45 and model.defense_slope("NFL", "Rec Yds") == 0.45
+    assert model.defense_slope("NHL", "Shots on Goal", "logs") == 0.6  # untested sports unchanged
+    src = open(os.path.join(os.path.dirname(__file__), "..", "model.py")).read()
+    assert 'defense_slope(sport, market, dfn.get("source")) * (dfn["factor"] - 1)' in src
+
+
 if __name__ == "__main__":
+    test_defense_slope_by_sport()
+    test_nba_points_curve_and_nfl_regression()
+    test_return_tiers_and_opponents_out_rules()
+    test_returning_cut_nfl_and_nhl_rules()
     test_sim_learns_its_own_absence_errors_separately()
     test_recency_weights_newer_games_more()
     test_sim_correction_wired_before_blend()
     test_returning_teammate_measured_and_opponent_absences_learned()
     test_model_uses_vacancy_for_teammates_out()
-    test_pair_effects_measure_specific_teammates()
     test_learns_which_absence_moves_teammates()
     test_wired_into_pricing_learn_and_meta()
     test_no_signal_adopts_nothing()

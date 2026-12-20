@@ -842,3 +842,132 @@ zero (points +0.16, rebounds -0.10, assists 0.00, threes +0.03 in 2026-27): its 
 redistribution and points sharing already handle absences. A usage bump on rebounds,
 assists and threes (`vacU`, 0.15 to 0.5) pushed every one of them too high and worsened
 CRPS and Brier in both seasons, so `vacU` stays off.
+
+
+## Accuracy pass (Dec 19 2026, late)
+
+**Long absences were counted twice (fixed).** The vacancy bump merged earlier used everyone the
+injury report lists. A player out for weeks is already in his teammates' recent numbers, so
+bumping them again overshoots. On everyone a report would list (8+ games for the team this
+season at 20+ minutes, not playing; `scripts/vacancy_longterm.py`, fit 2023-25, judged 2025-27):
+
+| Drop in squared error vs no adjustment | Points | Rebounds | Assists | Pts+Reb+Ast |
+|---|---|---|---|---|
+| Bump as merged (a = 0.25, everyone out) | -0.42 [-0.79, -0.03] | -0.10 | -0.07 | -1.08 |
+| Each absent player weighted by the share of the teammate's last 20 games he played in | +0.60 [+0.41, +0.79] | +0.05 | +0.03 | +1.39 |
+
+`model.vacancy` now applies that weight (a refit: rebounds 0.20, assists 0.30, others unchanged).
+A teammate out for the whole stretch adds nothing and the card says so.
+
+**Full-roster sims, walk-forward on this season (checked, not changed).** NBA, 128 games /
+1,714 player-games: points -0.0%, rebounds -0.8%, assists +1.1%, threes +1.9% against actual;
+minutes 27.2 vs 27.4. NHL, 197 games / 6,008 player-games: shots -0.3%, goals -1.0%, assists
+-1.5%. By player type (two seasons, 11,700 player-games) the only repeat pattern was assists
+about 3-5% low for high-usage players and high for low-usage ones. Two fixes were tried (a
+mean-preserving minutes trim; a playmaker assist tilt): neither improved CRPS or Brier in
+either season beyond noise, and each over-corrected one of them, so neither was kept.
+
+**NBA sim calibration curve (checked, not changed).** Refit on walk-forward box scores
+(`scripts/cal_refit_check.py`), the points-family slopes come out near 0.9 instead of the
+shipped 0.62 and beat it on held-out box-score lines (+0.003 Brier). On real book lines
+(5,517 graded Overs with the sim's raw chance, Dec 15-18) the shipped curve was better
+(0.2419 vs 0.2443): against a sharp line most of the sim's disagreement is noise, and the
+stronger pull to 50% is right. Those rows are also from the previous sim generation. The
+shipped curve stays; `sim_cal` refits it on real lines once enough current-generation games
+are graded.
+
+**Learning on real graded props.** One week of boards (Dec 13-19: 17,842 NBA, 2,032 NHL, 998
+NFL rows). No player has more than 4 graded games, so the player and who's-out layers
+correctly adopt nothing yet. Over that week the app's chance and the books' no-vig chance
+score about the same (NBA Brier 0.2422 vs 0.2413, difference inside the noise).
+
+
+## More absence checks (Dec 19 2026, later)
+
+**A teammate's first game back (NBA, changed).** 643 games with a regular back after missing 3+
+(`scripts/returning_backtest.py`, fit 2023-25, judged 2025-27). The with/all ratio the model
+used was harmful at full strength (points -0.76 [-1.32, -0.30]) and neutral at its 12% blend
+weight. A reverse vacancy (his projection x (1 - 0.4 x s), s = the returner's last-20 average x
+the share of this player's last 20 games the returner missed, over a team's total) beat it
+pooled over points, rebounds, assists, threes and PRA: +0.0048 of error variance
+[+0.0008, +0.0086], positive in both held-out seasons. NBA uses it; other sports keep the ratio.
+
+**NFL (changed).** nflverse weekly stats 2022-26 (`scripts/nfl_vacancy_backtest.py`, fit 2022-24,
+judged 2025-26). The flat +2% per teammate out (always at its +6% cap on an NFL injury report)
+made receptions (-0.12 [-0.17, -0.08]) and receiving yards (-14.4 [-21.3, -6.9]) worse, and a
+vacancy bump for pass-catchers was not distinguishable from nothing: no bump now. Rush yards
+with a runner out: vacancy a = 0.30, +27.6 [+9.4, +48.7] (2025 carried it; 2026 to date flat).
+Quarterbacks with 30%+ of a team's receiving yards missing threw for 0.89 (2022-24, n=79) and
+0.84 (2025-26, n=29) of their normal yards, so the passing markets are trimmed (up to -12%)
+instead of raised.
+
+**NHL (changed).** Skater box scores 2023-27 (`scripts/nhl_vacancy_backtest.py`). The flat bump
+made shots on goal worse (-0.0044 [-0.0067, -0.0018]); a vacancy bump was within noise on
+shots, points, goals and assists. NHL skaters get no teammates-out bump.
+
+MLB and college keep the old flat bump: not tested here.
+
+
+## Returns, opponents out, NFL sim (Dec 19 2026, last pass)
+
+**A player's own first game back (changed).** `scripts/return_from_absence.py`, regulars back
+after missing 3+ team games, against everyone else that night. NBA (682 first games back):
+points -8% after missing 3-5, -16% after 6-10, -24% after 11+ (minutes -11 / -17 / -26%),
+the same in the older and newer halves; the second game back -10%, the third -7%. The model's
+flat -12% is now -8 / -16 / -24% by games missed. NHL (1,030): no drop in shots on goal
+(-1%, +3%, +5%, all inside noise), ice time -3 to -6%; the cut went from 8% to 3%.
+
+**Opponent regulars out (NBA, changed).** `scripts/opp_out_backtest.py`, 52,769 player-games.
+With the player's own team at full strength, points ran +2% with one opponent regular
+(24+ minutes) out, +3 to +6% with two, +2 to +5% with three or more, in both 2023-25 and
+2025-27, whatever the position; one at his own position was the same +2%. The check was +4%
+per same-position regular up to +10%; it is now +2% per opponent regular at any position, up
+to +4.5%.
+
+**NFL sim, walk-forward on 2025-26 (checked, not changed).** 5,379 player-games: passing yards
++3.0%, completions +2.2%, rush yards +2.3%, receiving yards +1.3%, receptions +1.2% against
+actual; anytime touchdown said 29.2%, went 27.3% (the calibration curve's intercept already
+pulls that down).
+
+
+## NBA and NFL prop curves (Dec 19 2026)
+
+**NBA points now price on the lopsided curve (changed).** `scripts/nba_model_diag.py`: every
+rotation player-game of 2025-26 and 2026-27 to date, the app's own projection and curve at
+lines around it (793,585 lines over 11 markets). Rebounds, assists, threes, steals, blocks and
+turnovers were calibrated to within a point across the range. Points were not: the average was
+right (+0.2%) but the bell curve said Over 49.7% where 46.1% happened (said 60% went 55%, said
+70% went 65%), because a scorer's median night is below his average. On the shifted-gamma
+curve (shift 10) it said 46.6%; Brier better in both seasons, +0.0010 [+0.0005, +0.0014] and
++0.0024 [+0.0017, +0.0031] (game-blocked). Points+rebounds+assists, points+rebounds and
+points+assists were worse on it in 2025-26 and better in 2026-27, so they stay on the bell
+until graded picks decide (`learn.fit_skew`, which can also overrule the points default).
+
+**NFL projections regress toward a normal game (changed).** `scripts/nfl_model_diag.py`:
+nflverse 2022-26, 113,623 lines. The recency-weighted projection ran 2.5-4.5% high, 6-7% high
+for the top third of projections. `REGRESS_MEAN` (share of the way back, level) fitted on
+2022-24: Pass Yds (0.29, 208), Completions (0.26, 18.9), Pass TDs (0.42, 1.4), Rush Yds
+(0.14, 43.3), Receptions (0.15, 2.9). Held-out Brier gain, 2025 / 2026: +0.0034 / +0.0011,
++0.0045 / +0.0017, +0.0050 / +0.0022, +0.0017 / +0.0016, +0.0015 / +0.0004. Receiving yards
+(+0.0012 / -0.0006) and rush+rec yards (+0.0013 / +0.0001) were not consistent and are left
+out. After it, the Over chance at the projection line reads said 0.43 went 0.43 on
+receptions and said 0.47 went 0.48 on passing yards.
+
+
+## Opponent defense, venue and rest (Dec 19 2026)
+
+**Defense vs position was applied about twice too hard for the NBA (changed).**
+`scripts/dvp_slope.py` fits actual = base x (1 + b x (factor - 1)) with the factor built as
+`model.defense_factor` builds it; the model used b = 0.6. NBA 2023-27, 192,301
+player-game-stats, older / newer seasons: points 0.30 / 0.20, threes 0.25 / 0.20, rebounds
+0.16 / 0.31, assists 0.48 / 0.30 on a season-to-date factor; 0.07-0.21 on a factor from the
+opponent's last 6 games. Now 0.28 (assists 0.40), and 0.12 when the factor comes from the
+last-few-games fallback. NFL 2022-26: pass yards 0.54 / 0.34, receiving yards 0.47 / 0.34,
+receptions 0.41 / 0.50, rush yards 0.64 / 0.36; now 0.45. Other sports keep 0.6 (not tested).
+
+**Venue and rest (checked, not changed).** `scripts/nba_venue_rest_check.py`. A player's own
+home/away split carried almost nothing into his next game (b = 0.00 to 0.08); the league-wide
+home edge is +1 to +2.5% on assists and threes, under 1% on points and rebounds. Players who
+suit up on a back-to-back did slightly better, not worse (points +1.7% / +3.8%, minutes +2%:
+the ones who play get the minutes of the ones who rest), and 3+ days of rest showed no lift.
+That agrees with the rest check already being switched off and the venue check's low weight.

@@ -59,9 +59,17 @@ Passcode: set `APP_PIN` in the Streamlit secrets, or `APP_LOCK = "off"` to run w
   calibrated per sport and per market as results come in, then mixed 20% model / 80% books.
   That share does not grow with the number of graded bets; it moves only when a held-out
   slice of results shows a different mix scores better. **Check a prop** runs it on any player and line.
+- **Curves checked on real seasons**: NBA points price on a lopsided curve (a scorer's median night is below
+  his average; the bell curve said Over about 4 points too often), and NFL passing, rushing and reception
+  projections are pulled toward a normal game (high projections ran 6-7% hot). SIM_REVIEW.md has the numbers.
 - **Teammates out (NBA)**: a missing player's recent production is shared out across the players
   left (usage vacancy), fitted and checked on four seasons of box scores; it beat the old flat
   +2% per teammate about 2-3x on held-out seasons (SIM_REVIEW.md). Other sports keep the flat bump.
+  Each absent player counts for the share of the teammate's last 20 games he played in, so a player out
+  for weeks (already in everyone's recent numbers) adds nothing.
+  NFL: a runner out lifts his teammates' rush yards, receivers out trim the quarterback's passing, and
+  pass-catchers get no bump; NHL skaters get none (the old flat bump made both worse on past seasons).
+  NBA: a teammate's first game back trims the others by what he brings back.
 - **Players and teammates out** (`learn.fit_player_bias`): adaptive corrections learned from graded
   boards and kept only when the newest 30% of games say they help: an offset per player and market for
   players who keep beating or missing their numbers (empirical-Bayes shrunk, so a short streak barely
