@@ -113,7 +113,7 @@ def vs_books_html(r):
     if p is not None:
         d = p - b
         gap = (" · same as the app" if abs(d) < 0.5
-               else f' · app <b style="color:{"#2BD47D" if d > 0 else "#FF5A5F"}">{d:+.0f} pts</b> over the books')
+               else f' · app <b style="color:{"#2FD17C" if d > 0 else "#FF5A5F"}">{d:+.0f} pts</b> over the books')
         if d <= -0.5:
             gap = gap.replace(" over the books", " under the books")
     return f'<div class="vb">Books say <b>{b:.0f}%</b>{sharp_note(r, b)}{gap}</div>'
@@ -571,9 +571,9 @@ def roi_bars(table):
         roi = float(r["roi"])
         half = 50 * abs(roi) / span
         if roi >= 0:
-            style = f"left:50%;width:{half:.1f}%;background:#3DDC97"
+            style = f"left:50%;width:{half:.1f}%;background:#2FD17C"
         else:
-            style = f"right:50%;width:{half:.1f}%;background:#FF5C6C"
+            style = f"right:50%;width:{half:.1f}%;background:#FF5C61"
         bits.append(f'<div class="roi-row"><div class="nm">{_esc(r.get("sport"))} {_esc(r.get("market"))}</div>'
                     f'<div class="roi-track"><i style="{style}"></i></div>'
                     f'<div>{"+" if roi >= 0 else ""}{roi:.0%}</div></div>')
@@ -684,13 +684,13 @@ def calibration_svg(labels, predicted, actual):
     x0, y0 = xy(0, 0)
     x1, y1 = xy(1, 1)
     dots = "".join(
-        f'<circle cx="{xy(p, a)[0]:.1f}" cy="{xy(p, a)[1]:.1f}" r="5" fill="#F5C14A" stroke="#070D14" stroke-width="1"/>'
+        f'<circle cx="{xy(p, a)[0]:.1f}" cy="{xy(p, a)[1]:.1f}" r="5" fill="#D2FF3C" stroke="#0B0D11" stroke-width="1"/>'
         for p, a in zip(predicted, actual))
     return (f'<div class="cal-panel"><svg class="cal-svg" viewBox="0 0 {w} {h}" role="img" aria-label="Calibration">'
-            f'<rect x="0" y="0" width="{w}" height="{h}" fill="#101C2C"/>'
+            f'<rect x="0" y="0" width="{w}" height="{h}" fill="#151920"/>'
             f'{"".join(grid)}'
-            f'<line x1="{x0:.1f}" y1="{y0:.1f}" x2="{x1:.1f}" y2="{y1:.1f}" stroke="#3DDC97" stroke-width="2" stroke-dasharray="5 4"/>'
-            f'<polyline fill="none" stroke="#F4F1E8" stroke-width="2.5" points="{d}"/>{dots}</svg></div>')
+            f'<line x1="{x0:.1f}" y1="{y0:.1f}" x2="{x1:.1f}" y2="{y1:.1f}" stroke="#2FD17C" stroke-width="2" stroke-dasharray="5 4"/>'
+            f'<polyline fill="none" stroke="#F3F5F8" stroke-width="2.5" points="{d}"/>{dots}</svg></div>')
 
 
 def roi_block(rows, title="Sport and market ROI"):

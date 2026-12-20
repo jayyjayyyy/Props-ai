@@ -220,7 +220,7 @@ def H(html):
 
 
 def level_color(p):
-    return "#FF5A5F" if p < 40 else "#FFB020" if p < 55 else "#B7E36B" if p < 66 else "#2BD47D"
+    return "#FF5A5F" if p < 40 else "#FFB020" if p < 55 else "#B7E36B" if p < 66 else "#2FD17C"
 
 
 GAUGE_N = [0]
@@ -274,7 +274,7 @@ def ring(pct, value=None, sub="", size=104, color=None, big=False):
       <g class="gk"><circle cx="{kx:.2f}" cy="{ky:.2f}" r="5.2" fill="{col}" filter="url(#{gid}f)"/>
       <circle cx="{kx:.2f}" cy="{ky:.2f}" r="2.4" fill="#F2EFE6"/></g>
       <text x="50" y="{58 if not tail else 55}" text-anchor="middle" font-size="{fs}" font-weight="900" fill="{col}"
-            font-family="Big Shoulders Display,Arial Narrow,sans-serif" class="rv">{head}</text>
+            font-family="Barlow Condensed,Arial Narrow,sans-serif" class="rv">{head}</text>
       {f'<text x="50" y="67" text-anchor="middle" font-size="8.5" fill="#C9D6E6" font-family="Barlow,sans-serif">{tail}</text>' if tail else ''}
       {f'<text x="50" y="{95 if size < 90 else 94}" text-anchor="middle" font-size="{sub_fs}" fill="#8A9BB0" font-family="Barlow,sans-serif">{sub}</text>' if sub else ''}
     </svg>""")
@@ -674,8 +674,8 @@ def read_strip(r):
     books = ui_panels.books_pct(r)
     need = experience._needs_pct(r)
     bits = []
-    for lab, val, col in (("App", app_p, "#2BD47D" if (app_p or 0) >= (need or 101) else "#F4F1E8"),
-                          ("Books", books, "#F4F1E8"), ("Price needs", need, "#F5C14A")):
+    for lab, val, col in (("App", app_p, "#2FD17C" if (app_p or 0) >= (need or 101) else "#F3F5F8"),
+                          ("Books", books, "#F3F5F8"), ("Price needs", need, "#D2FF3C")):
         if val is not None:
             bits.append(f'{lab} <b style="color:{col}">{val:.0f}%</b>')
     stake = r.get("tier_units")
@@ -967,7 +967,7 @@ def profit_chart_html(points, width=600, height=150):
     y = lambda v: pad + (hi - v) * (height - 2 * pad) / span
     line = " ".join(f"{x:.1f},{y(v):.1f}" for x, v in zip(xs, run))
     area = f"{xs[0]:.1f},{y(0):.1f} {line} {xs[-1]:.1f},{y(0):.1f}"
-    col = "#2BD47D" if total >= 0 else "#FF5A5F"
+    col = "#2FD17C" if total >= 0 else "#FF5A5F"
     GAUGE_N[0] += 1
     gid = f"pc{GAUGE_N[0]}"
     return H(f"""<div class="pch"><div class="pch-h"><span>Profit over time</span>
@@ -1030,7 +1030,7 @@ def win_burst(tix):
         except Exception:
             continue
     sparks = "".join(f'<i style="--a:{a}deg;--d:{60 + (a * 7) % 50}px;--c:{c};animation-delay:{(a % 3) * 60}ms"></i>'
-                     for a, c in zip(range(0, 360, 20), ["#2BD47D", "#F5C14A", "#40AAFF", "#FF6A3D", "#B9A6FF", "#8CFFC4"] * 3))
+                     for a, c in zip(range(0, 360, 20), ["#2FD17C", "#D2FF3C", "#40AAFF", "#FF6A3D", "#B9A6FF", "#8CFFC4"] * 3))
     label = (f"+&#36;{won:,.2f}" if won else f"{len(new)} ticket{'s' if len(new) > 1 else ''} cashed")
     st.markdown(H(f'<div class="burst"><div class="bst">{sparks}</div><div class="bw">WINNER<span>{label}</span></div></div>'),
                 unsafe_allow_html=True)
@@ -1119,7 +1119,7 @@ def card(r, highlight, compact=False, score=None):
     if r is None:
         return ""
     pill = (verdict_pill(r) if highlight == "gate"
-            else f'<span class="vd" style="background:#2BD47D">+{r["ev"]}% EV</span>' if highlight == "ev"
+            else f'<span class="vd" style="background:#2FD17C">+{r["ev"]}% EV</span>' if highlight == "ev"
             else f'<span class="vd" style="background:#F2EFE6">{r["agreement"]} agreement</span>')
     player = r["market"] not in TEAM_MARKETS
     name, pick = card_title(r)
@@ -1495,7 +1495,7 @@ def share_payload(r):
                                    "best odds": "", "book": "", "game": ""}
     player = r["market"] not in TEAM_MARKETS
     pick = r["pick"][len(r["player/team"]):].strip() if r["pick"].startswith(r["player/team"]) else r["pick"]
-    lab, col = VERDICT.get(r.get("verdict", "NO"), ("", "#2BD47D"))
+    lab, col = VERDICT.get(r.get("verdict", "NO"), ("", "#2FD17C"))
     return tuple(sorted({
         "title": (f"{r['player/team']} · {r.get('team', '')}".strip(" ·") if player else r["market"]),
         "pick": f"{r['market']} {pick}" if player else pick,
@@ -3065,7 +3065,7 @@ def model_tag(r):
     if not m:
         return ""
     good = m["prob"] >= implied(r["price"]) * 100
-    return f'<div class="od">model <b style="color:{"#2BD47D" if good else "#FF5A5F"}">{m["prob"]:.0f}%</b></div>'
+    return f'<div class="od">model <b style="color:{"#2FD17C" if good else "#FF5A5F"}">{m["prob"]:.0f}%</b></div>'
 
 
 CHECK_WHY = {
@@ -3999,7 +3999,7 @@ def record_strip():
     except Exception:
         return ""
     cells = []
-    for v, lab, col in (("PLAY", "✅ PLAY", "#2BD47D"), ("HIGH", "🔥 HIGH %", "#FFB020")):
+    for v, lab, col in (("PLAY", "✅ PLAY", "#2FD17C"), ("HIGH", "🔥 HIGH %", "#FFB020")):
         rs = [p for p in ui_guard.dict_rows(done) if p.get("verdict") == v]
         if len(rs) < 3:
             continue
@@ -4716,7 +4716,7 @@ def log_chart(log, line):
     bw = (W - 8) / len(games)
     bars = "".join(
         f'<rect x="{4 + i * bw + bw * .14:.1f}" y="{y(g["v"]):.1f}" width="{bw * .72:.1f}" '
-        f'height="{max(y(0) - y(g["v"]), 1.5):.1f}" rx="2" fill="{"#2BD47D" if g["hit"] else "#FF5A5F"}"/>'
+        f'height="{max(y(0) - y(g["v"]), 1.5):.1f}" rx="2" fill="{"#2FD17C" if g["hit"] else "#FF5A5F"}"/>'
         f'<text x="{4 + i * bw + bw * .5:.1f}" y="{y(g["v"]) - 3:.1f}" font-size="8" text-anchor="middle" fill="#F2EFE6">{g["v"]:g}</text>'
         f'<text x="{4 + i * bw + bw * .5:.1f}" y="{H_ - 8}" font-size="6.5" text-anchor="middle" fill="#8A9BB0">{g["opp"]}</text>'
         for i, g in enumerate(games))
@@ -4969,7 +4969,7 @@ def check_tab(sport):
     else:
         market_bit = ('<div class="xl">🤖 Model only — tonight\'s board has no row at '
                       'this line, so there is no shipped number to headline.</div>')
-    edge_bit = (f'<span class="vd" style="background:{"#2BD47D" if edge >= 2.5 else "#FFB020" if edge >= 0 else "#FF5A5F"}">'
+    edge_bit = (f'<span class="vd" style="background:{"#2FD17C" if edge >= 2.5 else "#FFB020" if edge >= 0 else "#FF5A5F"}">'
                 f'{"no edge" if abs(edge) < 0.05 else f"{edge:+.1f}% edge"}</span>') if edge is not None else ""
     rd = {}
     if price:
@@ -5414,7 +5414,7 @@ def analyze_tab(sport):
           <div class="tk-body"><div class="sb rg">{ring(prob * 100, sub="all hit", size=104, big=True)}</div>
           <div><div class="tk-name">Whole ticket</div>
           <div class="pc-sub">Implied {imp:.1%} · all hit outright {prob:.1%}{" (legs move together)" if abs(prob - indep) > .005 else ""}{f" · {detail['p_no_loss']:.1%} no loss (pushes refund that leg)" if detail["p_no_loss"] > prob + 0.0005 else ""}{f" · {detail['model_only']} model-only leg(s)" if detail["model_only"] else ""}</div>
-          <div class="tk-odds">EV <b style="color:{"#2BD47D" if evu > 0 else "#FF5A5F"}">{evu:+.2f} units</b> per 1 unit{" (approx.)" if detail["approximate"] or detail["push_approx"] else ""}</div>
+          <div class="tk-odds">EV <b style="color:{"#2FD17C" if evu > 0 else "#FF5A5F"}">{evu:+.2f} units</b> per 1 unit{" (approx.)" if detail["approximate"] or detail["push_approx"] else ""}</div>
           <div class="pc-sub">Weakest leg: {ui_guard.text(min(rows, key=lambda r: r["conviction"]).get("player/team"))}</div></div></div></div>"""),
                     unsafe_allow_html=True)
     if not stale_inputs:
@@ -5543,7 +5543,7 @@ def line_history_html(hist, side):
         over = a > ln
         won = over if side == "Over" else a < ln
         beat += won
-        col = "#2BD47D" if won else "#FF5A5F"
+        col = "#2FD17C" if won else "#FF5A5F"
         x = 4 + i * bw
         parts.append(f'<rect x="{x + bw * .18:.1f}" y="{y(a):.1f}" width="{bw * .64:.1f}" height="{max(y(0) - y(a), 1.5):.1f}" '
                      f'rx="2" fill="{col}" fill-opacity=".9"/>'
@@ -5825,7 +5825,7 @@ def settings_tab():
     if isinstance(checked, (list, tuple)) and len(checked) >= 4:
         ok, left, used = bool(checked[0]), checked[1], checked[2]
         msg = ui_guard.text(checked[3], 300) or "Not working"
-    status = '<b style="color:#2BD47D">● Working</b>' if ok else f'<b style="color:#FF5A5F">● {msg}</b>'
+    status = '<b style="color:#2FD17C">● Working</b>' if ok else f'<b style="color:#FF5A5F">● {msg}</b>'
     left_n, used_n = ui_guard.finite(left, None), ui_guard.finite(used, None)
     credits = (f"{int(left_n):,} credits left · {int(used_n or 0):,} used"
                if left_n is not None else "")
@@ -7975,35 +7975,69 @@ _SIDE_MENU_JS = """<script>
 </script>"""
 
 _LIVE_CSS = """<style>
-.bb-live{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:8px;margin:4px 0 10px}
-.bb-lg{border:1px solid rgba(128,128,128,.3);border-radius:12px;padding:10px 12px}
-.bb-lg.in{border-color:rgba(255,59,59,.6)}
-.bb-lt{display:flex;align-items:center;gap:8px;padding:2px 0}
-.bb-lt img{width:24px;height:24px;object-fit:contain}
-.bb-lt .a{font-weight:700}.bb-lt .r{opacity:.6;font-size:12px}
-.bb-lt b{margin-left:auto;font-size:20px;font-variant-numeric:tabular-nums}
+.bb-live{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:10px;margin:4px 0 10px}
+.bb-lg{background:#151920;border:1px solid #262C37;border-radius:18px;padding:14px 16px}
+.bb-lg.in{border-color:rgba(255,75,62,.5)}
+.bb-lt{display:flex;align-items:center;gap:10px;padding:3px 0}
+.bb-lt img{width:28px;height:28px;object-fit:contain}
+.bb-lt .a{font-weight:600;color:#F3F5F8}.bb-lt .r{color:#8B94A5;font-size:12px}
+.bb-lt b{margin-left:auto;font-family:'Barlow Condensed',sans-serif;font-size:24px;font-weight:700;color:#F3F5F8;font-variant-numeric:tabular-nums}
 .bb-lt.lose{opacity:.5}
-.bb-ls{font-size:12px;opacity:.75;margin-top:4px;display:flex;justify-content:space-between;gap:6px}
-.bb-ls .live{color:#ff3b3b;font-weight:700;opacity:1}
-.bb-sit{font-size:12px;color:#e0a800;margin-top:2px}
-.bb-hero{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;text-align:center;gap:8px;
- border:1px solid rgba(128,128,128,.3);border-radius:14px;padding:12px;margin:6px 0}
-.bb-hero img{width:44px;height:44px;object-fit:contain}.bb-hero .n{font-weight:700;font-size:13px}
-.bb-hero .s{font-size:36px;font-weight:800;font-variant-numeric:tabular-nums}
-.bb-hst{text-align:center;font-size:13px;opacity:.8;margin-bottom:6px}
-.bb-pr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:8px 2px;border-bottom:1px solid rgba(128,128,128,.2)}
-.bb-pr .p{font-weight:700;font-size:14px}.bb-pr .p small{font-weight:600;font-size:11px;padding:1px 6px;border-radius:8px;margin-left:6px;background:rgba(224,168,0,.2)}
-.bb-pr .p small.me{background:rgba(64,140,255,.25)}
-.bb-pr .m{font-size:12px;opacity:.75}
-.bb-pr .n{grid-row:1/3;grid-column:2;text-align:right;font-size:22px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.1}
-.bb-pr .n span{display:block;font-size:11px;font-weight:600;opacity:.65}
-.bb-pr .bar{grid-column:1/3;height:6px;border-radius:3px;background:rgba(128,128,128,.2);overflow:hidden}
-.bb-pr .bar i{display:block;height:100%;border-radius:3px;background:#8a96a6}
-.bb-pr .s{grid-column:1/3;font-size:12px;font-weight:600}
-.t-hit .bar i{background:#22b357}.t-hit .s{color:#22b357}
-.t-on .bar i{background:#3b8cff}.t-on .s{color:#3b8cff}
-.t-off .bar i{background:#e0a800}.t-off .s{color:#c08f00}
-.t-dead{opacity:.55}.t-dead .bar i{background:#e5484d}.t-dead .s{color:#e5484d}
+.bb-ls{font-size:12px;color:#8B94A5;margin-top:8px;padding-top:9px;border-top:1px solid #262C37;display:flex;justify-content:space-between;gap:6px}
+.bb-ls .live{color:#FF4B3E;font-weight:600}
+.bb-sit{font-size:12px;color:#F5B53D;margin-top:2px}
+.bb-hero{background:#151920;border:1px solid #262C37;border-radius:22px;padding:16px 18px 14px;margin:6px 0 10px}
+.bb-hero.in{border-color:rgba(255,75,62,.45)}
+.bb-pill{display:inline-flex;align-items:center;gap:7px;font-family:'Barlow Condensed',sans-serif;font-weight:600;font-size:15px;
+ letter-spacing:.04em;text-transform:uppercase;color:#8B94A5}
+.bb-pill.in{color:#FF4B3E}.bb-pill.in::before{content:"";width:8px;height:8px;border-radius:50%;background:#FF4B3E}
+.bb-teams{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:8px;margin-top:12px}
+.bb-side{display:flex;flex-direction:column;gap:4px;align-items:flex-start;min-width:0}.bb-side.r{align-items:flex-end;text-align:right}
+.bb-side img{width:44px;height:44px;object-fit:contain}
+.bb-side .n{font-weight:600;font-size:15px;color:#F3F5F8}.bb-side .rec{font-size:12px;color:#8B94A5}
+.bb-sc{font-family:'Barlow Condensed',sans-serif;font-weight:700;font-size:52px;line-height:1;color:#F3F5F8;
+ font-variant-numeric:tabular-nums;white-space:nowrap}
+.bb-sc .lo{color:#8B94A5}.bb-sc .d{color:#8B94A5;font-size:30px;margin:0 6px;vertical-align:middle}
+.bb-ln{width:100%;border-collapse:collapse;margin-top:14px;font-variant-numeric:tabular-nums}
+.bb-ln td,.bb-ln th{padding:4px 0;text-align:right;font-size:14px;color:#F3F5F8;font-weight:600;border:0}
+.bb-ln th{font-size:12px;color:#8B94A5;font-weight:500}.bb-ln td:first-child,.bb-ln th:first-child{text-align:left;width:22%}
+.bb-ln tr:first-child th{border-top:1px solid #262C37;padding-top:10px}.bb-ln .w{color:#D2FF3C}
+.bb-sit2{margin-top:8px;font-size:13px;color:#F5B53D}
+.bb-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:4px 0 6px}
+.bb-tile{background:#151920;border-radius:14px;padding:10px 4px;text-align:center}
+.bb-tile b{display:block;font-family:'Barlow Condensed',sans-serif;font-size:26px;font-weight:700;line-height:1.05}
+.bb-tile span{font-size:12px;color:#8B94A5}
+.bb-tile.hit b{color:#2FD17C}.bb-tile.on b{color:#4D8DFF}.bb-tile.off b{color:#F5B53D}.bb-tile.dead b{color:#FF5C61}
+.bb-pr{background:#151920;border-radius:16px;padding:14px 16px;margin:0 0 10px;display:grid;
+ grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:center}
+.bb-pr .p{font-weight:600;font-size:15px;color:#F3F5F8;display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.bb-pr .p small{font-weight:700;font-size:10px;letter-spacing:.04em;padding:3px 7px;border-radius:6px;
+ background:rgba(210,255,60,.14);color:#D2FF3C}
+.bb-pr .p small.me{background:rgba(77,141,255,.18);color:#8FB6FF}
+.bb-pr .m{font-size:12px;color:#8B94A5;grid-column:1}
+.bb-pr .n{grid-row:1/3;grid-column:2;text-align:right;font-family:'Barlow Condensed',sans-serif;font-size:26px;font-weight:700;
+ color:#F3F5F8;line-height:1;font-variant-numeric:tabular-nums}
+.bb-pr .n span{display:block;font-family:'DM Sans',sans-serif;font-size:12px;font-weight:500;color:#8B94A5;margin-top:3px}
+.bb-pr .bar{grid-column:1/3;height:6px;border-radius:3px;background:#1E232C;overflow:hidden;margin-top:8px}
+.bb-pr .bar i{display:block;height:100%;border-radius:3px;background:#8B94A5}
+.bb-pr .f{grid-column:1/3;display:flex;justify-content:space-between;gap:10px;margin-top:4px;font-size:12px}
+.bb-pr .f .s{font-weight:600;color:#8B94A5}.bb-pr .f .x{color:#8B94A5;text-align:right}
+.t-hit .bar i{background:#2FD17C}.t-hit .f .s{color:#2FD17C}
+.t-on .bar i{background:#4D8DFF}.t-on .f .s{color:#4D8DFF}
+.t-off .bar i{background:#F5B53D}.t-off .f .s{color:#F5B53D}
+.t-dead{opacity:.6}.t-dead .bar i{background:#FF5C61}.t-dead .f .s{color:#FF5C61}
+.bb-gh{display:flex;align-items:center;gap:8px;margin:14px 0 8px;font-family:'Barlow Condensed',sans-serif;font-weight:600;
+ font-size:15px;letter-spacing:.04em;text-transform:uppercase;color:#8B94A5}
+.bb-gh.in{color:#F3F5F8}.bb-gh.in::before{content:"";width:8px;height:8px;border-radius:50%;background:#FF4B3E}
+.bb-sum{background:#151920;border-radius:20px;padding:16px 18px;margin:4px 0 6px}
+.bb-sum .top{display:flex;justify-content:space-between;align-items:flex-end;gap:10px}
+.bb-sum .lab{font-family:'Barlow Condensed',sans-serif;font-weight:600;font-size:15px;letter-spacing:.04em;color:#8B94A5}
+.bb-sum .cnt{font-weight:600;color:#F3F5F8}
+.bb-sum .rec{font-family:'Barlow Condensed',sans-serif;font-weight:700;font-size:44px;line-height:1;color:#F3F5F8;text-align:right}
+.bb-sum .rec span{display:block;font-family:'DM Sans',sans-serif;font-size:12px;font-weight:500;color:#8B94A5}
+.bb-split{display:flex;gap:3px;height:8px;margin:14px 0 10px}.bb-split i{border-radius:4px}
+.bb-leg{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:#8B94A5}
+.bb-leg span::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:var(--c)}
 </style>"""
 
 
@@ -8032,33 +8066,60 @@ def _live_label(g):
 
 
 def _live_prop_rows(props):
-    """Live prop lines as rows: player, the bet, his number now, a progress bar and where it stands."""
+    """Live prop lines as cards: player and tag, the bet, his number now against the line, a
+    progress bar, where it stands and the pace/projection (Figma "Prop row")."""
     out = []
     for p in props:
-        side = {"Over": "O", "Under": "U", "Yes": "", "No": "No"}.get(p["side"], p["side"])
+        side = {"Over": "Over", "Under": "Under", "Yes": "Yes", "No": "No"}.get(p["side"], p["side"])
         line = "" if p["line"] is None else f"{p['line']:g}"
         bet = f"{side} {line} {p['market']}".strip()
-        tag = ('<small class="me">YOUR BET</small>' if p["mine"]
-               else f"<small>{_esc(p['verdict'])}</small>" if p["verdict"] in ("PLAY", "HIGH") else "")
-        extra = []
-        if p.get("checks") is not None and not p["mine"]:
-            extra.append(f"{p['checks']}/5 checks")
+        if p["mine"]:
+            tag = '<small class="me">YOUR BET</small>'
+        elif p["verdict"] in ("PLAY", "HIGH"):
+            tag = f"<small>{_esc(p['verdict'])}</small>"
+        elif p.get("checks") is not None:
+            tag = f"<small>{p['checks']}/5 CHECKS</small>"
+        else:
+            tag = ""
+        sub = [bet]
         if p.get("prob") is not None and not p["mine"]:
-            extra.append(f"{p['prob'] * 100:.0f}% pre-game")
-        if p.get("sim") is not None and not p["mine"]:
-            extra.append(f"sim {p['sim'] * 100:.0f}%")
-        if p.get("proj") is not None:
-            extra.append(f"proj {p['proj']:g}")
+            sub.append(f"{p['prob'] * 100:.0f}% pre-game")
+        if p["mine"] and p.get("price") not in (None, ""):
+            try:
+                pr_ = int(float(p["price"]))
+                sub.append(f"{'+' if pr_ > 0 else ''}{pr_}" + (f" at {p['book']}" if p.get("book") else ""))
+            except (TypeError, ValueError):
+                pass
+        extra = []
         if p["pace"] is not None:
             extra.append(f"pace {p['pace']:g}")
+        if p.get("proj") is not None:
+            extra.append(f"proj {p['proj']:g}")
+        if p.get("sim") is not None and not p["mine"] and p["pace"] is None:
+            extra.append(f"sim {p['sim'] * 100:.0f}%")
         now = "–" if p["now"] is None else f"{p['now']:g}"
         pct = 0 if (p["now"] is None or not p["line"]) else min(p["now"] / p["line"] * 100, 100)
         out.append(f'<div class="bb-pr t-{p["tone"]}"><div class="p">{_esc(p["player"])}{tag}</div>'
                    f'<div class="n">{now}<span>of {_esc(line)}</span></div>'
-                   f'<div class="m">{_esc(bet)}{" · " + _esc(" · ".join(extra)) if extra else ""}</div>'
+                   f'<div class="m">{_esc(" · ".join(sub))}</div>'
                    f'<div class="bar"><i style="width:{pct:.0f}%"></i></div>'
-                   f'<div class="s">{_esc(p["status"])}</div></div>')
+                   f'<div class="f"><span class="s">{_esc(p["status"])}</span>'
+                   f'<span class="x">{_esc(" · ".join(extra))}</span></div></div>')
     return "".join(out)
+
+
+def _live_tiles(c, state):
+    """Four count tiles: hit, on pace, behind, out (lost once final)."""
+    items = [("hit", c["hit"], "hit")]
+    if state == "in":
+        items += [("on", c["on"], "on pace"), ("off", c["off"], "behind")]
+    else:
+        items += [("on", c["wait"], "to go")] if state == "pre" else []
+    items.append(("dead", c["dead"], "lost" if state == "post" else "out"))
+    cols = len(items)
+    return (f'<div class="bb-tiles" style="grid-template-columns:repeat({cols},minmax(0,1fr))">'
+            + "".join(f'<div class="bb-tile {k}"><b>{n}</b><span>{_esc(lab)}</span></div>' for k, n, lab in items)
+            + "</div>")
 
 
 def _live_pull(sport, box, cfg, refresh=False):
@@ -8186,11 +8247,7 @@ def _live_props_section(sport, gid, box, raw, cfg):
         c = live_scores.summary_counts(shown)
         left = live_scores.minutes_left(sport, box.get("period"), box.get("clock")) \
             if box["state"] == "in" else None
-        bits = [f"✅ {c['hit']} hit"]
-        if box["state"] == "in":
-            bits += [f"🔵 {c['on']} on pace", f"🟡 {c['off']} behind"]
-        bits.append(f"❌ {c['dead']} {'lost' if box['state'] == 'post' else 'out'}")
-        st.markdown(" · ".join(bits))
+        st.html(_LIVE_CSS + _live_tiles(c, box["state"]))
         st.caption((f"~{left} min of regulation left · " if left is not None else "")
                    + "pace = his number now ÷ share of the game played")
     cap = 80
@@ -8225,21 +8282,7 @@ def _live_fragment(sport, espn_path, day, cfg=None):
     raw = live_scores.summary(espn_path, gid)
     box = live_scores.parse_box(raw)
     a, h = box["away"] or by_id[gid]["away"], box["home"] or by_id[gid]["home"]
-    mid = "vs" if box["state"] == "pre" else f'{_esc(a["score"])}–{_esc(h["score"])}'
-    def side(t):
-        img = f'<img src="{_esc(t["logo"])}" alt="">' if t.get("logo") else ""
-        return f'<div>{img}<div class="n">{_esc(t["name"] or t["abbr"])}</div></div>'
-    status = f'<span style="color:#ff3b3b;font-weight:700">● {_esc(box["detail"])}</span>' \
-        if box["state"] == "in" else _esc(box["detail"] or by_id[gid]["short"])
-    sit = f' · {_esc(box["situation"])}' if box["situation"] else ""
-    st.html(_LIVE_CSS + f'<div class="bb-hero">{side(a)}<div class="s">{mid}</div>{side(h)}</div>'
-            f'<div class="bb-hst">{status}{sit}</div>')
-
-    n = max(len(a.get("lines") or []), len(h.get("lines") or []))
-    if n:
-        labs = live_scores.period_labels(n, sport)
-        line_rows = [[t["abbr"]] + (list(t.get("lines") or []) + [""] * n)[:n] + [t["score"]] for t in (a, h)]
-        st.dataframe(pd.DataFrame(line_rows, columns=["Team"] + labs + ["T"]), hide_index=True, width="stretch")
+    st.html(_LIVE_CSS + _live_hero(box, by_id[gid], a, h, sport))
 
     try:
         _live_props_section(sport, gid, box, raw, cfg)
@@ -8268,6 +8311,43 @@ def _live_fragment(sport, espn_path, day, cfg=None):
         st.dataframe(pd.DataFrame(rows, columns=cols), hide_index=True, width="stretch")
 
 
+def _live_hero(box, g, a, h, sport):
+    """Score card (Figma "Live game"): live pill, both teams, the big score, score by period."""
+    state = box["state"] or g["state"]
+    detail = box["detail"] or g["short"]
+    pill = f'<div class="bb-pill{" in" if state == "in" else ""}">{"Live · " if state == "in" else ""}{_esc(detail)}</div>'
+    def side(t, right):
+        img = f'<img src="{_esc(t["logo"])}" alt="">' if t.get("logo") else ""
+        return (f'<div class="bb-side{" r" if right else ""}">{img}<div class="n">{_esc(t.get("name") or t["abbr"])}</div>'
+                f'<div class="rec">{_esc(t.get("record") or "")}</div></div>')
+    if state == "pre":
+        mid = '<div class="bb-sc"><span class="lo">vs</span></div>'
+    else:
+        try:
+            lead_home = float(h["score"] or 0) > float(a["score"] or 0)
+            lead_away = float(a["score"] or 0) > float(h["score"] or 0)
+        except (TypeError, ValueError):
+            lead_home = lead_away = False
+        mid = (f'<div class="bb-sc"><span class="{"lo" if lead_home else ""}">{_esc(a["score"])}</span>'
+               f'<span class="d">–</span><span class="{"lo" if lead_away else ""}">{_esc(h["score"])}</span></div>')
+    n = max(len(a.get("lines") or []), len(h.get("lines") or []))
+    table = ""
+    if n:
+        labs = live_scores.period_labels(n, sport)
+        def row(t, other):
+            try:
+                win = float(t["score"] or 0) > float(other["score"] or 0)
+            except (TypeError, ValueError):
+                win = False
+            cells = "".join(f"<td>{_esc(x)}</td>" for x in (list(t.get("lines") or []) + [""] * n)[:n])
+            return f'<tr><td>{_esc(t["abbr"])}</td>{cells}<td class="{"w" if win else ""}">{_esc(t["score"])}</td></tr>'
+        table = ('<table class="bb-ln"><tr><th></th>' + "".join(f"<th>{_esc(x)}</th>" for x in labs) + "<th>T</th></tr>"
+                 + row(a, h) + row(h, a) + "</table>")
+    sit = f'<div class="bb-sit2">{_esc(box["situation"])}</div>' if box.get("situation") else ""
+    return (f'<div class="bb-hero{" in" if state == "in" else ""}">{pill}<div class="bb-teams">{side(a, False)}{mid}'
+            f'{side(h, True)}</div>{table}{sit}</div>')
+
+
 @st.fragment(run_every=30)
 def live_bets_tab():
     """Every bet you placed for tonight, across sports, scored off the live box scores."""
@@ -8287,20 +8367,38 @@ def live_bets_tab():
         return
     props = [p for _, p in pairs if p]
     c = live_scores.summary_counts(props)
-    st.markdown(f"✅ {c['hit']} won/locked · 🔵 {c['on']} on pace · 🟡 {c['off']} behind · "
-                f"⏳ {c['wait']} to go · ❌ {c['dead']} lost/out")
+    won = sum(1 for p in props if p["status"].startswith("✅ Won"))
+    lost = sum(1 for p in props if p["status"].startswith("❌ Lost"))
+    games_n = len({g["id"] for g, p in pairs if p})
+    split = "".join(f'<i style="flex:{n};background:{col}"></i>' for n, col in
+                    ((c["hit"], "#2FD17C"), (c["on"], "#4D8DFF"), (c["off"], "#F5B53D"), (c["wait"], "#1E232C"),
+                     (c["dead"], "#FF5C61")) if n)
+    legend = "".join(f'<span style="--c:{col}">{n} {lab}</span>' for n, lab, col in
+                     ((c["hit"], "won / locked", "#2FD17C"), (c["on"], "on pace", "#4D8DFF"),
+                      (c["off"], "behind", "#F5B53D"), (c["wait"], "to go", "#8B94A5"),
+                      (c["dead"], "lost / out", "#FF5C61")) if n)
+    rec = f"{won}–{lost}" if won or lost else f"{len(props)}"
+    rec_lab = "settled so far" if won or lost else "open bets"
+    st.html(_LIVE_CSS + f'<div class="bb-sum"><div class="top"><div><div class="lab">TONIGHT</div>'
+            f'<div class="cnt">{len(props)} bet{"s" if len(props) != 1 else ""} · {games_n} game{"s" if games_n != 1 else ""}</div></div>'
+            f'<div class="rec">{_esc(rec)}<span>{rec_lab}</span></div></div>'
+            f'<div class="bb-split">{split}</div><div class="bb-leg">{legend}</div></div>')
     rank = {"in": 0, "pre": 1, "post": 2}
     by_game = {}
     for g, p in pairs:
         if p:
             by_game.setdefault(g["id"], (g, []))[1].append(p)
+    blocks = []
     for g, ps in sorted(by_game.values(), key=lambda t: (rank.get(t[0]["state"], 3),
                                                           t[0].get("start") or now)):
         a, h = g["away"], g["home"]
-        head = (f'{a["abbr"]} @ {h["abbr"]} · {_live_status(g)}' if g["state"] == "pre"
-                else f'{a["abbr"]} {a["score"]}–{h["score"]} {h["abbr"]} · {_live_status(g)}')
-        st.html(_LIVE_CSS + f'<div style="font-weight:700;margin:12px 0 2px">{head}</div>'
-                + _live_prop_rows(ps))
+        if g["state"] == "pre":
+            when = g["start"].astimezone(LOCAL_TZ).strftime("%-I:%M %p") if g.get("start") else g["short"]
+            head = f'{a["abbr"]} @ {h["abbr"]} · {when}'
+        else:
+            head = f'{a["abbr"]} {a["score"]} – {h["score"]} {h["abbr"]} · {g["short"]}'
+        blocks.append(f'<div class="bb-gh{" in" if g["state"] == "in" else ""}">{_esc(head)}</div>' + _live_prop_rows(ps))
+    st.html(_LIVE_CSS + "".join(blocks))
     st.caption(f"Updated {datetime.now(LOCAL_TZ).strftime('%-I:%M:%S %p')}")
 
 
@@ -8330,6 +8428,7 @@ VIEW_LABEL = {"🏟️ Tonight": "Upcoming", "📺 Live": "Live & final", "🎯 
               "🎰 Parlay": "Slip & parlay", "📡 Live bets": "Live bets", "🏁 Recap": "Recap",
               "📈 Record": "Record", "🔍 Scan": "Scan", "🧮 Check a prop": "Check a prop",
               "🧾 Analyze a bet": "Analyze a bet", "🎲 Sim": "Sim", "⚙️ Settings": "Settings"}
+PAGE_LABEL = {"🏟️ Games": "Games", "🎟️ My bets": "My bets", "🧰 Tools": "Tools", "⚙️": "Settings"}
 SECTIONS = [v for vs in PAGES.values() for v in vs]
 PAGE_OF = {v: p for p, vs in PAGES.items() for v in vs}
 # Apply a queued section jump (e.g. Tonight's Best 4 PLAYs -> parlay)
@@ -8345,7 +8444,7 @@ if _last_section not in SECTIONS:
 ui_guard.repair_choice_state(st.session_state, "nav_page", list(PAGES), PAGE_OF[_last_section])
 with _nav_slot, st.container(key="nav_pages"):
     page = st.segmented_control("Page", list(PAGES), key="nav_page", label_visibility="collapsed",
-                                width="stretch", required=True)
+                                width="stretch", required=True, format_func=PAGE_LABEL.get)
 if page not in PAGES:  # tapping the open page un-picks it: stay there
     page = PAGE_OF[_last_section]
 views = PAGES[page]
