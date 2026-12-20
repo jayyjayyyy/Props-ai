@@ -434,6 +434,12 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
             wT, wC = _mean_keeping(s["tgtSh"], a_), _mean_keeping(s["carSh"], b_)
         uT = np.where(on, wT[:, None] * a_, 0)
         uC = np.where(on, wC[:, None] * b_, 0)
+        # How much of the game each player is actually in for, run by run.
+        # Touchdown weights below scale by this too: a player who idles,
+        # exits early or sits in a blowout loses targets/carries, and his
+        # touchdown share must drop with them instead of staying whole
+        # while his touches move to teammates/unlisted players.
+        avail = on.astype(float)
         # Starter sitting in blowouts: high-share players lose late usage
         # when leading big (and, less, when trailing big late).
         blow = np.clip((np.abs(lead) - 17) / 14.0, 0, 1)
@@ -441,7 +447,7 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
             share = np.maximum(s["tgtSh"], s["carSh"])[:, None]
             starter_w = np.clip(share / 0.18, 0, 1)
             sit = 1 - 0.35 * blow[None, :] * starter_w * np.where(lead[None, :] > 0, 1.0, 0.5)
-            uT = uT * sit; uC = uC * sit
+            uT = uT * sit; uC = uC * sit; avail = avail * sit
         exit_p = np.full((P, 1), EX)
         if s["qbIdx"] >= 0:
             exit_p[s["qbIdx"]] = float(opts.get("qbExit", DEFAULTS["qbExit"]))
@@ -449,6 +455,7 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
         frac = rng.random((P, N))
         uT = np.where(ex, uT * frac, uT)
         uC = np.where(ex, uC * frac, uC)
+        avail = np.where(ex, avail * frac, avail)
         qbF = np.where(ex[s["qbIdx"]], frac[s["qbIdx"]], 1.0) if s["qbIdx"] >= 0 else np.ones(N)
         sT_ = uT.sum(axis=0); sC_ = uC.sum(axis=0)
         uT = uT / np.where(sT_ > 0, sT_, 1)
@@ -465,6 +472,7 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
             idle = rng.random((P, N)) < p_idle[:, None]
             idle_t = np.where(idle, uT, 0.0).sum(axis=0)      # share of targets that moves to unlisted players
             uT, uC = np.where(idle, 0.0, uT), np.where(idle, 0.0, uC)
+            avail = np.where(idle, 0.0, avail)
         else:
             idle_t, idle = 0.0, None
         team_rec_yds = np.zeros(N)
@@ -503,8 +511,8 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
             st["cmp"][s["qbIdx"]] = np.floor(team_cmp * QBS * qbF * float(opts.get("cmpScale", DEFAULTS["cmpScale"])) + 0.5)
         # touchdowns: passing (to a receiver, and to the QB if he was still in) or rushing
         pass_share = min(0.85, c["passTdShare"] * wx["pass"])
-        ptdA = np.where(on, s["ptdW"][:, None], 0).T            # N x P
-        rtdA = np.where(on, s["rtdW"][:, None], 0).T
+        ptdA = (s["ptdW"][:, None] * avail).T            # N x P
+        rtdA = (s["rtdW"][:, None] * avail).T
         td = tds[t] + ot_td[t].astype(int)
         for q in range(int(td.max())):
             # Returns and defensive scores are touchdowns no passer, runner or receiver gets.

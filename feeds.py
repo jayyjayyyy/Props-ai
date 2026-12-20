@@ -276,8 +276,8 @@ def _same_team(a, b):
 def match_score_event(entries, home, away, start):
     """The parsed ESPN entry for an odds-feed game: nickname match, full-name
     ties settled first, doubleheaders by nearest start (mirrors
-    core.espn_match). A 'match' >6h from the listed start is a different
-    game (postponed/rescheduled), not this one."""
+    core.espn_match). A 'match' >2h from the listed start is a different
+    game (the other half of a doubleheader, postponed/rescheduled)."""
     keys = {_team_key(home), _team_key(away)}
     want = {_team_full(home), _team_full(away)}
     hits = []
@@ -323,7 +323,7 @@ def match_score_event(entries, home, away, start):
     # Unlike grading, a score must be THIS game: yesterday's final between
     # the same teams must never attach to tonight's card, so start-time
     # proximity is required whenever ESPN gave us a start to compare.
-    if gap(best) <= 6 * 3600:
+    if gap(best) <= 2 * 3600:
         return best[0]
     return best[0] if len(pool) == 1 and best[1] and gap(best) == float("inf") else None
 

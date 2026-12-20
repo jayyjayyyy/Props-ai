@@ -1136,8 +1136,12 @@ def db_space_check(size_mb=None, pause_mb=None, save=True):
         pause = float(DB_PAUSE_MB)
     out = {"at": datetime.now(timezone.utc).isoformat(), "mb": mb,
            "limit_mb": DB_LIMIT_MB, "pause_mb": pause,
-           "paused": bool(mb is not None and mb >= pause)}
-    if save and mb is not None:
+           "paused": bool(mb is not None and mb >= pause), "known": mb is not None}
+    # Save the unknown state too: without props_db_size_mb() (supabase/db_size.sql,
+    # run once by hand) the guard is inert, and that used to be silent. The status
+    # line now says so. Unknown never pauses: pausing forever on a missing function
+    # would trade a visible warning for a quietly stale app.
+    if save:
         try:
             save_setting("db_size", out)
         except Exception as _exc:
@@ -1719,18 +1723,19 @@ def espn_match(espn_path, start, home, away):
         return None, None
     full = [h for h in hits if h[2]]
     pool = full or hits
-    if len(pool) == 1 and (full or len(keys) == 2):
-        e, comp, _ = pool[0]
-        return e, comp
     def _gap(h):
         try:
             return abs((ts(h[0].get("date")) - start).total_seconds())
         except Exception:
             return float("inf")
     e, comp, _ = min(pool, key=_gap)
-    # Nearest start wins a doubleheader; a "match" half a day away is a
-    # different game (postponed/rescheduled), not this one.
-    return (e, comp) if _gap((e, comp, _)) <= 6 * 3600 else (None, None)
+    # Nearest start wins a doubleheader, but proximity is required even
+    # for a lone hit: doubleheader games sit ~3-7h apart, so the old 6h
+    # allowance (and no check at all on a lone hit) could grade game 2
+    # on game 1's box score when only game 1 was listed. The odds feed
+    # and ESPN agree on start times to minutes; 2h covers delays and
+    # timezone slop, and no match beats the wrong game.
+    return (e, comp) if _gap((e, comp, _)) <= 2 * 3600 else (None, None)
 
 
 @cache(45, max_entries=16, max_bytes=6*1024*1024)

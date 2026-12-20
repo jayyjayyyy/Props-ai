@@ -117,7 +117,7 @@ def test_corrupt_download_is_rejected():
         def bad(url, accept=None, timeout=None):
             data = real(url, accept, timeout)
             return data if "/tags/" in url or url.endswith("/" + str(fake.names.index("manifest.json"))) else b"junk"
-        assert ws.games("NBA", [2023], get=bad) == []
+        assert ws.games("NBA", [2023], get=bad) is None   # partial read: fall back whole
         assert "checksum" in (ws._STATE["error"] or "")
     finally:
         _teardown()

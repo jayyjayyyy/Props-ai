@@ -1043,13 +1043,21 @@ def _load_league(sb, league, seasons, deadline, clock=time.monotonic):
     games, players = [], []
     if from_wh:
         keep = set(from_wh)
-        games = [{k: r.get(k) for k in _GAME_COLS}
-                 for r in (ws.games(league, from_wh) or [])
-                 if str(r.get("source") or "").startswith("history")]
-        players = [{k: r.get(k) for k in _PLAYER_COLS}
-                   for r in (ws.players(league, from_wh) or [])
-                   if str(r.get("source") or "").startswith("history")
-                   and season_of_date(league, r.get("game_date")) in keep]
+        wh_games = ws.games(league, from_wh)
+        wh_players = ws.players(league, from_wh)
+        if wh_games is None or wh_players is None:
+            # A missing/corrupt season file must not silently truncate
+            # training: those seasons fall back to Supabase whole.
+            rest = sorted(set(rest) | set(from_wh))
+            from_wh = []
+        else:
+            games = [{k: r.get(k) for k in _GAME_COLS}
+                     for r in wh_games
+                     if str(r.get("source") or "").startswith("history")]
+            players = [{k: r.get(k) for k in _PLAYER_COLS}
+                       for r in wh_players
+                       if str(r.get("source") or "").startswith("history")
+                       and season_of_date(league, r.get("game_date")) in keep]
         players.sort(key=lambda r: str(r.get("game_date") or ""), reverse=True)
         games.sort(key=lambda r: str(r.get("game_date") or ""))
     if not rest:
