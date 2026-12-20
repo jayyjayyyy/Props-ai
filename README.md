@@ -2,6 +2,11 @@
 Betting AI built with Streamlit.
 
 ## How it works
+Three pages along the top, each with a short row of views:
+- **🏟️ Games**: Upcoming (tonight's board), Live & final (scores, live props, box scores), Close calls.
+- **🎟️ My bets**: Slip & parlay, Live bets (every placed bet tonight, scored live), Recap, Record.
+- **🧰 Tools**: Scan, Check a prop, Analyze a bet, Sim. **⚙️** is Settings.
+
 1. **Tonight** lists the day's games (free call, no API credits).
 2. Tap a game: every player's over/under fair chance, every book's best price, and each
    side run through **the 5 gates**:
@@ -59,7 +64,9 @@ Betting AI built with Streamlit.
   boards and kept only when the newest 30% of games say they help: an offset per player and market for
   players who keep beating or missing their numbers (empirical-Bayes shrunk, so a short streak barely
   moves him), one per count of teammates out (1, 2, 3+), and one per specific absent player for how his
-  teammates' props actually ran when he sat (on top of the measured effect). Applied before the market guard.
+  teammates' props actually ran when he sat (on top of the measured effect), and one per specific
+  opponent out (a missing stopper or rim protector). Applied before the market guard. A teammate coming
+  back is measured the same way as one going out (with vs without him).
 - **Justin's profile** (the default) is a set of hard checks on every card: the model has to
   beat the Kalshi ask after fees, player props need a 70% model, last-5 / last-10 / season
   have to clear the live line, head-to-head defaults to 55%, a top-10 defense fails an over,

@@ -162,7 +162,43 @@ def test_model_uses_measured_teammate_effect():
     assert fm and "no games apart" in fm[0]["detail"] and flat["pair"] == []
 
 
+def test_returning_teammate_measured_and_opponent_absences_learned():
+    import model
+    # He scores ~6 more in the 12 games the star missed; the star is back tonight.
+    games = [{"id": str(i), "date": f"2026-{12 - i // 28:02d}-{28 - i % 28:02d}T00:00Z",
+              "home": i % 2 == 0, "opp_id": "9", "opp": "NYK", "away": i % 2 == 1,
+              "stats": {"points": str((26 if i < 12 else 20) + (i % 3))}, "nums": {"minutes": 32.0}}
+             for i in range(40)]
+    star = [{"id": str(i)} for i in range(12, 40)]
+    kw = dict(games=games, game_time="2026-12-29T00:00Z")
+    back = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 23.5, "Over",
+                          returning=[("Star Guy", star)], **kw)
+    mb = [c for c in back["checks"] if c["key"] == "mateback"]
+    assert mb and "Guy back: " in mb[0]["detail"] and "with him vs" in mb[0]["detail"]
+    # opponents out: props against a team missing its stopper run over
+    rnd = random.Random(31)
+    rows = []
+    for g in range(1400):
+        stopper_out = rnd.random() < 0.25
+        for j in range(5):
+            p = rnd.uniform(0.4, 0.6)
+            side = rnd.choice(["Over", "Under"])
+            po = p if side == "Over" else 1 - p
+            yo = 1.0 if rnd.random() < learn._sigmoid(learn._logit(po) + (0.5 if stopper_out else 0)) else 0.0
+            y = yo if side == "Over" else 1 - yo
+            rows.append({"sport": "NBA", "event_id": f"g{g}", "selection": f"Scorer {j}", "market": "Points",
+                         "side": side, "prob": round(p, 4), "result": "win" if y else "loss",
+                         "book_probs": {"_meta_mates_out": 0, "_meta_mates_out_keys": [],
+                                        "_meta_opp_out_keys": ["stopper"] if stopper_out else []}})
+    res = learn.fit_player_bias(rows)
+    assert res["NBA"]["opp"], learn.LAST_PLAYER["NBA"]["opp"]
+    assert learn.player_adjust(0.5, "NBA", "Scorer 1", "Points", "Over", 0, [], ["stopper"]) > 0.55
+    assert learn.player_adjust(0.5, "NBA", "Scorer 1", "Points", "Over", 0, [], []) == 0.5
+    assert learn.absent_bias_top(opp=True)[0][0] == "NBA|stopper|Points"
+
+
 if __name__ == "__main__":
+    test_returning_teammate_measured_and_opponent_absences_learned()
     test_model_uses_measured_teammate_effect()
     test_pair_effects_measure_specific_teammates()
     test_learns_which_absence_moves_teammates()

@@ -1814,12 +1814,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             # Teammates out are not re-cut here: the books' team total already
             # prices the absence for the team, and the "mates" check below
             # measures how HIS share moves without each specific teammate.
-            for name_, ml in returning:  # a teammate is back: lean on games he played
-                played = {g["id"] for g in (ml or [])}
-                w_ = [(v, g["team_pts"]) for g, v in rows[:60] if g["id"] in played and g.get("team_pts")]
-                if len(w_) >= 3 and sum(t for _, t in w_):
-                    share = 0.5 * share + 0.5 * sum(v for v, _ in w_) / sum(t for _, t in w_)
-                    how = f"{share:.1%} of team scoring (with {name_.split()[-1]} back)"
+            # A teammate coming back is measured in the "mateback" check below.
             env_proj = share * team_total
             scale = max(0.7, min(1.35, env_proj / mu)) if mu else 1.0
             scaled("env", "Game environment", scale, 0.25,
@@ -1945,8 +1940,19 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                                f"Game {since + 1} back after missing {missed}: playing {ratio:.0%} of his usual "
                                f"minutes → {(scale - 1) * 100:+.0f}%")
 
-    # A teammate returning tonight usually takes some of his share
-    if returning and market not in ("Saves",):
+    # A teammate returning tonight usually takes some of his share. Measured
+    # like teammates out (pair_effects), mirrored: his games WITH him back vs
+    # the stretch he was missing, shrunk by sample size.
+    back = pair_effects(rows, tuple((n, ml) for n, ml in returning if n), market) \
+        if returning and market not in NO_PAIR else []
+    if back:
+        L = max(-PAIR_MAX, min(PAIR_MAX, -sum(e["shrunk"] for e in back)))
+        if abs(L) >= 0.02:
+            scaled("mateback", "Teammate returning", math.exp(L), 0.12,
+                   "; ".join(f"{e['name'].split()[-1]} back: {e['with']:.1f} with him vs {e['wo']:.1f} "
+                             f"without ({e['n_wo']} g) → {math.exp(-e['shrunk']) - 1:+.0%}" for e in back[:2]),
+                   sum(e["n_with"] for e in back))
+    elif returning and market not in ("Saves",):
         with_ = []
         for _, ml in returning:
             played = {g["id"] for g in (ml or [])}

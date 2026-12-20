@@ -51,30 +51,11 @@ def slate(sport, now):
     return live_scores.parse_games(live_scores.scoreboard(path, day))
 
 
-def find_game(games, matchup):
-    """The ESPN game for a bet's "Away @ Home" text, matched on nicknames."""
-    away, _, home = str(matchup or "").partition(" @ ")
-    if not home:
-        return None
-    want = {core.tkey(home), core.tkey(away)}
-    for g in games:
-        if {core.tkey(g["home"]["name"]), core.tkey(g["away"]["name"])} == want:
-            return g
-    return None
+find_game = live_scores.find_game
 
 
 def open_bets(now):
-    try:
-        got = core.sb("GET", "props_bets", params={
-            "select": "id,sport,game,commence_time,market,selection,side,point,price,book,stake",
-            "result": "is.null",
-            "and": f"(commence_time.gte.{(now - timedelta(hours=RECENT_FINAL_H)).isoformat()},"
-                   f"commence_time.lte.{now.isoformat()})",
-            "limit": "200"}) or []
-        return [b for b in got if isinstance(b, dict) and b.get("market") not in core.TEAM_MARKETS]
-    except Exception as e:
-        print("open bets read failed:", core.redact(e))
-        return []
+    return live_scores.open_bets(now, hours=RECENT_FINAL_H)
 
 
 def bet_key(b):
