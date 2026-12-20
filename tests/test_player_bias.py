@@ -91,24 +91,6 @@ def _games(n, without, base=20.0, bump=6.0, seed=1, start_shared=0):
     return rows
 
 
-def test_pair_effects_measure_specific_teammates():
-    import model
-    rows = _games(60, {f"g{i}" for i in range(0, 60, 4)})          # 15 games without the star
-    star_log = [{"id": f"g{i}"} for i in range(60) if i % 4]          # he played the rest
-    bench_rows = _games(60, {"g3", "g9"}, bump=0.0, seed=2)           # 2 games apart, no real effect
-    bench_log = [{"id": f"g{i}"} for i in range(60) if i not in (3, 9)]
-    eff = model.pair_effects(rows, [("Star Guy", star_log)], "Points")
-    assert eff and eff[0]["n_wo"] == 15 and eff[0]["shrunk"] > 0.15  # ~+30% measured, mildly shrunk
-    assert eff[0]["shrunk"] <= eff[0]["raw"]
-    bench = model.pair_effects(bench_rows, [("Bench Guy", bench_log)], "Points")
-    assert bench and abs(bench[0]["shrunk"]) < abs(bench[0]["raw"]) and abs(bench[0]["shrunk"]) < 0.08
-    # games before they ever shared a floor (a trade) never count as "without"
-    late_log = [{"id": f"g{i}"} for i in range(0, 20)]                # joined 20 games ago, never missed
-    assert model.pair_effects(_games(60, set(), seed=3), [("New Guy", late_log)], "Points") == []
-    # too little: no teammate log / no games apart
-    assert model.pair_effects(rows, [("Nobody", [])], "Points") == []
-
-
 def _absent_rows(n_games=1400, seed=21, star_effect=0.5):
     """Teammates' Overs beat the shipped chance only when 'Star' is out."""
     rnd = random.Random(seed)
@@ -146,7 +128,7 @@ def test_model_uses_vacancy_for_teammates_out():
     games = [{"id": str(i), "date": f"2026-{12 - i // 28:02d}-{28 - i % 28:02d}T00:00Z",
               "home": i % 2 == 0, "opp_id": "9", "opp": "NYK", "away": i % 2 == 1,
               "stats": {"points": str(20 + (i % 3))}, "nums": {"minutes": 32.0}} for i in range(40)]
-    star = [{"id": f"s{i}", "stats": {"points": "28"}} for i in range(20)]   # a 28-point scorer
+    star = [{"id": str(i), "stats": {"points": "28"}} for i in range(20)]   # a 28-point scorer, playing until now
     kw = dict(games=games, game_time="2026-12-29T00:00Z")
     base = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", **kw)
     out = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", mates_out=["Star Guy"],
@@ -156,6 +138,22 @@ def test_model_uses_vacancy_for_teammates_out():
     assert out["prob"] > base["prob"]
     scale, share, who = model.vacancy("Points", [("Star Guy", star)], model.value)
     assert abs(share - 28 / 114) < 1e-9 and abs(scale - (1 + 0.25 * share / (1 - share))) < 1e-9
+    # weighted by how many of the player's last 20 games the absent teammate played in
+    mine = [str(i) for i in range(40)]
+    half = [{"id": str(i), "stats": {"points": "28"}} for i in range(10, 40)]   # missed his last 10
+    _, sh_half, who_half = model.vacancy("Points", [("Star Guy", half)], model.value, mine)
+    assert abs(who_half[0][2] - 0.5) < 1e-9 and abs(sh_half - 14 / 114) < 1e-9
+    gone = [{"id": str(i), "stats": {"points": "28"}} for i in range(20, 40)]   # out his whole last 20
+    sc_gone, sh_gone, _ = model.vacancy("Points", [("Star Guy", gone)], model.value, mine)
+    assert sh_gone == 0 and sc_gone == 1
+    long_out = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", mates_out=["Star Guy"],
+                              mate_named=[("Star Guy", gone)], **kw)
+    assert not [c for c in long_out["checks"] if c["key"] == "mates"]
+    assert long_out["prob"] == base["prob"] and any("already in his numbers" in n for n in long_out["notes"])
+    fresh_out = [{"id": str(i), "stats": {"points": "28"}} for i in range(0, 40)]  # played all of them
+    just = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", mates_out=["Star Guy"],
+                          mate_named=[("Star Guy", fresh_out)], **kw)
+    assert just["prob"] > base["prob"]
     # no usable logs: the old flat bump, labelled as such
     flat = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", mates_out=["Unknown"], **kw)
     fm = [c for c in flat["checks"] if c["key"] == "mates"]
@@ -249,7 +247,6 @@ if __name__ == "__main__":
     test_sim_correction_wired_before_blend()
     test_returning_teammate_measured_and_opponent_absences_learned()
     test_model_uses_vacancy_for_teammates_out()
-    test_pair_effects_measure_specific_teammates()
     test_learns_which_absence_moves_teammates()
     test_wired_into_pricing_learn_and_meta()
     test_no_signal_adopts_nothing()

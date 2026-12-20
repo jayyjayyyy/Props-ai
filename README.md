@@ -62,6 +62,8 @@ Passcode: set `APP_PIN` in the Streamlit secrets, or `APP_LOCK = "off"` to run w
 - **Teammates out (NBA)**: a missing player's recent production is shared out across the players
   left (usage vacancy), fitted and checked on four seasons of box scores; it beat the old flat
   +2% per teammate about 2-3x on held-out seasons (SIM_REVIEW.md). Other sports keep the flat bump.
+  Each absent player counts for the share of the teammate's last 20 games he played in, so a player out
+  for weeks (already in everyone's recent numbers) adds nothing.
 - **Players and teammates out** (`learn.fit_player_bias`): adaptive corrections learned from graded
   boards and kept only when the newest 30% of games say they help: an offset per player and market for
   players who keep beating or missing their numbers (empirical-Bayes shrunk, so a short streak barely

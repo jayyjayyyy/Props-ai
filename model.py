@@ -1530,23 +1530,8 @@ def nfl_depth_note(name, game_time=None):
         return None
 
 
-# ---------- teammates out: measured per teammate ----------
-# How a player's stat moves without a specific teammate, from his own games:
-# the games he played that the teammate missed vs the ones they shared, only
-# from the first game they shared on (so games before a trade or a rookie's
-# arrival never count as "without"). The log ratio is shrunk toward 0 with a
-# Gaussian prior (PAIR_TAU): se^2 = cv^2 (1/n_without + 1/n_with), weight
-# tau^2 / (tau^2 + se^2). A star out with 15 games apart moves him; a
-# bench player out for 2 games barely does. Several teammates out add in
-# log space, capped. learn.fit_stack_members still measures the whole
-# "mates" nudge against results and can switch it off.
-PAIR_TAU = 0.15     # prior sd of one teammate's effect (log ratio, ~15%)
-PAIR_MAX = 0.40     # cap on the combined log effect (~+49% / -33%)
-PAIR_MIN_WO = 2     # games without him before anything is measured
-PAIR_MIN_WITH = 5
-NO_PAIR = {"Saves"}  # a goalie's saves follow the other team's shots, not his teammates
 # NOTE (Dec 19 2026 backtest, scripts/vacancy_backtest.py): measuring each
-# teammate's with/without effect player by player (pair_effects at PAIR_TAU
+# teammate's with/without effect player by player (shrunk log ratio, tau
 # 0.15) predicted WORSE than no adjustment on every NBA stat in both held-out
 # seasons -- too few games apart, mostly noise. It is no longer used for
 # pricing. The usage-vacancy model below replaced it.
@@ -1559,18 +1544,29 @@ NO_PAIR = {"Saves"}  # a goalie's saves follow the other team's shots, not his t
 # player-games with a regular out); against no adjustment the mean squared error
 # fell on every stat in both held-out seasons, about 2-3x what the old flat
 # +2% per teammate gained (points: +0.91 / +0.63 vs flat +0.44 / +0.31).
-VACANCY_A = {"Points": 0.25, "Rebounds": 0.25, "Assists": 0.25, "3PM": 0.15, "Pts+Reb+Ast": 0.25,
+# Each absent player is weighted by how recently he was playing (see vacancy()).
+VACANCY_A = {"Points": 0.25, "Rebounds": 0.20, "Assists": 0.30, "3PM": 0.15, "Pts+Reb+Ast": 0.25,
              "Pts+Reb": 0.25, "Pts+Ast": 0.25, "Reb+Ast": 0.25}   # last three: same fit family, not separately tested
 NBA_TEAM_TOTAL = {"Points": 114.0, "Rebounds": 44.0, "Assists": 26.5, "3PM": 13.0, "Pts+Reb+Ast": 184.5,
                   "Pts+Reb": 158.0, "Pts+Ast": 140.5, "Reb+Ast": 70.5}
 VACANCY_MAX_SHARE = 0.6
+VACANCY_WINDOW = 20
 
 
-def vacancy(market, mate_named, value_fn, recent=20):
-    """(scale, share, [(name, avg)]) for NBA teammates out, or None."""
+def vacancy(market, mate_named, value_fn, my_game_ids=None, recent=20):
+    """(scale, share, [(name, avg, weight)]) for NBA teammates out, or None.
+
+    Each absent teammate counts for the share of this player's last
+    VACANCY_WINDOW games that he PLAYED in (my_game_ids, newest first). A
+    teammate out for the whole stretch counts for nothing: the player's own
+    recent numbers already are life without him. Without this, on everyone an
+    injury report lists (scripts/vacancy_longterm.py, 2025-27 held out), the
+    bump was worse than no adjustment (points -0.42) because long absences
+    were counted twice; weighted, it is +0.60. my_game_ids None: full weight."""
     a, total = VACANCY_A.get(market), NBA_TEAM_TOTAL.get(market)
     if not a or not total:
         return None
+    mine = [g for g in (my_game_ids or [])][:VACANCY_WINDOW]
     lost, who = 0.0, []
     for name, ml in mate_named or ():
         vals = []
@@ -1581,50 +1577,19 @@ def vacancy(market, mate_named, value_fn, recent=20):
                 v = None
             if v is not None:
                 vals.append(float(v))
-        if len(vals) >= 5:
-            avg = sum(vals) / len(vals)
-            lost += avg
-            who.append((name, avg))
-    if not who or lost <= 0:
+        if len(vals) < 5:
+            continue
+        w = 1.0
+        if mine:
+            played = {g.get("id") for g in (ml or []) if isinstance(g, dict)}
+            w = sum(1 for gid in mine if gid in played) / len(mine)
+        avg = sum(vals) / len(vals)
+        lost += avg * w
+        who.append((name, avg, w))
+    if not who:
         return None
     share = min(VACANCY_MAX_SHARE, lost / total)
     return 1 + a * share / (1 - share), share, who
-
-
-def pair_effects(rows, mate_named, market=None, window=82):
-    """[{name, wo, with, n_wo, n_with, raw, shrunk}] for each teammate out with
-    enough games apart. rows: [(game, value)] newest first; mate_named:
-    [(name, that teammate's game log)]."""
-    vals = [(g.get("id"), g.get("date") or "", float(v)) for g, v in rows[:window]
-            if v is not None and g.get("id")]
-    if len(vals) < PAIR_MIN_WO + PAIR_MIN_WITH:
-        return []
-    allv = [v for _, _, v in vals]
-    mu = sum(allv) / len(allv)
-    if mu <= 0:
-        return []
-    var = sum((v - mu) ** 2 for v in allv) / max(1, len(allv) - 1)
-    cv2 = max(var / (mu * mu), 0.01)
-    out = []
-    for name, ml in mate_named:
-        played = {g.get("id") for g in (ml or []) if isinstance(g, dict) and g.get("id")}
-        shared = [d for gid, d, _ in vals if gid in played]
-        if len(played) < 3 or not shared:
-            continue
-        since = min(d for d in shared if d) if any(shared) else ""
-        wo = [v for gid, d, v in vals if gid not in played and (not since or d >= since)]
-        wi = [v for gid, d, v in vals if gid in played]
-        if len(wo) < PAIR_MIN_WO or len(wi) < PAIR_MIN_WITH:
-            continue
-        m_wo, m_wi = sum(wo) / len(wo), sum(wi) / len(wi)
-        # +0.5 keeps a 0-average count stat (blocks, TDs) from blowing up the log.
-        raw = math.log((m_wo + 0.5) / (m_wi + 0.5))
-        se2 = cv2 * (1 / len(wo) + 1 / len(wi))
-        shrunk = raw * PAIR_TAU ** 2 / (PAIR_TAU ** 2 + se2)
-        out.append({"name": name, "wo": m_wo, "with": m_wi, "n_wo": len(wo), "n_with": len(wi),
-                    "raw": round(raw, 4), "shrunk": round(shrunk, 4)})
-    out.sort(key=lambda e: -abs(e["shrunk"]))
-    return out
 
 
 def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None, opp_id=None,
@@ -2188,15 +2153,23 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     # usage, and only when the game-environment check hasn't already re-cut his share from
     # games those teammates missed. It goes into the blend like every other check.
     pair_out = []
-    vac = vacancy(market, mate_named, value) if kind == "nba" and mate_named else None
+    vac = vacancy(market, mate_named, value, [g.get("id") for g, _ in rows]) \
+        if kind == "nba" and mate_named else None
     if vac:
         scale_v, share_v, who_v = vac
-        names_v = ", ".join(f"{n.split()[-1]} ({v:.1f})" for n, v in who_v[:3])
-        scaled("mates", "Teammates out", scale_v, 0.12,
-               f"{names_v} out: {share_v:.0%} of a team's {market.lower()} to share → "
-               f"{scale_v - 1:+.0%} to his projection", len(who_v))
+        fresh = [(n, v, w) for n, v, w in who_v if w >= 0.05]
+        if fresh and scale_v - 1 >= 0.002:
+            names_v = ", ".join(f"{n.split()[-1]} ({v:.1f}" + ("" if w >= 0.95 else f", in {w:.0%} of his last 20") + ")"
+                                for n, v, w in fresh[:3])
+            scaled("mates", "Teammates out", scale_v, 0.12,
+                   f"{names_v} out: {share_v:.0%} of a team's {market.lower()} to share → "
+                   f"{scale_v - 1:+.0%} to his projection", len(fresh))
+        else:
+            # Out the whole stretch: his recent games already are life without them.
+            notes.append(", ".join(n for n, _, _ in who_v[:3])
+                         + " out for all of his recent games: already in his numbers, no extra bump")
         pair_out = [{"name": n, "n_wo": 0, "raw": 0.0, "shrunk": round(math.log(scale_v) / len(who_v), 4)}
-                    for n, _ in who_v]
+                    for n, _, _ in who_v]
     elif mates_out and market in ENV_MARKETS and not env_out_done:
         bump = min(0.02 * len(mates_out), 0.06)
         scaled("mates", "Teammates out", 1 + bump, 0.12,

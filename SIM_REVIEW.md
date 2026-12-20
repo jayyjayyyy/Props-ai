@@ -842,3 +842,41 @@ zero (points +0.16, rebounds -0.10, assists 0.00, threes +0.03 in 2026-27): its 
 redistribution and points sharing already handle absences. A usage bump on rebounds,
 assists and threes (`vacU`, 0.15 to 0.5) pushed every one of them too high and worsened
 CRPS and Brier in both seasons, so `vacU` stays off.
+
+
+## Accuracy pass (Dec 19 2026, late)
+
+**Long absences were counted twice (fixed).** The vacancy bump merged earlier used everyone the
+injury report lists. A player out for weeks is already in his teammates' recent numbers, so
+bumping them again overshoots. On everyone a report would list (8+ games for the team this
+season at 20+ minutes, not playing; `scripts/vacancy_longterm.py`, fit 2023-25, judged 2025-27):
+
+| Drop in squared error vs no adjustment | Points | Rebounds | Assists | Pts+Reb+Ast |
+|---|---|---|---|---|
+| Bump as merged (a = 0.25, everyone out) | -0.42 [-0.79, -0.03] | -0.10 | -0.07 | -1.08 |
+| Each absent player weighted by the share of the teammate's last 20 games he played in | +0.60 [+0.41, +0.79] | +0.05 | +0.03 | +1.39 |
+
+`model.vacancy` now applies that weight (a refit: rebounds 0.20, assists 0.30, others unchanged).
+A teammate out for the whole stretch adds nothing and the card says so.
+
+**Full-roster sims, walk-forward on this season (checked, not changed).** NBA, 128 games /
+1,714 player-games: points -0.0%, rebounds -0.8%, assists +1.1%, threes +1.9% against actual;
+minutes 27.2 vs 27.4. NHL, 197 games / 6,008 player-games: shots -0.3%, goals -1.0%, assists
+-1.5%. By player type (two seasons, 11,700 player-games) the only repeat pattern was assists
+about 3-5% low for high-usage players and high for low-usage ones. Two fixes were tried (a
+mean-preserving minutes trim; a playmaker assist tilt): neither improved CRPS or Brier in
+either season beyond noise, and each over-corrected one of them, so neither was kept.
+
+**NBA sim calibration curve (checked, not changed).** Refit on walk-forward box scores
+(`scripts/cal_refit_check.py`), the points-family slopes come out near 0.9 instead of the
+shipped 0.62 and beat it on held-out box-score lines (+0.003 Brier). On real book lines
+(5,517 graded Overs with the sim's raw chance, Dec 15-18) the shipped curve was better
+(0.2419 vs 0.2443): against a sharp line most of the sim's disagreement is noise, and the
+stronger pull to 50% is right. Those rows are also from the previous sim generation. The
+shipped curve stays; `sim_cal` refits it on real lines once enough current-generation games
+are graded.
+
+**Learning on real graded props.** One week of boards (Dec 13-19: 17,842 NBA, 2,032 NHL, 998
+NFL rows). No player has more than 4 graded games, so the player and who's-out layers
+correctly adopt nothing yet. Over that week the app's chance and the books' no-vig chance
+score about the same (NBA Brier 0.2422 vs 0.2413, difference inside the noise).
