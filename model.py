@@ -1981,7 +1981,14 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     if team_id:
         missed, since = absence(games, core.team_games(espn_path, team_id))
         if missed >= 3 and since == 0:
-            cut = {"nba": 0.12, "nhl": 0.08}.get(kind, 0.06)
+            # scripts/return_from_absence.py (2023-27): NBA regulars in their first game back
+            # ran -8% after missing 3-5 games, -16% after 6-10, -24% after 11+ (minutes -11 /
+            # -17 / -26%), not one flat -12%. NHL skaters showed no drop in shots (ice time -3
+            # to -6%), so their cut is small.
+            if kind == "nba":
+                cut = 0.08 if missed <= 5 else 0.16 if missed <= 10 else 0.24
+            else:
+                cut = {"nhl": 0.03}.get(kind, 0.06)
             scaled("return", "Back from injury", 1 - cut, 0.15,
                    f"First game back after missing {missed} — minutes often limited (−{cut:.0%})")
             notes.append(f"Returning from a {missed}-game absence")
@@ -2120,11 +2127,16 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         if kind == "nfl":
             cover = NFL_COVER.get((pos or "").upper(), set())
             hits_ = [d for d in key_def_out if (d.get("pos") or "").upper() in cover]
+        elif sport == "NBA":
+            # scripts/opp_out_backtest.py (2023-27): any opponent regular out lifts him about
+            # +2% (one), +4% (two), +4-5% (three or more), whatever the position; one at his
+            # own position was the same +2%, not +4%.
+            hits_ = [d for d in key_def_out if (d.get("min") or 0) >= 24]
         else:
             floor = 24 if kind == "nba" else 16
             hits_ = [d for d in key_def_out if group_of(kind, d.get("pos")) == grp and (d.get("min") or 0) >= floor]
         if hits_:
-            boost = min(0.10, 0.04 * len(hits_))
+            boost = min(0.045, 0.02 * len(hits_)) if sport == "NBA" else min(0.10, 0.04 * len(hits_))
             scaled("defout", "Opponent missing defenders", 1 + boost, 0.12,
                    "Out: " + ", ".join(d["name"] for d in hits_[:3]) + f" → +{boost:.0%} to projection")
     if opp_id:

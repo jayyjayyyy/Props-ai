@@ -270,7 +270,30 @@ def test_returning_cut_nfl_and_nhl_rules():
     assert model.QB_LOST_FLOOR <= max(model.QB_LOST_FLOOR, 1 - model.QB_LOST_SLOPE * (0.4 - model.QB_LOST_FROM)) < 1
 
 
+def test_return_tiers_and_opponents_out_rules():
+    import model
+    src = open(os.path.join(os.path.dirname(__file__), "..", "model.py")).read()
+    assert "cut = 0.08 if missed <= 5 else 0.16 if missed <= 10 else 0.24" in src
+    assert 'cut = {"nhl": 0.03}.get(kind, 0.06)' in src
+    games = [{"id": str(i), "date": f"2026-{12 - i // 28:02d}-{28 - i % 28:02d}T00:00Z", "home": i % 2 == 0,
+              "opp_id": "9", "opp": "NYK", "away": i % 2 == 1, "stats": {"points": str(20 + (i % 3))},
+              "nums": {"minutes": 32.0}} for i in range(40)]
+    kw = dict(games=games, game_time="2026-12-29T00:00Z")
+    base = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over", **kw)
+    one = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over",
+                         key_def_out=[{"name": "Big Man", "pos": "C", "min": 30}], **kw)   # another position still counts
+    three = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over",
+                           key_def_out=[{"name": f"P{i}", "pos": "F", "min": 30} for i in range(3)], **kw)
+    bench = model.evaluate("NBA", "1", "Role Guy", "G", "Points", 21.5, "Over",
+                           key_def_out=[{"name": "Bench", "pos": "G", "min": 12}], **kw)
+    d1 = [c for c in one["checks"] if c["key"] == "defout"]
+    assert d1 and one["prob"] > base["prob"] and three["prob"] >= one["prob"]
+    assert not [c for c in bench["checks"] if c["key"] == "defout"]
+    assert "min(0.045, 0.02 * len(hits_))" in src
+
+
 if __name__ == "__main__":
+    test_return_tiers_and_opponents_out_rules()
     test_returning_cut_nfl_and_nhl_rules()
     test_sim_learns_its_own_absence_errors_separately()
     test_recency_weights_newer_games_more()

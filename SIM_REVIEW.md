@@ -906,3 +906,25 @@ made shots on goal worse (-0.0044 [-0.0067, -0.0018]); a vacancy bump was within
 shots, points, goals and assists. NHL skaters get no teammates-out bump.
 
 MLB and college keep the old flat bump: not tested here.
+
+
+## Returns, opponents out, NFL sim (Dec 19 2026, last pass)
+
+**A player's own first game back (changed).** `scripts/return_from_absence.py`, regulars back
+after missing 3+ team games, against everyone else that night. NBA (682 first games back):
+points -8% after missing 3-5, -16% after 6-10, -24% after 11+ (minutes -11 / -17 / -26%),
+the same in the older and newer halves; the second game back -10%, the third -7%. The model's
+flat -12% is now -8 / -16 / -24% by games missed. NHL (1,030): no drop in shots on goal
+(-1%, +3%, +5%, all inside noise), ice time -3 to -6%; the cut went from 8% to 3%.
+
+**Opponent regulars out (NBA, changed).** `scripts/opp_out_backtest.py`, 52,769 player-games.
+With the player's own team at full strength, points ran +2% with one opponent regular
+(24+ minutes) out, +3 to +6% with two, +2 to +5% with three or more, in both 2023-25 and
+2025-27, whatever the position; one at his own position was the same +2%. The check was +4%
+per same-position regular up to +10%; it is now +2% per opponent regular at any position, up
+to +4.5%.
+
+**NFL sim, walk-forward on 2025-26 (checked, not changed).** 5,379 player-games: passing yards
++3.0%, completions +2.2%, rush yards +2.3%, receiving yards +1.3%, receptions +1.2% against
+actual; anytime touchdown said 29.2%, went 27.3% (the calibration curve's intercept already
+pulls that down).
