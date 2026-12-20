@@ -257,3 +257,44 @@ def fetch(sport, market_id, key, timeout=20, page=None, limit=PAGE_SIZE, date=No
         err.status_code = r.status_code
         raise err
     return r.json()
+
+
+def history_index(rows, market_map):
+    """{(sport, our market, pkey, line): [(fetched_at, over chance), ...] oldest first}."""
+    idx = {}
+    for r in rows:
+        mkt = (market_map.get(r.get("sport")) or {}).get(str(r.get("market_id")))
+        p = over_prob(r)
+        if not mkt or p is None or r.get("line") is None or not r.get("fetched_at"):
+            continue
+        idx.setdefault((r["sport"], mkt, r.get("pkey"), float(r["line"])), []).append(
+            (str(r["fetched_at"]).replace(" ", "T"), p))
+    for v in idx.values():
+        v.sort()
+    return idx
+
+
+def over_before(idx, row):
+    """BettingPros' Over chance on this graded row's exact line, from their last pull before tip."""
+    try:
+        k = (row.get("sport"), row.get("market"), player_key(row.get("selection") or ""),
+             float(row.get("point")))
+    except (TypeError, ValueError):
+        return None
+    tip = str(row.get("commence_time") or "").replace(" ", "T")
+    if not tip:
+        return None
+    from datetime import datetime
+    try:
+        t_tip = datetime.fromisoformat(tip.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    best = None
+    for at, p in idx.get(k, []):
+        try:
+            t = datetime.fromisoformat(at.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if t < t_tip:
+            best = p
+    return best

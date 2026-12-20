@@ -79,7 +79,7 @@ import freshen  # noqa: E402
 # a helper: Streamlit keeps the old module in memory after a deploy, so
 # `from logutil import redact` ahead of this line crashed the whole app when redact was
 # added to the already-loaded logutil (PR #93).
-if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "names", "board_pack"),
+if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "names", "board_pack", "bettingpros"),
                    changed_only=True):
     core.LOADED_AT = 0  # core copies names out of these (pack_board_rows, fmt_odds, ...): rebind them
 try:
@@ -102,7 +102,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "bettingpros"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,

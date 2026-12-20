@@ -241,3 +241,9 @@ until it exists. The Free plan hides their picks (probability comes back empty),
 Plus or Elite. Requests stay under 90 a day. The docs name only market id 157; to ask for more
 markets, save a list in the `bp_market_ids_v1` setting, e.g. `{"NBA": [157, 151], "NFL": [...]}`.
 `bp_eval.py` works out which of our markets each id is by matching lines.
+
+BettingPros in the learner: each prop with a BettingPros pick on the same line gets their chance stamped
+(`_meta_bp_prob`, with our number before it in `_meta_p_pre_bp_share`). `learn.fit_bp_share` picks a share of the
+shipped chance per sport on older graded props and keeps it only when the newest ~30% agree (`pick_blend`, capped at
+50%). Props priced before the stamp existed use their last pull before tip. The share is 0 until that test passes;
+the Record screen's "What it learned" says how many graded props it has with their pick.

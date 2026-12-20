@@ -30,6 +30,7 @@ import pricing
 import profiles
 import signals as signals_mod
 import usage_feeds
+import bettingpros as _bp_mod
 from logutil import log_fail, classify_db_error, note_success, redact, clear_where
 from pricing import canonical_prob, decimal, devig, fmt_odds, implied
 from names import player_key as _player_key, team_name_key as _team_name_key
@@ -624,6 +625,10 @@ def prob_meta(r):
         "_meta_anchor_cal": _pct_prob(r.get("anchor_cal")),
         "_meta_move_edge_w": _num(r.get("move_edge_w")),
         "_meta_sim_share_w": _num(r.get("sim_share_w")),
+        # BettingPros' chance for this side and our number before its share (learn.fit_bp_share).
+        "_meta_bp_prob": _finite_prob(r.get("bp_prob")),
+        "_meta_p_pre_bp_share": _finite_prob(r.get("p_pre_bp_share")),
+        "_meta_bp_share_w": _num(r.get("bp_share_w")),
         # Before the calibration nudge (learn.nudge): what fit_nudge learns from.
         "_meta_p_pre_nudge": _finite_prob(r.get("p_pre_nudge")),
         # The test model's pre-game chance (shadow_trainer.board_shadow_prob).
@@ -3759,6 +3764,62 @@ def sharp_anchor_prob(r):
     return sum(p * w for p, w in parts) / sum(w for _p, w in parts)
 
 
+@cache(600, max_entries=8, max_bytes=2 * 1024 * 1024)
+def _bp_now(sport):
+    """BettingPros' latest picks for this sport (last 30 hours), keyed to our markets."""
+    if not SB_ON or not sport:
+        return {}
+    try:
+        mmap = _bp_mod.as_obj(setting(_bp_mod.SETTING_MAP))
+        if not mmap.get(sport):
+            return {}
+        since = (datetime.now(timezone.utc) - timedelta(hours=30)).isoformat()
+        rows = sb("GET", _bp_mod.TABLE, params={
+            "select": "sport,market_id,pkey,line,rec_side,prob,bet_rating,fetched_at",
+            "sport": f"eq.{sport}", "fetched_at": f"gte.{since}", "limit": "5000"}) or []
+        return _bp_mod.lookup_index(rows, mmap)
+    except Exception as _exc:
+        log_fail("bettingpros", _exc, level="debug")
+        return {}
+
+
+def _bp_side_prob(sport, r):
+    """BettingPros' chance for this card's side on its exact line, or None."""
+    side = r.get("side")
+    if side not in ("Over", "Under") or r.get("market") in TEAM_MARKETS:
+        return None
+    try:
+        b = _bp_now(sport).get((sport, r.get("market"), _player_key(r.get("selection") or ""),
+                                float(r.get("point"))))
+    except (TypeError, ValueError):
+        return None
+    over = _bp_mod.over_prob(b) if b else None
+    if over is None:
+        return None
+    return round(over if side == "Over" else 1 - over, 4)
+
+
+def _bp_history_lookup():
+    """For learn(): a function giving BettingPros' Over chance published before a graded row's tip."""
+    if not SB_ON:
+        return None
+    mmap = _bp_mod.as_obj(setting(_bp_mod.SETTING_MAP))
+    if not mmap:
+        return None
+    since = (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()
+    rows, off = [], 0
+    while True:
+        chunk = sb("GET", _bp_mod.TABLE, params={
+            "select": "sport,market_id,pkey,line,rec_side,prob,fetched_at",
+            "fetched_at": f"gte.{since}", "order": "id", "limit": "1000", "offset": str(off)}) or []
+        rows += chunk
+        if len(chunk) < 1000 or off > 200000:
+            break
+        off += 1000
+    idx = _bp_mod.history_index(rows, mmap)
+    return (lambda row: _bp_mod.over_before(idx, row)) if idx else None
+
+
 def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team, avg_usage):
     """Numbers Justin's checks read. Stored on the row so a saved board can be re-judged."""
     r["_l5"] = _present(form.get("l5"))
@@ -3864,6 +3925,23 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
         if _sim_p is not None and _ws > 0:
             r["p_cal"] = round((1 - _ws) * r["p_cal"] + _ws * _sim_p, 4)
             r["sim_share_w"] = _ws
+        # BettingPros share (learn.fit_bp_share; 0 until graded props show it
+        # helps): their chance on this exact line is stamped on every card for
+        # the fit, and a learned slice of it is blended in. Our number before
+        # it is saved so the fit never sees its own output.
+        r.pop("bp_prob", None)
+        r.pop("bp_share_w", None)
+        try:
+            _bpp = _bp_side_prob(sport, r)
+        except Exception:
+            _bpp = None
+        r["p_pre_bp_share"] = r["p_cal"]
+        if _bpp is not None:
+            r["bp_prob"] = _bpp
+            _wb = learn_mod.bp_share(sport)
+            if _wb > 0:
+                r["p_cal"] = round((1 - _wb) * r["p_cal"] + _wb * _bpp, 4)
+                r["bp_share_w"] = _wb
         # Line move: the books under-react to their own moves (learn.fit_move_edge);
         # a learned share of the move since the opener, toward this side, is
         # added. Before the guard; the number before it is saved for the fit.
@@ -5922,6 +6000,12 @@ def _learn_impl():
                                      "info": dict(learn_mod.LAST_SIM_SHARE)}
     except Exception as _exc:
         log_fail("sim share", _exc)
+    # Share of the shipped chance given to BettingPros' pick (learn.fit_bp_share).
+    try:
+        LEARN_REPORT["bp_share"] = {"w": learn_mod.fit_bp_share(oldest, _bp_history_lookup()),
+                                    "info": dict(learn_mod.LAST_BP_SHARE)}
+    except Exception as _exc:
+        log_fail("bettingpros share", _exc)
     # Which context nudges stay in the projection (learn.fit_stack_members).
     try:
         LEARN_REPORT["stack_members"] = {"off": sorted(learn_mod.fit_stack_members(oldest)),
@@ -6390,6 +6474,17 @@ def learn_summary():
     else:
         out.append(("Sim share", "The full-roster sim feeds the stats model as one check; a learned share of the "
                     "shipped chance per sport turns on once graded props show the sim beats it held out."))
+    # BettingPros share.
+    bs = dict(learn_mod.BP_SHARE or {})
+    bi = dict(learn_mod.LAST_BP_SHARE or {})
+    if bs:
+        out.append(("BettingPros", "Share of the shipped chance that is BettingPros' pick — "
+                    + "; ".join(f"{k}: {round(v * 100)}%" for k, v in sorted(bs.items()))
+                    + ". Chosen on older graded props, kept because the newest ones agreed."))
+    else:
+        n = ", ".join(f"{k} {v.get('rows', 0)}" for k, v in sorted(bi.items())) or "none yet"
+        out.append(("BettingPros", "Their pick is shown on cards and saved with each prop, but not counted; "
+                    f"a share turns on once graded props show it beats our number held out (graded with their pick: {n})."))
     # Game script: the team model's spread of results and priors from the warehouse.
     gc = LEARN_REPORT.get("game_cal") or {}
     try:

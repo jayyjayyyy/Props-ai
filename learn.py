@@ -563,6 +563,67 @@ def fit_sim_share(rows, min_n=MIN_BLEND):
     return out
 
 
+# ---------- BettingPros share: their pick as one more source, only if it earns it ----------
+# BettingPros publishes a chance for each prop (bettingpros.py; saved a few
+# times a day by jobs/bp_pull.py). Their API has no history, so nothing could
+# be backtested: the share starts at 0 and is chosen exactly like the sim's,
+# on older graded props, kept only when the newest ~30% agree (pick_blend,
+# prior = all on our number). Their number for a prop is the one stamped when
+# we priced it (_meta_bp_prob), else the last one they published before tip.
+BP_SHARE = {}        # sport -> share of the shipped chance given to BettingPros
+BP_SHARE_MAX = 0.5
+LAST_BP_SHARE = {}
+
+
+def bp_share(sport):
+    w = _prob(BP_SHARE.get(_key(sport)))
+    return w if w is not None else 0.0
+
+
+def fit_bp_share(rows, bp_lookup=None, min_n=MIN_BLEND):
+    """Learn BP_SHARE per sport from graded rows, oldest first. bp_lookup(row)
+    returns BettingPros' Over chance published before that game, or None.
+    Our number is read before any earlier BettingPros share
+    (_meta_p_pre_bp_share) so the fit never trains on its own output."""
+    by = {}
+    for r in rows or []:
+        side = r.get("side")
+        res = r.get("result")
+        if side not in OU_SIDES or res not in ("win", "loss", "hit"):
+            continue
+        meta = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
+        b = _prob(meta.get("_meta_bp_prob"))
+        if b is None and bp_lookup is not None:
+            try:
+                over = _prob(bp_lookup(r))
+            except Exception:
+                over = None
+            if over is not None:
+                b = over if str(side).lower() == "over" else 1 - over
+        p = _prob(meta.get("_meta_p_pre_bp_share"))
+        if p is None:
+            p = _prob(r.get("prob"))
+        if b is None or p is None:
+            continue
+        y = 1.0 if res in ("win", "hit") else 0.0
+        by.setdefault(_key(r.get("sport")), []).append(((p, b, y), r))
+    out, report = {}, {}
+    for sport, items in by.items():
+        triples = [t for t, _ in items]
+        w, info = pick_blend(triples, prior=1.0, min_n=min_n,
+                             weights=group_weights([r for _, r in items]),
+                             groups=[r.get("event_id") or None for _, r in items])
+        share = round(min(BP_SHARE_MAX, 1 - w), 2) if w is not None else None
+        report[sport] = {**info, "rows": len(items)}
+        if share:
+            out[sport] = share
+    BP_SHARE.clear()
+    BP_SHARE.update(out)
+    LAST_BP_SHARE.clear()
+    LAST_BP_SHARE.update(report)
+    return out
+
+
 # ---------- anchor calibration: the books' own number, corrected ----------
 # 45 days of graded NBA props: on points, combos, assists and threes the books
 # are over-confident (36% lines hit 39%, 64% lines hit 61%; n~1,700 each);
