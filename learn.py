@@ -1876,6 +1876,31 @@ TRIAL_SHARE = 0.12
 SIM_W = 0.25
 
 
+_NORM_KEYS_MEMO = {}
+
+
+def _norm_keys(stack_keys, trial_keys):
+    """({stack keys as str}, [trial keys as str]), memoized on their contents."""
+    if stack_keys is STACK_KEYS and trial_keys is TRIAL_KEYS:
+        got = _NORM_KEYS_MEMO.get("default")
+        if got is not None and got[2] == len(STACK_KEYS):
+            return got[0], got[1]
+        got = ({_key(k) for k in STACK_KEYS}, [_key(k) for k in TRIAL_KEYS], len(STACK_KEYS))
+        _NORM_KEYS_MEMO["default"] = got
+        return got[0], got[1]
+    try:
+        memo_key = (frozenset(stack_keys or ()), tuple(trial_keys or ()))
+    except TypeError:   # unhashable members: no memo, same result
+        return {_key(k) for k in (stack_keys or [])}, [_key(k) for k in (trial_keys or [])]
+    got = _NORM_KEYS_MEMO.get(memo_key)
+    if got is None:
+        if len(_NORM_KEYS_MEMO) > 64:
+            _NORM_KEYS_MEMO.clear()   # (the default entry is rebuilt on its next use)
+        got = ({_key(k) for k in (stack_keys or [])}, [_key(k) for k in (trial_keys or [])])
+        _NORM_KEYS_MEMO[memo_key] = got
+    return got
+
+
 def reconstruct_prob(checks, base_weights, multipliers=None, user_weights=None,
                      stack_keys=STACK_KEYS, trial_keys=TRIAL_KEYS,
                      trial_share=TRIAL_SHARE, sim_w=SIM_W):
@@ -1895,8 +1920,9 @@ def reconstruct_prob(checks, base_weights, multipliers=None, user_weights=None,
     mult = multipliers if isinstance(multipliers, dict) else {}
     user = user_weights if isinstance(user_weights, dict) else {}
     base_weights = base_weights if isinstance(base_weights, dict) else {}
-    stack_keys = {_key(k) for k in (stack_keys or [])}
-    trial_keys = [_key(k) for k in (trial_keys or [])]
+    # The key sets are the same module constants on almost every call
+    # (~190k calls per learn run): normalize them once per distinct value.
+    stack_keys, trial_keys = _norm_keys(stack_keys, trial_keys)
     trial_share = _finite(trial_share)
     trial_share = min(0.9, max(0.0, trial_share)) if trial_share is not None else TRIAL_SHARE
     sim_w = _finite(sim_w)
@@ -2429,6 +2455,40 @@ def _pre_guard(r):
     return p if p is not None else _prob(r.get("prob_db", r.get("prob")))
 
 
+def _guard_grid_best(sample, ws):
+    """The (cap, temper) with the lowest weighted Brier on sample, scored for
+    the whole grid at once with numpy. Same filtering and the same first-best
+    tie-break as min() over _wbrier in the plain loop. None when any row
+    isn't a plain (p, m, hit) with p, m in [0, 1], a weight > 0 and a 0/1
+    hit, so the caller falls back to the plain loop."""
+    try:
+        import numpy as np
+    except Exception:
+        return None
+    rows = []
+    for x, w in zip(sample, ws):
+        if not (isinstance(x, (tuple, list)) and len(x) >= 3):
+            return None
+        p, m, y, w = _prob(x[0]), x[1], _outcome(x[-1]), _weight(w)
+        if w is None or y is None:
+            continue                # _wbrier skips these rows too
+        if p is None or m is None or _prob(m) is None or float(p) != float(x[0]) or _prob(m) != m:
+            return None
+        rows.append((p, m, y, w))
+    if not rows:
+        return None
+    P, M, Y, W = (np.array(c, dtype=float) for c in zip(*rows))
+    tot = W.sum()
+    best = None
+    for c in GUARD_CAPS:
+        for k in GUARD_TEMPERS:
+            q = np.clip(np.minimum(M + c, np.maximum(M - c, M + k * (P - M))), 0.01, 0.99)
+            b = float((W * (q - Y) ** 2).sum() / tot)
+            if best is None or b < best[0]:
+                best = (b, (c, k))
+    return best[1]
+
+
 def _pick_guard(xs, ws, groups, min_n, dcap=None):
     dcap = GUARD_CAP if dcap is None else dcap
     tr, ho = blocked_split(groups)
@@ -2440,7 +2500,9 @@ def _pick_guard(xs, ws, groups, min_n, dcap=None):
     def score(cap, k, idx, fn=_wbrier):
         return fn([xs[i] for i in idx], lambda x: _guard_raw(x[0], x[1], cap, k), [ws[i] for i in idx])
 
-    best = min(((c, k) for c in GUARD_CAPS for k in GUARD_TEMPERS), key=lambda ck: score(*ck, tr))
+    best = _guard_grid_best([xs[i] for i in tr], [ws[i] for i in tr])
+    if best is None:   # numpy unavailable or unusual rows: the plain loop, same answer
+        best = min(((c, k) for c in GUARD_CAPS for k in GUARD_TEMPERS), key=lambda ck: score(*ck, tr))
     # Judge the candidate where it bites: the held-out rows on which it and
     # the default give different numbers. Rows inside both caps add nothing
     # but zeros to the comparison, and on a market where the number only
@@ -2578,9 +2640,14 @@ def _pick_fade(xs, ws, groups, min_n):
     if n_tr < min_n or n_ho < 20:
         return None, {**info, "adopted": False, "reason": f"need {min_n} in the training slice"}
 
+    _sub = {}
+
     def score(gap, keep, idx, fn=_wbrier):
-        return fn([xs[i] for i in idx], lambda x: _fade_raw(x[0], x[1], x[2], gap, keep),
-                  [ws[i] for i in idx])
+        got = _sub.get(id(idx))
+        if got is None or got[0] is not idx:
+            got = (idx, [xs[i] for i in idx], [ws[i] for i in idx])
+            _sub[id(idx)] = got
+        return fn(got[1], lambda x: _fade_raw(x[0], x[1], x[2], gap, keep), got[2])
 
     best = min(((g, k) for g in FADE_GAPS for k in FADE_KEEPS), key=lambda gk: score(*gk, tr))
     off, new = score(None, 1.0, ho), score(*best, ho)
