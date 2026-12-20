@@ -304,7 +304,7 @@ def _row(sport="NBA", market="Points", pulled="2026-12-16T18:00:00+00:00", v=Non
 
 def test_generation_stamp_and_filter():
     assert nba.VERSION == 3 and nhl.VERSION >= 3
-    assert engine.SIM_VERSION == {"NBA": 3, "NHL": 6, "NFL": 6}
+    assert engine.SIM_VERSION == {"NBA": 3, "NHL": 6, "NFL": 7}
     assert sim_cal.MIN_SIM_V == engine.SIM_VERSION
     with open(os.path.join(ROOT, "core.py"), encoding="utf-8") as fh:
         assert '"_meta_sim_v": sim.get("v")' in fh.read()
@@ -491,7 +491,7 @@ def test_nfl_unlisted_players_take_their_share():
 
 def test_nfl_defaults_and_generation():
     from bsim import nfl
-    assert nfl.VERSION == 6 and engine.SIM_VERSION["NFL"] == 6
+    assert nfl.VERSION == 7 and engine.SIM_VERSION["NFL"] == 7
     assert nfl.OLD_SHAPE["othT"] == 0.0 and nfl.OLD_SHAPE["prW"] == 1.0 and nfl.OLD_SHAPE["catchScale"] == 1.0
     assert (nfl.DEFAULTS["othT"], nfl.DEFAULTS["othC"], nfl.DEFAULTS["defTd"]) == (0.13, 0.085, 0.10)
     assert (nfl.DEFAULTS["catchScale"], nfl.DEFAULTS["cmpScale"]) == (1.0, 0.965)
@@ -549,7 +549,9 @@ def test_correction_curves_match_the_fixed_sims():
     # NFL catches (Dec 20 refit, sim version 5): players who played beat the sim's median about
     # 53% of the time in 2024-25 and in the held-out 2026 weeks.
     assert 0.05 < dfs.CAL["rec"][0] <= 0.2 and 0.51 < dfs.calibrate(0.5, "rec") < 0.55
-    small = [k for k in dfs.CAL if k not in ("td", "hsv", "hg", "hhit", "rec")]
+    # NFL passing yards (version 7): real results beat the sim's median 55-57% of the time.
+    assert 0.15 <= dfs.CAL["pyds"][0] <= 0.3
+    small = [k for k in dfs.CAL if k not in ("td", "hsv", "hg", "hhit", "rec", "pyds")]
     # Hits: three seasons of walk-forward close calls ran 1.5-3.6 points over (Dec 19 refit).
     assert -0.12 < dfs.CAL["hhit"][0] < -0.09
     assert all(abs(dfs.CAL[k][0]) <= 0.1 for k in small), [(k, dfs.CAL[k][0]) for k in small]

@@ -240,7 +240,7 @@ def test_void_days_are_left_out_of_a_players_own_line():
 
 
 def test_nfl_generation_and_leans():
-    assert nfl.VERSION == 6 == engine.SIM_VERSION["NFL"] == sim_cal.MIN_SIM_V["NFL"]
+    assert nfl.VERSION == 7 == engine.SIM_VERSION["NFL"] == sim_cal.MIN_SIM_V["NFL"]
     assert nfl.DEFAULTS["shareFix"] and nfl.DEFAULTS["idleVoid"]
     assert not nfl.OLD_SHAPE["shareFix"] and not nfl.OLD_SHAPE["idleVoid"]
     # Players who played beat the fixed sim's median a little more than half the time on catches,
@@ -280,6 +280,17 @@ def test_targets_lean_toward_top_receivers_within_each_position():
         # The group's share of the team's targets does not change.
         assert abs(sum(new["tgtSh"][j] for j in idx) - sum(flat["tgtSh"][j] for j in idx)) < 1e-9
     assert nfl.DEFAULTS["recentW"] == 0.2 and nfl.OLD_SHAPE["recentW"] == 0.4
+
+
+def test_unlisted_receivers_get_fewer_yards_a_catch():
+    D, g = _fixture()
+    old = nfl.simulate(D, g, n=8000, seed=11, othYpr=0.92, recScale=1.0)["sides"][0]
+    new = nfl.simulate(D, g, n=8000, seed=11)["sides"][0]
+    q = new["qbIdx"]
+    listed = lambda s: sum(float(np.mean(st["recyds"])) for j, st in enumerate(s["stats"]) if j != q)
+    qb = lambda s: float(np.mean(s["stats"][q]["pyds"]))
+    assert 1.015 < listed(new) / listed(old) < 1.025       # listed receivers +2%
+    assert qb(new) < qb(old)                               # the quarterback loses the unlisted excess
 
 
 def test_receptions_are_a_default_nfl_market():

@@ -183,17 +183,22 @@ def _cat(rng, W, mask):
 # (1.15) and tight ends (1.1) and away from the top pass-catching backs (0.85). Top receivers'
 # catches went from about 6% short to 2% short (2024-25 and 2026), backs with 3.5+ targets from 9%
 # to 6% high; pooled CRPS -0.17% fitted, -0.29% held out.
+# Version 7: receivers too small to be listed averaged 15.9 yards a catch in the sim and 10.1 in
+# the games (2024-26), which put about 5 yards a team-game too many on the quarterback and too few
+# on the listed receivers. othYpr 0.92 -> 0.70 of the listed rate, recScale 1.02 for the listed:
+# quarterback passing yards +1.1% / +1.8% -> -0.5% / +0.1% (2024-25 / 2026), every receiver band
+# about 2 points closer, CRPS level.
 # OLD_SHAPE is the set before the Dec 18 pass, kept so scripts can replay it side by side.
 OLD_SHAPE = {"othT": 0.0, "othC": 0.0, "othTd": 0.0, "othRtd": 0.0, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
              "effW": 1.0, "prW": 1.0, "defTd": 0.0, "catchScale": 1.0, "cmpScale": 1.0, "idle": (0.0, 0.0), "vacPos": 0.5,
-             "recentW": 0.4, "tgtPowPos": {},
+             "recentW": 0.4, "tgtPowPos": {}, "othYpr": 0.92, "recScale": 1.0,
              "qbExit": 0.028, "catchSd": 0.75, "anchorPrice": False, "shareFix": False, "idleVoid": False}
 DEFAULTS = {"othT": 0.13, "othC": 0.085, "othTd": 0.135, "othRtd": 0.05, "tgtRate": 0.9, "rushScale": 0.95, "qbScale": 1,
             "effW": 1.0, "prW": 0.5, "defTd": 0.10, "catchScale": 1.0, "cmpScale": 0.965, "idle": (0.07, 0.03), "vacPos": 0.25,
-            "recentW": 0.2, "tgtPowPos": {"WR": 1.15, "TE": 1.1, "RB": 0.85},
+            "recentW": 0.2, "tgtPowPos": {"WR": 1.15, "TE": 1.1, "RB": 0.85}, "othYpr": 0.70, "recScale": 1.02,
             "qbExit": 0.055, "catchSd": 0.6, "anchorPrice": True, "shareFix": True, "idleVoid": True}
-OTH_YPR = 0.92          # an unlisted receiver's yards per catch next to the listed ones'
-VERSION = 6             # bumped when the level changes enough that old graded results no longer describe it (6: Dec 20 2026, targets by position)
+OTH_YPR = 0.92          # an unlisted receiver's yards per catch next to the listed ones' (pre-Dec 20; DEFAULTS["othYpr"])
+VERSION = 7             # bumped when the level changes enough that old graded results no longer describe it (7: Dec 20 2026, unlisted yards)
 
 def _mean_keeping(share, noise, rounds=3):
     """Weights that keep each player's average share where it was set.
@@ -239,7 +244,7 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
     BK = opts.get("breakaway", 0.25)
     QBS = opts.get("qbScale", DEFAULTS["qbScale"])
     EX = opts.get("exitP", 0.04)
-    RUSHS, RECS = opts.get("rushScale", DEFAULTS["rushScale"]), opts.get("recScale", 1)
+    RUSHS, RECS = opts.get("rushScale", DEFAULTS["rushScale"]), float(opts.get("recScale", DEFAULTS["recScale"]))
     # Players too minor to be listed still catch passes and take carries (see DEFAULTS).
     OTH_T, OTH_C = float(opts.get("othT", DEFAULTS["othT"])), float(opts.get("othC", DEFAULTS["othC"]))
     OTH_TD, OTH_RTD = float(opts.get("othTd", DEFAULTS["othTd"])), float(opts.get("othRtd", DEFAULTS["othRtd"]))
@@ -489,7 +494,7 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
         if OTH_T > 0 and act:
             # The unlisted receivers' catches and yards still count for the quarterback.
             cr_o = float(np.clip(np.sum(s["tgtSh"] * s["catch"]), 0.4, 0.9))
-            per_o = OTH_YPR * (team_ypt / cr_o) * s["yptScale"] * RECS * wx["pass"] * score_f
+            per_o = float(opts.get("othYpr", DEFAULTS["othYpr"])) * (team_ypt / cr_o) * s["yptScale"] * RECS * wx["pass"] * score_f
             rc_o = rng.binomial(rng.poisson(team_tgt * (OTH_T + (1 - OTH_T) * idle_t)), cr_o)
             team_rec_yds += np.maximum(0, rc_o * per_o + per_o * 0.87 * np.sqrt(rc_o) * rng.standard_normal(N))
             team_cmp += rc_o
