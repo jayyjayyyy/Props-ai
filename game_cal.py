@@ -58,11 +58,9 @@ def _num(v):
 
 
 def _nhl_counting(row):
-    """Regulation + overtime goals: ESPN's displayed NHL score adds the shootout
-    winner's goal, which books do not count for totals and puck lines. The stored
-    rows list periods as plain numbers; a shootout is a fifth entry holding the
-    winner's goal (25 of 289 games in 2025-27) or no entry at all. Same rule as
-    grading (grading.nhl_counting_pair)."""
+    """(home, away, shootout) for a stored NHL game: the final score, which books settle totals
+    and puck lines on (the shootout winner's goal included), and whether it went to a shootout.
+    Until Dec 20 2026 the fit took the shootout goal off, so its NHL totals ran low."""
     import grading
     ls = row.get("linescores") if isinstance(row.get("linescores"), dict) else {}
     h, a = ls.get("home"), ls.get("away")
@@ -70,8 +68,7 @@ def _nhl_counting(row):
     if not (isinstance(h, list) and isinstance(a, list) and len(h) >= 3 and len(h) == len(a)):
         return hs, as_, False
     post = str(row.get("season_type") or "") == "3"
-    hc, ac = grading.nhl_counting_pair(hs, h, as_, a, postseason=post)
-    return hc, ac, (hc, ac) != (hs, as_)
+    return hs, as_, grading.nhl_shootout(hs, h, as_, a, postseason=post)
 
 
 class _Team:

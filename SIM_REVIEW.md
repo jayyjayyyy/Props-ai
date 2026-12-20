@@ -1128,3 +1128,16 @@ A stronger lean (1.25 / 1.2 / 0.75) was worse held out.
 CRPS for 7.5+ target receivers' yards 23.24 -> 22.71 (fitted) and 26.81 -> 26.24 (held out). The
 NFL leans in `dfs.CAL` were checked against the new sim and sit between the fitted and held-out
 values, so they stay. Rerun with `scripts/nfl_role_walkforward.py`.
+
+## Dec 20 2026 correction: NHL shootout goal counts for totals, team totals and puck lines
+
+Earlier sections said that books leave the shootout winner's goal out of game totals, team totals and puck lines. That was wrong. Kalshi's NHL total and team-total contracts (amended Nov 2026), theScore ("all full game markets"), Pinnacle and US house rules all credit the shootout winner with one goal. The final score ESPN shows already includes it. Player goals and points never include the shootout.
+
+What changed:
+- grading: every full-game market settles on the final score. `nhl_shootout` only marks shootout games for the record.
+- game_cal: NHL history uses the final score.
+- bsim/nhl.py: `total` is now the final score. `total_counting` keeps the old count, for the record.
+- sim.py: NHL team markets read the final margin and total. Player stats still leave the shootout out.
+- teams.score_grid: `counting=False` for every market.
+
+Effect: the full-roster sim's NHL totals rise about 0.09 goals a game, about one game in ten. Live grading had counted shootout games a goal low; for example, VGK–SJ Over 6.5 was graded a loss at 6 when books settled it a win at 7. Past rows are regraded from a backup. The NHL sim VERSION is not bumped, because player stats, which are what sim_cal calibrates, did not change.

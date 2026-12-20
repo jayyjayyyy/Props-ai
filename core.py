@@ -2662,14 +2662,8 @@ def grade_one(p, espn, e, comp, boxes):
             sc.append((c["team"].get("displayName") or "", c.get("homeAway", ""), v))
         if any(v is None for _, _, v in sc):
             return None, None  # period scores not posted yet
-        if not period and p.get("sport") == "NHL" and bm in ("Game Total", "Team Total", "Spread") and len(sc) == 2:
-            # NHL totals and puck lines drop the shootout goal ESPN adds to the winner. Judged
-            # on both teams at once (see grading.nhl_counting_pair).
-            comps = [c for c in comp.get("competitors") or [] if isinstance(c, dict)]
-            stype = (e.get("season") or {}).get("type") if isinstance(e.get("season"), dict) else None
-            h0, a0 = grading.nhl_counting_pair(sc[0][2], comps[0].get("linescores"), sc[1][2],
-                                               comps[1].get("linescores"), postseason=str(stype) == "3")
-            sc = [(sc[0][0], sc[0][1], h0), (sc[1][0], sc[1][1], a0)]
+        # Full-game markets settle on the final score; for the NHL that includes the shootout
+        # winner's goal, as books and exchanges count it (grading module note).
         if bm == "Game Total":
             val = actual = sum(v for _, _, v in sc)
             line = pt

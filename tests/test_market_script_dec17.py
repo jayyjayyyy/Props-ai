@@ -187,10 +187,10 @@ def test_game_cal_total_bias_needs_every_season_to_agree():
     assert signs == {True, False}
 
 
-def test_game_cal_nhl_counting_score_drops_shootout_goal():
+def test_game_cal_nhl_counting_score_keeps_shootout_goal():
     so = {"home_score": 3, "away_score": 2, "linescores": {"home": [1, 1, 0, 0, 0], "away": [1, 1, 0, 0, 0]}}
     hs, as_, flag = game_cal._nhl_counting(so)
-    assert (hs, as_, flag) == (2, 2, True)
+    assert (hs, as_, flag) == (3, 2, True)      # books settle on 3-2; the flag marks the shootout
     reg = {"home_score": 4, "away_score": 2, "linescores": {"home": [1, 1, 2], "away": [1, 1, 0]}}
     assert game_cal._nhl_counting(reg) == (4, 2, False)
 

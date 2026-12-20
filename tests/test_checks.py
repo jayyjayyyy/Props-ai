@@ -175,8 +175,9 @@ def test_slip_flags_same_player_and_same_game():
     assert "same_player" in kinds and "same_game" in kinds
 
 
-def test_shootout_goal_does_not_count_for_totals():
-    # ESPN shows 4-3 after a shootout. The three periods were 3-3.
+def test_shootout_goal_counts_for_every_full_game_market():
+    # ESPN shows 4-3 after a shootout. The three periods were 3-3. regulation_score still
+    # gives the no-shootout count for the record; settlement uses the final score.
     home = [{"period": 1, "value": 1}, {"period": 2, "value": 1}, {"period": 3, "value": 1}]
     away = [{"period": 1, "value": 1}, {"period": 2, "value": 1}, {"period": 3, "value": 1}]
     assert grading.regulation_score(4, home) == 3
@@ -185,7 +186,8 @@ def test_shootout_goal_does_not_count_for_totals():
     with_so = home + [{"period": 5, "value": 1}]
     assert grading.regulation_score(4, with_so) == 3
     assert grading.counting_score(4, home, "NHL", "Moneyline") == 4
-    assert grading.counting_score(4, home, "NHL", "Game Total") == 3
+    assert grading.counting_score(4, home, "NHL", "Game Total") == 4
+    assert grading.counting_score(4, home, "NHL", "Team Total") == 4 == grading.counting_score(4, home, "NHL", "Spread")
     assert grading.counting_score(112, [], "NBA", "Game Total") == 112
 
 
@@ -199,13 +201,16 @@ def test_grade_one_shootout_and_dnp():
     e = {"id": "eh"}
     total = {"market": "Game Total", "selection": "Over", "side": "Over", "point": 6.5, "sport": "NHL"}
     res, actual = core.grade_one(total, "hockey/nhl", e, comp, {})
-    assert res == "loss" and actual == 6          # 3+3, not the displayed 4+3
+    assert res == "win" and actual == 7           # the displayed 4-3: books count the shootout winner's goal
     ml = {"market": "Moneyline", "selection": "Boston Bruins", "side": "Boston Bruins", "point": None, "sport": "NHL"}
     res, _ = core.grade_one(ml, "hockey/nhl", e, comp, {})
     assert res == "win"                           # the shootout winner still wins the moneyline
     tt = {"market": "Team Total", "selection": "Boston Bruins", "side": "Over", "point": 3.5, "sport": "NHL"}
     res, actual = core.grade_one(tt, "hockey/nhl", e, comp, {})
-    assert res == "loss" and actual == 3
+    assert res == "win" and actual == 4           # Kalshi team totals credit the shootout winner too
+    pl = {"market": "Spread", "selection": "New York Rangers", "side": "New York Rangers", "point": 1.5, "sport": "NHL"}
+    res, actual = core.grade_one(pl, "hockey/nhl", e, comp, {})
+    assert res == "win" and actual == -1          # lost by the shootout goal, covers +1.5
     boxes = {"e1": {core.pkey("Yves Missi"): {"points": "0", "minutes": "0:00"}}}
     prop = {"market": "Points", "selection": "Yves Missi", "side": "Over", "point": 6.5, "sport": "NBA"}
     res, actual = core.grade_one(prop, "basketball/nba", {"id": "e1"}, {"competitors": []}, boxes)

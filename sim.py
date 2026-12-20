@@ -677,7 +677,8 @@ class Game:
         tie = H == A
         hw = self._rng("tie").random(runs) < (np.asarray(mh) / (np.asarray(mh) + np.asarray(ma)))
         if sport == "NHL":
-            # Counting score excludes shootout goal; final score includes it.
+            # Final score includes the shootout winner's goal (what every full-game market
+            # settles on); the counting score leaves it out, for player stats and game state.
             shootout = tie & (self._rng("shootout").random(runs) < teams.NHL_SHOOTOUT_SHARE)
             ot = tie & ~shootout
             self.H_count = H + (ot & hw)
@@ -857,9 +858,9 @@ class Game:
         if lp["kind"] == "team":
             if lp["period"]:
                 m, t = self.period(lp["period"])
-            elif self.gp.get("sport") == "NHL" and lp["base"] != "Moneyline":
-                m, t = self.M_count, self.T_count
             else:
+                # Full-game team markets settle on the final score; for the NHL that includes
+                # the shootout winner's goal (the counting score is for player stats only).
                 m, t = self.M, self.T
             mine = m if lp["home"] else -m
             if lp["base"] == "Game Total":

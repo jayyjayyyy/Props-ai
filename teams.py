@@ -312,8 +312,8 @@ NHL_SHOOTOUT_SHARE = 0.39  # share of tied NHL games decided in shootout (~9% of
 def score_grid(sport, mu_home, mu_away, rating_sd=0.0, counting=False):
     """{(home, away): chance} for final scores, ties settled by one more goal / run.
 
-    counting=True (NHL totals/spreads/team totals): shootout winner goal is
-    excluded; overtime goal still counts. Moneyline uses counting=False.
+    counting=True leaves the NHL shootout winner's goal out (regulation + overtime only). Every
+    full-game market settles on the final score with that goal in it, so pricing uses False.
     """
     first = _grid(sport, mu_home, mu_away, rating_sd, counting=counting)
     extra = sum((h + a) * v for (h, a), v in first.items()) - (mu_home + mu_away)
@@ -585,7 +585,7 @@ def evaluate(sport, market, side, point, *, home_id, away_id, side_is_home=None,
     counts = sport in COUNT_SPORTS and not period
     grid = score_grid(sport, (tot + margin) / 2, (tot - margin) / 2,
                       math.sqrt(h.get("se", 0) ** 2 + a.get("se", 0) ** 2),
-                      counting=(sport == "NHL" and market != "Moneyline")) if counts else None
+                      counting=False) if counts else None   # full-game markets settle on the final score
     shp = periods.shape(sport, period) if period else {"f": 1.0, "fm": 1.0, "k": 1.0, "km": 1.0}
     f, k = shp["f"], shp["k"]
     pm, pt_, psd, ptsd = margin * shp["fm"], tot * f, msd * shp["km"], tsd * k

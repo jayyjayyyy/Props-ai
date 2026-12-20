@@ -1,9 +1,12 @@
 """Grading edge cases: NHL shootouts and players who are on the box score but didn't play.
 
-ESPN's NHL final score adds one goal for the shootout winner. Sportsbook game totals,
-team totals, and puck lines are scored on regulation plus overtime only. The moneyline
-uses the shootout winner. A player listed with didNotPlay, or with 0:00 of ice time /
-minutes, is a void, not a zero.
+ESPN's NHL final score adds one goal for the shootout winner, and that is the score books
+and exchanges settle every full-game market on: moneyline, puck line, game total and team
+total (Kalshi's NHL total and team-total contracts, theScore, Pinnacle and US house rules all
+credit the shootout winner with one goal; checked Dec 20 2026). Until then the app took that
+goal off totals, team totals and puck lines, which graded about one NHL game in ten a goal
+low. Player goals and points never include the shootout. A player listed with didNotPlay, or
+with 0:00 of ice time / minutes, is a void, not a zero.
 """
 
 
@@ -16,7 +19,8 @@ def _num(v):
 
 
 def regulation_score(display, linescores):
-    """Points that count for an NHL total or team total.
+    """Regulation-plus-overtime goals (no shootout goal). Not used for settlement: books count
+    the shootout winner's goal in every full-game market (see the module note).
 
     Periods labeled shootout, and any period number 5 or higher, are dropped.
     If the displayed score is exactly one above the sum of the remaining periods,
@@ -69,33 +73,24 @@ def _period_values(linescores):
     return out
 
 
-def nhl_counting_pair(home_display, home_lines, away_display, away_lines, postseason=False):
-    """(home, away) goals that settle NHL totals, team totals and puck lines.
-
-    A shootout adds one goal to the winner's displayed score. It is one only when the game is
-    in the regular season (playoff overtime never ends in a shootout; a fifth period there is a
-    second overtime), the final margin is one goal, and the two teams' regulation-plus-overtime
-    goals (periods 1-4) are level. Then each side counts those goals. Anything else is the
-    displayed score: a two-goal win whose period scores happen to be a goal short (ESPN missed
-    an empty-net goal in two games in Nov 2026) is not a shootout."""
+def nhl_shootout(home_display, home_lines, away_display, away_lines, postseason=False):
+    """True when the final score includes a shootout winner's goal: regular season, a one-goal
+    final margin, and the two teams level after regulation plus overtime (periods 1-4). For the
+    record only; every full-game market settles on the final score with that goal in it."""
     h, a = _num(home_display), _num(away_display)
     if h is None or a is None or postseason or abs(h - a) != 1:
-        return h, a
+        return False
     hp, ap = _period_values(home_lines), _period_values(away_lines)
     if not hp or not ap:
-        return h, a
+        return False
     hr = sum(v for per, v in hp if per < 5)
     ar = sum(v for per, v in ap if per < 5)
-    if hr == ar and min(h, a) == hr:
-        return hr, ar
-    return h, a
+    return hr == ar and min(h, a) == hr
 
 
 def counting_score(display, linescores, sport, base_market):
-    """Score that settles this market for one team on its own. NHL totals and spreads drop the
-    shootout goal. Grading uses nhl_counting_pair, which sees both teams."""
-    if sport == "NHL" and base_market in ("Game Total", "Team Total", "Spread"):
-        return regulation_score(display, linescores)
+    """Score that settles a full-game market: the final score, for every sport and market
+    (an NHL shootout winner's goal included, as books and exchanges settle it)."""
     return _num(display)
 
 
