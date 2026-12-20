@@ -6514,7 +6514,14 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         return
     last[sport] = now_
     st.session_state["auto_at"] = last
-    boards = load_boards(sport, [g["id"] for g in games]) if games else {}
+    # Ages only (no rows): the full boards are fetched below just when
+    # nothing needs a pull, to seed Tonight. When something is due they
+    # were downloaded and thrown away.
+    try:
+        boards = core.board_ages(sport, [g["id"] for g in games]) if games else {}
+    except Exception as e:
+        core.log_fail(f"{sport} auto-pull", e)
+        boards = load_boards(sport, [g["id"] for g in games]) if games else {}
     if not isinstance(boards, dict):
         boards = {}
     due = []
@@ -6551,9 +6558,15 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         # Seed Tonight's memo with the boards auto-pull just read, so
         # Tonight doesn't re-download the same slate seconds later.
         _memo = st.session_state.get("_memo")
-        if isinstance(_memo, dict):
-            _memo[("boards", sport, tuple(str(g["id"]) for g in games))] = (
-                datetime.now(timezone.utc).timestamp(), boards)
+        if isinstance(_memo, dict) and games:
+            try:
+                full = load_boards(sport, [g["id"] for g in games])
+            except Exception as e:
+                core.log_fail(f"{sport} auto-pull", e)
+                full = None
+            if isinstance(full, dict) and full:
+                _memo[("boards", sport, tuple(str(g["id"]) for g in games))] = (
+                    datetime.now(timezone.utc).timestamp(), full)
         far_stale = any(_far_stale(g) for g in games)
         st.session_state["auto_msg"] = (sport,
             f"Saved {sport} board ready — fresh pull closer to game time." if far_stale

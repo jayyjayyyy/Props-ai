@@ -3,8 +3,10 @@
 core.py re-exports everything here, so core.pack_board_rows and
 core.unpack_board_rows keep working for every caller.
 """
+import base64
 import copy
 import json
+import zlib
 
 from pricing import fmt_odds
 
@@ -152,10 +154,46 @@ def pack_board_rows(rows):
     return env
 
 
+# v3: the v2 envelope, zlib-compressed and base64'd into one string:
+#   {"v": 3, "z": "<base64 zlib of the v2 JSON>"}
+# A real NBA board (Dec 20) was 4.3 MB of v2 JSON and 0.5 MB as v3, so
+# the database has ~8x less to send and Tonight opens that much faster
+# (and reading several boards no longer brushes the 8 s statement
+# limit). Decompressing + parsing is faster than parsing the plain
+# JSON. Every reader goes through unpack_board_rows, and v2 / list
+# boards saved before this still load exactly as before.
+BOARD_ZLIB_LEVEL = 6
+
+
+def compress_board_rows(env):
+    """v2 envelope -> v3 compressed envelope. Anything that isn't a v2
+    envelope (a plain list from pack_board_rows' passthrough) is left
+    as is, so nothing un-packable is ever hidden inside a blob."""
+    if not isinstance(env, dict) or env.get("v") != 2:
+        return env
+    raw = json.dumps(env, separators=(",", ":"), ensure_ascii=False)
+    z = zlib.compress(raw.encode("utf-8"), BOARD_ZLIB_LEVEL)
+    return {"v": 3, "z": base64.b64encode(z).decode("ascii")}
+
+
+def _decompress(stored):
+    try:
+        out = json.loads(zlib.decompress(base64.b64decode(stored["z"])).decode("utf-8"))
+    except Exception:
+        return None
+    return out if isinstance(out, (dict, list)) else None
+
+
 def unpack_board_rows(stored):
-    """Exact inverse of pack_board_rows. Old-format boards (a plain
-    list of row dicts) pass through untouched; malformed payloads
-    degrade to an empty board instead of crashing a load or a grade."""
+    """Exact inverse of pack_board_rows (and compress_board_rows).
+    Old-format boards (a plain list of row dicts) pass through
+    untouched; malformed payloads degrade to an empty board instead of
+    crashing a load or a grade."""
+    if isinstance(stored, dict) and stored.get("v") == 3 \
+            and isinstance(stored.get("z"), str):
+        stored = _decompress(stored)
+        if isinstance(stored, dict) and stored.get("v") == 3:
+            return []  # never nest
     if isinstance(stored, list):
         return stored
     if not isinstance(stored, dict) or stored.get("v") != 2 \

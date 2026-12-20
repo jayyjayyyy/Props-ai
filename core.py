@@ -36,7 +36,8 @@ from pricing import canonical_prob, decimal, devig, fmt_odds, implied
 from names import player_key as _player_key, team_name_key as _team_name_key
 from board_pack import (  # noqa: F401  (moved out of core.py; same names here)
     _BOARD_CONST_KEYS, _BOOK_LINE_KEYS, _MODEL_CHECK_KEYS, _PROFILE_CHECK_KEYS,
-    _derived_book_probs, _derived_prices, pack_board_rows, unpack_board_rows)
+    _derived_book_probs, _derived_prices, pack_board_rows, unpack_board_rows,
+    compress_board_rows)
 
 
 import time as _time
@@ -6869,7 +6870,8 @@ def save_board(gv):
     row = {"event_id": gv["id"], "sport": gv["sport"], "game": f"{g['away_team']} @ {g['home_team']}",
            "home_team": g["home_team"], "away_team": g["away_team"],
            "commence_time": g["commence_time"], "pulled_at": gv["pulled"],
-           "rows": pack_board_rows(json.loads(json.dumps(gv["rows"], default=str))),
+           "rows": compress_board_rows(pack_board_rows(
+               json.loads(json.dumps(gv["rows"], default=str)))),
            "ctx": json.loads(json.dumps({"ctx": gv["ctx"], "inj": gv["inj"],
                                          "markets": list(gv["markets"])}, default=str))}
     for extra in ([{"raw": gv["raw"]}] if gv.get("raw") else []) + [{}]:  # without raw if that fails
@@ -6987,6 +6989,21 @@ def load_boards(sport, event_ids=None, strict=False, limit=None):
         clear_where("core.read_chunk", "saved boards")
     trim_memory()
     return out
+
+
+def board_ages(sport, event_ids):
+    """{event_id: {"id", "pulled"}} for saved upcoming boards, without
+    their rows: enough for board_age_min() and "is there a board yet".
+    Auto-pull used to download every full board (MBs each) only to read
+    pulled_at, then threw them away whenever something needed a pull."""
+    if not SB_ON or not event_ids:
+        return {}
+    ids = list(dict.fromkeys(str(i) for i in event_ids if i))[:60]
+    got = sb("GET", "props_board", params={
+        "select": "event_id,pulled_at", "sport": f"eq.{sport}",
+        "event_id": f"in.({','.join(ids)})"}) or []
+    return {b["event_id"]: {"id": b["event_id"], "pulled": b["pulled_at"]}
+            for b in got if isinstance(b, dict) and b.get("event_id") and b.get("pulled_at")}
 
 
 def board_age_min(gv):
