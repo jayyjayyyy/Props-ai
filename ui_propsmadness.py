@@ -750,12 +750,12 @@ def card_html(card):
     ev = card["ev"]
     ev_html = "" if ev is None else f'<span class="{"up" if ev >= 0 else "down"}">{ev:+.1f}% EV</span>'
     edge = card["edge"]
-    edge_html = "" if edge is None else f'<span class="edge">{edge:+.1f} pts</span>'
+    edge_html = "" if edge is None else f'<span class="pm-edge-pill">{edge:+.1f} pts</span>'
     k = kalshi_of(row)
     kalshi = ""
     if k:
         cents = _num(k.get("ask_cents"))
-        kalshi = f'<span class="kx">Kalshi {cents:.0f}¢</span>'
+        kalshi = f'<span class="pm-kx-pill">Kalshi {cents:.0f}¢</span>'
     return (
         f'<article class="pm-card">'
         f'<header><div class="who"><div class="name">{esc(who)}{star}</div>'
@@ -794,26 +794,40 @@ def chart_html(games, line, side, market):
         return top + (hi - v) / span * (height - top - bot)
     n = len(games)
     gap = 4 if n <= 12 else 2
-    inner = width - 8
+    gutter = 46  # room for the line-value pill on the right
+    inner = width - 8 - gutter
     bw = max(4.0, (inner / n) - gap)
     hits = pushes = graded = 0
     bars = []
+    prop_y = y(ln)
+    gid = abs(hash((market, ln, n, tuple(vals[:3])))) % 100000
     for i, g in enumerate(games):
         val = g["value"]
         kind = result_mark(val, ln, side) or "miss"
         if kind == "push":
             pushes += 1
-            color = "#94a3b8"
+            fill = "#64748B"
             word = "push"
+            label_y = max(11, y(val) - 5)
+            label_fill = "#F4F8FF"
         elif kind == "hit":
             hits += 1
             graded += 1
-            color = "#10b981"
+            fill = f"url(#pmHit{gid})"
             word = "over" if _side_over(side) else "under"
+            label_y = max(11, y(val) - 5)
+            label_fill = "#F4F8FF"
         else:
             graded += 1
-            color = "#ef4444"
+            fill = f"url(#pmMiss{gid})"
             word = "miss"
+            # A miss whose top sits on the dashed line gets its number inside the bar.
+            if abs(y(val) - prop_y) <= 14:
+                label_y = y(val) + 11
+                label_fill = "#FFE4E6"
+            else:
+                label_y = max(11, y(val) - 5)
+                label_fill = "#F4F8FF"
         x = 4 + i * (inner / n) + (inner / n - bw) / 2
         base = 0 if lo <= 0 else lo
         y0, y1 = sorted((y(base), y(val)))
@@ -824,11 +838,11 @@ def chart_html(games, line, side, market):
         bars.append(
             f'<g><title>{esc(tip)}</title>'
             f'<rect x="{x:.1f}" y="{y0:.1f}" width="{bw:.1f}" height="{max(y1 - y0, 1.5):.1f}" '
-            f'rx="2" fill="{color}"/>'
-            f'<text x="{x + bw / 2:.1f}" y="{max(11, y(val) - 4):.1f}" text-anchor="middle" '
-            f'fill="#e8eef7" font-size="9" class="v">{esc(lab)}</text>'
-            f'<text x="{x + bw / 2:.1f}" y="{height - 16}" text-anchor="middle" fill="#93a0b5" font-size="8" class="o">{esc(opp)}</text>'
-            f'<text x="{x + bw / 2:.1f}" y="{height - 5}" text-anchor="middle" fill="#64748b" font-size="7" class="d">{esc(date)}</text></g>'
+            f'rx="4" fill="{fill}"/>'
+            f'<text x="{x + bw / 2:.1f}" y="{label_y:.1f}" text-anchor="middle" '
+            f'fill="{label_fill}" font-size="9" class="v">{esc(lab)}</text>'
+            f'<text x="{x + bw / 2:.1f}" y="{height - 16}" text-anchor="middle" fill="#9BAAC2" font-size="8" class="o">{esc(opp)}</text>'
+            f'<text x="{x + bw / 2:.1f}" y="{height - 5}" text-anchor="middle" fill="#6B7C96" font-size="7" class="d">{esc(date)}</text></g>'
         )
     avg = sum(vals) / len(vals)
     rate = (hits / graded) if graded else 0
@@ -842,10 +856,20 @@ def chart_html(games, line, side, market):
         f'<span class="ln">line {esc(fmt_line(ln))}</span>'
         f'<span>{esc(market)}</span></div>'
         f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="Hit rate by game">'
+        f'<defs>'
+        f'<linearGradient id="pmHit{gid}" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0%" stop-color="#10E8A0"/><stop offset="100%" stop-color="#059669"/>'
+        f'</linearGradient>'
+        f'<linearGradient id="pmMiss{gid}" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0%" stop-color="#FF4D6A"/><stop offset="100%" stop-color="#BE123C"/>'
+        f'</linearGradient></defs>'
         f'<line class="axis" x1="0" x2="{width}" y1="{y(0 if lo <= 0 else lo):.1f}" y2="{y(0 if lo <= 0 else lo):.1f}"/>'
+        f'<line class="prop" x1="0" x2="{width - gutter}" y1="{prop_y:.1f}" y2="{prop_y:.1f}" '
+        f'stroke="#FFB830" stroke-width="1.4" stroke-dasharray="4 3"/>'
         f'{"".join(bars)}'
-        f'<line class="prop" x1="0" x2="{width}" y1="{y(ln):.1f}" y2="{y(ln):.1f}" '
-        f'stroke="#f5b942" stroke-width="1.4" stroke-dasharray="4 3"/>'
+        f'<g class="pm-line-pill"><rect x="{width - 38}" y="{prop_y - 8:.1f}" width="36" height="16" rx="8" fill="#FFB830"/>'
+        f'<text x="{width - 20}" y="{prop_y + 3.5:.1f}" text-anchor="middle" fill="#3A2500" '
+        f'font-size="9" font-weight="700">{esc(fmt_line(ln))}</text></g>'
         f'</svg>'
         f'<div class="pm-legend"><i class="hit"></i> cleared <i class="miss"></i> missed '
         f'<i class="push"></i> push <i class="prop"></i> line · older left</div></div>'
@@ -907,7 +931,8 @@ def prices_html(row, sim_prob=None, compare=True):
         cents = _num(k.get("ask_cents")) or 0
         implied = cents  # cents is already a percent price
         edge = None if sim_prob is None else sim_prob - implied
-        edge_txt = "" if edge is None else f'<span class="{"up" if edge >= 0 else "down"}">{edge:+.1f} pts</span>'
+        edge_txt = "" if edge is None else (
+            f'<span class="pm-edge-pill">{edge:+.1f} pts</span>')
         action = str(k.get("action") or "YES")
         blocks.append(
             f'<div><small>Kalshi {esc(action)}</small><b>{cents:.0f}¢</b>{edge_txt}</div>'
@@ -929,7 +954,7 @@ def prices_html(row, sim_prob=None, compare=True):
     edge = None
     if compare and sim_prob is not None and implied is not None:
         edge = sim_prob - implied * 100.0
-    edge_txt = "" if edge is None else f'<span class="edge">{edge:+.1f} pts</span>'
+    edge_txt = "" if edge is None else f'<span class="pm-edge-pill">{edge:+.1f} pts</span>'
     blocks.append(f'<div><small>{esc(book)}</small><b>{esc(odds)}</b>{edge_txt}{ev_txt}</div>')
     note = "" if compare else (
         '<div class="pm-muted">Prices are for the posted line. '
@@ -948,7 +973,7 @@ def grade_html(graded):
     g = graded.get("grade") or "F"
     return (
         f'<section class="pm-block"><h3>Matchup grade</h3>'
-        f'<div class="pm-grade"><div class="badge lg {grade_class(g)}">{esc(g)}</div>'
+        f'<div class="pm-grade"><div class="pm-badge-lg {grade_class(g)}">{esc(g)}</div>'
         f'<div><b>{graded.get("score", 0):.0f}</b><span>/ 100</span></div></div>'
         f'<ul class="pm-parts">{parts}</ul></section>'
     )
@@ -1124,8 +1149,13 @@ def tracker_stats(bets, clv_avg=None):
 
 
 def _money(n):
+    """Sign before the dollar sign: +$49.19 and -$9.25, not $+49.19."""
     v = _num(n) or 0.0
-    return f"${v:+,.0f}" if abs(v) >= 100 else f"${v:+,.2f}"
+    sign = "+" if v >= 0 else "-"
+    amount = abs(v)
+    if amount >= 100:
+        return f"{sign}${amount:,.0f}"
+    return f"{sign}${amount:,.2f}"
 
 
 def profit_svg(curve):
@@ -1438,82 +1468,109 @@ def sample_bets():
 
 THEME_CSS = """
 :root {
-  --night: #0b0f17;
-  --rink: #111827;
-  --rink2: #161f30;
-  --chalk: #e8eef7;
-  --fog: #93a0b5;
-  --hit: #10b981;
-  --miss: #ef4444;
-  --heat: #f5b942;
-  --gold: #f5b942;
-  --line: rgba(148, 163, 184, .22);
+  --night: #070B14;
+  --rink: #0C1425;
+  --rink2: #142038;
+  --chalk: #F4F8FF;
+  --fog: #9BAAC2;
+  --hit: #10E8A0;
+  --miss: #FF4D6A;
+  --heat: #FFD166;
+  --gold: #FFB830;
+  --line: rgba(148, 178, 224, .22);
 }
 [data-testid="stAppViewContainer"] {
   background:
-    radial-gradient(80% 32% at 50% -8%, rgba(16, 185, 129, .08), transparent 68%),
-    #0b0f17;
+    radial-gradient(75% 28% at 50% -6%, rgba(16, 232, 160, 0.11), transparent 65%),
+    radial-gradient(45% 22% at 85% 4%, rgba(56, 189, 248, 0.07), transparent 60%),
+    #070B14;
 }
-[data-testid="stHeader"], [data-testid="stSidebar"] {background: #0b0f17;}
+[data-testid="stHeader"], [data-testid="stSidebar"] {background: #070B14;}
 """
 
 
 CSS = """
-.pm {color: #e8eef7; font-family: "DM Sans", "Barlow", system-ui, sans-serif;}
+.pm {color: #F4F8FF; font-family: "DM Sans", "Barlow", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums; border-top: none !important;}
 .pm * {box-sizing: border-box;}
-.pm-note {background: #161f30; border: 1px solid rgba(148,163,184,.28); border-radius: 12px;
-  padding: 10px 12px; color: #93a0b5; font-size: 13px; margin: 0 0 10px;}
-.pm-empty {background: #111827; border: 1px dashed rgba(148,163,184,.35); border-radius: 14px;
-  padding: 18px 14px; color: #93a0b5; display: flex; flex-direction: column; gap: 4px;}
-.pm-empty b {color: #e8eef7; font-weight: 600;}
-.pm-card {background: #111827; border: 1px solid rgba(148,163,184,.22); border-radius: 16px;
-  padding: 12px 12px 10px; margin: 0 0 8px; min-width: 0;}
+.pm h2, .pm h3, .pm-badge-lg, .badge, .kpi b {
+  font-family: "Barlow Condensed", "Barlow", sans-serif;}
+.pm-note {background: linear-gradient(180deg, #142038 0%, #0C1425 100%);
+  border: 1px solid rgba(148,178,224,.22); border-radius: 14px;
+  padding: 10px 12px; color: #9BAAC2; font-size: 13px; margin: 0 0 10px;}
+.pm-empty {background: linear-gradient(180deg, #142038 0%, #0C1425 100%);
+  border: 1px dashed rgba(148,178,224,.35); border-radius: 18px;
+  padding: 18px 14px; color: #9BAAC2; display: flex; flex-direction: column; gap: 4px;}
+.pm-empty b {color: #F4F8FF; font-weight: 600;}
+.pm-card, .pm-block, .pm-chart, .kpi {
+  background: linear-gradient(180deg, #142038 0%, #0C1425 100%);
+  border: 1px solid rgba(148, 178, 224, 0.22);
+  border-radius: 18px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);}
+.pm-card {padding: 12px 12px 10px; margin: 0 0 8px; min-width: 0;}
 .pm-card header {display: flex; justify-content: space-between; gap: 8px; align-items: flex-start;}
 .pm-card .who {min-width: 0;}
-.pm-card .name {font-weight: 700; font-size: 16px; letter-spacing: -.01em; color: #f3f6fb;
+.pm-card .name {font-weight: 700; font-size: 16px; letter-spacing: -.01em; color: #F4F8FF;
   overflow-wrap: anywhere;}
-.pm-card .sub, .pm-head .sub {color: #93a0b5; font-size: 12.5px; margin-top: 2px; overflow-wrap: anywhere;}
-.pm-star {color: #f5b942; margin-left: 4px;}
-.badge {flex: 0 0 auto; min-width: 36px; text-align: center; font-weight: 800; font-size: 14px;
-  border-radius: 8px; padding: 4px 7px; border: 1px solid transparent; letter-spacing: .02em;}
-.badge.lg {font-size: 28px; min-width: 64px; padding: 8px 10px; border-radius: 12px;}
+.pm-card .sub, .pm-head .sub {color: #9BAAC2; font-size: 12.5px; margin-top: 2px; overflow-wrap: anywhere;}
+.pm-star {color: #FFD166; margin-left: 4px;}
+.badge, .pm-badge-lg {flex: 0 0 auto; text-align: center; font-weight: 800;
+  border-radius: 10px; border: 1px solid transparent; letter-spacing: .02em;}
+.badge {min-width: 36px; font-size: 14px; padding: 4px 7px;}
+.pm-badge-lg {min-width: 64px; min-height: 64px; width: auto !important; height: auto !important;
+  font-size: 32px; line-height: 1; padding: 8px 10px; border-radius: 14px;
+  display: inline-flex; align-items: center; justify-content: center;}
 .badge.sm {font-size: 12px; font-weight: 700;}
-.badge.ga {background: rgba(16,185,129,.16); color: #6ee7b7; border-color: rgba(16,185,129,.45);}
-.badge.gb {background: rgba(45,212,191,.12); color: #99f6e4; border-color: rgba(45,212,191,.35);}
-.badge.gc {background: rgba(245,185,66,.14); color: #fcd34d; border-color: rgba(245,185,66,.45);}
-.badge.gd {background: rgba(251,146,60,.14); color: #fdba74; border-color: rgba(251,146,60,.4);}
-.badge.gf {background: rgba(239,68,68,.14); color: #fca5a5; border-color: rgba(239,68,68,.45);}
-.badge.ok {background: rgba(16,185,129,.16); color: #6ee7b7; border-color: rgba(16,185,129,.4);}
-.badge.warn {background: rgba(245,185,66,.14); color: #fcd34d; border-color: rgba(245,185,66,.45);}
-.badge.bad {background: rgba(239,68,68,.14); color: #fca5a5; border-color: rgba(239,68,68,.45);}
-.pm-card .mkt {margin-top: 8px; font-size: 13.5px; color: #d5deea; display: flex; flex-wrap: wrap;
-  gap: 6px; align-items: baseline;}
-.pm-card .mkt b {font-size: 16px; color: #f8fafc;}
-.pm-card .side {color: #93a0b5; text-transform: uppercase; font-size: 11px; letter-spacing: .04em;}
-.pm-card .odds {margin-left: auto; font-weight: 700; color: #f5b942;}
-.pm-card .book, .pm-card .kx {color: #93a0b5; font-size: 12px;}
+.badge.ga, .pm-badge-lg.ga {background: rgba(16,232,160,.16); color: #4ADE80;
+  border-color: rgba(16,232,160,.52); box-shadow: 0 0 14px rgba(16,232,160,.22);}
+.badge.gb, .pm-badge-lg.gb {background: rgba(56,189,248,.14); color: #7DD3FC;
+  border-color: rgba(56,189,248,.45); box-shadow: 0 0 12px rgba(56,189,248,.18);}
+.badge.gc, .pm-badge-lg.gc {background: rgba(255,184,48,.16); color: #FFD166;
+  border-color: rgba(255,184,48,.50); box-shadow: 0 0 12px rgba(255,184,48,.18);}
+.badge.gd, .pm-badge-lg.gd {background: rgba(251,146,60,.15); color: #FDBA74;
+  border-color: rgba(251,146,60,.45);}
+.badge.gf, .pm-badge-lg.gf {background: rgba(255,77,106,.16); color: #FDA4AF;
+  border-color: rgba(255,77,106,.48); box-shadow: 0 0 12px rgba(255,77,106,.18);}
+.badge.ok {background: rgba(16,232,160,.16); color: #4ADE80; border-color: rgba(16,232,160,.45);}
+.badge.warn {background: rgba(255,184,48,.16); color: #FFD166; border-color: rgba(255,184,48,.45);}
+.badge.bad {background: rgba(255,77,106,.16); color: #FDA4AF; border-color: rgba(255,77,106,.45);}
+.pm .edge, .pm-edge-pill {height: auto !important; overflow: visible !important; margin-top: 0 !important;
+  display: inline-flex !important; align-items: center; width: auto !important;
+  padding: 1px 7px; border-radius: 999px; background: rgba(255,184,48,.16); color: #FFD166 !important;
+  border: 1px solid rgba(255,184,48,.45); font-size: 11px; font-weight: 700; line-height: 1.35;}
+.pm .kx, .pm-kx-pill {display: inline-flex !important; align-items: center; width: auto !important;
+  height: auto !important; margin: 0 !important; padding: 1px 7px !important; border-radius: 999px;
+  background: rgba(56,189,248,.14) !important; color: #7DD3FC !important;
+  border: 1px solid rgba(56,189,248,.45) !important; font-size: 11px; font-weight: 700; line-height: 1.35;
+  box-shadow: none !important;}
+.pm-card .mkt {margin-top: 8px; font-size: 13.5px; color: #F4F8FF; display: flex; flex-wrap: wrap;
+  gap: 6px; align-items: center;}
+.pm-card .mkt b {font-size: 16px; color: #F4F8FF;}
+.pm-card .side {color: #9BAAC2; text-transform: uppercase; font-size: 11px; letter-spacing: .04em;}
+.pm-card .odds {margin-left: auto; font-weight: 700; color: #FFD166;}
+.pm-card .book {color: #9BAAC2; font-size: 12px;}
 .pm-card .strip {display: flex; align-items: center; gap: 8px; margin-top: 8px; min-width: 0;}
-.pm-card .strip b {font-size: 15px;}
-.pm-card .strip span {color: #93a0b5; font-size: 12px;}
+.pm-card .strip b {font-size: 15px; color: #F4F8FF;}
+.pm-card .strip span {color: #9BAAC2; font-size: 12px;}
 .pm-dots {display: inline-flex; gap: 3px; flex-wrap: nowrap;}
-.pm-dots i {width: 8px; height: 8px; border-radius: 50%; display: inline-block;}
-.pm-dots i.hit, .pm-legend i.hit {background: #10b981;}
-.pm-dots i.miss, .pm-legend i.miss {background: #ef4444;}
-.pm-dots i.push, .pm-legend i.push {background: #94a3b8;}
-.pm-card .nums {display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; font-size: 12.5px; color: #b7c3d4;}
-.pm-card .nums .up, .up {color: #34d399;}
-.pm-card .nums .down, .down {color: #f87171;}
-.pm-card .nums .edge, .edge {color: #f5b942;}
+.pm-dots i {width: 9px; height: 9px; border-radius: 50%; display: inline-block;}
+.pm-dots i.hit, .pm-legend i.hit {background: #10E8A0; box-shadow: 0 0 6px rgba(16,232,160,.55);}
+.pm-dots i.miss, .pm-legend i.miss {background: #FF4D6A; box-shadow: 0 0 6px rgba(255,77,106,.45);}
+.pm-dots i.push, .pm-legend i.push {background: #64748B;}
+.pm-card .nums {display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center;
+  margin-top: 8px; font-size: 12.5px; color: #9BAAC2;}
+.pm-card .nums .up, .up {color: #4ADE80;}
+.pm-card .nums .down, .down {color: #FDA4AF;}
 .pm-head {display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; margin-bottom: 6px;}
 .pm-head h2 {margin: 0; font-size: 26px; line-height: 1.1; letter-spacing: -.02em; overflow-wrap: anywhere;}
-.pm-head .kicker {color: #6ee7b7; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; font-weight: 700;}
-.pm-line-read {display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; margin: 4px 0 8px; color: #d5deea;}
-.pm-line-read b {font-size: 18px; color: #f8fafc;}
-.pm-line-read span {color: #93a0b5; font-size: 13px;}
-.pm-chart {background: #111827; border: 1px solid rgba(148,163,184,.22); border-radius: 16px; padding: 10px 10px 8px; margin: 8px 0;}
-.pm-sum {display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: baseline; font-size: 13px; color: #93a0b5; margin-bottom: 4px;}
-.pm-sum b {font-size: 18px;}
-.pm-sum .ln {color: #f5b942;}
+.pm-head .kicker {color: #4ADE80; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; font-weight: 700;}
+.pm-line-read {display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; margin: 4px 0 8px; color: #F4F8FF;}
+.pm-line-read b {font-size: 18px; color: #F4F8FF;}
+.pm-line-read span {color: #9BAAC2; font-size: 13px;}
+.pm-chart {padding: 10px 10px 8px; margin: 8px 0;}
+.pm-sum {display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: baseline; font-size: 13px; color: #9BAAC2; margin-bottom: 4px;}
+.pm-sum b {font-size: 18px; color: #F4F8FF;}
+.pm-sum .ln {color: #FFD166;}
 .pm-chart svg {width: 100%; height: auto; display: block;}
 .pm-chart text.v {fill: #e8eef7; font-size: 9px; font-family: "DM Sans", system-ui, sans-serif;}
 .pm-chart text.o {fill: #93a0b5; font-size: 8px; font-family: "DM Sans", system-ui, sans-serif;}
@@ -1523,36 +1580,36 @@ CSS = """
 .pm-legend {display: flex; gap: 8px; align-items: center; color: #93a0b5; font-size: 11px; margin-top: 4px;}
 .pm-legend i {width: 8px; height: 8px; border-radius: 2px; display: inline-block;}
 .pm-legend i.prop {background: transparent; border-top: 2px dashed #f5b942; width: 14px; height: 0; border-radius: 0;}
-.pm-block {background: #111827; border: 1px solid rgba(148,163,184,.22); border-radius: 16px; padding: 12px; margin: 8px 0;}
-.pm-block h3 {margin: 0 0 8px; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: #93a0b5; font-weight: 700;}
+.pm-block {padding: 12px; margin: 8px 0;}
+.pm-block h3 {margin: 0 0 8px; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: #9BAAC2; font-weight: 700;}
 .pm-grade {display: flex; align-items: center; gap: 12px; margin-bottom: 8px;}
-.pm-grade b {font-size: 22px;}
-.pm-grade span {color: #93a0b5;}
+.pm-grade b {font-size: 22px; color: #F4F8FF;}
+.pm-grade span {color: #9BAAC2;}
 .pm-parts {list-style: none; margin: 0; padding: 0;}
 .pm-parts li {display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px;
   padding: 6px 0; border-top: 1px solid rgba(148,163,184,.16); font-size: 13px;}
-.pm-parts small {grid-column: 1 / -1; color: #93a0b5;}
+.pm-parts small {grid-column: 1 / -1; color: #6B7C96;}
 .pm-metrics, .pm-prices {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;}
-.pm-metrics div, .pm-prices div {background: #161f30; border-radius: 10px; padding: 8px; min-width: 0;}
-.pm-metrics small, .pm-prices small {display: block; color: #93a0b5; font-size: 11px;}
-.pm-metrics b, .pm-prices b {font-size: 16px; display: block; overflow-wrap: anywhere;}
+.pm-metrics div, .pm-prices div {background: rgba(7,11,20,.45); border-radius: 10px; padding: 8px; min-width: 0;}
+.pm-metrics small, .pm-prices small {display: block; color: #9BAAC2; font-size: 11px;}
+.pm-metrics b, .pm-prices b {font-size: 16px; display: block; overflow-wrap: anywhere; color: #F4F8FF;}
 .pm-prices span {display: block; font-size: 12px;}
 .pm-band {position: relative; height: 10px; margin: 12px 8px 22px; background: #161f30; border-radius: 99px;}
 .pm-band i {position: absolute; top: -3px; width: 2px; height: 16px; background: #f5b942;}
 .pm-band b {position: absolute; top: -2px; width: 8px; height: 14px; margin-left: -4px; border-radius: 2px; background: #e8eef7;}
 .pm-band span {position: absolute; top: 14px; font-size: 11px; color: #93a0b5;}
 .pm-band span:last-child {right: 0;}
-.pm-muted {color: #93a0b5; font-size: 12px; margin-top: 6px;}
+.pm-muted {color: #6B7C96; font-size: 12px; margin-top: 6px;}
 .pm-gates {display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px;}
-.gate {background: #161f30; border-radius: 10px; padding: 8px 4px; text-align: center; min-width: 0;}
+.gate {background: rgba(7,11,20,.45); border-radius: 10px; padding: 8px 4px; text-align: center; min-width: 0;}
 .gate b {display: block; font-size: 11px; font-weight: 700;}
-.gate span {font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: #93a0b5;}
-.gate.ok b {color: #6ee7b7;} .gate.no b {color: #fca5a5;} .gate.wait b {color: #fcd34d;}
+.gate span {font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: #9BAAC2;}
+.gate.ok b {color: #4ADE80;} .gate.no b {color: #FDA4AF;} .gate.wait b {color: #FFD166;}
 .pm-kpis {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 4px 0 8px;}
-.kpi {background: #111827; border: 1px solid rgba(148,163,184,.22); border-radius: 14px; padding: 10px 12px; min-width: 0;}
-.kpi small {display: block; color: #93a0b5; font-size: 11px; letter-spacing: .04em; text-transform: uppercase;}
-.kpi b {font-size: 22px; letter-spacing: -.02em;}
-.kpi.up b {color: #34d399;} .kpi.down b {color: #f87171;}
+.kpi {padding: 10px 12px; min-width: 0;}
+.kpi small {display: block; color: #9BAAC2; font-size: 11px; letter-spacing: .04em; text-transform: uppercase;}
+.kpi b {font-size: 22px; letter-spacing: -.02em; color: #F4F8FF;}
+.kpi.up b {color: #4ADE80;} .kpi.down b {color: #FDA4AF;}
 .pm-spark {width: 100%; height: auto; display: block; margin: 4px 0 8px;}
 .pm-break {display: flex; flex-direction: column;}
 .br {display: grid; grid-template-columns: minmax(0, 1.4fr) auto auto auto; gap: 8px; align-items: center;
@@ -1569,19 +1626,33 @@ CSS = """
     width: auto !important; flex: 1 1 0 !important; min-width: 0 !important;}
   .st-key-pm_split [data-testid="stHorizontalBlock"] {flex-direction: column !important;}
   .st-key-pm_split [data-testid="stColumn"] {width: 100% !important; flex: 1 1 auto !important; min-width: 0 !important;}
-  .pm-metrics, .pm-prices {grid-template-columns: 1fr;}
+  .pm-metrics, .pm-prices {grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 6px !important;}
+  .pm-metrics div, .pm-prices div {padding: 8px 6px;}
+  .pm-metrics b, .pm-prices b {font-size: 15px;}
   .pm-gates {grid-template-columns: repeat(3, minmax(0, 1fr));}
   .pm-head h2 {font-size: 22px;}
+  .pm-kpis .kpi:last-child:nth-child(odd) {grid-column: 1 / -1;}
 }
-.st-key-pm_filters [data-testid="stButtonGroup"] > div {
-  flex-wrap: wrap !important; overflow: visible !important; mask-image: none !important;}
+[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] > div {
+  flex-wrap: wrap !important; overflow: visible !important;
+  mask-image: none !important; -webkit-mask-image: none !important; gap: 6px !important;}
 [data-testid="stMain"]:has(.pm) .block-container {max-width: 1080px;}
 .st-key-pm_filters [data-testid="stWidgetLabel"] {padding: 0 !important; margin: 0 !important;}
-.st-key-pm_filters [data-testid="stWidgetLabel"] p {font-size: 12px !important; color: #93a0b5 !important; margin: 0 !important;}
+.st-key-pm_filters [data-testid="stWidgetLabel"] p {font-size: 12px !important; color: #9BAAC2 !important; margin: 0 !important;}
 .st-key-pm_filters [data-testid="stElementContainer"] {margin-bottom: -6px;}
-.st-key-pm_filters [data-testid="stButtonGroup"] button {min-height: 36px !important; padding-top: 2px !important; padding-bottom: 2px !important;}
-.st-key-pm_filters [data-testid="stButtonGroup"] button[aria-checked="true"] {
-  background: #10b981 !important; border-color: #10b981 !important; box-shadow: none !important;}
-.st-key-pm_filters [data-testid="stButtonGroup"] button[aria-checked="true"] p {color: #042017 !important;}
+[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[aria-checked="true"],
+[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[aria-pressed="true"],
+[data-testid="stMain"]:has(.pm) .stButton button[kind="primary"] {
+  background: linear-gradient(90deg, #10E8A0, #00D4B8) !important;
+  border-color: transparent !important;
+  box-shadow: 0 0 14px rgba(16, 232, 160, 0.28) !important;}
+[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[aria-checked="true"] p,
+[data-testid="stMain"]:has(.pm) .stButton button[kind="primary"] p {color: #031A12 !important;}
+[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]) [data-testid="stHorizontalBlock"] {
+  flex-direction: row !important; flex-wrap: nowrap !important; gap: 6px !important; align-items: center !important;}
+[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]) [data-testid="stColumn"]:first-child {
+  flex: 0 0 44px !important; width: 44px !important; max-width: 44px !important; min-width: 44px !important;}
+[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]) [data-testid="stColumn"]:not(:first-child) {
+  flex: 1 1 0 !important; width: auto !important; min-width: 0 !important;}
 .st-key-pm_grid [class*="st-key-btnrow"] {margin-top: -4px; margin-bottom: 8px;}
 """

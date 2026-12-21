@@ -63,8 +63,9 @@ def test_chart_uses_green_red_and_a_dashed_line():
     row = next(r for r in pm.sample_slate() if r["market"] == "Points" and r["selection"].startswith("Jayson"))
     games = pm.filter_games(pm.games_of(row), "L10")
     chart = pm.chart_html(games, row["point"], "Over", "Points")
-    assert "#10b981" in chart and "#ef4444" in chart
+    assert "#10E8A0" in chart and "#FF4D6A" in chart
     assert 'stroke-dasharray="4 3"' in chart
+    assert chart.index('class="prop"') < chart.index("<rect")
     assert "hit" in chart and "avg" in chart
     assert pm.chart_html([], 10, "Over", "Points").startswith('<div class="pm-empty"')
 
@@ -164,7 +165,8 @@ def test_pushes_leave_the_hit_rate_and_show_as_their_own_mark():
     marks = pm.ten_marks(row)
     assert marks == ["hit", "push", "miss"]
     chart = pm.chart_html(games, 10, "Over", "Points")
-    assert "#94a3b8" in chart and "#10b981" in chart and "#ef4444" in chart
+    assert "#64748B" in chart and "#10E8A0" in chart and "#FF4D6A" in chart
+    assert chart.index('class="prop"') < chart.index("<rect")
     assert "1/2" in chart
 
 
@@ -177,6 +179,15 @@ def test_doubleheaders_stay_separate_games():
     assert len(kept) == 3
     assert pm.siblings([first, second, other], first) == [first, other]
     assert pm.sim_cache_key(pm.row_id(first), 1.5) != pm.sim_cache_key(pm.row_id(first), 1.0)
+
+
+def test_money_sign_sits_before_the_dollar():
+    assert pm._money(49.19) == "+$49.19"
+    assert pm._money(-9.25) == "-$9.25"
+    assert pm._money(120) == "+$120"
+    assert pm._money(-250) == "-$250"
+    assert "$+" not in pm.tracker_html(pm.tracker_stats(pm.sample_bets()))
+    assert "$-" not in pm.tracker_html(pm.tracker_stats(pm.sample_bets()))
 
 
 def test_adjusted_line_does_not_borrow_the_posted_quote():
