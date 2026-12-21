@@ -11,6 +11,8 @@ rank, recent hit rate, home/away and rest splits, and the model/sim edge
 already stored on the row.
 """
 
+import copy
+import hashlib
 import html
 import random
 from datetime import datetime, timedelta, timezone
@@ -839,13 +841,20 @@ def _same_player(a, b):
 
 
 def _same_team(a, b):
-    aa, bb = str(a or "").strip().lower(), str(b or "").strip().lower()
+    aa = " ".join(str(a or "").strip().lower().replace(".", "").split())
+    bb = " ".join(str(b or "").strip().lower().replace(".", "").split())
     if not aa or not bb:
         return False
     if aa == bb:
         return True
     ka, kb = _team_key(aa), _team_key(bb)
-    return bool(ka) and ka == kb
+    if ka and ka == kb:
+        return True
+    try:
+        from names import team_match_keys
+        return bool(set(team_match_keys(aa)) & set(team_match_keys(bb)))
+    except Exception:
+        return False
 
 
 def _last_name(name):
@@ -876,16 +885,97 @@ def _out_kind(text):
     return None
 
 
+_GAME_INFO_KEYS = ("probable_ids", "probable_status", "probables", "lineup", "goalies", "abbr")
+
+
+def _is_game_info(ctx):
+    return isinstance(ctx, dict) and any(k in ctx for k in _GAME_INFO_KEYS)
+
+
+def board_game_context(ctx, row=None):
+    """The one game's context dict.
+
+    ``load_boards`` stores ``{event_id: info}``. A row that already carries
+    the inner info dict (the sample slate) is returned as-is.
+    """
+    if not isinstance(ctx, dict) or not ctx:
+        return None
+    if _is_game_info(ctx):
+        return ctx
+    eid = ""
+    if isinstance(row, dict):
+        eid = str(row.get("event_id") or row.get("event") or "")
+    if eid and isinstance(ctx.get(eid), dict):
+        return ctx[eid]
+    infos = [v for v in ctx.values() if _is_game_info(v)]
+    if len(infos) == 1:
+        return infos[0]
+    return None
+
+
+def attach_board_context(row, board_ctx):
+    """Copy ``row`` with this board's game context on ``ctx``.
+
+    Live rows do not carry ``ctx``; it sits beside them on the board. The
+    cached row and the cached context are not mutated.
+    """
+    if not isinstance(row, dict):
+        return row
+    if isinstance(row.get("ctx"), dict) and row.get("ctx"):
+        return row
+    info = board_game_context(board_ctx, row)
+    if not isinstance(info, dict) or not info:
+        return row
+    copied = dict(row)
+    # Deep copy so a later read-modify of the row cannot write into the cached board.
+    copied["ctx"] = copy.deepcopy(info)
+    return copied
+
+
 def _sources(row):
-    """The row, then a nested game context when the board attached one."""
+    """The row, then a nested game context when the board attached one.
+
+    Also unwraps a ``{event_id: info}`` map, and reads goalie maps keyed by
+    nickname (``core.tkey`` or ``maple leafs``) as well as the full name.
+    """
     found = []
     if isinstance(row, dict):
         found.append(row)
         for key in ("ctx", "context"):
             nested = row.get(key)
-            if isinstance(nested, dict):
-                found.append(nested)
+            if not isinstance(nested, dict):
+                continue
+            found.append(nested)
+            info = board_game_context(nested, row)
+            if isinstance(info, dict) and all(info is not item for item in found):
+                found.append(info)
     return found
+
+
+def _lookup_team(mapping, team):
+    """Value stored under this team, trying full name and nickname keys."""
+    if not isinstance(mapping, dict) or not team:
+        return None
+    try:
+        from names import team_match_keys
+        forms = team_match_keys(team)
+    except Exception:
+        forms = []
+    raw = str(team).strip()
+    for key in (raw, raw.lower()):
+        if key and key not in forms:
+            forms.append(key)
+    for key in forms:
+        if key in mapping:
+            return mapping[key]
+    lowered = {}
+    for key, val in mapping.items():
+        lowered.setdefault(str(key).strip().lower(), val)
+    for key in forms:
+        hit = lowered.get(str(key).strip().lower())
+        if hit is not None:
+            return hit
+    return None
 
 
 def _is_goalie_market(row):
@@ -896,10 +986,40 @@ def _is_goalie_market(row):
     return pos in ("g", "gk", "goalie")
 
 
+def _side_name(value):
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return ""
+
+
+def _side_names(row):
+    """Home and away display names. Live rows use ``home`` / ``away``; the sample uses ``home_team``."""
+    home = _side_name(row.get("home_team")) or _side_name(row.get("home"))
+    away = _side_name(row.get("away_team")) or _side_name(row.get("away"))
+    game = str(row.get("game") or "")
+    if " @ " in game:
+        left, right = [part.strip() for part in game.split(" @ ", 1)]
+        away = away or left
+        home = home or right
+    return home, away
+
+
+def _abbr_nick(row):
+    """``{ESPN ABBR: nickname}`` from the board context. Row ``team`` is that abbreviation."""
+    out = {}
+    for src in _sources(row):
+        raw = src.get("abbr")
+        if not isinstance(raw, dict):
+            continue
+        for nick, ab in raw.items():
+            if nick and ab:
+                out[str(ab).strip().upper()] = str(nick)
+    return out
+
+
 def _opp_team(row):
-    home = str(row.get("home_team") or "")
-    away = str(row.get("away_team") or "")
-    mine = str(row.get("team") or "")
+    home, away = _side_names(row)
+    mine = str(row.get("team") or "").strip()
     if mine and home and _same_team(mine, home):
         return away
     if mine and away and _same_team(mine, away):
@@ -908,13 +1028,12 @@ def _opp_team(row):
         return away
     if row.get("home") is False and home:
         return home
-    game = str(row.get("game") or "")
-    if " @ " in game and mine:
-        left, right = [part.strip() for part in game.split(" @ ", 1)]
-        if _same_team(mine, right):
-            return left
-        if _same_team(mine, left):
-            return right
+    nick = _abbr_nick(row).get(mine.upper())
+    if nick:
+        if home and _same_team(home, nick):
+            return away
+        if away and _same_team(away, nick):
+            return home
     return str(row.get("opp") or row.get("opponent") or "")
 
 
@@ -956,19 +1075,12 @@ def _goalie_records(row):
             val = probs.get(team)
             extra = val if isinstance(val, dict) else {}
             name = val if isinstance(val, str) else (extra.get("name") or extra.get("n") or "")
-            nick = _team_key(team)
-            named = None
-            for key in (team, nick):
-                if isinstance(ids.get(key), dict):
-                    named = ids[key]
-                    break
-            if named and not name:
+            named = _lookup_team(ids, team)
+            if isinstance(named, dict) and not name:
                 name = named.get("name") or named.get("n") or ""
-            st = ""
-            for key in (team, nick):
-                if status.get(key):
-                    st = status[key]
-                    break
+            st = _lookup_team(status, team) or ""
+            if not isinstance(st, str):
+                st = str(st or "")
             if not st:
                 st = extra.get("status") or ""
             if not name and not st:
@@ -1550,40 +1662,55 @@ def grade_html(graded):
 
 
 def gates_html(row):
+    """Five gates. A tap opens the reason the engine stored for that gate."""
+    import ui_panels
     gates = row.get("gates") if isinstance(row.get("gates"), dict) else {}
     order = ("Lineup", "Price", "Matchup", "Situation", "Risk")
-    cells = []
-    passed = 0
-    for name in order:
-        raw = gates.get(name)
-        state, detail = "na", ""
-        if isinstance(raw, (list, tuple)) and raw:
-            state = str(raw[0] or "na")
-            detail = str(raw[1] or "") if len(raw) > 1 else ""
-        if state == "pass":
-            passed += 1
-        cls = {"pass": "ok", "fail": "no", "pending": "wait"}.get(state, "na")
-        cells.append(f'<div class="gate {cls}" title="{esc(detail)}"><b>{esc(name)}</b><span>{esc(state)}</span></div>')
+    tone = {"pass": "ok", "fail": "no", "pending": "wait", "caution": "caution"}
     if not gates:
         checks = row.get("profile_checks")
+        cells, passed = [], 0
         if isinstance(checks, list):
-            cells = []
-            passed = 0
             for c in checks[:5]:
                 if not isinstance(c, dict):
                     continue
                 state = str(c.get("status") or "na")
                 if state == "pass":
                     passed += 1
-                cls = {"pass": "ok", "fail": "no", "pending": "wait"}.get(state, "na")
+                cls = tone.get(state, "na")
                 cells.append(
                     f'<div class="gate {cls}" title="{esc(c.get("detail") or "")}">'
                     f'<b>{esc(c.get("label") or "Check")}</b><span>{esc(state)}</span></div>'
                 )
+        return (
+            f'<section class="pm-block"><h3>5-gate verdict</h3>'
+            f'<div class="pm-gates">{"".join(cells)}</div>'
+            f'<div class="pm-muted">{passed} passing on this card. The engine still decides PLAY.</div></section>'
+        )
+    gid = hashlib.sha1(row_id(row).encode()).hexdigest()[:10]
+    inputs, tiles, panels = [], [], []
+    passed = 0
+    for name in order:
+        status, lines = ui_panels.gate_explain(row, name)
+        if status == "pass":
+            passed += 1
+        word = ui_panels.GATE_STATUS.get(status, "NO DATA")
+        slug = name.lower()
+        fid = f"g5-{gid}-{slug}"
+        inputs.append(
+            f'<input class="g5-in g5-pick-{slug}" type="radio" name="g5-{gid}" id="{fid}">')
+        tiles.append(
+            f'<label class="gate g5-tile g5-lab-{slug} {tone.get(status, "na")}" for="{fid}">'
+            f'<b>{esc(name)}</b><span>{esc(word)}</span></label>')
+        body = "".join(f"<p>{esc(line)}</p>" for line in lines)
+        panels.append(
+            f'<div class="g5-why g5-panel-{slug}"><div class="g5-why-h">{esc(name)}'
+            f' · <span>{esc(word)}</span></div>{body}</div>')
     return (
         f'<section class="pm-block"><h3>5-gate verdict</h3>'
-        f'<div class="pm-gates">{"".join(cells)}</div>'
-        f'<div class="pm-muted">{passed} passing on this card. The engine still decides PLAY.</div></section>'
+        f'<div class="pm-gates">{"".join(inputs)}{"".join(tiles)}{"".join(panels)}</div>'
+        f'<div class="pm-muted">{passed} passing on this card. The engine still decides PLAY. '
+        f'Tap a gate to see why.</div></section>'
     )
 
 
@@ -2044,7 +2171,6 @@ def _spec_row(spec, games):
     last = games[-10:]
     marks = [is_hit(g["value"], line, side) for g in last]
     hits = sum(1 for m in marks if m)
-    avg = sum(g["value"] for g in last) / len(last)
     gates = {
         "Lineup": ("pass", "Active, usual minutes"),
         "Price": ("pass" if ev >= 2.5 else "fail", f"{ev:+.1f}% EV at {fmt_odds(price)}"),
@@ -2449,11 +2575,27 @@ CSS = """
 .pm-band span {position: absolute; top: 14px; font-size: 11px; color: #93a0b5;}
 .pm-band span:last-child {right: 0;}
 .pm-muted {color: #6B7C96; font-size: 12px; margin-top: 6px;}
-.pm-gates {display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px;}
-.gate {background: rgba(7,11,20,.45); border-radius: 10px; padding: 8px 4px; text-align: center; min-width: 0;}
+.pm-gates {display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; position: relative;}
+.pm-gates .g5-in {position: absolute; opacity: 0; width: 0; height: 0; pointer-events: none;}
+.gate {background: rgba(7,11,20,.45); border-radius: 10px; padding: 8px 4px; text-align: center; min-width: 0;
+  min-height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; cursor: pointer;}
 .gate b {display: block; font-size: 11px; font-weight: 700;}
 .gate span {font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: #9BAAC2;}
-.gate.ok b {color: #4ADE80;} .gate.no b {color: #FDA4AF;} .gate.wait b {color: #FFD166;}
+.gate.ok b {color: #4ADE80;} .gate.no b {color: #FDA4AF;} .gate.wait b, .gate.caution b {color: #FFD166;}
+.pm-gates .g5-why {display: none; grid-column: 1 / -1; text-align: left; background: rgba(7,11,20,.65);
+  border-radius: 12px; padding: 10px 12px;}
+.pm-gates .g5-why p {margin: 0 0 6px; font-size: 13px; line-height: 1.4; color: #F4F8FF;}
+.pm-gates .g5-why-h {font-weight: 800; margin-bottom: 6px;}
+.g5-pick-lineup:checked ~ .g5-lab-lineup,
+.g5-pick-price:checked ~ .g5-lab-price,
+.g5-pick-matchup:checked ~ .g5-lab-matchup,
+.g5-pick-situation:checked ~ .g5-lab-situation,
+.g5-pick-risk:checked ~ .g5-lab-risk {box-shadow: inset 0 0 0 2px currentColor;}
+.g5-pick-lineup:checked ~ .g5-panel-lineup,
+.g5-pick-price:checked ~ .g5-panel-price,
+.g5-pick-matchup:checked ~ .g5-panel-matchup,
+.g5-pick-situation:checked ~ .g5-panel-situation,
+.g5-pick-risk:checked ~ .g5-panel-risk {display: block;}
 .pm-kpis {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 4px 0 8px;}
 .kpi {padding: 10px 12px; min-width: 0;}
 .kpi small {display: block; color: #9BAAC2; font-size: 11px; letter-spacing: .04em; text-transform: uppercase;}
@@ -2517,10 +2659,10 @@ CSS = """
 [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stColumn"]:first-child {
   flex: 0 0 auto !important; width: auto !important; min-width: 44px !important; max-width: 52px !important;}
 [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) button {
-  min-height: 40px !important; white-space: nowrap !important; width: auto !important;
+  min-height: 44px !important; white-space: nowrap !important; width: auto !important;
   padding-left: 12px !important; padding-right: 12px !important;}
 [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stColumn"]:first-child button {
-  min-width: 44px !important; min-height: 40px !important; padding-left: 0 !important; padding-right: 0 !important;}
+  min-width: 44px !important; min-height: 44px !important; padding-left: 0 !important; padding-right: 0 !important;}
 .st-key-pm_grid [class*="st-key-btnrow"] {margin-top: -4px; margin-bottom: 8px;}
 /* The layout wrapper around the bar is only as tall as the bar, so sticky
    would scroll away with it. Drop that box and stick the bar in the page column. */
