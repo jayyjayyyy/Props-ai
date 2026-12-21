@@ -7737,40 +7737,55 @@ def _pm_styles():
     st.markdown('<div class="pm" style="display:none"></div>', unsafe_allow_html=True)
 
 
-def _pm_star_names():
+def _pm_ensure_stars():
+    """Session list is the only star state. Seed it once from saved pins."""
+    if isinstance(st.session_state.get("pm_stars"), list):
+        return
     names = []
-    try:
-        fav = favorites()
-        if isinstance(fav, dict):
-            names.extend(fav.get("players") or [])
-            names.extend(fav.get("teams") or [])
-    except Exception:
-        pass
-    extra = st.session_state.get("pm_stars")
-    if isinstance(extra, (list, tuple)):
-        names.extend(extra)
-    return names
+    if SB_ON and not DEMO:
+        try:
+            fav = favorites()
+            if isinstance(fav, dict):
+                names.extend(str(n) for n in (fav.get("players") or []) if str(n).strip())
+                names.extend(str(n) for n in (fav.get("teams") or []) if str(n).strip())
+        except Exception:
+            pass
+    st.session_state["pm_stars"] = names
 
 
-def _pm_star_on(name):
+def _pm_star_names():
+    _pm_ensure_stars()
+    return [str(x) for x in (st.session_state.get("pm_stars") or []) if str(x).strip()]
+
+
+def _pm_star_on(name, persist=False):
+    """Flip the session star. persist writes Supabase only outside demo/sample."""
     name = str(name or "").strip()
     if not name:
         return
-    cur = [str(x) for x in (st.session_state.get("pm_stars") or []) if str(x).strip()]
-    if name in cur:
-        cur = [x for x in cur if x != name]
+    _pm_ensure_stars()
+    cur = _pm_star_names()
+    on = any(x.lower() == name.lower() for x in cur)
+    if on:
+        cur = [x for x in cur if x.lower() != name.lower()]
     else:
         cur.append(name)
     st.session_state["pm_stars"] = cur
-    if SB_ON:
-        try:
+    if not persist or not SB_ON or DEMO:
+        return
+    try:
+        fav = favorites(force=True)
+        db_on = any(str(n).strip().lower() == name.lower()
+                    for n in ((fav or {}).get("players") or []))
+        if db_on != (not on):
             _toggle_pin("players", name)
-        except Exception:
-            pass
+    except Exception:
+        pass
 
 
-def _pm_open_row(rid):
+def _pm_open_row(rid, back="board"):
     st.session_state["pm_open"] = rid
+    st.session_state["pm_origin"] = back if back == "favorites" else "board"
     st.session_state["pm_line_off"] = 0.0
     st.session_state.pop("pm_mkt", None)
     st.session_state.pop("pm_mkt_id", None)
@@ -7794,13 +7809,18 @@ def _pm_seed_stars(sample):
 
 
 def _pm_live_rows():
-    """Player props already on a saved board. No new odds pull."""
+    """Player props already on a saved board. No new odds pull.
+
+    Each league keeps its own cap, so a full NBA slate cannot hide NHL, NFL, or MLB.
+    """
     found = []
     sports = [s for s in ("NBA", "NHL", "NFL", "MLB") if s in SPORTS]
     extra = st.session_state.get("sport")
     if extra in SPORTS and extra not in sports:
         sports.append(extra)
+    cap = pm_ui.LEAGUE_CAP
     for sp in sports:
+        got = 0
         try:
             boards = boards_cached(sp, limit=16)
         except Exception:
@@ -7808,16 +7828,17 @@ def _pm_live_rows():
         if not isinstance(boards, dict):
             continue
         for gv in list(boards.values())[:16]:
-            if not isinstance(gv, dict):
-                continue
+            if got >= cap or not isinstance(gv, dict):
+                break
             for row in ui_guard.dict_rows(gv.get("rows")):
                 if row.get("market") in TEAM_MARKETS or row.get("alt"):
                     continue
                 if not ui_guard.text(row.get("selection"), 120):
                     continue
                 found.append(row)
-                if len(found) >= 240:
-                    return pm_ui.dedupe_rows(found)
+                got += 1
+                if got >= cap:
+                    break
     return pm_ui.dedupe_rows(found)
 
 
@@ -7867,18 +7888,19 @@ def _pm_filters(fav_only=False):
     }
 
 
-def _pm_card_actions(card, sample):
+def _pm_card_actions(card, sample, back="board"):
     row = card["row"]
     rid = card["id"]
     kid = hashlib.sha1(rid.encode()).hexdigest()[:10]
     who = str(row.get("selection") or "")
+    persist = (not sample) and (not DEMO)
     st.markdown(pm_ui.card_html(card), unsafe_allow_html=True)
     with st.container(key=f"btnrow_pm_{kid}"):
         a, b, c = st.columns(3)
         a.button("★" if card.get("starred") else "☆", key=f"pm_star_{kid}",
-                 on_click=_pm_star_on, args=(who,), help="Star this player")
+                 on_click=_pm_star_on, args=(who, persist), help="Star this player")
         b.button("Research", key=f"pm_go_{kid}", type="primary",
-                 on_click=_pm_open_row, args=(rid,))
+                 on_click=_pm_open_row, args=(rid, back))
         if sample or not SB_ON:
             slim = {k: row.get(k) for k in (
                 "sport", "market", "selection", "player/team", "side", "point",
@@ -7889,7 +7911,7 @@ def _pm_card_actions(card, sample):
                 placed_it(row, f"pm_{kid}")
 
 
-def _pm_board(rows, sample, fav_only=False):
+def _pm_board(rows, sample, fav_only=False, back="board"):
     _pm_styles()
     kicker = "Favorites" if fav_only else "Explore"
     st.markdown(
@@ -7915,10 +7937,10 @@ def _pm_board(rows, sample, fav_only=False):
         for i in range(0, len(shown), 2):
             c1, c2 = st.columns(2)
             with c1:
-                _pm_card_actions(shown[i], sample)
+                _pm_card_actions(shown[i], sample, back=back)
             if i + 1 < len(shown):
                 with c2:
-                    _pm_card_actions(shown[i + 1], sample)
+                    _pm_card_actions(shown[i + 1], sample, back=back)
 
 
 def _pm_nudge_line(step):
@@ -7928,20 +7950,26 @@ def _pm_nudge_line(step):
 
 
 def _pm_run_sim(row, line):
-    """On-demand 100k full-roster sim. The sample slate keeps its stored sim."""
+    """On-demand 100k sim at this line. A failed run does not reuse the posted-line sim."""
     saved = row.get("sim") if isinstance(row.get("sim"), dict) else {}
     if DEMO:
-        sim = dict(saved)
-        sim["runs"] = max(int(sim.get("runs") or 0), 100000)
-        sim["src"] = sim.get("src") or "full rosters"
-        return {"ok": True, "sim": sim,
-                "note": "Sample slate keeps the stored 100k read. A live board runs the roster sim."}
+        if pm_ui.same_line(line, row.get("point")):
+            sim = dict(saved)
+            sim["runs"] = max(int(sim.get("runs") or 0), 100000)
+            sim["src"] = sim.get("src") or "full rosters"
+            return {"ok": True, "sim": sim,
+                    "note": "Sample slate keeps the stored 100k read at the posted line."}
+        return {"ok": False, "sim": None,
+                "note": "The sample sim is only for the posted line."}
+    sport = row.get("sport")
+    if sport == "MLB":
+        return _pm_run_mlb(row, line)
+    if sport not in ("NBA", "NHL", "NFL"):
+        return {"ok": False, "sim": None,
+                "note": "Full-roster sim covers NBA, NHL, and NFL. MLB uses the plate-appearance sim."}
     try:
         import copy
         sim_mod = _load_bsim()
-        sport = row.get("sport")
-        if sport not in ("NBA", "NHL", "NFL", "MLB"):
-            return {"ok": False, "sim": saved, "note": "The full-roster sim covers NBA, NHL, NFL, and MLB."}
         trial = copy.deepcopy(row)
         if line is not None:
             trial["point"] = line
@@ -7954,31 +7982,52 @@ def _pm_run_sim(row, line):
         n = sim_mod.engine.prop_checks(sport, [trial], home, away, n=100000, deep=100000)
         if n and isinstance(trial.get("rsim"), dict):
             return {"ok": True, "sim": trial["rsim"], "note": "100,000 full-roster runs for this line."}
-        return {"ok": False, "sim": saved,
-                "note": "No matching lineup in the sim. Showing the saved read."}
+        return {"ok": False, "sim": None,
+                "note": "No matching lineup in the sim for this line."}
     except Exception as exc:
         try:
             core.log_fail("app.pm_sim", exc)
         except Exception:
             pass
-        return {"ok": False, "sim": saved, "note": "The sim didn't finish. Showing the saved read."}
+        return {"ok": False, "sim": None, "note": "The sim didn't finish for this line."}
 
 
-def _pm_research(rows, row, sample):
+def _pm_run_mlb(row, line):
+    """MLB plate-appearance sim. The NBA/NHL/NFL engine does not cover baseball."""
+    try:
+        import copy
+        _load_bsim()
+        from bsim import mlb_props
+        trial = copy.deepcopy(row)
+        if line is not None:
+            trial["point"] = line
+        ctx = trial.get("ctx") if isinstance(trial.get("ctx"), dict) else {}
+        game = str(trial.get("game") or "")
+        away, home = "", ""
+        if " @ " in game:
+            away, home = [p.strip() for p in game.split(" @ ", 1)]
+        home = trial.get("home_team") or trial.get("home") or home
+        away = trial.get("away_team") or trial.get("away") or away
+        n = mlb_props.prop_checks([trial], ctx, home, away, n=100000)
+        if n and isinstance(trial.get("rsim"), dict):
+            return {"ok": True, "sim": trial["rsim"],
+                    "note": "MLB plate-appearance sim for this line."}
+        return {"ok": False, "sim": None,
+                "note": "MLB sim needs tonight's lineup and probable starters. No fresh run."}
+    except Exception as exc:
+        try:
+            core.log_fail("app.pm_sim_mlb", exc)
+        except Exception:
+            pass
+        return {"ok": False, "sim": None, "note": "The MLB sim didn't finish for this line."}
+
+
+def _pm_research(rows, row, sample, back=None):
     _pm_styles()
-    st.button("← Board", key="pm_back", on_click=_pm_close_row)
-    sibs = []
-    seen = set()
-    for r in rows or []:
-        if not isinstance(r, dict):
-            continue
-        if r.get("selection") != row.get("selection") or r.get("sport") != row.get("sport"):
-            continue
-        rid = pm_ui.row_id(r)
-        if rid in seen:
-            continue
-        seen.add(rid)
-        sibs.append(r)
+    back = back or st.session_state.get("pm_origin") or "board"
+    st.button("← Favorites" if back == "favorites" else "← Board",
+              key="pm_back", on_click=_pm_close_row)
+    sibs = pm_ui.siblings(rows, row)
     if len(sibs) > 1:
         labels, ids = [], []
         for r in sibs:
@@ -8025,18 +8074,30 @@ def _pm_research(rows, row, sample):
     opp = pm_ui._opp_abbr(row)
     picked = pm_ui.filter_games(games_all, window=window, venue=venue, h2h=h2h,
                                 rest=rest, mate=mate, opp=opp)
-    summary = pm_ui.hit_summary(picked, line, row.get("side"))
+    splits = venue != "All" or rest != "All" or mate != "All" or (bool(h2h) and window != "H2H")
+    summary = pm_ui.window_summary(row, picked, line, window, row.get("side"), splits=splits)
     st.markdown(pm_ui.research_head(row, line, summary), unsafe_allow_html=True)
     scratch = dict(row)
     scratch["pm_games"] = picked
+    scratch["_posted_point"] = row.get("point")
     scratch["point"] = line
-    graded = pm_ui.matchup_grade(scratch, window=window or "L10", line=line)
-    cached = (st.session_state.get("pm_sim_cache") or {}).get(rid) or {}
-    sim = cached.get("sim") if isinstance(cached.get("sim"), dict) else (
-        row.get("sim") if isinstance(row.get("sim"), dict) else {})
-    sim_p = pm_ui._num(sim.get("prob"))
-    if sim_p is not None and sim_p <= 1:
-        sim_p *= 100.0
+    graded = pm_ui.matchup_grade(scratch, window=window or "L10", line=line,
+                                 use_form=not splits)
+    cache_key = pm_ui.sim_cache_key(rid, line)
+    cached = (st.session_state.get("pm_sim_cache") or {}).get(cache_key) or {}
+    posted = pm_ui.same_line(line, row.get("point"))
+    compare = False
+    sim = {}
+    note = ""
+    if cached.get("ok") and isinstance(cached.get("sim"), dict):
+        sim, note, compare = cached["sim"], cached.get("note") or "", True
+    elif cached and not cached.get("ok"):
+        note = cached.get("note") or "The sim didn't finish for this line."
+    elif posted and isinstance(row.get("sim"), dict):
+        sim, compare = row["sim"], True
+    elif not posted:
+        note = "Run the 100k sim to price this adjusted line."
+    sim_p = pm_ui.as_percent(sim.get("prob")) if compare else None
     with st.container(key="pm_split"):
         left, right = st.columns([1.25, 1])
         with left:
@@ -8045,24 +8106,25 @@ def _pm_research(rows, row, sample):
         with right:
             st.markdown(
                 pm_ui.grade_html(graded)
-                + pm_ui.sim_html(sim, line, cached.get("note") or "")
-                + pm_ui.prices_html(row, sim_p),
+                + pm_ui.sim_html(sim, line, note)
+                + pm_ui.prices_html(row, sim_p, compare=compare and posted),
                 unsafe_allow_html=True)
-            if st.button("Run 100k sim", key=f"pm_run_{hashlib.sha1(rid.encode()).hexdigest()[:8]}",
+            if st.button("Run 100k sim", key=f"pm_run_{hashlib.sha1(cache_key.encode()).hexdigest()[:8]}",
                          type="primary"):
                 with st.spinner("Playing the game 100,000 times…"):
                     out = _pm_run_sim(row, line)
                 bag = dict(st.session_state.get("pm_sim_cache") or {})
-                bag[rid] = out
+                bag[cache_key] = out
                 st.session_state["pm_sim_cache"] = bag
                 st.rerun()
             st.markdown(pm_ui.gates_html(row), unsafe_allow_html=True)
     who = str(row.get("selection") or "")
     with st.container(key="btnrow_pm_research"):
         a, b = st.columns(2)
-        a.button("★ Star" if who not in _pm_star_names() and who.lower() not in {
-            str(n).lower() for n in _pm_star_names()} else "★ Starred",
-            key="pm_star_research", on_click=_pm_star_on, args=(who,))
+        starred = any(x.lower() == who.lower() for x in _pm_star_names())
+        a.button("★ Starred" if starred else "★ Star",
+                 key="pm_star_research", on_click=_pm_star_on,
+                 args=(who, (not sample) and (not DEMO)))
         if sample or not SB_ON:
             slim = {k: row.get(k) for k in (
                 "sport", "market", "selection", "player/team", "side", "point",
@@ -8119,28 +8181,35 @@ def _pm_tracker(sample):
 
 
 def _pm_page(which):
+    # Tracker reads the bet log. An empty upcoming board is normal after tip
+    # and must not swap saved bets for the sample book.
+    if which == "tracker":
+        _pm_tracker(sample=bool(DEMO))
+        return
     if DEMO or which == "demo":
         rows, sample = pm_ui.sample_slate(), True
     else:
         rows = _pm_live_rows()
-        sample = not rows
-        if sample:
-            rows = pm_ui.sample_slate()
+        sample = False
+        if not rows:
+            rows, sample = pm_ui.sample_slate(), True
     _pm_seed_stars(sample)
-    if which == "tracker":
-        _pm_tracker(sample)
-        return
-    if which == "favorites":
-        _pm_board(rows, sample, fav_only=True)
-        return
-    if st.session_state.pop("pm_force_research", False) and rows and not st.session_state.get("pm_open"):
+    if not sample:
+        _pm_ensure_stars()
+    back = "favorites" if which == "favorites" else "board"
+    if st.session_state.pop("pm_force_research", False) and which != "favorites" \
+            and rows and not st.session_state.get("pm_open"):
         st.session_state["pm_open"] = pm_ui.row_id(rows[0])
     row = pm_ui.find_row(rows, st.session_state.get("pm_open"))
     if row:
-        _pm_research(rows, row, sample)
-    else:
+        _pm_research(rows, row, sample, back=back)
+        return
+    if st.session_state.get("pm_open"):
         st.session_state.pop("pm_open", None)
-        _pm_board(rows, sample, fav_only=False)
+    if which == "favorites":
+        _pm_board(rows, sample, fav_only=True, back="favorites")
+    else:
+        _pm_board(rows, sample, fav_only=False, back="board")
 
 
 def _pm_demo_go(name):

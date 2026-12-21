@@ -189,13 +189,33 @@ def _side_over(side):
     return str(side or "Over") not in ("Under", "No", "Lower")
 
 
-def is_hit(value, line, side):
+def same_line(a, b):
+    """True when two prop lines are the same posted number."""
+    na, nb = _num(a), _num(b)
+    if na is None or nb is None:
+        return False
+    return abs(na - nb) < 1e-9
+
+
+def as_percent(prob):
+    """Sim and model chances are already 0-100. 0.5 is half a percent, not 50."""
+    return _num(prob)
+
+
+def result_mark(value, line, side):
+    """'hit', 'miss', or 'push'. A tie is a push and stays out of the hit rate."""
     val, ln = _num(value), _num(line)
     if val is None or ln is None:
-        return False
+        return None
+    if val == ln:
+        return "push"
     if _side_over(side):
-        return val > ln
-    return val < ln
+        return "hit" if val > ln else "miss"
+    return "hit" if val < ln else "miss"
+
+
+def is_hit(value, line, side):
+    return result_mark(value, line, side) == "hit"
 
 
 def filter_games(games, window="L10", venue="All", h2h=False, rest="All",
@@ -235,17 +255,21 @@ def filter_games(games, window="L10", venue="All", h2h=False, rest="All",
 
 
 def hit_summary(games, line, side):
+    """Hit rate with pushes removed from the denominator, matching core.rate."""
     vals = [g["value"] for g in games if _num(g.get("value")) is not None]
     if not vals or _num(line) is None:
-        return {"hits": 0, "n": 0, "rate": None, "avg": None, "marks": []}
-    marks = [is_hit(v, line, side) for v in vals]
-    hits = sum(1 for m in marks if m)
+        return {"hits": 0, "n": 0, "rate": None, "avg": None, "marks": [], "pushes": 0}
+    marks = [result_mark(v, line, side) for v in vals]
+    hits = sum(1 for m in marks if m == "hit")
+    pushes = sum(1 for m in marks if m == "push")
+    graded = sum(1 for m in marks if m in ("hit", "miss"))
     return {
         "hits": hits,
-        "n": len(vals),
-        "rate": hits / len(vals),
+        "n": graded,
+        "rate": (hits / graded) if graded else None,
         "avg": sum(vals) / len(vals),
         "marks": marks,
+        "pushes": pushes,
     }
 
 
@@ -259,10 +283,27 @@ def _form_rate(row, key):
     return None
 
 
-def board_hit(row, window, line=None):
-    """Hit rate for the board window. Prefers the game log; falls back to form."""
+def _form_window(window):
+    return {"Season": "season", "H2H": "h2h"}.get(window)
+
+
+def board_hit(row, window, line=None, use_form=True):
+    """Hit rate for the board window.
+
+    Saved boards keep only the last 10 games on the row. Season and
+    head-to-head totals live in form, and those are the numbers to show
+    at the posted line. An adjusted line cannot use that summary.
+    """
     row = row if isinstance(row, dict) else {}
-    line = row.get("point") if line is None else line
+    posted = row.get("_posted_point", row.get("point"))
+    line = posted if line is None else line
+    form_key = _form_window(window)
+    if use_form and form_key and same_line(line, posted):
+        parsed = _form_rate(row, form_key)
+        if parsed:
+            rate, hits, n = parsed
+            return {"hits": hits, "n": n, "rate": rate, "avg": None, "marks": [], "pushes": 0,
+                    "source": "form"}
     games = games_of(row)
     if games and _num(line) is not None:
         opp = _opp_abbr(row)
@@ -272,12 +313,24 @@ def board_hit(row, window, line=None):
     parsed = _form_rate(row, key)
     if parsed:
         rate, hits, n = parsed
-        return {"hits": hits, "n": n, "rate": rate, "avg": None, "marks": []}
+        return {"hits": hits, "n": n, "rate": rate, "avg": None, "marks": [], "pushes": 0,
+                "source": "form"}
     rate = _num(row.get("recent_rate"))
     n = _int(row.get("recent_n"))
     if window == "L10" and rate is not None and n:
-        return {"hits": int(round(rate * n)), "n": n, "rate": rate, "avg": None, "marks": []}
-    return {"hits": 0, "n": 0, "rate": None, "avg": None, "marks": []}
+        return {"hits": int(round(rate * n)), "n": n, "rate": rate, "avg": None, "marks": [],
+                "pushes": 0}
+    return {"hits": 0, "n": 0, "rate": None, "avg": None, "marks": [], "pushes": 0}
+
+
+def window_summary(row, games, line, window, side, splits=False):
+    """Research headline. Full season / H2H summaries win at the posted line
+    when no extra split is stacked on top of them."""
+    if not splits:
+        saved = board_hit(row, window, line=line)
+        if saved.get("source") == "form":
+            return saved
+    return hit_summary(games, line, side)
 
 
 def _opp_abbr(row):
@@ -312,15 +365,13 @@ def _edge_score(row):
     """0-100 from sim or model chance minus the price's implied chance."""
     sim = row.get("sim") if isinstance(row.get("sim"), dict) else {}
     model = row.get("model") if isinstance(row.get("model"), dict) else {}
-    prob = _num(sim.get("prob"))
+    prob = as_percent(sim.get("prob"))
     if prob is None:
-        prob = _num(model.get("prob"))
+        prob = as_percent(model.get("prob"))
     if prob is None:
-        prob = _num(row.get("prob"))
+        prob = as_percent(row.get("prob"))
     if prob is None:
         return None, None
-    if prob <= 1:
-        prob *= 100.0
     implied = implied_prob(row.get("price"))
     if implied is None:
         edge = _num(row.get("edge_pp"))
@@ -381,18 +432,20 @@ def _rest_score(row, games):
     return max(0.0, min(100.0, score)), label
 
 
-def matchup_grade(row, window="L10", line=None):
+def matchup_grade(row, window="L10", line=None, use_form=True):
     """A+ to F from defense, hit rate, splits, rest, and model/sim edge.
 
     Returns score (0-100), letter, and the pieces that built it. Missing
     pieces are left out of the average instead of being treated as zero.
     """
     row = row if isinstance(row, dict) else {}
+    row = dict(row)
+    if "_posted_point" not in row:
+        row["_posted_point"] = row.get("point")
     if line is not None:
-        row = dict(row)
         row["point"] = line
     games = games_of(row)
-    summary = board_hit(row, window, line=row.get("point"))
+    summary = board_hit(row, window, line=row.get("point"), use_form=use_form)
     parts = []
     if summary["rate"] is not None and summary["n"]:
         parts.append(("Hit rate", summary["rate"] * 100.0, 0.34,
@@ -454,9 +507,7 @@ def prepare(row, window="L10"):
     graded = matchup_grade(row, window=window)
     hit = graded["hit"]
     sim = row.get("sim") if isinstance(row.get("sim"), dict) else {}
-    sim_p = _num(sim.get("prob"))
-    if sim_p is not None and sim_p <= 1:
-        sim_p *= 100.0
+    sim_p = as_percent(sim.get("prob"))
     price = _num(row.get("price"))
     if price is None or abs(price) < 100:
         raw = str(row.get("best odds") or "").replace("+", "").strip()
@@ -519,14 +570,68 @@ def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
     return out
 
 
+LEAGUE_CAP = 80
+
+
+def cap_by_league(rows, cap=LEAGUE_CAP, leagues=("NBA", "NHL", "NFL", "MLB")):
+    """Keep up to `cap` props from each league. One league cannot fill the slate."""
+    buckets = {lg: [] for lg in leagues}
+    other = []
+    cap = max(int(cap or 0), 0)
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        sport = row.get("sport")
+        if sport in buckets:
+            if len(buckets[sport]) < cap:
+                buckets[sport].append(row)
+        elif len(other) < cap:
+            other.append(row)
+    out = []
+    for lg in leagues:
+        out.extend(buckets[lg])
+    out.extend(other)
+    return out
+
+
+def siblings(rows, row):
+    """Other markets for this player in this game. A doubleheader stays separate."""
+    row = row if isinstance(row, dict) else {}
+    out = []
+    seen = set()
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        if r.get("selection") != row.get("selection") or r.get("sport") != row.get("sport"):
+            continue
+        if r.get("event_id") != row.get("event_id"):
+            continue
+        rid = row_id(r)
+        if rid in seen:
+            continue
+        seen.add(rid)
+        out.append(r)
+    return out
+
+
+def sim_cache_key(row_id, line):
+    """Cache a sim run for this prop at this adjusted line, not the posted one."""
+    n = _num(line)
+    return f"{row_id}@{'' if n is None else f'{n:.2f}'}"
+
+
 def dedupe_rows(rows):
-    """One card per player, market, and side. Keeps the higher EV."""
+    """One card per game, player, market, and side. Keeps the higher EV.
+
+    event_id stays in the key so a doubleheader does not collapse into one game.
+    """
     best = {}
     order = []
     for row in rows or []:
         if not isinstance(row, dict):
             continue
-        key = (row.get("sport"), row.get("selection"), row.get("market"), row.get("side"))
+        key = (row.get("sport"), row.get("event_id"), row.get("selection"),
+               row.get("market"), row.get("side"))
         prev = best.get(key)
         ev = _num(row.get("ev")) or -999
         if prev is None:
@@ -538,27 +643,38 @@ def dedupe_rows(rows):
 
 
 def ten_marks(row, line=None):
-    """Last 10 games vs the line, oldest first, for the glance strip."""
+    """Last 10 games vs the line, oldest first. Each mark is hit, miss, or push."""
     line = row.get("point") if line is None else line
     games = games_of(row)
     if games and _num(line) is not None:
         last = games[-10:]
-        return [is_hit(g["value"], line, row.get("side")) for g in last]
+        return [result_mark(g["value"], line, row.get("side")) or "miss" for g in last]
     marks = row.get("l10_marks")
     if isinstance(marks, list) and marks:
         out = []
         for m in marks[-10:]:
-            out.append(bool(m) if isinstance(m, (bool, int)) else bool(m))
+            if m == "push":
+                out.append("push")
+            elif m in ("hit", True, 1):
+                out.append("hit")
+            else:
+                out.append("miss")
         return out
     return []
+
+
+def _mark_class(mark):
+    if mark in ("hit", True, 1):
+        return "hit"
+    if mark == "push":
+        return "push"
+    return "miss"
 
 
 def dots_html(marks):
     if not marks:
         return ""
-    cells = []
-    for hit in marks[-10:]:
-        cells.append(f'<i class="{"hit" if hit else "miss"}"></i>')
+    cells = [f'<i class="{_mark_class(m)}"></i>' for m in marks[-10:]]
     return f'<span class="pm-dots">{"".join(cells)}</span>'
 
 
@@ -680,20 +796,31 @@ def chart_html(games, line, side, market):
     gap = 4 if n <= 12 else 2
     inner = width - 8
     bw = max(4.0, (inner / n) - gap)
-    hits = 0
+    hits = pushes = graded = 0
     bars = []
     for i, g in enumerate(games):
         val = g["value"]
-        win = is_hit(val, ln, side)
-        hits += 1 if win else 0
+        kind = result_mark(val, ln, side) or "miss"
+        if kind == "push":
+            pushes += 1
+            color = "#94a3b8"
+            word = "push"
+        elif kind == "hit":
+            hits += 1
+            graded += 1
+            color = "#10b981"
+            word = "over" if _side_over(side) else "under"
+        else:
+            graded += 1
+            color = "#ef4444"
+            word = "miss"
         x = 4 + i * (inner / n) + (inner / n - bw) / 2
         base = 0 if lo <= 0 else lo
         y0, y1 = sorted((y(base), y(val)))
-        color = "#10b981" if win else "#ef4444"
         lab = f"{val:.0f}" if abs(val - round(val)) < 0.05 else f"{val:.1f}"
         opp = str(g.get("opp") or "")[:4]
         date = str(g.get("date") or "")
-        tip = f"vs {g.get('opp') or '—'} {date} · {lab} · {'over' if win else 'under'} {fmt_line(ln)}"
+        tip = f"vs {g.get('opp') or '—'} {date} · {lab} · {word} {fmt_line(ln)}"
         bars.append(
             f'<g><title>{esc(tip)}</title>'
             f'<rect x="{x:.1f}" y="{y0:.1f}" width="{bw:.1f}" height="{max(y1 - y0, 1.5):.1f}" '
@@ -704,11 +831,13 @@ def chart_html(games, line, side, market):
             f'<text x="{x + bw / 2:.1f}" y="{height - 5}" text-anchor="middle" fill="#64748b" font-size="7" class="d">{esc(date)}</text></g>'
         )
     avg = sum(vals) / len(vals)
-    rate = hits / n
+    rate = (hits / graded) if graded else 0
+    push_txt = f'<span>{pushes} push</span>' if pushes else ""
     return (
         f'<div class="pm-chart"><div class="pm-sum">'
-        f'<b class="{grade_class("A" if rate >= 0.55 else "F")}">{hits}/{n}</b>'
+        f'<b class="{grade_class("A" if rate >= 0.55 else "F")}">{hits}/{graded or n}</b>'
         f'<span>{rate * 100:.0f}% hit</span>'
+        f'{push_txt}'
         f'<span>avg {avg:.1f}</span>'
         f'<span class="ln">line {esc(fmt_line(ln))}</span>'
         f'<span>{esc(market)}</span></div>'
@@ -719,15 +848,13 @@ def chart_html(games, line, side, market):
         f'stroke="#f5b942" stroke-width="1.4" stroke-dasharray="4 3"/>'
         f'</svg>'
         f'<div class="pm-legend"><i class="hit"></i> cleared <i class="miss"></i> missed '
-        f'<i class="prop"></i> line · older left</div></div>'
+        f'<i class="push"></i> push <i class="prop"></i> line · older left</div></div>'
     )
 
 
 def _sim_view(sim):
     sim = sim if isinstance(sim, dict) else {}
-    prob = _num(sim.get("prob"))
-    if prob is not None and prob <= 1:
-        prob *= 100.0
+    prob = as_percent(sim.get("prob"))
     runs = _int(sim.get("runs"))
     median = _num(sim.get("median"))
     p10, p90 = _num(sim.get("p10")), _num(sim.get("p90"))
@@ -766,8 +893,14 @@ def sim_html(sim, line, note=""):
     return f'<section class="pm-block"><h3>100k sim</h3>{body}{note_html}</section>'
 
 
-def prices_html(row, sim_prob=None):
-    """Kalshi ask, Underdog line, and the best sportsbook price with edge."""
+def prices_html(row, sim_prob=None, compare=True):
+    """Kalshi ask, Underdog line, and the best sportsbook price with edge.
+
+    compare=False when the slider has left the posted line: those quotes
+    belong to the original number, so edge and EV stay off the panel.
+    """
+    if not compare:
+        sim_prob = None
     blocks = []
     k = kalshi_of(row)
     if k:
@@ -790,15 +923,19 @@ def prices_html(row, sim_prob=None):
         )
     book = str(row.get("book") or "Book")
     odds = fmt_odds(row.get("price")) or str(row.get("best odds") or "—")
-    ev = _num(row.get("ev"))
+    ev = _num(row.get("ev")) if compare else None
     ev_txt = "" if ev is None else f'<span class="{"up" if ev >= 0 else "down"}">{ev:+.1f}% EV</span>'
     implied = implied_prob(row.get("price"))
     edge = None
-    if sim_prob is not None and implied is not None:
+    if compare and sim_prob is not None and implied is not None:
         edge = sim_prob - implied * 100.0
     edge_txt = "" if edge is None else f'<span class="edge">{edge:+.1f} pts</span>'
     blocks.append(f'<div><small>{esc(book)}</small><b>{esc(odds)}</b>{edge_txt}{ev_txt}</div>')
-    return f'<section class="pm-block"><h3>Price vs sim</h3><div class="pm-prices">{"".join(blocks)}</div></section>'
+    note = "" if compare else (
+        '<div class="pm-muted">Prices are for the posted line. '
+        'Edge shows after a sim at the adjusted line.</div>')
+    return (f'<section class="pm-block"><h3>Price vs sim</h3>'
+            f'<div class="pm-prices">{"".join(blocks)}</div>{note}</section>')
 
 
 def grade_html(graded):
@@ -1362,6 +1499,7 @@ CSS = """
 .pm-dots i {width: 8px; height: 8px; border-radius: 50%; display: inline-block;}
 .pm-dots i.hit, .pm-legend i.hit {background: #10b981;}
 .pm-dots i.miss, .pm-legend i.miss {background: #ef4444;}
+.pm-dots i.push, .pm-legend i.push {background: #94a3b8;}
 .pm-card .nums {display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; font-size: 12.5px; color: #b7c3d4;}
 .pm-card .nums .up, .up {color: #34d399;}
 .pm-card .nums .down, .down {color: #f87171;}

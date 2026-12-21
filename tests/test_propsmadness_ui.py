@@ -53,7 +53,8 @@ def test_board_filters_and_ten_game_strip():
     top = pm.filter_board(rows, sort="Hit rate")
     assert top[0]["hit"]["rate"] >= top[-1]["hit"]["rate"]
     marks = pm.ten_marks(rows[0])
-    assert len(marks) == 10 and any(marks) and not all(marks)
+    assert len(marks) == 10
+    assert any(m == "hit" for m in marks) and any(m == "miss" for m in marks)
     html = pm.card_html(pm.prepare(rows[0]))
     assert "pm-dots" in html and "pm-card" in html and "Jayson Tatum" in html
 
@@ -98,5 +99,91 @@ def test_explore_is_the_home_view_and_old_sections_stay():
     assert 'section == "🧭 Explore"' in app
     assert 'section == "📊 Tracker"' in app
     assert "_load_bsim()" in app[app.index("def _pm_run_sim"):app.index("def _pm_research")]
-    # The sim engine files are not part of this UI change.
     assert "ui_propsmadness" in app
+    page = app[app.index("def _pm_page"):app.index("def _pm_demo_go")]
+    assert page.index('which == "tracker"') < page.index("_pm_live_rows")
+    assert page.index("_pm_research") < page.index("fav_only=True")
+    live = app[app.index("def _pm_live_rows"):app.index("_PM_LABELS")]
+    assert live.count("return pm_ui.dedupe_rows") == 1
+    assert "LEAGUE_CAP" in live
+    sim = app[app.index("def _pm_run_sim"):app.index("def _pm_research")]
+    assert 'sport == "MLB"' in sim and "mlb_props" in sim
+    assert '"sim": None' in sim
+    star = app[app.index("def _pm_star_on"):app.index("def _pm_open_row")]
+    assert "persist" in star and "DEMO" in star
+
+
+def test_each_league_keeps_its_own_cap():
+    rows = ([{"sport": "NBA", "selection": f"N{i}", "market": "Points", "side": "Over", "ev": 1}
+             for i in range(300)]
+            + [{"sport": "NHL", "selection": "McDavid", "market": "Points", "side": "Over", "ev": 3}]
+            + [{"sport": "MLB", "selection": "Ohtani", "market": "Hits", "side": "Over", "ev": 2}])
+    kept = pm.cap_by_league(rows, cap=80)
+    assert sum(r["sport"] == "NBA" for r in kept) == 80
+    assert any(r["selection"] == "McDavid" for r in kept)
+    assert any(r["selection"] == "Ohtani" for r in kept)
+
+
+def test_season_and_h2h_use_the_saved_form_summary():
+    row = {
+        "point": 20.5, "side": "Over", "sport": "NBA", "selection": "A",
+        "recent_games": [("Points", [("BOS", 10)] * 10)],
+        "form": {"season": (0.62, 28, 45), "h2h": (0.8, 4, 5)},
+    }
+    season = pm.board_hit(row, "Season")
+    h2h = pm.board_hit(row, "H2H")
+    assert (season["hits"], season["n"], season.get("source")) == (28, 45, "form")
+    assert (h2h["hits"], h2h["n"]) == (4, 5)
+    moved = pm.board_hit(row, "Season", line=15)
+    assert moved.get("source") != "form"
+    assert moved["n"] <= 10
+
+
+def test_sim_percent_stays_a_percent_below_one():
+    assert pm.as_percent(0.5) == 0.5
+    assert pm.as_percent(1) == 1
+    assert pm._sim_view({"prob": 0.5})[0] == 0.5
+    card = pm.prepare({
+        "selection": "A", "market": "Points", "side": "Over", "point": 10,
+        "price": -110, "sim": {"prob": 0.5, "runs": 100000},
+    })
+    assert card["sim"] == 0.5
+
+
+def test_pushes_leave_the_hit_rate_and_show_as_their_own_mark():
+    games = [
+        {"opp": "A", "value": 12, "home": True, "rest": 1},
+        {"opp": "B", "value": 10, "home": False, "rest": 1},
+        {"opp": "C", "value": 8, "home": True, "rest": 2},
+    ]
+    summary = pm.hit_summary(games, 10, "Over")
+    assert summary["pushes"] == 1
+    assert summary["hits"] == 1 and summary["n"] == 2
+    assert summary["rate"] == 0.5
+    row = {"point": 10, "side": "Over", "pm_games": games}
+    marks = pm.ten_marks(row)
+    assert marks == ["hit", "push", "miss"]
+    chart = pm.chart_html(games, 10, "Over", "Points")
+    assert "#94a3b8" in chart and "#10b981" in chart and "#ef4444" in chart
+    assert "1/2" in chart
+
+
+def test_doubleheaders_stay_separate_games():
+    first = {"sport": "MLB", "event_id": "g1", "selection": "Shohei Ohtani",
+             "market": "Hits", "side": "Over", "point": 1.5, "ev": 1, "price": -110}
+    second = dict(first, event_id="g2", ev=4)
+    other = dict(first, market="Total Bases", point=2.5, ev=2)
+    kept = pm.dedupe_rows([first, second, other])
+    assert len(kept) == 3
+    assert pm.siblings([first, second, other], first) == [first, other]
+    assert pm.sim_cache_key(pm.row_id(first), 1.5) != pm.sim_cache_key(pm.row_id(first), 1.0)
+
+
+def test_adjusted_line_does_not_borrow_the_posted_quote():
+    row = {"price": -110, "book": "FanDuel", "ev": 8.4,
+           "kalshi": {"ask_cents": 54, "action": "YES"},
+           "underdog": {"line": 27.5, "side": "Higher", "price": -115}}
+    quiet = pm.prices_html(row, sim_prob=60, compare=False)
+    loud = pm.prices_html(row, sim_prob=60, compare=True)
+    assert "posted line" in quiet and "pts" not in quiet and "EV" not in quiet
+    assert "pts" in loud and "EV" in loud
