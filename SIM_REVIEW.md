@@ -1202,3 +1202,41 @@ Moving their minutes was swept on 8 dates (58 games, 816 rotation player-games, 
 | Lift 1.00 | 4.306 | 0.2373 | 3.537 | 3/8 |
 
 0.25 won the most dates on starter minutes and points together. It is the default when a lineup is posted. NBA `VERSION` stays 3: the shift is small and only on games whose lineup is already in.
+
+## Dec 21 2026, later: four checks that did not earn a change
+
+### Pace-adjusted opponent rebounds, assists, threes (dropped)
+
+Allowed rebounds, assists and threes were per game, so a fast pace looked like a soft defense. Dividing by the possessions the defense faced was tried on 8 dates (58 games, 816 rotation player-games, 700 runs).
+
+| | Per game Brier / CRPS | Per possession | Dates Brier better | Dates CRPS better |
+|---|---|---|---|---|
+| Rebounds | 0.2457 / 1.398 | 0.2458 / 1.396 | 3/8 | 6/8 |
+| Assists | 0.2467 / 1.059 | 0.2463 / 1.061 | 5/8 | 1/8 |
+| Threes | 0.2210 / 0.688 | 0.2201 / 0.687 | 6/8 | 4/8 |
+
+Assists got worse on CRPS in 7 of 8 dates. Rebounds' Brier did not improve. The per-game rates stay.
+
+### NFL defense vs position (dropped)
+
+`dvpRush` is 0 and receiving `dvp` is 1. Swept rush 0, 0.2, 0.4, 0.6 and receiving 0.4, 0.6, 0.8, 1.0 on 2025 weeks 8, 12, 16 and held-out 2026 weeks 7, 11, 15 (1,306 player-games, 500 runs). Receiving-yards CRPS on 2026 moved from 17.670 at dvp 1.0 to 17.664 at 0.4. Rushing-yards CRPS moved from 16.036 at dvpRush 0 to 16.029 at 0.6, and the 2025 weeks went the other way (18.513 to 18.533). Both moves are a few thousandths of a yard of CRPS, inside the noise of 500 runs. The shipped weights stay.
+
+### Matchup factors when a line is blended (dropped)
+
+Home/away splits and head-to-head (±8% cap) were turned off and on for NFL weeks 12 and 16 of 2025 and weeks 8 and 12 of 2026, against the closing total and spread, 200 runs. With the line blended at 0.8, dropping the factors lowered total CRPS in 3 of 4 weeks and the Over Brier in 2 of 4. Without a line, total CRPS was better without the factors in 2 of 4 weeks and margin CRPS in 4 of 4, but the gaps were about 0.05 on a 7-point CRPS. Not enough weeks agreed. The factors stay on, including when a line is blended.
+
+### NHL power-play role (dropped)
+
+Live ESPN power-play ice time is not in the public box scores. A player's own share of goals that came on the power play is, and his goal rate already includes those goals. Tilting shooting toward that share (weight 0.4) and putting the team total back made anytime-goal Brier worse on 4 of 5 dates, including the players with a power-play share of 0.25 or more (1 of 5 dates better). Not added. The older opponent-penalty tilt stays dropped too.
+
+### Kalshi ask plus fee (measured, blend unchanged)
+
+`scripts/sim_round2.py` now prices the pregame yes ask plus `pricing.kalshi_fee`, on two strikes per game, for more dates than the original four. NHL totals at 5.5 and 6.5, NBA totals near 220.5 and 230.5.
+
+| Slice | n | Ask + fee Brier | Sim Brier | Ask + fee log loss | Sim log loss |
+|---|---|---|---|---|---|
+| NHL, one pass | 40 | 0.2256 | 0.2226 | 0.642 | 0.636 |
+| NHL, second pass | 24 | 0.2394 | 0.2075 | 0.676 | 0.605 |
+| NBA | 24 | 0.1305 | 0.1665 | 0.430 | 0.513 |
+
+The sim beat the ask on the NHL slices and lost to it on the NBA slice. Twenty-four to forty contracts is still short of the graded sample `pick_blend` waits for, and the NBA slice says the market is the one to lean on. The 0.80 weight stays.
