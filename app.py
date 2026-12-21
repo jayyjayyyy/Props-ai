@@ -9235,6 +9235,28 @@ def live_tab(sport, cfg=None):
     _live_fragment(sport, espn_path, day, cfg)
 
 
+def show_sport_nav(section):
+    """True when the top NBA / NHL / NFL chips are this view's league control.
+
+    Explore and Favorites carry their own league filter. Tracker, live bets,
+    recap, and the record read every league, so the chips would sit there
+    doing nothing. Upcoming, Live, Close calls, Parlay, the Tools views, Sim,
+    and Settings (its train block) take the selected sport and have no second
+    picker — hiding the chips there would drop the only filter.
+    """
+    return section in {
+        "🏟️ Tonight",
+        "📺 Live",
+        "🎯 Close shots",
+        "🎰 Parlay",
+        "🔍 Scan",
+        "🧮 Check a prop",
+        "🧾 Analyze a bet",
+        "🎲 Sim",
+        "⚙️ Settings",
+    }
+
+
 # Three pages, each a short row of views. Every old section is still a view
 # routed by name below, so jumps (Tonight's Best -> Parlay) keep working.
 PAGES = {
@@ -9296,6 +9318,20 @@ if section not in views:
     section = _page_last if _page_last in views else views[0]
 st.session_state.last_section = section
 st.session_state[f"last_view_{page}"] = section
+if not show_sport_nav(section):
+    # The chips already rendered above; this marker hides them. The widget
+    # stays mounted so the saved sport is still there on the next sports page.
+    st.markdown('<div class="bb-hide-sports"></div>', unsafe_allow_html=True)
+# Favorites and Tracker live under My bets, so from any other page they took
+# two taps. These two open them directly. CSS shows the row on a phone only,
+# and My bets already leads with the same two pills.
+if page != "🎟️ My bets":
+    with _nav_slot, st.container(key="phone_jumps"):
+        _jump_fav, _jump_trk = st.columns(2)
+        _jump_fav.button("Favorites", key="jump_favorites", width="stretch",
+                         on_click=_go_section, args=("⭐ Favorites",))
+        _jump_trk.button("Tracker", key="jump_tracker", width="stretch",
+                         on_click=_go_section, args=("📊 Tracker",))
 # Menu button (filters, profile, saved views live in the side menu) and where you are.
 _topbar.html('<div class="bb-topbar"><button type="button" class="bb-menu-open">☰&nbsp;Menu</button>'
              f'<span class="bb-where">{_esc(VIEW_LABEL.get(section, section))}</span></div>')
