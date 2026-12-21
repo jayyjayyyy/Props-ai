@@ -135,3 +135,44 @@ def team_name_key(name):
     if n.startswith("los angeles "):
         n = "la " + n[12:]
     return _TEAM_ALIAS.get(n, n)
+
+
+def _utah_name(low):
+    """Utah Hockey Club and Utah Mammoth are one franchise."""
+    if low in {"utah", "utah hockey club", "utah mammoth", "hockey club", "mammoth", "club"}:
+        return True
+    return "utah" in low and ("mammoth" in low or "hockey" in low or low.endswith("club"))
+
+
+def team_match_keys(name):
+    """Every key a board or ESPN context might use for this team.
+
+    Full name (`team_name_key`), the last word (`core.tkey`, except Red Sox),
+    and the multi-word nickname ("maple leafs", "blue jackets", "red wings",
+    "golden knights", "utah hockey club"). Utah's two names share a key set.
+    """
+    raw = str(name or "").strip()
+    low = " ".join(raw.lower().replace(".", "").split())
+    if not low:
+        return []
+    words = low.split()
+    keys = []
+
+    def add(key):
+        key = " ".join(str(key or "").split())
+        if key and key not in keys:
+            keys.append(key)
+
+    add(team_name_key(raw))
+    add(low)
+    add(words[-1])
+    if len(words) >= 2:
+        add(" ".join(words[-2:]))
+    if len(words) >= 3:
+        add(" ".join(words[-3:]))
+    if words[-1] == "sox" and len(words) >= 2:
+        add(" ".join(words[-2:]))
+    if _utah_name(low):
+        for extra in ("utah hockey club", "utah mammoth", "hockey club", "mammoth", "club"):
+            add(extra)
+    return keys
