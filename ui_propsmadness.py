@@ -1,0 +1,1658 @@
+"""PropsMadness-style research UI for Better Bets AI.
+
+Presentation only: matchup grades, hit-rate charts, board filters, and
+bet-tracker math. The 100k simulator, gates, and pricing engine stay in
+their own modules; this file never imports them.
+
+Game logs on a row are either `pm_games` (oldest first, one dict per
+game) or the board's `recent_games` pairs. Grades read opponent defense
+rank, recent hit rate, home/away and rest splits, and the model/sim edge
+already stored on the row.
+"""
+
+import html
+import random
+from datetime import datetime, timedelta, timezone
+
+
+def esc(value):
+    return html.escape("" if value is None else str(value), quote=True)
+
+
+def _num(value):
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    if n != n or abs(n) == float("inf"):
+        return None
+    return n
+
+
+def _int(value):
+    n = _num(value)
+    if n is None:
+        return None
+    return int(round(n))
+
+
+# Letter grades, best first. Cuts are the minimum 0-100 score for that grade.
+GRADES = (
+    ("A+", 90), ("A", 84), ("A-", 76),
+    ("B+", 70), ("B", 64), ("B-", 58),
+    ("C+", 52), ("C", 46), ("C-", 40),
+    ("D+", 34), ("D", 28), ("F", 0),
+)
+GRADE_RANK = {name: i for i, (name, _) in enumerate(GRADES)}
+WINDOWS = ("L5", "L10", "L15", "L30", "Season", "H2H", "2-Yr")
+BOARD_WINDOWS = ("L5", "L10", "L15", "L30", "Season", "H2H")
+LEAGUES = ("All", "NBA", "NHL", "NFL", "MLB")
+ODDS_CHIPS = ("Any", "Favored", "Near even", "Plus money")
+GRADE_FILTERS = ("Any", "A+", "A or better", "B or better", "C or better")
+SORTS = ("Hit rate", "Matchup grade", "Sim edge", "Line")
+VENUES = ("All", "Home", "Away")
+RESTS = ("All", "0D", "1D", "2D", "3D+")
+
+
+def grade_name(score):
+    s = _num(score)
+    if s is None:
+        return "F"
+    for name, cut in GRADES:
+        if s >= cut:
+            return name
+    return "F"
+
+
+def grade_class(name):
+    letter = (name or "F")[:1]
+    return {"A": "ga", "B": "gb", "C": "gc", "D": "gd"}.get(letter, "gf")
+
+
+def implied_prob(price):
+    """American odds -> no-vig-not-removed implied probability, 0-1."""
+    p = _num(price)
+    if p is None or abs(p) < 100:
+        return None
+    if p < 0:
+        return -p / (-p + 100.0)
+    return 100.0 / (p + 100.0)
+
+
+def decimal_odds(price):
+    p = _num(price)
+    if p is None or abs(p) < 100:
+        return None
+    if p < 0:
+        return 1.0 + 100.0 / -p
+    return 1.0 + p / 100.0
+
+
+def fmt_odds(price):
+    p = _num(price)
+    if p is None:
+        return ""
+    n = int(round(p))
+    if abs(n) < 100:
+        return ""
+    return f"+{n}" if n > 0 else str(n)
+
+
+def fmt_line(value):
+    n = _num(value)
+    if n is None:
+        return ""
+    text = f"{n:.1f}" if abs(n - round(n)) > 0.05 else f"{n:.0f}"
+    return text
+
+
+def odds_bucket(price):
+    p = _num(price)
+    if p is None or abs(p) < 100:
+        return None
+    if p <= -130:
+        return "Favored"
+    if p > 0:
+        return "Plus money"
+    return "Near even"
+
+
+def row_id(row):
+    row = row if isinstance(row, dict) else {}
+    parts = []
+    for key in ("sport", "event_id", "selection", "market", "side", "point"):
+        parts.append("" if row.get(key) is None else str(row.get(key)))
+    return "|".join(parts)
+
+
+def find_row(rows, rid):
+    for row in rows or []:
+        if isinstance(row, dict) and row_id(row) == rid:
+            return row
+    return None
+
+
+def games_of(row):
+    """Oldest-first game dicts: opp, value, home, rest, date, h2h, mate_off, season."""
+    row = row if isinstance(row, dict) else {}
+    raw = row.get("pm_games")
+    out = []
+    if isinstance(raw, list):
+        for g in raw:
+            if not isinstance(g, dict):
+                continue
+            val = _num(g.get("value"))
+            if val is None:
+                continue
+            rest = _num(g.get("rest"))
+            season = _int(g.get("season"))
+            out.append({
+                "opp": str(g.get("opp") or ""),
+                "value": val,
+                "home": g.get("home") if isinstance(g.get("home"), bool) else None,
+                "rest": None if rest is None else int(rest),
+                "date": str(g.get("date") or ""),
+                "h2h": bool(g.get("h2h")),
+                "mate_off": bool(g.get("mate_off")),
+                "mate": str(g.get("mate") or row.get("teammate") or ""),
+                "season": season,
+            })
+        if out:
+            return out
+    series = []
+    recent = row.get("recent_games")
+    if isinstance(recent, list):
+        for item in recent:
+            if isinstance(item, (list, tuple)) and len(item) >= 2 and isinstance(item[1], list):
+                series = item[1]
+                break
+    for item in reversed(series):
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            val = _num(item[1])
+            if val is None:
+                continue
+            out.append({
+                "opp": str(item[0] or ""),
+                "value": val,
+                "home": None,
+                "rest": None,
+                "date": "",
+                "h2h": False,
+                "mate_off": False,
+                "mate": "",
+                "season": None,
+            })
+    return out
+
+
+def _side_over(side):
+    return str(side or "Over") not in ("Under", "No", "Lower")
+
+
+def same_line(a, b):
+    """True when two prop lines are the same posted number."""
+    na, nb = _num(a), _num(b)
+    if na is None or nb is None:
+        return False
+    return abs(na - nb) < 1e-9
+
+
+def as_percent(prob):
+    """Sim and model chances are already 0-100. 0.5 is half a percent, not 50."""
+    return _num(prob)
+
+
+def result_mark(value, line, side):
+    """'hit', 'miss', or 'push'. A tie is a push and stays out of the hit rate."""
+    val, ln = _num(value), _num(line)
+    if val is None or ln is None:
+        return None
+    if val == ln:
+        return "push"
+    if _side_over(side):
+        return "hit" if val > ln else "miss"
+    return "hit" if val < ln else "miss"
+
+
+def is_hit(value, line, side):
+    return result_mark(value, line, side) == "hit"
+
+
+def filter_games(games, window="L10", venue="All", h2h=False, rest="All",
+                 mate="All", opp="", season_year=None):
+    """Apply research splits, then the window, keeping chronological order."""
+    xs = list(games or [])
+    opp = (opp or "").upper()
+    if window == "Season":
+        years = [g.get("season") for g in xs if g.get("season")]
+        if years:
+            year = season_year or max(years)
+            xs = [g for g in xs if g.get("season") in (None, year)]
+    # Window first (the recent games), then the stackable splits, so
+    # Home + L10 is the home games inside the last 10, not the last 10 homes.
+    cap = {"L5": 5, "L10": 10, "L15": 15, "L30": 30}.get(window)
+    if cap:
+        xs = xs[-cap:]
+    if h2h or window == "H2H":
+        xs = [g for g in xs if g.get("h2h") or (opp and str(g.get("opp") or "").upper() == opp)]
+    if venue == "Home":
+        xs = [g for g in xs if g.get("home") is True]
+    elif venue == "Away":
+        xs = [g for g in xs if g.get("home") is False]
+    if rest == "0D":
+        xs = [g for g in xs if g.get("rest") == 0]
+    elif rest == "1D":
+        xs = [g for g in xs if g.get("rest") == 1]
+    elif rest == "2D":
+        xs = [g for g in xs if g.get("rest") == 2]
+    elif rest == "3D+":
+        xs = [g for g in xs if isinstance(g.get("rest"), int) and g["rest"] >= 3]
+    if mate == "Off":
+        xs = [g for g in xs if g.get("mate_off")]
+    elif mate == "On":
+        xs = [g for g in xs if g.get("mate") and not g.get("mate_off")]
+    return xs
+
+
+def hit_summary(games, line, side):
+    """Hit rate with pushes removed from the denominator, matching core.rate."""
+    vals = [g["value"] for g in games if _num(g.get("value")) is not None]
+    if not vals or _num(line) is None:
+        return {"hits": 0, "n": 0, "rate": None, "avg": None, "marks": [], "pushes": 0}
+    marks = [result_mark(v, line, side) for v in vals]
+    hits = sum(1 for m in marks if m == "hit")
+    pushes = sum(1 for m in marks if m == "push")
+    graded = sum(1 for m in marks if m in ("hit", "miss"))
+    return {
+        "hits": hits,
+        "n": graded,
+        "rate": (hits / graded) if graded else None,
+        "avg": sum(vals) / len(vals),
+        "marks": marks,
+        "pushes": pushes,
+    }
+
+
+def _form_rate(row, key):
+    form = row.get("form") if isinstance(row.get("form"), dict) else {}
+    raw = form.get(key)
+    if isinstance(raw, (list, tuple)) and len(raw) >= 3:
+        rate, hits, n = _num(raw[0]), _num(raw[1]), _num(raw[2])
+        if rate is not None and n:
+            return rate, int(hits or 0), int(n)
+    return None
+
+
+def _form_window(window):
+    return {"Season": "season", "H2H": "h2h"}.get(window)
+
+
+def board_hit(row, window, line=None, use_form=True):
+    """Hit rate for the board window.
+
+    Saved boards keep only the last 10 games on the row. Season and
+    head-to-head totals live in form, and those are the numbers to show
+    at the posted line. An adjusted line cannot use that summary.
+    """
+    row = row if isinstance(row, dict) else {}
+    posted = row.get("_posted_point", row.get("point"))
+    line = posted if line is None else line
+    form_key = _form_window(window)
+    if use_form and form_key and same_line(line, posted):
+        parsed = _form_rate(row, form_key)
+        if parsed:
+            rate, hits, n = parsed
+            return {"hits": hits, "n": n, "rate": rate, "avg": None, "marks": [], "pushes": 0,
+                    "source": "form"}
+    games = games_of(row)
+    if games and _num(line) is not None:
+        opp = _opp_abbr(row)
+        picked = filter_games(games, window=window, opp=opp)
+        return hit_summary(picked, line, row.get("side"))
+    key = {"L5": "l5", "L10": "l10", "Season": "season", "H2H": "h2h"}.get(window, "l10")
+    parsed = _form_rate(row, key)
+    if parsed:
+        rate, hits, n = parsed
+        return {"hits": hits, "n": n, "rate": rate, "avg": None, "marks": [], "pushes": 0,
+                "source": "form"}
+    rate = _num(row.get("recent_rate"))
+    n = _int(row.get("recent_n"))
+    if window == "L10" and rate is not None and n:
+        return {"hits": int(round(rate * n)), "n": n, "rate": rate, "avg": None, "marks": [],
+                "pushes": 0}
+    return {"hits": 0, "n": 0, "rate": None, "avg": None, "marks": [], "pushes": 0}
+
+
+def window_summary(row, games, line, window, side, splits=False):
+    """Research headline. Full season / H2H summaries win at the posted line
+    when no extra split is stacked on top of them."""
+    if not splits:
+        saved = board_hit(row, window, line=line)
+        if saved.get("source") == "form":
+            return saved
+    return hit_summary(games, line, side)
+
+
+def _opp_abbr(row):
+    form = row.get("form") if isinstance(row.get("form"), dict) else {}
+    opp = form.get("opp") or row.get("opp") or ""
+    if opp:
+        return str(opp)
+    game = str(row.get("game") or "")
+    team = str(row.get("abbr") or row.get("team") or "")
+    if " @ " in game:
+        away, home = [p.strip() for p in game.split(" @ ", 1)]
+        if team and team == home:
+            return away
+        if team and team == away:
+            return home
+    return ""
+
+
+def _defense_score(row):
+    """0-100. Rank 1 is the toughest defense (harder on an Over)."""
+    rank = _num(row.get("_def_rank"))
+    of = _num(row.get("_def_rank_of")) or 30
+    if rank is None or of <= 1:
+        return None, None
+    soft = (rank - 1) / (of - 1)
+    if not _side_over(row.get("side")):
+        soft = 1 - soft
+    return max(0.0, min(100.0, soft * 100.0)), int(rank)
+
+
+def _edge_score(row):
+    """0-100 from sim or model chance minus the price's implied chance."""
+    sim = row.get("sim") if isinstance(row.get("sim"), dict) else {}
+    model = row.get("model") if isinstance(row.get("model"), dict) else {}
+    prob = as_percent(sim.get("prob"))
+    if prob is None:
+        prob = as_percent(model.get("prob"))
+    if prob is None:
+        prob = as_percent(row.get("prob"))
+    if prob is None:
+        return None, None
+    implied = implied_prob(row.get("price"))
+    if implied is None:
+        edge = _num(row.get("edge_pp"))
+        if edge is None:
+            return None, None
+    else:
+        edge = prob - implied * 100.0
+    # 0 points of edge sits at 50. ±15 points spans the scale.
+    score = max(0.0, min(100.0, 50.0 + edge * (50.0 / 15.0)))
+    return score, edge
+
+
+def _split_score(row, games):
+    """Home/away hit rate when we know which games were home."""
+    venue = None
+    form = row.get("form") if isinstance(row.get("form"), dict) else {}
+    label = form.get("venue_lbl")
+    if label in ("Home", "Away"):
+        venue = label
+    elif isinstance(row.get("home"), bool):
+        venue = "Home" if row.get("home") else "Away"
+    if venue:
+        picked = [g for g in games if g.get("home") is (venue == "Home")]
+        summary = hit_summary(picked, row.get("point"), row.get("side"))
+        if summary["n"] >= 3 and summary["rate"] is not None:
+            return summary["rate"] * 100.0, f"{venue} {summary['hits']}/{summary['n']}"
+    parsed = _form_rate(row, "venue")
+    if parsed and parsed[2] >= 3:
+        return parsed[0] * 100.0, f"{label or 'Split'} {parsed[1]}/{parsed[2]}"
+    return None, None
+
+
+def _rest_score(row, games):
+    rest = _int(row.get("rest_days"))
+    if rest is None and isinstance(row.get("rest"), int):
+        rest = row.get("rest")
+    if rest is None:
+        alerts = str(row.get("alerts") or "").lower()
+        if "back-to-back" in alerts or "b2b" in alerts:
+            rest = 0
+    if rest is None:
+        return None, None
+    if rest <= 0:
+        score, label = 32.0, "0 days (back-to-back)"
+    elif rest == 1:
+        score, label = 58.0, "1 day rest"
+    elif rest == 2:
+        score, label = 78.0, "2 days rest"
+    else:
+        score, label = 88.0, f"{rest} days rest"
+    # A back-to-back that still hits softens the penalty; a rested slump does not get a free pass.
+    same = [g for g in games if g.get("rest") is not None and (
+        (rest <= 0 and g["rest"] == 0) or (rest >= 3 and g["rest"] >= 3) or g["rest"] == rest)]
+    summary = hit_summary(same, row.get("point"), row.get("side"))
+    if summary["n"] >= 3 and summary["rate"] is not None:
+        score = 0.55 * score + 0.45 * summary["rate"] * 100.0
+        label = f"{label} · {summary['hits']}/{summary['n']}"
+    return max(0.0, min(100.0, score)), label
+
+
+def matchup_grade(row, window="L10", line=None, use_form=True):
+    """A+ to F from defense, hit rate, splits, rest, and model/sim edge.
+
+    Returns score (0-100), letter, and the pieces that built it. Missing
+    pieces are left out of the average instead of being treated as zero.
+    """
+    row = row if isinstance(row, dict) else {}
+    row = dict(row)
+    if "_posted_point" not in row:
+        row["_posted_point"] = row.get("point")
+    if line is not None:
+        row["point"] = line
+    games = games_of(row)
+    summary = board_hit(row, window, line=row.get("point"), use_form=use_form)
+    parts = []
+    if summary["rate"] is not None and summary["n"]:
+        parts.append(("Hit rate", summary["rate"] * 100.0, 0.34,
+                      f"{summary['hits']}/{summary['n']} {window}"))
+    dscore, drank = _defense_score(row)
+    if dscore is not None:
+        of = _int(row.get("_def_rank_of")) or 30
+        tough = "softer" if (_side_over(row.get("side")) and drank >= of / 2) or (
+            not _side_over(row.get("side")) and drank < of / 2) else "tougher"
+        parts.append(("Defense", dscore, 0.22, f"Rank {drank} of {of} · {tough}"))
+    sscore, slabel = _split_score(row, games)
+    if sscore is not None:
+        parts.append(("Home/away", sscore, 0.14, slabel))
+    rscore, rlabel = _rest_score(row, games)
+    if rscore is not None:
+        parts.append(("Rest", rscore, 0.10, rlabel))
+    escore, edge = _edge_score(row)
+    if escore is not None:
+        parts.append(("Sim edge", escore, 0.20,
+                      "No price to compare" if edge is None else f"{edge:+.1f} pts vs price"))
+    if not parts:
+        score = 50.0
+    else:
+        weight = sum(w for _, _, w, _ in parts)
+        score = sum(val * w for _, val, w, _ in parts) / weight
+    # A hot recent run against a soft defense, with the sim still ahead of
+    # the price, is the spot the board should mark as an A.
+    rate = summary["rate"]
+    edge = _edge_score(row)[1]
+    if rate is not None and rate >= 0.8 and dscore is not None and dscore >= 60 and edge is not None and edge > 0:
+        score += 6
+    score = max(0.0, min(100.0, score))
+    return {
+        "score": round(score, 1),
+        "grade": grade_name(score),
+        "parts": [{"label": lab, "score": round(val, 1), "detail": detail}
+                  for lab, val, _, detail in parts],
+        "hit": summary,
+        "edge": None if escore is None else round(_edge_score(row)[1] or 0, 1),
+    }
+
+
+def _passes_grade(grade, filt):
+    if filt in (None, "", "Any"):
+        return True
+    rank = GRADE_RANK.get(grade, len(GRADES))
+    if filt == "A+":
+        return grade == "A+"
+    floors = {"A or better": "A-", "B or better": "B-", "C or better": "C-"}
+    floor = floors.get(filt)
+    if floor is None:
+        return True
+    return rank <= GRADE_RANK[floor]
+
+
+def prepare(row, window="L10"):
+    """Grade plus the fields the card and the filters share."""
+    row = row if isinstance(row, dict) else {}
+    graded = matchup_grade(row, window=window)
+    hit = graded["hit"]
+    sim = row.get("sim") if isinstance(row.get("sim"), dict) else {}
+    sim_p = as_percent(sim.get("prob"))
+    price = _num(row.get("price"))
+    if price is None or abs(price) < 100:
+        raw = str(row.get("best odds") or "").replace("+", "").strip()
+        alt = _num(raw)
+        if alt is not None and abs(alt) >= 100:
+            price = alt
+    return {
+        "row": row,
+        "id": row_id(row),
+        "grade": graded["grade"],
+        "score": graded["score"],
+        "parts": graded["parts"],
+        "hit": hit,
+        "edge": graded["edge"],
+        "sim": sim_p,
+        "price": price,
+        "bucket": odds_bucket(price),
+        "ev": _num(row.get("ev")),
+        "line": _num(row.get("point")),
+    }
+
+
+def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
+                 odds="Any", query="", favorites_only=False, names=None, sort="Hit rate"):
+    """Return prepared cards that pass the board filters, best match first."""
+    names = {str(n).strip().lower() for n in (names or []) if str(n).strip()}
+    q = (query or "").strip().lower()
+    out = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        if league not in ("All", "", None) and str(row.get("sport") or "") != league:
+            continue
+        who = str(row.get("selection") or row.get("player/team") or "")
+        blob = " ".join(str(row.get(k) or "") for k in (
+            "selection", "player/team", "team", "game", "market", "sport")).lower()
+        if q and q not in blob:
+            continue
+        if favorites_only and who.strip().lower() not in names:
+            continue
+        card = prepare(row, window=window if window in BOARD_WINDOWS else "L10")
+        rate = card["hit"]["rate"]
+        if min_hit and (rate is None or rate * 100.0 < float(min_hit)):
+            continue
+        if not _passes_grade(card["grade"], grade):
+            continue
+        if odds not in ("Any", "", None) and card["bucket"] != odds:
+            continue
+        card["starred"] = who.strip().lower() in names
+        out.append(card)
+    def key(card):
+        if sort == "Matchup grade":
+            return (card["score"], card["hit"]["rate"] or -1)
+        if sort == "Sim edge":
+            return (card["edge"] if card["edge"] is not None else -999, card["score"])
+        if sort == "Line":
+            return (card["line"] if card["line"] is not None else -1, card["score"])
+        return (card["hit"]["rate"] if card["hit"]["rate"] is not None else -1, card["score"])
+    out.sort(key=key, reverse=True)
+    return out
+
+
+LEAGUE_CAP = 80
+
+
+def cap_by_league(rows, cap=LEAGUE_CAP, leagues=("NBA", "NHL", "NFL", "MLB")):
+    """Keep up to `cap` props from each league. One league cannot fill the slate."""
+    buckets = {lg: [] for lg in leagues}
+    other = []
+    cap = max(int(cap or 0), 0)
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        sport = row.get("sport")
+        if sport in buckets:
+            if len(buckets[sport]) < cap:
+                buckets[sport].append(row)
+        elif len(other) < cap:
+            other.append(row)
+    out = []
+    for lg in leagues:
+        out.extend(buckets[lg])
+    out.extend(other)
+    return out
+
+
+def siblings(rows, row):
+    """Other markets for this player in this game. A doubleheader stays separate."""
+    row = row if isinstance(row, dict) else {}
+    out = []
+    seen = set()
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        if r.get("selection") != row.get("selection") or r.get("sport") != row.get("sport"):
+            continue
+        if r.get("event_id") != row.get("event_id"):
+            continue
+        rid = row_id(r)
+        if rid in seen:
+            continue
+        seen.add(rid)
+        out.append(r)
+    return out
+
+
+def sim_cache_key(row_id, line):
+    """Cache a sim run for this prop at this adjusted line, not the posted one."""
+    n = _num(line)
+    return f"{row_id}@{'' if n is None else f'{n:.2f}'}"
+
+
+def dedupe_rows(rows):
+    """One card per game, player, market, and side. Keeps the higher EV.
+
+    event_id stays in the key so a doubleheader does not collapse into one game.
+    """
+    best = {}
+    order = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        key = (row.get("sport"), row.get("event_id"), row.get("selection"),
+               row.get("market"), row.get("side"))
+        prev = best.get(key)
+        ev = _num(row.get("ev")) or -999
+        if prev is None:
+            best[key] = row
+            order.append(key)
+        elif ev > (_num(prev.get("ev")) or -999):
+            best[key] = row
+    return [best[k] for k in order]
+
+
+def ten_marks(row, line=None):
+    """Last 10 games vs the line, oldest first. Each mark is hit, miss, or push."""
+    line = row.get("point") if line is None else line
+    games = games_of(row)
+    if games and _num(line) is not None:
+        last = games[-10:]
+        return [result_mark(g["value"], line, row.get("side")) or "miss" for g in last]
+    marks = row.get("l10_marks")
+    if isinstance(marks, list) and marks:
+        out = []
+        for m in marks[-10:]:
+            if m == "push":
+                out.append("push")
+            elif m in ("hit", True, 1):
+                out.append("hit")
+            else:
+                out.append("miss")
+        return out
+    return []
+
+
+def _mark_class(mark):
+    if mark in ("hit", True, 1):
+        return "hit"
+    if mark == "push":
+        return "push"
+    return "miss"
+
+
+def dots_html(marks):
+    if not marks:
+        return ""
+    cells = [f'<i class="{_mark_class(m)}"></i>' for m in marks[-10:]]
+    return f'<span class="pm-dots">{"".join(cells)}</span>'
+
+
+def _player(row):
+    return str(row.get("selection") or row.get("player/team") or "Player")
+
+
+def _matchup(row):
+    game = str(row.get("game") or "").strip()
+    team = str(row.get("team") or "").strip()
+    sport = str(row.get("sport") or "").strip()
+    bits = [b for b in (team, game, sport) if b]
+    # Drop a repeated team name when the game string already contains it.
+    if team and game and team in game:
+        bits = [b for b in (game, sport) if b]
+    return " · ".join(bits)
+
+
+def status_badge(row):
+    alerts = str(row.get("alerts") or "")
+    low = alerts.lower()
+    if "out" in low and "without" not in low:
+        return "Out", "bad"
+    if "question" in low:
+        return "Questionable", "warn"
+    mins = _num(row.get("exp_min"))
+    if mins:
+        return f"Exp {mins:g} min", "ok"
+    gates = row.get("gates") if isinstance(row.get("gates"), dict) else {}
+    lineup = gates.get("Lineup")
+    if isinstance(lineup, (list, tuple)) and lineup:
+        state = str(lineup[0])
+        if state == "fail":
+            return "Lineup flag", "bad"
+        if state == "pending":
+            return "Unconfirmed", "warn"
+        if state == "pass":
+            return "Active", "ok"
+    return "Active", "ok"
+
+
+def kalshi_of(row):
+    k = row.get("kalshi")
+    if isinstance(k, dict) and _num(k.get("ask_cents")) is not None:
+        return k
+    return None
+
+
+def underdog_of(row):
+    u = row.get("underdog")
+    if isinstance(u, dict) and (u.get("line") is not None or u.get("price") is not None):
+        return u
+    for book in row.get("book_lines") or []:
+        if isinstance(book, dict) and str(book.get("book") or "").lower() == "underdog":
+            return book
+    return None
+
+
+def card_html(card):
+    row = card["row"]
+    grade = card["grade"]
+    hit = card["hit"]
+    who = _player(row)
+    star = '<span class="pm-star">★</span>' if card.get("starred") else ""
+    rate = "—" if hit["rate"] is None else f"{hit['rate'] * 100:.0f}%"
+    hit_txt = f"{hit['hits']}/{hit['n']}" if hit["n"] else "no log"
+    odds = fmt_odds(row.get("price")) or str(row.get("best odds") or "")
+    book = str(row.get("book") or "")
+    line = fmt_line(row.get("point"))
+    side = str(row.get("side") or "Over")
+    market = str(row.get("market") or "Prop")
+    sim = "—" if card["sim"] is None else f"{card['sim']:.0f}%"
+    ev = card["ev"]
+    ev_html = "" if ev is None else f'<span class="{"up" if ev >= 0 else "down"}">{ev:+.1f}% EV</span>'
+    edge = card["edge"]
+    edge_html = "" if edge is None else f'<span class="pm-edge-pill">{edge:+.1f} pts</span>'
+    k = kalshi_of(row)
+    kalshi = ""
+    if k:
+        cents = _num(k.get("ask_cents"))
+        kalshi = f'<span class="pm-kx-pill">Kalshi {cents:.0f}¢</span>'
+    return (
+        f'<article class="pm-card">'
+        f'<header><div class="who"><div class="name">{esc(who)}{star}</div>'
+        f'<div class="sub">{esc(_matchup(row))}</div></div>'
+        f'<div class="badge {grade_class(grade)}" title="Matchup grade">{esc(grade)}</div></header>'
+        f'<div class="mkt"><span class="side">{esc(side)}</span> <b>{esc(line)}</b> {esc(market)}'
+        f'<span class="odds">{esc(odds)}</span><span class="book">{esc(book)}</span>{kalshi}</div>'
+        f'<div class="strip">{dots_html(ten_marks(row))}'
+        f'<b>{esc(rate)}</b><span>{esc(hit_txt)}</span></div>'
+        f'<div class="nums"><span>Sim {esc(sim)}</span>{edge_html}{ev_html}</div>'
+        f'</article>'
+    )
+
+
+def chart_html(games, line, side, market):
+    """Responsive SVG hit-rate bars. Green clears the line, red misses it."""
+    games = list(games or [])
+    ln = _num(line)
+    if not games or ln is None:
+        return '<div class="pm-empty">No games in this split. Widen a filter to bring the chart back.</div>'
+    vals = [g["value"] for g in games]
+    raw_lo = min(vals + [ln])
+    hi = max(vals + [ln])
+    # Start at zero unless every result sits high, so a miss under the line
+    # is still a visible bar. Zoom only for tight ranges like 24 to 33.
+    lo = 0.0 if raw_lo >= 0 else raw_lo
+    if raw_lo > 0 and raw_lo > 0.45 * max(hi, 1):
+        lo = max(0.0, raw_lo - (hi - raw_lo) * 0.5)
+    if hi - lo < 1:
+        hi = lo + 1
+    pad = (hi - lo) * 0.22
+    hi += pad
+    width, height, top, bot = 360, 176, 18, 34
+    span = hi - lo
+    def y(v):
+        return top + (hi - v) / span * (height - top - bot)
+    n = len(games)
+    gap = 4 if n <= 12 else 2
+    gutter = 46  # room for the line-value pill on the right
+    inner = width - 8 - gutter
+    bw = max(4.0, (inner / n) - gap)
+    hits = pushes = graded = 0
+    bars = []
+    prop_y = y(ln)
+    gid = abs(hash((market, ln, n, tuple(vals[:3])))) % 100000
+    for i, g in enumerate(games):
+        val = g["value"]
+        kind = result_mark(val, ln, side) or "miss"
+        if kind == "push":
+            pushes += 1
+            fill = "#64748B"
+            word = "push"
+            label_y = max(11, y(val) - 5)
+            label_fill = "#F4F8FF"
+        elif kind == "hit":
+            hits += 1
+            graded += 1
+            fill = f"url(#pmHit{gid})"
+            word = "over" if _side_over(side) else "under"
+            label_y = max(11, y(val) - 5)
+            label_fill = "#F4F8FF"
+        else:
+            graded += 1
+            fill = f"url(#pmMiss{gid})"
+            word = "miss"
+            # A miss whose top sits on the dashed line gets its number inside the bar.
+            if abs(y(val) - prop_y) <= 14:
+                label_y = y(val) + 11
+                label_fill = "#FFE4E6"
+            else:
+                label_y = max(11, y(val) - 5)
+                label_fill = "#F4F8FF"
+        x = 4 + i * (inner / n) + (inner / n - bw) / 2
+        base = 0 if lo <= 0 else lo
+        y0, y1 = sorted((y(base), y(val)))
+        lab = f"{val:.0f}" if abs(val - round(val)) < 0.05 else f"{val:.1f}"
+        opp = str(g.get("opp") or "")[:4]
+        date = str(g.get("date") or "")
+        tip = f"vs {g.get('opp') or '—'} {date} · {lab} · {word} {fmt_line(ln)}"
+        bars.append(
+            f'<g><title>{esc(tip)}</title>'
+            f'<rect x="{x:.1f}" y="{y0:.1f}" width="{bw:.1f}" height="{max(y1 - y0, 1.5):.1f}" '
+            f'rx="4" fill="{fill}"/>'
+            f'<text x="{x + bw / 2:.1f}" y="{label_y:.1f}" text-anchor="middle" '
+            f'fill="{label_fill}" font-size="9" class="v">{esc(lab)}</text>'
+            f'<text x="{x + bw / 2:.1f}" y="{height - 16}" text-anchor="middle" fill="#9BAAC2" font-size="8" class="o">{esc(opp)}</text>'
+            f'<text x="{x + bw / 2:.1f}" y="{height - 5}" text-anchor="middle" fill="#6B7C96" font-size="7" class="d">{esc(date)}</text></g>'
+        )
+    avg = sum(vals) / len(vals)
+    rate = (hits / graded) if graded else 0
+    push_txt = f'<span>{pushes} push</span>' if pushes else ""
+    return (
+        f'<div class="pm-chart"><div class="pm-sum">'
+        f'<b class="{grade_class("A" if rate >= 0.55 else "F")}">{hits}/{graded or n}</b>'
+        f'<span>{rate * 100:.0f}% hit</span>'
+        f'{push_txt}'
+        f'<span>avg {avg:.1f}</span>'
+        f'<span class="ln">line {esc(fmt_line(ln))}</span>'
+        f'<span>{esc(market)}</span></div>'
+        f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="Hit rate by game">'
+        f'<defs>'
+        f'<linearGradient id="pmHit{gid}" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0%" stop-color="#10E8A0"/><stop offset="100%" stop-color="#059669"/>'
+        f'</linearGradient>'
+        f'<linearGradient id="pmMiss{gid}" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0%" stop-color="#FF4D6A"/><stop offset="100%" stop-color="#BE123C"/>'
+        f'</linearGradient></defs>'
+        f'<line class="axis" x1="0" x2="{width}" y1="{y(0 if lo <= 0 else lo):.1f}" y2="{y(0 if lo <= 0 else lo):.1f}"/>'
+        f'<line class="prop" x1="0" x2="{width - gutter}" y1="{prop_y:.1f}" y2="{prop_y:.1f}" '
+        f'stroke="#FFB830" stroke-width="1.4" stroke-dasharray="4 3"/>'
+        f'{"".join(bars)}'
+        f'<g class="pm-line-pill"><rect x="{width - 38}" y="{prop_y - 8:.1f}" width="36" height="16" rx="8" fill="#FFB830"/>'
+        f'<text x="{width - 20}" y="{prop_y + 3.5:.1f}" text-anchor="middle" fill="#3A2500" '
+        f'font-size="9" font-weight="700">{esc(fmt_line(ln))}</text></g>'
+        f'</svg>'
+        f'<div class="pm-legend"><i class="hit"></i> cleared <i class="miss"></i> missed '
+        f'<i class="push"></i> push <i class="prop"></i> line · older left</div></div>'
+    )
+
+
+def _sim_view(sim):
+    sim = sim if isinstance(sim, dict) else {}
+    prob = as_percent(sim.get("prob"))
+    runs = _int(sim.get("runs"))
+    median = _num(sim.get("median"))
+    p10, p90 = _num(sim.get("p10")), _num(sim.get("p90"))
+    return prob, runs, median, p10, p90, str(sim.get("src") or "")
+
+
+def sim_html(sim, line, note=""):
+    prob, runs, median, p10, p90, src = _sim_view(sim)
+    if prob is None and median is None:
+        body = '<div class="pm-muted">No sim on this prop yet. Run the 100k sim to price it.</div>'
+    else:
+        runs_txt = f"{runs:,} runs" if runs else "saved sim"
+        if runs and runs >= 100000:
+            runs_txt = "100k runs"
+        bits = []
+        if prob is not None:
+            bits.append(f'<div><small>Hit chance</small><b>{prob:.1f}%</b></div>')
+        if median is not None:
+            bits.append(f'<div><small>Median</small><b>{median:.1f}</b></div>')
+        bits.append(f'<div><small>Runs</small><b>{esc(runs_txt)}</b></div>')
+        band = ""
+        if p10 is not None and p90 is not None and p90 > p10:
+            ln = _num(line)
+            left = 0 if ln is None else max(0.0, min(100.0, (ln - p10) / (p90 - p10) * 100))
+            mid = 50 if median is None else max(0.0, min(100.0, (median - p10) / (p90 - p10) * 100))
+            band = (
+                f'<div class="pm-band" title="10th to 90th percentile">'
+                f'<i style="left:{left:.1f}%"></i><b style="left:{mid:.1f}%"></b>'
+                f'<span>{p10:.0f}</span><span>{p90:.0f}</span></div>'
+                f'<div class="pm-muted">Bar is the 10th–90th percentile. Tick is the median. '
+                f'Gold mark is the line.</div>'
+            )
+        src_html = f'<div class="pm-muted">{esc(src)}</div>' if src else ""
+        body = f'<div class="pm-metrics">{"".join(bits)}</div>{band}{src_html}'
+    note_html = f'<div class="pm-muted">{esc(note)}</div>' if note else ""
+    return f'<section class="pm-block"><h3>100k sim</h3>{body}{note_html}</section>'
+
+
+def prices_html(row, sim_prob=None, compare=True):
+    """Kalshi ask, Underdog line, and the best sportsbook price with edge.
+
+    compare=False when the slider has left the posted line: those quotes
+    belong to the original number, so edge and EV stay off the panel.
+    """
+    if not compare:
+        sim_prob = None
+    blocks = []
+    k = kalshi_of(row)
+    if k:
+        cents = _num(k.get("ask_cents")) or 0
+        implied = cents  # cents is already a percent price
+        edge = None if sim_prob is None else sim_prob - implied
+        edge_txt = "" if edge is None else (
+            f'<span class="pm-edge-pill">{edge:+.1f} pts</span>')
+        action = str(k.get("action") or "YES")
+        blocks.append(
+            f'<div><small>Kalshi {esc(action)}</small><b>{cents:.0f}¢</b>{edge_txt}</div>'
+        )
+    u = underdog_of(row)
+    if u:
+        line = u.get("line", u.get("point"))
+        side = u.get("side") or ("Higher" if _side_over(row.get("side")) else "Lower")
+        price = fmt_odds(u.get("price"))
+        blocks.append(
+            f'<div><small>Underdog</small><b>{esc(side)} {esc(fmt_line(line) or "—")}</b>'
+            f'<span>{esc(price)}</span></div>'
+        )
+    book = str(row.get("book") or "Book")
+    odds = fmt_odds(row.get("price")) or str(row.get("best odds") or "—")
+    ev = _num(row.get("ev")) if compare else None
+    ev_txt = "" if ev is None else f'<span class="{"up" if ev >= 0 else "down"}">{ev:+.1f}% EV</span>'
+    implied = implied_prob(row.get("price"))
+    edge = None
+    if compare and sim_prob is not None and implied is not None:
+        edge = sim_prob - implied * 100.0
+    edge_txt = "" if edge is None else f'<span class="pm-edge-pill">{edge:+.1f} pts</span>'
+    blocks.append(f'<div><small>{esc(book)}</small><b>{esc(odds)}</b>{edge_txt}{ev_txt}</div>')
+    note = "" if compare else (
+        '<div class="pm-muted">Prices are for the posted line. '
+        'Edge shows after a sim at the adjusted line.</div>')
+    return (f'<section class="pm-block"><h3>Price vs sim</h3>'
+            f'<div class="pm-prices">{"".join(blocks)}</div>{note}</section>')
+
+
+def grade_html(graded):
+    parts = "".join(
+        f'<li><span>{esc(p["label"])}</span><b>{p["score"]:.0f}</b><small>{esc(p["detail"])}</small></li>'
+        for p in graded.get("parts") or []
+    )
+    if not parts:
+        parts = "<li><span>Grade</span><b>—</b><small>Not enough to grade this matchup.</small></li>"
+    g = graded.get("grade") or "F"
+    return (
+        f'<section class="pm-block"><h3>Matchup grade</h3>'
+        f'<div class="pm-grade"><div class="pm-badge-lg {grade_class(g)}">{esc(g)}</div>'
+        f'<div><b>{graded.get("score", 0):.0f}</b><span>/ 100</span></div></div>'
+        f'<ul class="pm-parts">{parts}</ul></section>'
+    )
+
+
+def gates_html(row):
+    gates = row.get("gates") if isinstance(row.get("gates"), dict) else {}
+    order = ("Lineup", "Price", "Matchup", "Situation", "Risk")
+    cells = []
+    passed = 0
+    for name in order:
+        raw = gates.get(name)
+        state, detail = "na", ""
+        if isinstance(raw, (list, tuple)) and raw:
+            state = str(raw[0] or "na")
+            detail = str(raw[1] or "") if len(raw) > 1 else ""
+        if state == "pass":
+            passed += 1
+        cls = {"pass": "ok", "fail": "no", "pending": "wait"}.get(state, "na")
+        cells.append(f'<div class="gate {cls}" title="{esc(detail)}"><b>{esc(name)}</b><span>{esc(state)}</span></div>')
+    if not gates:
+        checks = row.get("profile_checks")
+        if isinstance(checks, list):
+            cells = []
+            passed = 0
+            for c in checks[:5]:
+                if not isinstance(c, dict):
+                    continue
+                state = str(c.get("status") or "na")
+                if state == "pass":
+                    passed += 1
+                cls = {"pass": "ok", "fail": "no", "pending": "wait"}.get(state, "na")
+                cells.append(
+                    f'<div class="gate {cls}" title="{esc(c.get("detail") or "")}">'
+                    f'<b>{esc(c.get("label") or "Check")}</b><span>{esc(state)}</span></div>'
+                )
+    return (
+        f'<section class="pm-block"><h3>5-gate verdict</h3>'
+        f'<div class="pm-gates">{"".join(cells)}</div>'
+        f'<div class="pm-muted">{passed} passing on this card. The engine still decides PLAY.</div></section>'
+    )
+
+
+def research_head(row, line, window_hit):
+    badge, tone = status_badge(row)
+    rate = window_hit or {}
+    rate_txt = "—" if not rate.get("n") else f"{rate['hits']}/{rate['n']} · {rate['rate'] * 100:.0f}%"
+    avg = rate.get("avg")
+    avg_txt = "" if avg is None else f" · avg {avg:.1f}"
+    return (
+        f'<header class="pm-head"><div>'
+        f'<div class="kicker">Better Bets AI · Research</div>'
+        f'<h2>{esc(_player(row))}</h2>'
+        f'<div class="sub">{esc(_matchup(row))}</div></div>'
+        f'<div class="badge sm {tone}">{esc(badge)}</div></header>'
+        f'<div class="pm-line-read"><b>{esc(str(row.get("side") or "Over"))} {esc(fmt_line(line))}</b>'
+        f' {esc(row.get("market") or "")}'
+        f'<span>{esc(rate_txt)}{esc(avg_txt)}</span></div>'
+    )
+
+
+def empty_html(title, body):
+    return f'<div class="pm-empty"><b>{esc(title)}</b><span>{esc(body)}</span></div>'
+
+
+def note_html(text):
+    return f'<div class="pm-note">{esc(text)}</div>'
+
+
+# ----- bet tracker -------------------------------------------------------
+
+def bet_profit(bet):
+    bet = bet if isinstance(bet, dict) else {}
+    result = str(bet.get("result") or "")
+    stake = _num(bet.get("stake")) or 0.0
+    if result == "win":
+        dec = decimal_odds(bet.get("price"))
+        if dec is None:
+            return 0.0
+        return stake * (dec - 1.0)
+    if result == "loss":
+        return -stake
+    return 0.0
+
+
+def _graded(bets):
+    out = []
+    for bet in bets or []:
+        if isinstance(bet, dict) and bet.get("result") in ("win", "loss", "push", "void"):
+            out.append(bet)
+    return out
+
+
+def streak_of(bets):
+    """Current streak from the front of the list (newest first)."""
+    kind = None
+    n = 0
+    for bet in bets or []:
+        if not isinstance(bet, dict):
+            continue
+        result = bet.get("result")
+        if result not in ("win", "loss"):
+            if result in ("push", "void", None, ""):
+                continue
+            break
+        if kind is None:
+            kind = result
+        if result != kind:
+            break
+        n += 1
+    if not n:
+        return "—"
+    return f'{"W" if kind == "win" else "L"}{n}'
+
+
+def _group(bets, key):
+    groups = {}
+    for bet in _graded(bets):
+        if bet.get("result") not in ("win", "loss", "push"):
+            continue
+        name = str(bet.get(key) or "—") or "—"
+        bucket = groups.setdefault(name, {"name": name, "w": 0, "l": 0, "p": 0, "profit": 0.0, "staked": 0.0})
+        result = bet.get("result")
+        stake = _num(bet.get("stake")) or 0.0
+        bucket[{"win": "w", "loss": "l", "push": "p"}[result]] += 1
+        bucket["profit"] += bet_profit(bet)
+        bucket["staked"] += stake
+    rows = list(groups.values())
+    for row in rows:
+        row["roi"] = (row["profit"] / row["staked"]) if row["staked"] else None
+        row["n"] = row["w"] + row["l"] + row["p"]
+    rows.sort(key=lambda r: r["profit"], reverse=True)
+    return rows
+
+
+def tracker_stats(bets, clv_avg=None):
+    """Net profit, ROI, record, streak, and CLV, plus sport/market/side splits."""
+    bets = [b for b in (bets or []) if isinstance(b, dict)]
+    done = [b for b in _graded(bets) if b.get("result") in ("win", "loss", "push")]
+    wins = sum(1 for b in done if b.get("result") == "win")
+    losses = sum(1 for b in done if b.get("result") == "loss")
+    pushes = sum(1 for b in done if b.get("result") == "push")
+    profit = sum(bet_profit(b) for b in done)
+    staked = sum(_num(b.get("stake")) or 0.0 for b in done)
+    clv_vals = [_num(b.get("clv")) for b in done]
+    clv_vals = [v for v in clv_vals if v is not None]
+    if clv_avg is None and clv_vals:
+        clv_avg = sum(clv_vals) / len(clv_vals)
+    curve = []
+    running = 0.0
+    # Curve is oldest first so it reads left to right.
+    for bet in reversed(done):
+        running += bet_profit(bet)
+        curve.append(running)
+    return {
+        "n": len(bets),
+        "open": sum(1 for b in bets if b.get("result") not in ("win", "loss", "push", "void")),
+        "profit": profit,
+        "roi": (profit / staked) if staked else None,
+        "staked": staked,
+        "record": f"{wins}-{losses}" + (f"-{pushes}" if pushes else ""),
+        "wins": wins,
+        "losses": losses,
+        "pushes": pushes,
+        "streak": streak_of(bets),
+        "clv": clv_avg,
+        "clv_n": len(clv_vals),
+        "by_sport": _group(done, "sport"),
+        "by_market": _group(done, "market"),
+        "by_side": _group(done, "side"),
+        "curve": curve,
+    }
+
+
+def _money(n):
+    """Sign before the dollar sign: +$49.19 and -$9.25, not $+49.19."""
+    v = _num(n) or 0.0
+    sign = "+" if v >= 0 else "-"
+    amount = abs(v)
+    if amount >= 100:
+        return f"{sign}${amount:,.0f}"
+    return f"{sign}${amount:,.2f}"
+
+
+def profit_svg(curve):
+    if len(curve) < 2:
+        return ""
+    width, height = 360, 92
+    lo, hi = min(curve + [0]), max(curve + [0])
+    if hi - lo < 1:
+        hi = lo + 1
+    def x(i):
+        return 6 + i * (width - 12) / (len(curve) - 1)
+    def y(v):
+        return 10 + (hi - v) / (hi - lo) * (height - 24)
+    pts = " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(curve))
+    color = "#10b981" if curve[-1] >= 0 else "#ef4444"
+    zero = y(0)
+    return (
+        f'<svg class="pm-spark" viewBox="0 0 {width} {height}" role="img" aria-label="Profit curve">'
+        f'<line x1="0" x2="{width}" y1="{zero:.1f}" y2="{zero:.1f}" stroke="rgba(148,163,184,.35)"/>'
+        f'<polyline fill="none" stroke="{color}" stroke-width="2.4" points="{pts}"/></svg>'
+    )
+
+
+def _break_html(title, rows):
+    if not rows:
+        return ""
+    body = []
+    for row in rows[:8]:
+        roi = "—" if row["roi"] is None else f'{row["roi"] * 100:+.0f}%'
+        body.append(
+            f'<div class="br"><span>{esc(row["name"])}</span>'
+            f'<span>{row["w"]}-{row["l"]}</span>'
+            f'<b class="{"up" if row["profit"] >= 0 else "down"}">{_money(row["profit"])}</b>'
+            f'<span>{esc(roi)}</span></div>'
+        )
+    return f'<section class="pm-block"><h3>{esc(title)}</h3><div class="pm-break">{"".join(body)}</div></section>'
+
+
+def tracker_html(stats):
+    roi = "—" if stats["roi"] is None else f'{stats["roi"] * 100:+.1f}%'
+    clv = "—" if stats["clv"] is None else f'{stats["clv"]:+.1f} pts'
+    tiles = [
+        ("Net profit", _money(stats["profit"]), "up" if stats["profit"] >= 0 else "down"),
+        ("ROI", roi, "up" if (stats["roi"] or 0) >= 0 else "down"),
+        ("Record", stats["record"] or "0-0", ""),
+        ("Streak", stats["streak"], ""),
+        ("CLV", clv, "up" if (stats["clv"] or 0) >= 0 else "down"),
+    ]
+    kpis = "".join(
+        f'<div class="kpi {cls}"><small>{esc(lab)}</small><b>{esc(val)}</b></div>'
+        for lab, val, cls in tiles
+    )
+    clv_note = "" if not stats["clv_n"] else f' · CLV on {stats["clv_n"]} graded'
+    return (
+        f'<div class="pm-kpis">{kpis}</div>'
+        f'{profit_svg(stats["curve"])}'
+        f'<div class="pm-muted">{stats["n"]} bets · {stats["open"]} open · '
+        f'{stats["wins"]} wins, {stats["losses"]} losses{clv_note}</div>'
+        f'{_break_html("By league", stats["by_sport"])}'
+        f'{_break_html("By market", stats["by_market"])}'
+        f'{_break_html("By side", stats["by_side"])}'
+    )
+
+
+def as_bet(row, stake=10):
+    """A tracked prop in the same shape as a props_bets row, still open."""
+    row = row if isinstance(row, dict) else {}
+    return {
+        "sport": row.get("sport") or "",
+        "market": row.get("market") or "",
+        "selection": _player(row),
+        "side": row.get("side") or "",
+        "point": row.get("point"),
+        "price": _int(row.get("price")) or -110,
+        "stake": stake,
+        "book": row.get("book") or "",
+        "game": row.get("game") or "",
+        "result": None,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "source": "track",
+    }
+
+
+# ----- sample slate (layout + offline demo) ------------------------------
+
+_OPP = {
+    "NBA": ["MIA", "PHI", "MIL", "DET", "CLE", "ORL", "ATL", "CHI", "TOR", "IND", "BKN", "SAC"],
+    "NHL": ["TOR", "FLA", "VGK", "NYR", "BOS", "DAL", "CAR", "COL", "WPG", "MIN"],
+    "NFL": ["BUF", "BAL", "DET", "SF", "PHI", "DAL", "MIA", "CIN", "GB", "LAC"],
+    "MLB": ["SF", "SD", "ARI", "COL", "CHC", "ATL", "NYM", "PHI", "SEA", "NYY"],
+}
+
+
+def _build_games(rng, n, mean, sd, h2h, mate, mate_boost):
+    games = []
+    start = datetime(2025, 11, 2)
+    for i in range(n):
+        home = (i % 5) in (0, 1, 2)
+        rest = (0, 1, 1, 2, 2, 3, 4)[i % 7]
+        h2h_game = i % 6 == 0
+        mate_off = i % 5 == 4
+        mu = mean + (1.1 if home else -0.7)
+        mu += -1.6 if rest == 0 else 0.4 if rest >= 2 else 0
+        if mate_off:
+            mu += mate_boost
+        val = max(0, int(round(rng.gauss(mu, sd))))
+        games.append({
+            "opp": h2h if h2h_game else rng.choice(_OPP["NBA"]),
+            "value": val,
+            "home": home,
+            "rest": rest,
+            "date": (start + timedelta(days=i * 2)).strftime("%-m/%-d"),
+            "h2h": h2h_game,
+            "mate_off": mate_off,
+            "mate": mate,
+            "season": 2025 if i < 4 else 2026,
+        })
+    return games
+
+
+def _spec_row(spec, games):
+    price = spec["price"]
+    dec = decimal_odds(price) or 1.91
+    prob = spec["prob"]
+    ev = round((prob / 100.0 * dec - 1) * 100, 1)
+    side = spec.get("side") or "Over"
+    line = spec["line"]
+    last = games[-10:]
+    marks = [is_hit(g["value"], line, side) for g in last]
+    hits = sum(1 for m in marks if m)
+    avg = sum(g["value"] for g in last) / len(last)
+    gates = {
+        "Lineup": ("pass", "Active, usual minutes"),
+        "Price": ("pass" if ev >= 2.5 else "fail", f"{ev:+.1f}% EV at {fmt_odds(price)}"),
+        "Matchup": ("pass" if hits >= 6 else "fail", f"L10 {hits}/10"),
+        "Situation": ("pass" if spec.get("rest", 1) else "fail",
+                      "Rested" if spec.get("rest", 1) else "Back-to-back"),
+        "Risk": ("pass", "No injury flag"),
+    }
+    if spec.get("cold"):
+        gates["Matchup"] = ("fail", "Cold vs this defense")
+        gates["Price"] = ("fail", "Price is short")
+    return {
+        "sport": spec["sport"],
+        "event_id": spec["event"],
+        "selection": spec["player"],
+        "player/team": spec["player"],
+        "team": spec["team"],
+        "abbr": spec["abbr"],
+        "game": spec["game"],
+        "home_team": spec["home_team"],
+        "away_team": spec["away_team"],
+        "home": spec.get("home", True),
+        "market": spec["market"],
+        "side": side,
+        "point": line,
+        "price": price,
+        "best odds": fmt_odds(price),
+        "book": spec.get("book", "FanDuel"),
+        "prob": prob,
+        "ev": ev,
+        "edge_pp": round(prob - (implied_prob(price) or 0) * 100, 1),
+        "rest_days": spec.get("rest", 2),
+        "rest": spec.get("rest", 2),
+        "exp_min": spec.get("exp_min"),
+        "teammate": spec.get("mate") or "",
+        "_def_rank": spec["def_rank"],
+        "_def_rank_of": spec.get("def_of", 30),
+        "l10_marks": marks,
+        "recent_rate": hits / 10,
+        "recent_n": 10,
+        "pm_games": games,
+        "sim": {
+            "prob": spec["sim"],
+            "runs": 100000,
+            "median": spec.get("median", round(sum(g["value"] for g in games[-10:]) / 10, 1)),
+            "p10": spec.get("p10"),
+            "p90": spec.get("p90"),
+            "src": "full rosters",
+        },
+        "model": {"prob": spec.get("model", spec["sim"] - 1), "n": 40, "kind": "player"},
+        "kalshi": {"action": "YES" if side == "Over" else "NO",
+                   "ask_cents": spec["kalshi"], "depth": 120},
+        "underdog": {"line": spec.get("ud_line", line), "side": "Higher" if side == "Over" else "Lower",
+                     "price": spec.get("ud_price", price)},
+        "gates": gates,
+        "book_lines": [
+            {"book": "FanDuel", "line": line, "price": price, "fair": prob - 2, "sharp": False},
+            {"book": "Underdog", "line": spec.get("ud_line", line), "price": spec.get("ud_price", price),
+             "fair": prob - 3, "sharp": False},
+        ],
+        "form": {"opp": spec["opp"], "venue_lbl": "Home" if spec.get("home", True) else "Away"},
+        "alerts": spec.get("alerts") or "",
+        "verdict": "PLAY" if ev >= 2.5 and hits >= 6 and not spec.get("cold") else "NO",
+    }
+
+
+def sample_slate():
+    """A full multi-league board with real-looking logs. Not live odds."""
+    specs = [
+        dict(sport="NBA", player="Jayson Tatum", team="Boston Celtics", abbr="BOS", opp="NYK",
+             game="New York Knicks @ Boston Celtics", home_team="Boston Celtics",
+             away_team="New York Knicks", home=True, event="pm-bos-nyk", market="Points",
+             line=27.5, price=-115, prob=61, sim=63.4, model=62.0, def_rank=24, rest=2,
+             exp_min=36, mate="Jaylen Brown", mean=30.4, sd=5.5, kalshi=54, median=29.0,
+             p10=19, p90=41, book="FanDuel"),
+        dict(sport="NBA", player="Jayson Tatum", team="Boston Celtics", abbr="BOS", opp="NYK",
+             game="New York Knicks @ Boston Celtics", home_team="Boston Celtics",
+             away_team="New York Knicks", home=True, event="pm-bos-nyk", market="Rebounds",
+             line=8.5, price=-125, prob=58, sim=57.0, model=56.0, def_rank=18, rest=2,
+             exp_min=36, mate="Jaylen Brown", mean=8.8, sd=2.4, kalshi=57, median=9,
+             p10=5, p90=13, book="DraftKings"),
+        dict(sport="NBA", player="Nikola Jokic", team="Denver Nuggets", abbr="DEN", opp="LAL",
+             game="Los Angeles Lakers @ Denver Nuggets", home_team="Denver Nuggets",
+             away_team="Los Angeles Lakers", home=True, event="pm-lal-den", market="Rebounds",
+             line=12.5, price=-155, prob=64, sim=66.0, model=65.0, def_rank=26, rest=3,
+             exp_min=35, mate="Jamal Murray", mean=13.4, sd=3.1, kalshi=61, median=13,
+             p10=8, p90=18, book="FanDuel"),
+        dict(sport="NBA", player="Giannis Antetokounmpo", team="Milwaukee Bucks", abbr="MIL", opp="PHI",
+             game="Milwaukee Bucks @ Philadelphia 76ers", home_team="Philadelphia 76ers",
+             away_team="Milwaukee Bucks", home=False, event="pm-mil-phi", market="Pts+Reb+Ast",
+             line=46.5, price=125, prob=52, sim=54.0, model=53.0, def_rank=11, rest=1,
+             exp_min=34, mate="Damian Lillard", mean=45.2, sd=7.0, kalshi=46, median=45,
+             p10=33, p90=58, book="BetMGM"),
+        dict(sport="NBA", player="Shai Gilgeous-Alexander", team="Oklahoma City Thunder", abbr="OKC",
+             opp="MIN", game="Minnesota Timberwolves @ Oklahoma City Thunder",
+             home_team="Oklahoma City Thunder", away_team="Minnesota Timberwolves", home=True,
+             event="pm-min-okc", market="Points", line=31.5, price=-135, prob=57, sim=59.0,
+             model=58.0, def_rank=8, rest=2, exp_min=34, mate="Jalen Williams", mean=31.8, sd=6.0,
+             kalshi=58, median=32, p10=21, p90=43, book="FanDuel"),
+        dict(sport="NHL", player="Connor McDavid", team="Edmonton Oilers", abbr="EDM", opp="CGY",
+             game="Calgary Flames @ Edmonton Oilers", home_team="Edmonton Oilers",
+             away_team="Calgary Flames", home=True, event="pm-cgy-edm", market="Points",
+             line=1.5, price=-140, prob=66, sim=68.0, model=67.0, def_rank=27, rest=2,
+             exp_min=22, mate="Leon Draisaitl", mean=1.7, sd=0.9, kalshi=60, median=2,
+             p10=0, p90=3, book="FanDuel", def_of=32),
+        dict(sport="NHL", player="Auston Matthews", team="Toronto Maple Leafs", abbr="TOR", opp="BOS",
+             game="Toronto Maple Leafs @ Boston Bruins", home_team="Boston Bruins",
+             away_team="Toronto Maple Leafs", home=False, event="pm-tor-bos", market="Shots on Goal",
+             line=3.5, price=105, prob=48, sim=47.0, model=49.0, def_rank=3, rest=0,
+             exp_min=20, mate="Mitch Marner", mean=3.2, sd=1.4, kalshi=52, median=3,
+             p10=1, p90=6, book="DraftKings", cold=True, def_of=32,
+             alerts="😴 Back-to-back"),
+        dict(sport="NFL", player="Travis Kelce", team="Kansas City Chiefs", abbr="KC", opp="BUF",
+             game="Buffalo Bills @ Kansas City Chiefs", home_team="Kansas City Chiefs",
+             away_team="Buffalo Bills", home=True, event="pm-buf-kc", market="Receptions",
+             line=5.5, price=-118, prob=59, sim=60.0, model=58.5, def_rank=20, rest=7,
+             exp_min=None, mate="Patrick Mahomes", mean=6.1, sd=2.2, kalshi=55, median=6,
+             p10=3, p90=10, book="FanDuel", def_of=32),
+        dict(sport="MLB", player="Shohei Ohtani", team="Los Angeles Dodgers", abbr="LAD", opp="SF",
+             game="San Francisco Giants @ Los Angeles Dodgers", home_team="Los Angeles Dodgers",
+             away_team="San Francisco Giants", home=True, event="pm-sf-lad", market="Hits",
+             line=1.5, price=-125, prob=56, sim=57.5, model=55.0, def_rank=16, rest=1,
+             exp_min=None, mate="Mookie Betts", mean=1.6, sd=1.0, kalshi=53, median=2,
+             p10=0, p90=3, book="FanDuel"),
+        dict(sport="NBA", player="RJ Barrett", team="Toronto Raptors", abbr="TOR", opp="BOS",
+             game="Toronto Raptors @ Boston Celtics", home_team="Boston Celtics",
+             away_team="Toronto Raptors", home=False, event="pm-tor-bos-nba", market="Points",
+             line=19.5, price=140, prob=44, sim=43.0, model=45.0, def_rank=2, rest=0,
+             exp_min=30, mate="Scottie Barnes", mean=16.4, sd=5.0, kalshi=49, median=16,
+             p10=8, p90=26, book="BetMGM", cold=True, alerts="Questionable — ankle"),
+    ]
+    rows = []
+    for i, spec in enumerate(specs):
+        rng = random.Random(1100 + i * 17)
+        games = _build_games(rng, 18, spec["mean"], spec["sd"], spec["opp"], spec["mate"],
+                             1.5 if spec["market"] != "Points" else 2.4)
+        # Retag opponents to the sport's pool, keeping head-to-head games.
+        pool = _OPP.get(spec["sport"], _OPP["NBA"])
+        for g in games:
+            if not g["h2h"]:
+                g["opp"] = pool[rng.randrange(len(pool))]
+            else:
+                g["opp"] = spec["opp"]
+        # Push cold specs under the line more often so the grade separates.
+        if spec.get("cold"):
+            for g in games:
+                if rng.random() < 0.72:
+                    g["value"] = max(0, int(g["value"] * 0.72))
+        rows.append(_spec_row(spec, games))
+    return rows
+
+
+def sample_bets():
+    """A graded book so the tracker has profit, ROI, streak, and CLV."""
+    book = [
+        ("NBA", "Points", "Over", -115, 25, "win", 2.4),
+        ("NBA", "Points", "Over", -110, 20, "win", 1.1),
+        ("NHL", "Shots on Goal", "Over", 105, 15, "win", 3.0),
+        ("NBA", "Rebounds", "Over", -140, 30, "loss", -1.2),
+        ("NFL", "Receptions", "Over", -118, 20, "win", 0.8),
+        ("MLB", "Hits", "Over", -125, 10, "loss", -0.4),
+        ("NBA", "Pts+Reb+Ast", "Over", 120, 15, "win", 4.2),
+        ("NHL", "Points", "Over", -140, 25, "loss", -2.0),
+        ("NBA", "Points", "Under", -110, 20, "win", 1.5),
+        ("NFL", "Receptions", "Over", -105, 20, "push", 0.0),
+        ("MLB", "Hits", "Over", 115, 10, "loss", -3.1),
+        ("NBA", "Rebounds", "Over", -130, 20, "win", 0.6),
+    ]
+    out = []
+    now = datetime.now(timezone.utc)
+    for i, (sport, market, side, price, stake, result, clv) in enumerate(book):
+        out.append({
+            "sport": sport, "market": market, "side": side, "price": price,
+            "stake": stake, "result": result, "clv": clv, "book": "FanDuel",
+            "selection": "Sample", "created_at": (now - timedelta(days=i)).isoformat(),
+        })
+    return out
+
+
+THEME_CSS = """
+:root {
+  --night: #070B14;
+  --rink: #0C1425;
+  --rink2: #142038;
+  --chalk: #F4F8FF;
+  --fog: #9BAAC2;
+  --hit: #10E8A0;
+  --miss: #FF4D6A;
+  --heat: #FFD166;
+  --gold: #FFB830;
+  --line: rgba(148, 178, 224, .22);
+}
+[data-testid="stAppViewContainer"] {
+  background:
+    radial-gradient(75% 28% at 50% -6%, rgba(16, 232, 160, 0.11), transparent 65%),
+    radial-gradient(45% 22% at 85% 4%, rgba(56, 189, 248, 0.07), transparent 60%),
+    #070B14;
+}
+[data-testid="stHeader"], [data-testid="stSidebar"] {background: #070B14;}
+"""
+
+
+CSS = """
+.pm {color: #F4F8FF; font-family: "DM Sans", "Barlow", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums; border-top: none !important;}
+.pm * {box-sizing: border-box;}
+.pm h2, .pm h3, .pm-badge-lg, .badge, .kpi b {
+  font-family: "Barlow Condensed", "Barlow", sans-serif;}
+.pm-note {background: linear-gradient(180deg, #142038 0%, #0C1425 100%);
+  border: 1px solid rgba(148,178,224,.22); border-radius: 14px;
+  padding: 10px 12px; color: #9BAAC2; font-size: 13px; margin: 0 0 10px;}
+.pm-empty {background: linear-gradient(180deg, #142038 0%, #0C1425 100%);
+  border: 1px dashed rgba(148,178,224,.35); border-radius: 18px;
+  padding: 18px 14px; color: #9BAAC2; display: flex; flex-direction: column; gap: 4px;}
+.pm-empty b {color: #F4F8FF; font-weight: 600;}
+.pm-card, .pm-block, .pm-chart, .kpi {
+  background: linear-gradient(180deg, #142038 0%, #0C1425 100%);
+  border: 1px solid rgba(148, 178, 224, 0.22);
+  border-radius: 18px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);}
+.pm-card {padding: 12px 12px 10px; margin: 0 0 8px; min-width: 0;}
+.pm-card header {display: flex; justify-content: space-between; gap: 8px; align-items: flex-start;}
+.pm-card .who {min-width: 0;}
+.pm-card .name {font-weight: 700; font-size: 16px; letter-spacing: -.01em; color: #F4F8FF;
+  overflow-wrap: anywhere;}
+.pm-card .sub, .pm-head .sub {color: #9BAAC2; font-size: 12.5px; margin-top: 2px; overflow-wrap: anywhere;}
+.pm-star {color: #FFD166; margin-left: 4px;}
+.badge, .pm-badge-lg {flex: 0 0 auto; text-align: center; font-weight: 800;
+  border-radius: 10px; border: 1px solid transparent; letter-spacing: .02em;}
+.badge {min-width: 36px; font-size: 14px; padding: 4px 7px;}
+.pm-badge-lg {min-width: 64px; min-height: 64px; width: auto !important; height: auto !important;
+  font-size: 32px; line-height: 1; padding: 8px 10px; border-radius: 14px;
+  display: inline-flex; align-items: center; justify-content: center;}
+.badge.sm {font-size: 12px; font-weight: 700;}
+.badge.ga, .pm-badge-lg.ga {background: rgba(16,232,160,.16); color: #4ADE80;
+  border-color: rgba(16,232,160,.52); box-shadow: 0 0 14px rgba(16,232,160,.22);}
+.badge.gb, .pm-badge-lg.gb {background: rgba(56,189,248,.14); color: #7DD3FC;
+  border-color: rgba(56,189,248,.45); box-shadow: 0 0 12px rgba(56,189,248,.18);}
+.badge.gc, .pm-badge-lg.gc {background: rgba(255,184,48,.16); color: #FFD166;
+  border-color: rgba(255,184,48,.50); box-shadow: 0 0 12px rgba(255,184,48,.18);}
+.badge.gd, .pm-badge-lg.gd {background: rgba(251,146,60,.15); color: #FDBA74;
+  border-color: rgba(251,146,60,.45);}
+.badge.gf, .pm-badge-lg.gf {background: rgba(255,77,106,.16); color: #FDA4AF;
+  border-color: rgba(255,77,106,.48); box-shadow: 0 0 12px rgba(255,77,106,.18);}
+.badge.ok {background: rgba(16,232,160,.16); color: #4ADE80; border-color: rgba(16,232,160,.45);}
+.badge.warn {background: rgba(255,184,48,.16); color: #FFD166; border-color: rgba(255,184,48,.45);}
+.badge.bad {background: rgba(255,77,106,.16); color: #FDA4AF; border-color: rgba(255,77,106,.45);}
+.pm .edge, .pm-edge-pill {height: auto !important; overflow: visible !important; margin-top: 0 !important;
+  display: inline-flex !important; align-items: center; width: auto !important;
+  padding: 1px 7px; border-radius: 999px; background: rgba(255,184,48,.16); color: #FFD166 !important;
+  border: 1px solid rgba(255,184,48,.45); font-size: 11px; font-weight: 700; line-height: 1.35;}
+.pm .kx, .pm-kx-pill {display: inline-flex !important; align-items: center; width: auto !important;
+  height: auto !important; margin: 0 !important; padding: 1px 7px !important; border-radius: 999px;
+  background: rgba(56,189,248,.14) !important; color: #7DD3FC !important;
+  border: 1px solid rgba(56,189,248,.45) !important; font-size: 11px; font-weight: 700; line-height: 1.35;
+  box-shadow: none !important;}
+.pm-card .mkt {margin-top: 8px; font-size: 13.5px; color: #F4F8FF; display: flex; flex-wrap: wrap;
+  gap: 6px; align-items: center;}
+.pm-card .mkt b {font-size: 16px; color: #F4F8FF;}
+.pm-card .side {color: #9BAAC2; text-transform: uppercase; font-size: 11px; letter-spacing: .04em;}
+.pm-card .odds {margin-left: auto; font-weight: 700; color: #FFD166;}
+.pm-card .book {color: #9BAAC2; font-size: 12px;}
+.pm-card .strip {display: flex; align-items: center; gap: 8px; margin-top: 8px; min-width: 0;}
+.pm-card .strip b {font-size: 15px; color: #F4F8FF;}
+.pm-card .strip span {color: #9BAAC2; font-size: 12px;}
+.pm-dots {display: inline-flex; gap: 3px; flex-wrap: nowrap;}
+.pm-dots i {width: 9px; height: 9px; border-radius: 50%; display: inline-block;}
+.pm-dots i.hit, .pm-legend i.hit {background: #10E8A0; box-shadow: 0 0 6px rgba(16,232,160,.55);}
+.pm-dots i.miss, .pm-legend i.miss {background: #FF4D6A; box-shadow: 0 0 6px rgba(255,77,106,.45);}
+.pm-dots i.push, .pm-legend i.push {background: #64748B;}
+.pm-card .nums {display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center;
+  margin-top: 8px; font-size: 12.5px; color: #9BAAC2;}
+.pm-card .nums .up, .up {color: #4ADE80;}
+.pm-card .nums .down, .down {color: #FDA4AF;}
+.pm-head {display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; margin-bottom: 6px;}
+.pm-head h2 {margin: 0; font-size: 26px; line-height: 1.1; letter-spacing: -.02em; overflow-wrap: anywhere;}
+.pm-head .kicker {color: #4ADE80; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; font-weight: 700;}
+.pm-line-read {display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; margin: 4px 0 8px; color: #F4F8FF;}
+.pm-line-read b {font-size: 18px; color: #F4F8FF;}
+.pm-line-read span {color: #9BAAC2; font-size: 13px;}
+.pm-chart {padding: 10px 10px 8px; margin: 8px 0;}
+.pm-sum {display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: baseline; font-size: 13px; color: #9BAAC2; margin-bottom: 4px;}
+.pm-sum b {font-size: 18px; color: #F4F8FF;}
+.pm-sum .ln {color: #FFD166;}
+.pm-chart svg {width: 100%; height: auto; display: block;}
+.pm-chart text.v {fill: #e8eef7; font-size: 9px; font-family: "DM Sans", system-ui, sans-serif;}
+.pm-chart text.o {fill: #93a0b5; font-size: 8px; font-family: "DM Sans", system-ui, sans-serif;}
+.pm-chart text.d {fill: #64748b; font-size: 7px; font-family: "DM Sans", system-ui, sans-serif;}
+.pm-chart .axis {stroke: rgba(148,163,184,.25); stroke-width: 1;}
+.pm-chart .prop {stroke: #f5b942; stroke-width: 1.4; stroke-dasharray: 4 3;}
+.pm-legend {display: flex; gap: 8px; align-items: center; color: #93a0b5; font-size: 11px; margin-top: 4px;}
+.pm-legend i {width: 8px; height: 8px; border-radius: 2px; display: inline-block;}
+.pm-legend i.prop {background: transparent; border-top: 2px dashed #f5b942; width: 14px; height: 0; border-radius: 0;}
+.pm-block {padding: 12px; margin: 8px 0;}
+.pm-block h3 {margin: 0 0 8px; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: #9BAAC2; font-weight: 700;}
+.pm-grade {display: flex; align-items: center; gap: 12px; margin-bottom: 8px;}
+.pm-grade b {font-size: 22px; color: #F4F8FF;}
+.pm-grade span {color: #9BAAC2;}
+.pm-parts {list-style: none; margin: 0; padding: 0;}
+.pm-parts li {display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px;
+  padding: 6px 0; border-top: 1px solid rgba(148,163,184,.16); font-size: 13px;}
+.pm-parts small {grid-column: 1 / -1; color: #6B7C96;}
+.pm-metrics, .pm-prices {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;}
+.pm-metrics div, .pm-prices div {background: rgba(7,11,20,.45); border-radius: 10px; padding: 8px; min-width: 0;}
+.pm-metrics small, .pm-prices small {display: block; color: #9BAAC2; font-size: 11px;}
+.pm-metrics b, .pm-prices b {font-size: 16px; display: block; overflow-wrap: anywhere; color: #F4F8FF;}
+.pm-prices span {display: block; font-size: 12px;}
+.pm-band {position: relative; height: 10px; margin: 12px 8px 22px; background: #161f30; border-radius: 99px;}
+.pm-band i {position: absolute; top: -3px; width: 2px; height: 16px; background: #f5b942;}
+.pm-band b {position: absolute; top: -2px; width: 8px; height: 14px; margin-left: -4px; border-radius: 2px; background: #e8eef7;}
+.pm-band span {position: absolute; top: 14px; font-size: 11px; color: #93a0b5;}
+.pm-band span:last-child {right: 0;}
+.pm-muted {color: #6B7C96; font-size: 12px; margin-top: 6px;}
+.pm-gates {display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px;}
+.gate {background: rgba(7,11,20,.45); border-radius: 10px; padding: 8px 4px; text-align: center; min-width: 0;}
+.gate b {display: block; font-size: 11px; font-weight: 700;}
+.gate span {font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: #9BAAC2;}
+.gate.ok b {color: #4ADE80;} .gate.no b {color: #FDA4AF;} .gate.wait b {color: #FFD166;}
+.pm-kpis {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 4px 0 8px;}
+.kpi {padding: 10px 12px; min-width: 0;}
+.kpi small {display: block; color: #9BAAC2; font-size: 11px; letter-spacing: .04em; text-transform: uppercase;}
+.kpi b {font-size: 22px; letter-spacing: -.02em; color: #F4F8FF;}
+.kpi.up b {color: #4ADE80;} .kpi.down b {color: #FDA4AF;}
+.pm-spark {width: 100%; height: auto; display: block; margin: 4px 0 8px;}
+.pm-break {display: flex; flex-direction: column;}
+.br {display: grid; grid-template-columns: minmax(0, 1.4fr) auto auto auto; gap: 8px; align-items: center;
+  padding: 7px 0; border-top: 1px solid rgba(148,163,184,.16); font-size: 13px;}
+.br span:first-child {overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+@media (min-width: 800px) {
+  .pm-kpis {grid-template-columns: repeat(5, minmax(0, 1fr));}
+}
+@media (max-width: 700px) {
+  .st-key-pm_grid [data-testid="stHorizontalBlock"] {flex-direction: column !important;}
+  .st-key-pm_grid [data-testid="stColumn"] {width: 100% !important; flex: 1 1 100% !important; min-width: 0 !important;}
+  .st-key-pm_grid [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] {flex-direction: row !important;}
+  .st-key-pm_grid [class*="st-key-btnrow"] [data-testid="stColumn"] {
+    width: auto !important; flex: 1 1 0 !important; min-width: 0 !important;}
+  .st-key-pm_split [data-testid="stHorizontalBlock"] {flex-direction: column !important;}
+  .st-key-pm_split [data-testid="stColumn"] {width: 100% !important; flex: 1 1 auto !important; min-width: 0 !important;}
+  .pm-metrics, .pm-prices {grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 6px !important;}
+  .pm-metrics div, .pm-prices div {padding: 8px 6px;}
+  .pm-metrics b, .pm-prices b {font-size: 15px;}
+  .pm-gates {grid-template-columns: repeat(3, minmax(0, 1fr));}
+  .pm-head h2 {font-size: 22px;}
+  .pm-kpis .kpi:last-child:nth-child(odd) {grid-column: 1 / -1;}
+}
+[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] > div {
+  flex-wrap: wrap !important; overflow: visible !important;
+  mask-image: none !important; -webkit-mask-image: none !important; gap: 6px !important;}
+[data-testid="stMain"]:has(.pm) .block-container {max-width: 1080px;}
+.st-key-pm_filters [data-testid="stWidgetLabel"] {padding: 0 !important; margin: 0 !important;}
+.st-key-pm_filters [data-testid="stWidgetLabel"] p {font-size: 12px !important; color: #9BAAC2 !important; margin: 0 !important;}
+.st-key-pm_filters [data-testid="stElementContainer"] {margin-bottom: -6px;}
+[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[aria-checked="true"],
+[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[aria-pressed="true"],
+[data-testid="stMain"]:has(.pm) .stButton button[kind="primary"] {
+  background: linear-gradient(90deg, #10E8A0, #00D4B8) !important;
+  border-color: transparent !important;
+  box-shadow: 0 0 14px rgba(16, 232, 160, 0.28) !important;}
+[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[aria-checked="true"] p,
+[data-testid="stMain"]:has(.pm) .stButton button[kind="primary"] p {color: #031A12 !important;}
+[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]) [data-testid="stHorizontalBlock"] {
+  flex-direction: row !important; flex-wrap: nowrap !important; gap: 6px !important; align-items: center !important;}
+[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]) [data-testid="stColumn"]:first-child {
+  flex: 0 0 44px !important; width: 44px !important; max-width: 44px !important; min-width: 44px !important;}
+[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]) [data-testid="stColumn"]:not(:first-child) {
+  flex: 1 1 0 !important; width: auto !important; min-width: 0 !important;}
+.st-key-pm_grid [class*="st-key-btnrow"] {margin-top: -4px; margin-bottom: 8px;}
+"""
