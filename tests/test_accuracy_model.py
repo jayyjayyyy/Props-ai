@@ -40,7 +40,7 @@ def test_nhl_counting_grid_excludes_shootout():
 def test_empty_net_sequential_mean():
     rng = np.random.default_rng(4)
     margin = rng.choice([-3, -2, -1, 1, 2, 3], 40000, p=[.1, .15, .25, .25, .15, .1])
-    h, a = nhl.empty_net_goals(margin, rng, 0.40)
+    h, a, _, _ = nhl.empty_net_goals(margin, rng, 0.40)
     assert abs((h + a).mean() - 0.40) < 0.04
     assert np.all(h[margin < -2] == 0) and np.all(a[margin > 2] == 0)
 

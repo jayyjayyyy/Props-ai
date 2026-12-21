@@ -267,14 +267,19 @@ def empty_net_goals(margin, rng, eng_target, p_pull1=0.95, p_pull2=0.55, p_trail
     State is the current margin. Each step the trailing team may pull
     (prob depends on margin), then either ties/cuts it 6-on-5 or concedes
     an empty-net goal; margin updates and pull decision is re-evaluated.
-    Leader-goal probability per pull step is calibrated so total ENG/game
-    matches eng_target approximately. Returns (home_extra, away_extra).
+    Leader-goal probability per pull step is calibrated so total extra
+    goals per game match eng_target approximately.
+
+    Returns (home_extra, away_extra, home_empty_net, away_empty_net).
+    The first pair is every extra goal (6-on-5 and empty-net) and is what
+    the score uses. The second pair is only goals into an empty net.
     """
     m0 = np.asarray(margin, dtype=float).copy()
     n = int(m0.shape[0])
     home = np.zeros(n); away = np.zeros(n)
+    home_eng = np.zeros(n); away_eng = np.zeros(n)
     if n == 0:
-        return home, away
+        return home, away, home_eng, away_eng
     # Calibrate per-step leader goal prob: expected pulls roughly from
     # initial margin distribution; solve by simple scaling.
     pulled0 = ((np.abs(m0) == 1) * p_pull1 + (np.abs(m0) == 2) * p_pull2)
@@ -296,17 +301,23 @@ def empty_net_goals(margin, rng, eng_target, p_pull1=0.95, p_pull2=0.55, p_trail
         u = rng.random(n)
         trail_goal = pulled & (u < p_trail)
         lead_goal = pulled & (u >= p_trail) & (u < p_trail + p_lead)
-        # Trailing team scores: margin moves toward 0.
+        # Trailing team scores 6-on-5: the goalie is still in the net, so this
+        # is a shot and a goal against him. It is not an empty-net goal.
         home += np.where(trail_goal & (m < 0), 1, 0)
         away += np.where(trail_goal & (m > 0), 1, 0)
         m = m + np.where(trail_goal & (m < 0), 1, 0) - np.where(trail_goal & (m > 0), 1, 0)
-        # Leader scores into empty net: margin extends, pull prob drops next step.
-        home += np.where(lead_goal & (m > 0), 1, 0)
-        away += np.where(lead_goal & (m < 0), 1, 0)
-        m = m + np.where(lead_goal & (m > 0), 1, 0) - np.where(lead_goal & (m < 0), 1, 0)
+        # Leader scores into the empty net: no goalie, so it is not a save or a goal against.
+        home_lead = lead_goal & (m > 0)
+        away_lead = lead_goal & (m < 0)
+        home += np.where(home_lead, 1, 0)
+        away += np.where(away_lead, 1, 0)
+        home_eng += np.where(home_lead, 1, 0)
+        away_eng += np.where(away_lead, 1, 0)
+        m = m + np.where(home_lead, 1, 0) - np.where(away_lead, 1, 0)
         # No goal on a pull step usually means clock ran out; tied games stop.
         active = (trail_goal | lead_goal) & (m != 0) & (np.abs(m) <= 2)
-    return home.astype(float), away.astype(float)
+    # (all extras, true empty-net goals only). 6-on-5 is all minus empty-net.
+    return home.astype(float), away.astype(float), home_eng.astype(float), away_eng.astype(float)
 
 TOI_TIERS = {"F": (11.0, 14.0, 17.0), "D": (17.0, 20.0, 23.0)}
 
@@ -748,11 +759,13 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
     for s in sides:
         s["eng_goals"] = np.zeros(N); s["ot_goals"] = np.zeros(N)
     if o.get("eng", True):
-        home_x, away_x = empty_net_goals(sides[0]["score"] - sides[1]["score"], rng, L.get("eng", 0.40))
-        for extra, s in ((home_x, sides[0]), (away_x, sides[1])):
-            # Only leader ENGs are not shots on goalie; trailing 6-on-5 goals are.
-            # Approximate: extra goals by the leading side are ENGs.
-            s["eng_goals"] = np.asarray(extra, dtype=float)
+        home_x, away_x, home_eng, away_eng = empty_net_goals(
+            sides[0]["score"] - sides[1]["score"], rng, L.get("eng", 0.40))
+        for extra, eng, s in ((home_x, home_eng, sides[0]), (away_x, away_eng, sides[1])):
+            # True empty-net goals were not shots. A 6-on-5 goal was, on the
+            # goalie who stayed in. Both count for the score and for a skater.
+            s["eng_goals"] = np.asarray(eng, dtype=float)
+            s["six_on_five"] = np.asarray(extra - eng, dtype=float)
             credit(s, extra)
     # A tie after 60 minutes ends with one more goal for the winner: in overtime (a skater scores
     # it) or the shootout (books count the winner as one goal, player props don't).
@@ -803,10 +816,14 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
     for k, s in enumerate(sides):
         opp = sides[1 - k]
         og = opp["hg"].sum(axis=0) if len(opp["act"]) else 0
-        # ENGs were not shots on this goalie; OT winner was. shotsI excludes
-        # both credited extras, so add OT shot back and exclude ENG goals.
+        # shotsI is from before the pull. An empty-net goal is not a shot and
+        # not a goal on this goalie. A 6-on-5 goal is both. The old code
+        # subtracted every extra goal and added no shot, so those two misses
+        # canceled and the save total was already right. Add the 6-on-5 shot
+        # and subtract only the empty-net goal, which keeps that total.
+        six = opp.get("six_on_five", 0)
         goals_on_goalie = np.maximum(0, og + opp.get("unl", 0) - opp.get("eng_goals", 0))
-        shots_on_goalie = opp["shotsI"] + opp.get("ot_goals", 0)
+        shots_on_goalie = opp["shotsI"] + opp.get("ot_goals", 0) + six
         s["hsv"] = np.clip(shots_on_goalie - goals_on_goalie, 0, 255)
         # Starter-specific saves: if own goalie is questionable, saves only
         # count in runs he starts (conditional prop pricing).

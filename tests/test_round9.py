@@ -34,7 +34,7 @@ def test_league_extras_reads_empty_net_and_shootout_goals_from_box_scores():
 def test_empty_net_goals_match_the_league_rate():
     rng = np.random.default_rng(3)
     margin = rng.choice([-3, -2, -1, 1, 2, 3], 40000, p=[.1, .15, .25, .25, .15, .1])
-    h, a = nhl.empty_net_goals(margin, rng, 0.40)
+    h, a, _, _ = nhl.empty_net_goals(margin, rng, 0.40)
     assert abs((h + a).mean() - 0.40) < 0.03
     assert np.all(h[margin < -2] == 0) and np.all(a[margin > 2] == 0)   # nobody pulls down 3
     # Mostly the leader scores into the empty net.

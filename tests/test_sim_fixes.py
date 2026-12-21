@@ -37,6 +37,55 @@ def test_goalie_mixture_collapses_when_the_starter_is_clear():
     assert b2b[0][0]["id"] == "b"
 
 
+def test_empty_net_goals_are_not_six_on_five():
+    rng = np.random.default_rng(5)
+    margin = np.ones(6000)
+    h, a, he, ae = nhl.empty_net_goals(margin, rng, 0.40, p_trail=0.0)
+    # Home leads. With no 6-on-5 goals, every home extra is an empty-net goal.
+    assert np.all(a == 0) and np.all(ae == 0)
+    assert np.all(he == h) and h.sum() > 0
+    rng = np.random.default_rng(6)
+    h, a, he, ae = nhl.empty_net_goals(np.ones(8000), rng, 0.05, p_trail=0.45)
+    # Away is trailing, so away's goals are 6-on-5 and home's are empty-net.
+    assert a.sum() > 50 and np.all(ae == 0)
+    assert np.all(he == h)
+    assert np.all(he <= h) and np.all(ae <= a)
+
+
+def test_six_on_five_is_a_shot_and_empty_net_is_not():
+    # The save total is shots minus goals on the goalie. A 6-on-5 goal is both
+    # a shot and a goal, so it does not change saves. An empty-net goal is
+    # neither. Subtracting every extra goal (the old bug) counted the 6-on-5
+    # as a save.
+    def player(i, pos, toi):
+        return {"id": f"p{i}", "pos": pos, "toi": toi, "mins": 1000, "missed": 0,
+                "shp": 0.1, "rate": {"sog": 0.2, "g": 0.02, "a": 0.02, "blk": 0.04, "hit": 0.05}}
+    def roster(base):
+        return [player(base + i, "F", 16) for i in range(12)] + [player(base + 20 + i, "D", 18) for i in range(6)]
+    pa = {k: 0.05 for k in ("sog", "g", "a", "blk", "hit")}
+    D = {"lg": {"sog": 30, "sh": 0.10, "eng": 0.4, "so": 0.09},
+         "teams": {t: {"sf": 1.0, "sa": 1.0, "sh": 0.10} for t in ("H", "A")},
+         "goalies": {t: [{"id": f"g{t}", "recent": 8, "svp": 0.91}] for t in ("H", "A")},
+         "players": {"H": roster(0), "A": roster(100)},
+         "posAvg": {"F": dict(pa), "D": dict(pa)}}
+    g = {"id": "g1", "home": "H", "away": "A", "day": "2026-12-15"}
+    R = nhl.simulate(D, g, n=4000, seed=11)
+    for i, s in enumerate(R["sides"]):
+        opp = R["sides"][1 - i]
+        og = opp["hg"].sum(axis=0)
+        eng = opp["eng_goals"]
+        six = opp["six_on_five"]
+        assert np.all(eng >= 0) and np.all(six >= 0)
+        assert six.sum() > 0 and eng.sum() > 0
+        shots = opp["shotsI"] + opp["ot_goals"] + six
+        goals = og + opp["unl"] - eng
+        saves = np.clip(shots - goals, 0, 255)
+        assert np.allclose(s["hsv"], saves)
+        # Old formula: every extra goal removed, and the 6-on-5 shot missing.
+        old = np.clip(opp["shotsI"] + opp["ot_goals"] - (og + opp["unl"] - eng - six), 0, 255)
+        assert np.allclose(s["hsv"], old)
+
+
 def test_out_goalies_leave_the_starter_mixture():
     # The workhorse is on IR. He must not start, even when ESPN still lists him.
     ir = [{"id": "a", "recent": 9, "svp": 0.92, "out": True, "inj": "Injured Reserve"},

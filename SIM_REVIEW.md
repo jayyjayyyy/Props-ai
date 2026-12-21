@@ -1180,3 +1180,9 @@ Points on those blowout games, versus the shipped rescale at `blow` 0.60:
 | Stick, 0.60 | 0.2401 | 3.757 | +2.37 | 3/11 | 6/11 |
 
 No coefficient beat the shipped path on both Brier and CRPS in most windows. The whole slate's points Brier went 0.2379 to 0.2374–0.2382, a tie. Making the cut stick only moved a starter's average minutes in actual blowouts by a few tenths, because the cut applies on simulated blowouts and those are not every run of a game that finished as one. `blow` stays 0.60 and the rescale stays. NBA `VERSION` stays 3.
+
+### Empty-net vs 6-on-5 on the goalie (kept, saves unchanged)
+
+`empty_net_goals` returns two kinds of extra goal: the leader scoring into an empty net, and the trailer scoring 6-on-5 with the goalie still there. Both were stored as `eng_goals` and subtracted from goals on the goalie, and neither was added to his shots. A 6-on-5 goal is a shot and a goal against him. An empty-net goal is neither.
+
+The save total did not move. Shots and goals against were both short by the same 6-on-5 goals, so saves (shots minus goals) were already right. The split keeps that: the 6-on-5 goal is added back to shots and left in goals against, and only the empty-net goal is removed. On a 4,000-run game the new save vector matches the old formula exactly. Saves CRPS and Brier are unchanged, so NHL `VERSION` stays 6. The unit test locks the split and the save identity.
