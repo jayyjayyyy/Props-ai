@@ -85,7 +85,7 @@ _nav = _app.split("SECTIONS = [")[1].split("pools = st.session_state")[0]
 assert _nav.index('pop("pending_section"') < _nav.index('key="section"'), \
     "pending_section must be applied before the nav widget is created"
 # Both inline Tonight buttons and the slip-bar callback route through it.
-assert _app.count("_open_parlay()") == 4  # def + Best + Safest + slip Place bet
+assert _app.count("_open_parlay()") == 5  # def + Best + Safest + slip Place bet + Explore parlay bar
 assert "on_click=_open_parlay" in _app
 print("parlay nav jump ok")
 

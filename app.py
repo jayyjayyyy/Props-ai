@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -130,6 +130,7 @@ execution = experience  # seen-vs-got helpers live in experience.py
 import appearance  # noqa: E402
 import demo_board  # noqa: E402
 import ui_propsmadness as pm_ui  # noqa: E402
+import polymarket_combos  # noqa: E402
 for _mod in (ui_auth, ui_panels, demo_board):
     try:
         if os.path.getmtime(_mod.__file__) > getattr(_mod, "LOADED_AT", 0):
@@ -2117,6 +2118,7 @@ def parlay_tab(rows, n_games):
                      f'<span>· {l["market"]} · {l["game"]}</span>{tag}</div><div><b>{l["prob"]:.0f}%</b></div></div>'),
                    unsafe_allow_html=True)
         b.button("✕", key=f"rm_{pk(l)}", on_click=toggle_leg, args=(pk(l), l))
+    polymarket_combo_panel(legs)
     st.button("Clear parlay", on_click=lambda: st.session_state.update(parlay={}))
     with st.expander("📋 Copy slip"):
         st.caption("Tap the copy icon — legs, lines, odds and payout, ready to paste.")
@@ -6094,6 +6096,23 @@ def settings_tab():
              help="Remove the key saved here and go back to the one in the server settings")
     st.caption("Get or upgrade a key at the-odds-api.com. Testing a key doesn't use any credits.")
 
+    st.subheader("🟣 Polymarket US")
+    st.caption("Retail API token for Send to Polymarket Combo on Slip & parlay. "
+               "Session only — it is not saved in the database. "
+               "POLYMARKET_US_API_KEY in the environment or Streamlit secrets also works. "
+               "Paste a bearer access token, or a polymarket.us/developer key pair as keyId:secret. "
+               "Creating a combo never places an order.")
+    _poly = _poly_creds()
+    if _poly.get("mode") != "none":
+        shown = _poly.get("token") or _poly.get("secret") or ""
+        st.caption(f"In use ({_poly.get('source') or 'saved'}): {polymarket_combos.mask_secret(shown)}")
+    ui_guard.repair_text_state(st.session_state, "polymarket_us_api_key", "", 4000)
+    st.text_input("Polymarket US API token", type="password", key="polymarket_us_api_key",
+                  placeholder="Bearer token or keyId:secret")
+    if st.session_state.get("polymarket_us_api_key"):
+        st.button("Clear session token", key="poly_clear_token",
+                  on_click=lambda: st.session_state.update(polymarket_us_api_key=""))
+
     st.subheader("⚡ Pull when I open the app")
     ui_guard.repair_bool_state(st.session_state, "auto_pull_t",
                                bool(auto_pull_on()))
@@ -8192,15 +8211,136 @@ def _pm_quick():
     return {key: label in picked for key, label in pm_ui.QUICK_FILTERS}
 
 
+def _pm_leg_key(row):
+    try:
+        return str(pk(row))
+    except Exception:
+        return pm_ui.row_id(row) if isinstance(row, dict) else ""
+
+
+def _pm_in_slip(row):
+    key = _pm_leg_key(row)
+    legs = ui_guard.parlay_legs(st.session_state.get("parlay"))
+    return bool(key) and key in legs, key
+
+
+def _pm_toggle_parlay(key, row):
+    """+ Parlay writes the same slip the Slip & parlay view reads."""
+    legs = ui_guard.parlay_legs(st.session_state.get("parlay"))
+    st.session_state["parlay"] = polymarket_combos.toggle_slip(
+        legs, key, row, same_card=core.card_key,
+        max_legs=ui_guard.MAX_PARLAY_LEGS, render=ui_guard.render_row)
+    st.session_state.pop("poly_combo_result", None)
+
+
+def _pm_open_slip():
+    if DEMO:
+        st.session_state["pm_demo_view"] = "slip"
+        return
+    _open_parlay()
+
+
+def _pm_slip_back():
+    st.session_state["pm_demo_view"] = st.session_state.get("pm_origin") or "board"
+    if st.session_state["pm_demo_view"] not in ("board", "favorites", "tracker"):
+        st.session_state["pm_demo_view"] = "board"
+
+
+def _pm_clear_slip():
+    st.session_state["parlay"] = {}
+    st.session_state.pop("poly_combo_result", None)
+
+
+def _pm_parlay_bar():
+    legs = ui_guard.parlay_legs(st.session_state.get("parlay"))
+    st.session_state["parlay"] = legs
+    n = len(legs)
+    if n < 1:
+        return
+    st.button(polymarket_combos.bar_label(n), key="pm_slip_jump",
+              on_click=_pm_open_slip, width="stretch")
+
+
+def _poly_secrets():
+    try:
+        return st.secrets
+    except Exception:
+        return {}
+
+
+def _poly_creds():
+    return polymarket_combos.resolve_credentials(
+        os.environ, _poly_secrets(),
+        st.session_state.get("polymarket_us_api_key"))
+
+
+def _poly_markets():
+    now = datetime.now(timezone.utc).timestamp()
+    hit = st.session_state.get("_poly_mkts")
+    if isinstance(hit, tuple) and len(hit) == 3 and now - (hit[0] or 0) < 300:
+        return hit[1], hit[2]
+    err = ""
+    try:
+        markets = polymarket_combos.fetch_markets(timeout=5, pages=2)
+    except Exception as exc:
+        markets = []
+        err = ("Polymarket US market list didn't load, so every leg is marked "
+               "not listed instead of guessed.")
+        try:
+            core.log_fail("polymarket_combos.fetch", exc)
+        except Exception:
+            pass
+    if not isinstance(markets, list):
+        markets = []
+    st.session_state["_poly_mkts"] = (now, markets[:800], err)
+    return markets[:800], err
+
+
+def polymarket_combo_panel(legs):
+    """Send to Polymarket Combo. Shown once a slip has two or more legs."""
+    legs = [leg for leg in (legs or []) if isinstance(leg, dict)]
+    if len(legs) < 2:
+        return
+    markets, note = _poly_markets()
+    creds = _poly_creds()
+    report = polymarket_combos.plan(legs, markets, creds)
+    sig = tuple((m.get("symbol"), m.get("side"), m.get("status")) for m in report["matches"])
+    if st.session_state.get("poly_combo_sig") != sig:
+        st.session_state["poly_combo_sig"] = sig
+        st.session_state.pop("poly_combo_result", None)
+    result = st.session_state.get("poly_combo_result")
+    shown = result if isinstance(result, dict) else report
+    st.markdown(polymarket_combos.card_html(shown, markets_note=note),
+                unsafe_allow_html=True)
+    if report["mode"] == "ready" and not (isinstance(result, dict) and result.get("ok")):
+        if st.button("Build Polymarket Combo", key="poly_build", type="primary",
+                     width="stretch"):
+            with st.spinner("Creating the combo on Polymarket US…"):
+                built = polymarket_combos.submit(legs, markets, creds)
+            st.session_state["poly_combo_result"] = built
+            st.rerun()
+    st.caption("Copy the legs, then open Polymarket US to review them. This app does not place the order.")
+    with st.container(key="pm_combo_copy"):
+        st.code(polymarket_combos.checklist(legs, (shown.get("matches") or report["matches"])),
+                language=None)
+    link = shown.get("link") or polymarket_combos.COMBOS_HOME
+    label = "Open this combo on Polymarket US" if isinstance(shown.get("combo"), dict) and shown["combo"].get("id") \
+        else "Open Polymarket US combos"
+    st.markdown(
+        f'<a class="pm-link" href="{link}" target="_blank" rel="noopener noreferrer">{label}</a>',
+        unsafe_allow_html=True)
+
+
 def _pm_card_actions(card, sample, back="board"):
     row = card["row"]
     rid = card["id"]
     kid = hashlib.sha1(rid.encode()).hexdigest()[:10]
     who = str(row.get("selection") or "")
     persist = (not sample) and (not DEMO)
+    on_slip, leg_key = _pm_in_slip(row)
     st.markdown(pm_ui.card_html(card), unsafe_allow_html=True)
     with st.container(key=f"btnrow_pm_{kid}"):
-        a, b, c = st.columns(3)
+        a, b, c, d = st.columns(4)
         a.button("★" if card.get("starred") else "☆", key=f"pm_star_{kid}", width="content",
                  on_click=_pm_star_on, args=(who, persist), help="Star this player")
         b.button("Research", key=f"pm_go_{kid}", type="primary", width="content",
@@ -8208,12 +8348,16 @@ def _pm_card_actions(card, sample, back="board"):
         if sample or not SB_ON:
             slim = {k: row.get(k) for k in (
                 "sport", "market", "selection", "player/team", "side", "point",
-                "price", "book", "game", "best odds")}
+                "price", "book", "game", "best odds", "event_id", "team",
+                "home_team", "away_team", "prob")}
             c.button("Track", key=f"pm_tr_{kid}", width="content",
                      on_click=_pm_track_row, args=(slim,))
         else:
             with c:
                 placed_it(row, f"pm_{kid}")
+        d.button("✓ Parlay" if on_slip else "+ Parlay", key=f"pm_parlay_{kid}",
+                 type="primary" if on_slip else "secondary", width="content",
+                 on_click=_pm_toggle_parlay, args=(leg_key, row))
 
 
 def _pm_board(rows, sample, fav_only=False, back="board"):
@@ -8231,6 +8375,7 @@ def _pm_board(rows, sample, fav_only=False, back="board"):
     cards = pm_ui.filter_board(
         rows, five_gate=quick["five_gate"], confirmed=quick["confirmed"],
         kalshi_ev=quick["kalshi_ev"], **filt)
+    _pm_parlay_bar()
     st.caption(f"{len(cards)} prop{'s' if len(cards) != 1 else ''}")
     if not cards:
         st.markdown(pm_ui.empty_html(
@@ -8443,20 +8588,29 @@ def _pm_research(rows, row, sample, back=None):
                 st.rerun()
             st.markdown(pm_ui.gates_html(row), unsafe_allow_html=True)
     who = str(row.get("selection") or "")
+    slip_row = dict(row)
+    slip_row["point"] = line
+    on_slip, leg_key = _pm_in_slip(slip_row)
+    _pm_parlay_bar()
     with st.container(key="btnrow_pm_research"):
-        a, b = st.columns(2)
+        a, b, c = st.columns(3)
         starred = any(x.lower() == who.lower() for x in _pm_star_names())
-        a.button("★ Starred" if starred else "★ Star",
+        a.button("★ Starred" if starred else "☆ Star",
                  key="pm_star_research", on_click=_pm_star_on,
-                 args=(who, (not sample) and (not DEMO)))
+                 args=(who, (not sample) and (not DEMO)), width="content")
+        b.button("✓ Parlay" if on_slip else "+ Parlay", key="pm_parlay_research",
+                 type="primary" if on_slip else "secondary", width="content",
+                 on_click=_pm_toggle_parlay, args=(leg_key, slip_row))
         if sample or not SB_ON:
             slim = {k: row.get(k) for k in (
                 "sport", "market", "selection", "player/team", "side", "point",
-                "price", "book", "game", "best odds")}
+                "price", "book", "game", "best odds", "event_id", "team",
+                "home_team", "away_team", "prob")}
             slim["point"] = line
-            b.button("+ Track", key="pm_track_research", on_click=_pm_track_row, args=(slim,))
+            c.button("Track", key="pm_track_research", on_click=_pm_track_row, args=(slim,),
+                     width="content")
         else:
-            with b:
+            with c:
                 placed_it(row, "pm_research")
 
 
@@ -8540,11 +8694,50 @@ def _pm_page(which):
         _pm_board(rows, sample, fav_only=False, back="board")
 
 
+def _pm_slip(sample=False):
+    """Slip & parlay, including Send to Polymarket Combo. Demo has no other nav."""
+    _pm_styles()
+    back = st.session_state.get("pm_origin") or "board"
+    st.button("← Explore" if back != "favorites" else "← Favorites",
+              key="pm_slip_back", on_click=_pm_slip_back)
+    leg_map = ui_guard.parlay_legs(st.session_state.get("parlay"))
+    st.session_state["parlay"] = leg_map
+    legs = list(leg_map.values())
+    st.markdown(
+        '<div class="pm-head"><div><div class="kicker">Better Bets AI</div>'
+        '<h2>Slip &amp; parlay</h2>'
+        f'<div class="sub">{len(legs)} leg{"s" if len(legs) != 1 else ""} on this slip. '
+        'Building a Polymarket combo does not place an order.</div></div></div>',
+        unsafe_allow_html=True)
+    if not legs:
+        st.markdown(pm_ui.empty_html(
+            "No legs yet",
+            "Tap + Parlay on an Explore card or in Player Research."),
+            unsafe_allow_html=True)
+        return
+    for leg in legs:
+        key = _pm_leg_key(leg)
+        who = ui_guard.text(leg.get("player/team") or leg.get("selection"), 60)
+        market = ui_guard.text(leg.get("market"), 24)
+        side = ui_guard.text(leg.get("side"), 24)
+        line = leg.get("point")
+        line_s = "" if line in (None, "") else f" {line:g}" if isinstance(line, float) else f" {line}"
+        box = st.container(key=f"pm_leg_{zlib.crc32(str(key).encode()) & 0xffffffff:x}")
+        left, right = box.columns([5, 1])
+        left.markdown(
+            f'<div class="pm-leg"><b>{who}</b><span>{market} {side}{line_s}</span></div>',
+            unsafe_allow_html=True)
+        right.button("✕", key=f"pm_rm_{zlib.crc32(str(key).encode()) & 0xffffffff:x}",
+                     on_click=_pm_toggle_parlay, args=(key, leg))
+    st.button("Clear parlay", key="pm_clear_slip", on_click=_pm_clear_slip)
+    polymarket_combo_panel(legs)
+
+
 def _pm_demo_go(name):
     if st.session_state.get("pm_open"):
         st.session_state["pm_scroll_top"] = True
     st.session_state["pm_demo_view"] = name
-    if name != "board":
+    if name not in ("board", "slip"):
         st.session_state.pop("pm_open", None)
 
 
@@ -8554,9 +8747,14 @@ def _pm_demo():
         q = q[0] if q else ""
     if "pm_demo_view" not in st.session_state:
         q = str(q or "board")
-        st.session_state["pm_demo_view"] = {"tracker": "tracker", "favorites": "favorites"}.get(q, "board")
+        st.session_state["pm_demo_view"] = {
+            "tracker": "tracker", "favorites": "favorites", "slip": "slip",
+        }.get(q, "board")
         if q == "research":
             st.session_state["pm_open"] = pm_ui.row_id(pm_ui.sample_slate()[0])
+    if st.session_state.get("pm_demo_view") == "slip":
+        _pm_slip(sample=True)
+        return
     _pm_styles()
     with st.container(key="btnrow_pm_nav"):
         a, b, c = st.columns(3)
