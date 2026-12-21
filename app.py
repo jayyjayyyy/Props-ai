@@ -7832,12 +7832,14 @@ def _pm_live_rows():
         for gv in list(boards.values())[:16]:
             if got >= cap or not isinstance(gv, dict):
                 break
+            board_ctx = gv.get("ctx") if isinstance(gv.get("ctx"), dict) else None
             for row in ui_guard.dict_rows(gv.get("rows")):
                 if row.get("market") in TEAM_MARKETS or row.get("alt"):
                     continue
                 if not ui_guard.text(row.get("selection"), 120):
                     continue
-                found.append(row)
+                # Context lives on the board, not the row. Copy so a shared cache stays put.
+                found.append(pm_ui.attach_board_context(row, board_ctx))
                 got += 1
                 if got >= cap:
                     break

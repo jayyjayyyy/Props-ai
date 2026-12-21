@@ -11,6 +11,7 @@ rank, recent hit rate, home/away and rest splits, and the model/sim edge
 already stored on the row.
 """
 
+import copy
 import html
 import random
 from datetime import datetime, timedelta, timezone
@@ -746,13 +747,20 @@ def _same_player(a, b):
 
 
 def _same_team(a, b):
-    aa, bb = str(a or "").strip().lower(), str(b or "").strip().lower()
+    aa = " ".join(str(a or "").strip().lower().replace(".", "").split())
+    bb = " ".join(str(b or "").strip().lower().replace(".", "").split())
     if not aa or not bb:
         return False
     if aa == bb:
         return True
     ka, kb = _team_key(aa), _team_key(bb)
-    return bool(ka) and ka == kb
+    if ka and ka == kb:
+        return True
+    try:
+        from names import team_match_keys
+        return bool(set(team_match_keys(aa)) & set(team_match_keys(bb)))
+    except Exception:
+        return False
 
 
 def _last_name(name):
@@ -783,16 +791,97 @@ def _out_kind(text):
     return None
 
 
+_GAME_INFO_KEYS = ("probable_ids", "probable_status", "probables", "lineup", "goalies", "abbr")
+
+
+def _is_game_info(ctx):
+    return isinstance(ctx, dict) and any(k in ctx for k in _GAME_INFO_KEYS)
+
+
+def board_game_context(ctx, row=None):
+    """The one game's context dict.
+
+    ``load_boards`` stores ``{event_id: info}``. A row that already carries
+    the inner info dict (the sample slate) is returned as-is.
+    """
+    if not isinstance(ctx, dict) or not ctx:
+        return None
+    if _is_game_info(ctx):
+        return ctx
+    eid = ""
+    if isinstance(row, dict):
+        eid = str(row.get("event_id") or row.get("event") or "")
+    if eid and isinstance(ctx.get(eid), dict):
+        return ctx[eid]
+    infos = [v for v in ctx.values() if _is_game_info(v)]
+    if len(infos) == 1:
+        return infos[0]
+    return None
+
+
+def attach_board_context(row, board_ctx):
+    """Copy ``row`` with this board's game context on ``ctx``.
+
+    Live rows do not carry ``ctx``; it sits beside them on the board. The
+    cached row and the cached context are not mutated.
+    """
+    if not isinstance(row, dict):
+        return row
+    if isinstance(row.get("ctx"), dict) and row.get("ctx"):
+        return row
+    info = board_game_context(board_ctx, row)
+    if not isinstance(info, dict) or not info:
+        return row
+    copied = dict(row)
+    # Deep copy so a later read-modify of the row cannot write into the cached board.
+    copied["ctx"] = copy.deepcopy(info)
+    return copied
+
+
 def _sources(row):
-    """The row, then a nested game context when the board attached one."""
+    """The row, then a nested game context when the board attached one.
+
+    Also unwraps a ``{event_id: info}`` map, and reads goalie maps keyed by
+    nickname (``core.tkey`` or ``maple leafs``) as well as the full name.
+    """
     found = []
     if isinstance(row, dict):
         found.append(row)
         for key in ("ctx", "context"):
             nested = row.get(key)
-            if isinstance(nested, dict):
-                found.append(nested)
+            if not isinstance(nested, dict):
+                continue
+            found.append(nested)
+            info = board_game_context(nested, row)
+            if isinstance(info, dict) and all(info is not item for item in found):
+                found.append(info)
     return found
+
+
+def _lookup_team(mapping, team):
+    """Value stored under this team, trying full name and nickname keys."""
+    if not isinstance(mapping, dict) or not team:
+        return None
+    try:
+        from names import team_match_keys
+        forms = team_match_keys(team)
+    except Exception:
+        forms = []
+    raw = str(team).strip()
+    for key in (raw, raw.lower()):
+        if key and key not in forms:
+            forms.append(key)
+    for key in forms:
+        if key in mapping:
+            return mapping[key]
+    lowered = {}
+    for key, val in mapping.items():
+        lowered.setdefault(str(key).strip().lower(), val)
+    for key in forms:
+        hit = lowered.get(str(key).strip().lower())
+        if hit is not None:
+            return hit
+    return None
 
 
 def _is_goalie_market(row):
@@ -803,10 +892,40 @@ def _is_goalie_market(row):
     return pos in ("g", "gk", "goalie")
 
 
+def _side_name(value):
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return ""
+
+
+def _side_names(row):
+    """Home and away display names. Live rows use ``home`` / ``away``; the sample uses ``home_team``."""
+    home = _side_name(row.get("home_team")) or _side_name(row.get("home"))
+    away = _side_name(row.get("away_team")) or _side_name(row.get("away"))
+    game = str(row.get("game") or "")
+    if " @ " in game:
+        left, right = [part.strip() for part in game.split(" @ ", 1)]
+        away = away or left
+        home = home or right
+    return home, away
+
+
+def _abbr_nick(row):
+    """``{ESPN ABBR: nickname}`` from the board context. Row ``team`` is that abbreviation."""
+    out = {}
+    for src in _sources(row):
+        raw = src.get("abbr")
+        if not isinstance(raw, dict):
+            continue
+        for nick, ab in raw.items():
+            if nick and ab:
+                out[str(ab).strip().upper()] = str(nick)
+    return out
+
+
 def _opp_team(row):
-    home = str(row.get("home_team") or "")
-    away = str(row.get("away_team") or "")
-    mine = str(row.get("team") or "")
+    home, away = _side_names(row)
+    mine = str(row.get("team") or "").strip()
     if mine and home and _same_team(mine, home):
         return away
     if mine and away and _same_team(mine, away):
@@ -815,13 +934,12 @@ def _opp_team(row):
         return away
     if row.get("home") is False and home:
         return home
-    game = str(row.get("game") or "")
-    if " @ " in game and mine:
-        left, right = [part.strip() for part in game.split(" @ ", 1)]
-        if _same_team(mine, right):
-            return left
-        if _same_team(mine, left):
-            return right
+    nick = _abbr_nick(row).get(mine.upper())
+    if nick:
+        if home and _same_team(home, nick):
+            return away
+        if away and _same_team(away, nick):
+            return home
     return str(row.get("opp") or row.get("opponent") or "")
 
 
@@ -863,19 +981,12 @@ def _goalie_records(row):
             val = probs.get(team)
             extra = val if isinstance(val, dict) else {}
             name = val if isinstance(val, str) else (extra.get("name") or extra.get("n") or "")
-            nick = _team_key(team)
-            named = None
-            for key in (team, nick):
-                if isinstance(ids.get(key), dict):
-                    named = ids[key]
-                    break
-            if named and not name:
+            named = _lookup_team(ids, team)
+            if isinstance(named, dict) and not name:
                 name = named.get("name") or named.get("n") or ""
-            st = ""
-            for key in (team, nick):
-                if status.get(key):
-                    st = status[key]
-                    break
+            st = _lookup_team(status, team) or ""
+            if not isinstance(st, str):
+                st = str(st or "")
             if not st:
                 st = extra.get("status") or ""
             if not name and not st:
@@ -1764,7 +1875,6 @@ def _spec_row(spec, games):
     last = games[-10:]
     marks = [is_hit(g["value"], line, side) for g in last]
     hits = sum(1 for m in marks if m)
-    avg = sum(g["value"] for g in last) / len(last)
     gates = {
         "Lineup": ("pass", "Active, usual minutes"),
         "Price": ("pass" if ev >= 2.5 else "fail", f"{ev:+.1f}% EV at {fmt_odds(price)}"),
