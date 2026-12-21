@@ -1141,3 +1141,42 @@ What changed:
 - teams.score_grid: `counting=False` for every market.
 
 Effect: the full-roster sim's NHL totals rise about 0.09 goals a game, about one game in ten. Live grading had counted shootout games a goal low; for example, VGK–SJ Over 6.5 was graded a loss at 6 when books settled it a win at 7. Past rows are regraded from a backup. The NHL sim VERSION is not bumped, because player stats, which are what sim_cal calibrates, did not change.
+
+## Dec 21 2026: IR status, confirmed goalies, blowout minutes
+
+### NHL injury status (kept)
+
+`bsim/data.py` `_espn_injuries` marked a player out only when ESPN's status was exactly `"out"`. "Injured Reserve", "Suspension", "Out For Season" and "Doubtful" stayed in at a 90% (or 55%, for doubtful) play chance, and an IR goalie could still be drawn as the starter. Statuses now follow `core.OUT_WORDS` / `core.status_kind`: out, doubtful, suspension, injured reserve and IR sit the player, including goalies. Questionable and day-to-day stay in. Not a level change, so NHL `VERSION` stays 6. The walk-forward already passes the box score's outs, so it does not move.
+
+### Confirmed starting goalies (kept)
+
+`prop_checks` and `game_report` left `goalie=` unset, so a confirmed starter was ignored and the mixture ran. ESPN's confirmed or probable starter (`probable_ids`, `probable_status`) is now mapped to the sim goalie id (ESPN id, else the name) and passed in. The Sim tab's default follows the same stamp from the scoreboard. An out, IR or suspended goalie is dropped from `starter_mixture` even if he is still named.
+
+Walk-forward, actual starter from the goalie box vs the mixture, 150 games (12 dates in 2025-26, 6 in 2026-27), 800 runs. The mixture's top goalie was not the starter for about a third of teams.
+
+| | Mixture | Named starter |
+|---|---|---|
+| Saves CRPS | 3.918 | **3.904** |
+| Saves Brier | 0.1060 | **0.1049** |
+| Total CRPS | 1.281 | 1.281 |
+| Total Brier, Over 5.5 | 0.2428 | 0.2440 |
+| Skater goal Brier, Over 0.5 | 0.1280 | 0.1281 |
+
+Saves CRPS improved on 11 of 17 dates and saves Brier on 10 of 17. Totals and skater goals moved by about a thousandth, inside the noise of 800 runs (total CRPS better on 9 of 17, Over 5.5 on 7 of 17). The starter is wired in. NHL `VERSION` stays 6: skater props, which are what the curve fits, did not move.
+
+### NBA blowout minutes (dropped)
+
+The blowout cut is applied and then `f = tm / mm.sum()` rescales the team to ~240, which hands most of the cut back to the starters and adds a little to the deep bench. Reallocating the freed minutes to the 16–26 minute tier before that rescale, so the cut sticks, was swept at `blow` 0.15, 0.25, 0.35, 0.45 and 0.60. Choose set: 13 dates, 2025-11-07 through 2026-12-01, 98 games, 1,330 rotation player-games, 1,000 runs. Blowout games are final margin 15 or more (37 games, 479 player-games).
+
+Points on those blowout games, versus the shipped rescale at `blow` 0.60:
+
+| Setting | Points Brier | Points CRPS | Starter minute bias | Dates Brier better | Dates CRPS better |
+|---|---|---|---|---|---|
+| Shipped rescale, 0.60 | 0.2391 | 3.750 | +2.71 | — | — |
+| Stick, 0.15 | 0.2384 | 3.749 | +2.98 | 7/11 | 5/11 |
+| Stick, 0.25 | 0.2392 | 3.762 | +2.85 | 3/11 | 4/11 |
+| Stick, 0.35 | 0.2381 | 3.753 | +2.71 | 6/11 | 5/11 |
+| Stick, 0.45 | 0.2396 | 3.752 | +2.58 | 6/11 | 5/11 |
+| Stick, 0.60 | 0.2401 | 3.757 | +2.37 | 3/11 | 6/11 |
+
+No coefficient beat the shipped path on both Brier and CRPS in most windows. The whole slate's points Brier went 0.2379 to 0.2374–0.2382, a tie. Making the cut stick only moved a starter's average minutes in actual blowouts by a few tenths, because the cut applies on simulated blowouts and those are not every run of a game that finished as one. `blow` stays 0.60 and the rescale stays. NBA `VERSION` stays 3.

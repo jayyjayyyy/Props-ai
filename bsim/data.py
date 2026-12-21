@@ -162,6 +162,7 @@ def _load_impl(sport):
                "roster": _try(f"{SDV}/nhl_rosters/rosters_{end}.csv", 24 * 3600)}
         D = nhl.build(csv)
         _espn_injuries(D, "NHL")
+        _nhl_probable_goalies(D)
         D["logs"] = _safe(lambda: splits.logs_nhl(csv["skater"]))
         if D["logs"]:  # box scores abbreviate first names: use the roster's full names
             full = {p["id"]: p["n"] for t in D["players"] for p in D["players"][t]}
@@ -173,26 +174,127 @@ def _load_impl(sport):
     return D
 
 
+# Same removal rule as core.OUT_WORDS / core.status_kind (exact match or prefix).
+# Matching only the word "out" left ESPN's "Injured Reserve", "Suspension" and
+# "Out For Season" in the sim at a 90% play chance whenever missed <= 5.
+_OUT_WORDS = ("out", "doubtful", "suspen", "injured reserve", "ir")
+
+
+def status_out(status):
+    """True when ESPN's status should sit the player, including IR and suspensions."""
+    s = (status or "").lower().strip()
+    return any(w == s or s.startswith(w) for w in _OUT_WORDS)
+
+
+def _play_prob(status, is_out):
+    if is_out:
+        return 0.0
+    low = (status or "").lower()
+    if "doubtful" in low:
+        return 0.55
+    if "questionable" in low or "day" in low:
+        return 0.75
+    return 0.9
+
+
+def _mark_status(p, status):
+    is_out = status_out(status)
+    p["inj"] = status
+    p["out"] = is_out
+    p["q"] = not is_out
+    p["pp"] = _play_prob(status, is_out)
+
+
 def _espn_injuries(D, sport):
-    """Out removes a player; Day-To-Day keeps him in but flags him. Not on the report: out only if he's
-    missed his team's last 3 games (2 when the report couldn't load)."""
+    """Out / IR / suspension removes a player; day-to-day keeps him in but flags him.
+
+    Not on the report: out only if he has missed his team's last 3 games (2 when the
+    report couldn't load). Goalies live on D['goalies'], not the skater list, and get
+    the same status so an IR goalie is not drawn as a starter.
+    """
     st = _injuries(sport)
     n = 0
-    for t in D["players"]:
-        for p in D["players"][t]:
+    groups = [D["players"][t] for t in D["players"]]
+    if sport == "NHL":
+        for lst in (D.get("goalies") or {}).values():
+            groups.append(lst)
+    for group in groups:
+        for p in group:
             x = st.get(norm(p["n"])) if st else None
             if x:
-                p["inj"], p["out"], n = x[0], x[0].lower() == "out", n + 1
-                p["q"] = not p["out"]
-                # Questionable/day-to-day play probability for qMix.
-                low = x[0].lower()
-                p["pp"] = 0.55 if "doubtful" in low else 0.75 if ("questionable" in low or "day" in low) else 0.9
+                _mark_status(p, x[0])
+                n += 1
             else:
-                p["out"] = p["missed"] >= (3 if st is not None else 2)
+                if "missed" in p:
+                    p["out"] = p["missed"] >= (3 if st is not None else 2)
+                else:
+                    p["out"] = False
                 p["q"] = False
                 p["pp"] = 1.0
     D["inj_msg"] = (f"Injury report: {n} players listed (ESPN)." if st is not None else
                     "Couldn't load the injury report, so players who missed their last 2 games are treated as out.")
+
+
+# ESPN's scoreboard abbreviations that are not the sim's.
+_ESPN_NHL_ABBR = {"LA": "LAK", "TB": "TBL", "NJ": "NJD", "SJ": "SJS", "MON": "MTL", "WAS": "WSH"}
+
+
+def _sim_nhl_abbr(display, espn_abbr):
+    if display in nhl.TEAMS:
+        return nhl.TEAMS[display]
+    ab = _ESPN_NHL_ABBR.get(espn_abbr or "", espn_abbr)
+    if ab in set(nhl.TEAMS.values()):
+        return ab
+    return abbr("NHL", display)
+
+
+def _nhl_probable_goalies(D):
+    """Stamp each upcoming game with ESPN's confirmed or probable starter ids.
+
+    prop_checks prefers the board's own context; the Sim tab and game_report read
+    this when they have no board context. A failed scoreboard leaves goalie_ids unset.
+    """
+    try:
+        import feeds
+        from datetime import timedelta
+        from names import team_name_key
+        events = []
+        for i in range(2):
+            day = (today_et() + timedelta(days=i)).strftime("%Y%m%d")
+            url = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard?dates=" + day
+            j = json.loads(_fetch(url, INJ_TTL))
+            if isinstance(j, dict):
+                events.extend(j.get("events") or [])
+    except Exception:
+        return
+    by_pair = {}
+    for ev in events:
+        comps = ev.get("competitions") or []
+        comp = comps[0] if comps else {}
+        sides = {}
+        for c in comp.get("competitors") or []:
+            team = c.get("team") or {}
+            ha = c.get("homeAway")
+            ab = _sim_nhl_abbr(team.get("displayName") or "", team.get("abbreviation") or "")
+            if ha in ("home", "away") and ab:
+                sides[ha] = (ab, team.get("displayName") or "")
+        if "home" not in sides or "away" not in sides:
+            continue
+        ctx_ids, ctx_st = {}, {}
+        for disp, info in (feeds.parse_probables(comp) or {}).items():
+            tk = team_name_key(disp)
+            ctx_ids[tk] = {"id": info.get("id"), "name": info.get("name")}
+            ctx_st[tk] = info.get("status") or ""
+        by_pair[(sides["home"][0], sides["away"][0])] = {
+            "probable_ids": ctx_ids, "probable_status": ctx_st,
+            "home_name": sides["home"][1], "away_name": sides["away"][1]}
+    for g in D.get("games") or []:
+        hit = by_pair.get((g.get("home"), g.get("away")))
+        if not hit:
+            continue
+        ids = nhl.starters_from_context(D, g, hit, hit["home_name"], hit["away_name"])
+        if ids:
+            g["goalie_ids"] = ids
 
 
 _NFL_MAP = {"out": "Out", "doubtful": "Doubtful", "questionable": "Questionable", "injured reserve": "IR",

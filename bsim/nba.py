@@ -536,6 +536,10 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
                     played[j] = on
                     x[j] = np.where(on, x[j], 0.0)
         s["played"] = played
+        # Dec 21 2026: giving the cut minutes to the 16-26 minute tier before this
+        # rescale (so the cut would stick) was swept at blow 0.15-0.60. It did not
+        # beat the rescale on blowout points Brier and CRPS in most windows, and
+        # the slate as a whole did not improve. Left as it is. SIM_REVIEW.md.
         x = x - (blow > 0) * (mexp > 26) * (o["blow"] * blow * (mexp - 20) / 15)
         # Rotation players do not gain minutes in blowouts; only a thin garbage-time bump.
         x = x + (blow > 0) * (mexp < 16) * (o["benchBlow"] * blow * 0.5)

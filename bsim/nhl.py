@@ -322,20 +322,86 @@ def shrunk_sh(goals, shots, prior, pseudo=60.0):
     return (float(goals) + float(prior) * pseudo) / (float(shots) + pseudo)
 
 
+def match_goalie(lst, info):
+    """Sim goalie id for an ESPN probable ``{id, name}``, skipping anyone ruled out."""
+    if not lst or not isinstance(info, dict):
+        return None
+    healthy = [x for x in lst if not x.get("out")]
+    pool = healthy or list(lst)
+    pid = str(info.get("id") or "")
+    if pid:
+        for x in pool:
+            if str(x.get("id")) == pid and not x.get("out"):
+                return x["id"]
+    from .common import norm
+    want = norm(info.get("name") or "")
+    if want:
+        for x in pool:
+            if norm(x.get("n")) == want and not x.get("out"):
+                return x["id"]
+    return None
+
+
+def starters_from_context(D, g, ctx, home_name=None, away_name=None):
+    """``{team abbr: sim goalie id}`` from ESPN ``probable_ids`` / ``probable_status``.
+
+    Confirmed and probable starters are both named. An out, IR or suspended goalie
+    is left unset so ``starter_mixture`` draws the next healthy goalie. Returns None
+    when the context names nobody the sim can use.
+    """
+    ctx = ctx or {}
+    pids = ctx.get("probable_ids") or {}
+    if not pids or not g:
+        return None
+    status = {str(k): str(v or "").lower() for k, v in (ctx.get("probable_status") or {}).items()}
+    try:
+        from names import team_name_key
+    except Exception:
+        team_name_key = lambda s: str(s or "").lower()
+    named = []
+    if home_name and g.get("home"):
+        named.append((team_name_key(home_name), g["home"]))
+    if away_name and g.get("away"):
+        named.append((team_name_key(away_name), g["away"]))
+    for ab in (g.get("home"), g.get("away")):
+        if ab and (ab in pids or ab in status):
+            named.append((ab, ab))
+    goalie, seen = {}, set()
+    for tk, ab in named:
+        if not ab or ab in seen:
+            continue
+        st = status.get(tk) or ""
+        if st and st not in ("confirmed", "probable"):
+            continue
+        info = pids.get(tk)
+        if not isinstance(info, dict):
+            continue
+        gid = match_goalie((D.get("goalies") or {}).get(ab) or [], info)
+        if gid is not None:
+            goalie[ab] = gid
+            seen.add(ab)
+    return goalie or None
+
+
 def starter_mixture(lst, confirmed_id=None, rest=None):
     """(goalie, weight) pairs. One pair when the starter is named or has taken most of the recent starts.
 
     Two goalies split the weight when neither has 75% of the recent starts. A confirmed
-    id (the user, or a announced starter) is a single weight. The betting gate still
-    waits until both NHL starters are confirmed; this only stops the sim from pretending
-    a guess is certain.
+    id (the user, or an announced starter) is a single weight, unless that goalie is
+    out, on injured reserve, or suspended: then the mixture is whoever can play.
+    The betting gate still waits until both NHL starters are confirmed; this only
+    stops the sim from pretending a guess is certain.
     """
     if not lst:
         return []
+    healthy = [x for x in lst if not x.get("out")]
+    pool = healthy if healthy else list(lst)
     if confirmed_id:
-        g = next((x for x in lst if x["id"] == confirmed_id), lst[0])
-        return [(g, 1.0)]
-    ordered = list(lst)
+        cid = str(confirmed_id)
+        g = next((x for x in pool if str(x.get("id")) == cid and not x.get("out")), None)
+        if g is not None:
+            return [(g, 1.0)]
+    ordered = list(pool)
     if rest == 1 and len(ordered) > 1 and ordered[1].get("recent", 0) >= 2:
         ordered = [ordered[1], ordered[0]]
     a = ordered[0]

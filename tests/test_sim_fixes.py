@@ -37,6 +37,109 @@ def test_goalie_mixture_collapses_when_the_starter_is_clear():
     assert b2b[0][0]["id"] == "b"
 
 
+def test_out_goalies_leave_the_starter_mixture():
+    # The workhorse is on IR. He must not start, even when ESPN still lists him.
+    ir = [{"id": "a", "recent": 9, "svp": 0.92, "out": True, "inj": "Injured Reserve"},
+          {"id": "b", "recent": 2, "svp": 0.90}]
+    mix = nhl.starter_mixture(ir)
+    assert len(mix) == 1 and mix[0][0]["id"] == "b"
+    named = nhl.starter_mixture(ir, confirmed_id="a")
+    assert named[0][0]["id"] == "b"
+    suspended = [{"id": "a", "recent": 8, "out": True}, {"id": "b", "recent": 4, "out": True},
+                 {"id": "c", "recent": 1}]
+    mix = nhl.starter_mixture(suspended)
+    assert len(mix) == 1 and mix[0][0]["id"] == "c"
+
+
+def test_espn_ir_and_suspension_are_out():
+    import core
+    from bsim import data
+    assert data._OUT_WORDS == core.OUT_WORDS
+    for status in ("Out", "Injured Reserve", "IR", "Suspension", "Out For Season", "Doubtful"):
+        assert data.status_out(status) and core.status_kind(status) == "out", status
+    for status in ("Questionable", "Day-To-Day", "Probable"):
+        assert not data.status_out(status) and core.status_kind(status) != "out", status
+    D = {"players": {"BOS": [
+        {"n": "A Player", "missed": 0},
+        {"n": "B Player", "missed": 0},
+        {"n": "C Player", "missed": 0},
+        {"n": "D Player", "missed": 0},
+        {"n": "E Player", "missed": 1},
+        {"n": "F Player", "missed": 4},
+    ]}, "goalies": {"BOS": [
+        {"id": "g1", "n": "G Goalie"},
+        {"id": "g2", "n": "H Goalie"},
+    ]}}
+    report = {
+        "a player": ("Injured Reserve", ""),
+        "b player": ("Suspension", ""),
+        "c player": ("Out For Season", ""),
+        "d player": ("Questionable", ""),
+        "e player": ("Day-To-Day", ""),
+        "g goalie": ("Injured Reserve", ""),
+    }
+    orig = data._injuries
+    data._injuries = lambda sport: report
+    try:
+        data._espn_injuries(D, "NHL")
+    finally:
+        data._injuries = orig
+    by = {p["n"]: p for p in D["players"]["BOS"]}
+    assert by["A Player"]["out"] and not by["A Player"]["q"] and by["A Player"]["pp"] == 0
+    assert by["B Player"]["out"] and by["C Player"]["out"]
+    assert not by["D Player"]["out"] and by["D Player"]["q"] and by["D Player"]["pp"] == 0.75
+    assert not by["E Player"]["out"] and by["E Player"]["pp"] == 0.75
+    assert by["F Player"]["out"]          # not on the report, missed 4
+    gk = {p["n"]: p for p in D["goalies"]["BOS"]}
+    assert gk["G Goalie"]["out"] and gk["G Goalie"]["inj"] == "Injured Reserve"
+    assert not gk["H Goalie"]["out"] and gk["H Goalie"]["pp"] == 1
+
+
+def test_confirmed_goalie_is_wired_into_prop_checks_and_the_report():
+    from unittest.mock import patch
+    from names import team_name_key
+    from bsim import data, engine, report
+    bos, tor = team_name_key("Boston Bruins"), team_name_key("Toronto Maple Leafs")
+    D = {"games": [{"id": "1", "home": "BOS", "away": "TOR", "day": "2026-12-21",
+                    "hrest": 2, "arest": 2}],
+         "goalies": {"BOS": [{"id": "99", "n": "Jeremy Swayman", "recent": 8, "svp": 0.915},
+                             {"id": "100", "n": "Joonas Korpisalo", "recent": 1, "svp": 0.890, "out": True}],
+                     "TOR": [{"id": "77", "n": "Joseph Woll", "recent": 6, "svp": 0.910}]},
+         "players": {"BOS": [], "TOR": []},
+         "teams": {t: {"sf": 1, "sa": 1, "sh": 0.1, "off": 0, "def": 0, "pace": 100}
+                   for t in ("BOS", "TOR")},
+         "lg": {"poss": 100, "ppp": 1.1, "sh": 0.1, "gk": 0.1}}
+    ctx = {"probable_ids": {bos: {"id": "espn-99", "name": "Jeremy Swayman"},
+                            tor: {"id": "77", "name": "Joseph Woll"}},
+           "probable_status": {bos: "confirmed", tor: "probable"}}
+    # ESPN id differs from the sim id: the name still maps. An IR backup is not chosen.
+    ids = nhl.starters_from_context(D, D["games"][0], ctx, "Boston Bruins", "Toronto Maple Leafs")
+    assert ids == {"BOS": "99", "TOR": "77"}
+    ir_ctx = {"probable_ids": {bos: {"id": "100", "name": "Joonas Korpisalo"}},
+              "probable_status": {bos: "confirmed"}}
+    assert nhl.starters_from_context(D, D["games"][0], ir_ctx, "Boston Bruins", "Toronto Maple Leafs") is None
+    seen = {}
+
+    def fake_run(*a, **k):
+        seen.setdefault("goalie", k.get("goalie"))
+        return {"sport": "NHL", "sides": [
+            {"score": np.array([3.0]), "t": "BOS", "act": [], "stats": []},
+            {"score": np.array([2.0]), "t": "TOR", "act": [], "stats": []}],
+            "ph": 0.55, "pa": 0.45, "L": {}, "total": np.array([5.0]), "margin": np.array([1.0]),
+            "runs": 10, "matchup": {}, "poss": 100}
+
+    rows = [{"market": "Saves", "selection": "Jeremy Swayman", "side": "Over",
+             "point": 25.5, "price": -110, "prob": 50}]
+    with patch.object(engine.data, "load", lambda sport: D), patch.object(engine, "run", fake_run):
+        engine.prop_checks("NHL", rows, "Boston Bruins", "Toronto Maple Leafs", n=10, deep=10, ctx=ctx)
+    assert seen["goalie"]["BOS"] == "99" and seen["goalie"]["TOR"] == "77"
+    seen.clear()
+    with patch.object(report.engine, "run", fake_run):
+        report.game_report("NHL", D, D["games"][0], ctx=ctx,
+                           home_name="Boston Bruins", away_name="Toronto Maple Leafs")
+    assert seen["goalie"]["BOS"] == "99"
+
+
 def test_defensemen_shrink_toward_a_lower_shooting_rate():
     # Same 2 goals on 20 shots. A forward prior stays higher than a defense prior.
     assert nhl.shrunk_sh(2, 20, 0.12) > nhl.shrunk_sh(2, 20, 0.055)
