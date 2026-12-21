@@ -1315,3 +1315,65 @@ NFL, nine weeks (2025 weeks 8, 11, 13, 16 and 2026 weeks 6, 9, 11, 13, 15), 350 
 **A lower NHL goal level** (`goalLvl` 0.95 to 0.93 and 0.91). Five dates. Goal Brier improved on 1 of 5 and 2 of 5. Point Brier on 2 of 5 both times. Cutting goals made the cold dates worse and barely touched the hot ones. 0.95 stays.
 
 **Extra noise on NHL saves** (1.2 and 2.0 saves). Seven dates. Save CRPS improved on 1 of 7 at both. The 65–90% gap did not tighten. Saves stay as the shot model draws them.
+
+## Dec 21 2026, night: rest, travel, officials, MLB live inputs
+
+New schedule and crew inputs, scored on earlier seasons and checked on later ones. Nothing here beat the shipped sim on the markets it prices, so nothing was wired in. NBA `VERSION` stays 3, NHL stays 6, MLB stays 1. The flat NBA back-to-back (0.75 points) and the NHL shot back-to-back (4%) were left as they are; this round did not retune them.
+
+Team points and goals below are a walk-forward of the box scores, not a Monte Carlo. Each team-game is predicted from that season's games before it (home, the team's own scoring, the opponent's scoring allowed). A fatigue flag is added only when a coefficient fit on older seasons improves Brier and CRPS on a later season. Brier is the chance of going over the baseline prediction, with the training residual as the spread.
+
+### NBA and NHL schedule fatigue (dropped)
+
+What the sim already uses is one number: days since the previous game. `hrest == 1` takes 0.75 points off that NBA team and 4% off that NHL team's shots. It does not know a road back-to-back from a home one, a third game in four days, the miles, or a time-zone change. Those were built from the sportsdataverse schedule (NBA venue city) and each club's home city (NHL). Distance and time zone use the same city coordinates as `feeds.rest_travel`. Houston was added for this check; it is missing from that table.
+
+Seasons are the file years (2024 = 2023-24). Training is 2024 and 2025 unless a row says otherwise.
+
+NBA team points. There is no back-to-back that crosses two time zones in these four seasons (the longest, Phoenix after Minneapolis on 18 Nov 2024, is 1,278 miles and one hour). One-hour trips are about 100 team-games in a full season.
+
+| Holdout | n | Baseline Brier / CRPS | Flat back-to-back | Flat + one-hour trip |
+|---|---|---|---|---|
+| 2026 | 2,201 | 0.25025 / 6.921 | 0.25067 / 6.926 | 0.25054 / 6.923 |
+| 2027 to Dec 21 | 600 | 0.25013 / 6.595 | 0.25073 / 6.598 | 0.25078 / 6.597 |
+| 2025, fit on 2024 only | 2,197 | 0.24993 / 6.690 | **0.24916 / 6.677** | 0.24918 / 6.677 |
+
+The one-hour coefficient fit on 2024 was +0.08 points (the wrong way). Fit on 2024-25 it was −0.72, and on the 2026 holdout those games did score 2 points under same-zone back-to-backs (−3.71 residual against −1.77, n=100). That showed up after the fit, so the older seasons could not have priced it. East versus west flipped by season. Home versus road back-to-backs flipped too (2026: home −2.86 residual, road −1.46; 2027: home +2.18, road −3.46, n=40 and 44). A third game in four days, on top of the flat back-to-back, made 2026 worse (Brier 0.25081 against a 0.25028 baseline) and 2027 a little better (0.24981 against 0.25005). Miles of 800 or more on a back-to-back scored higher, not lower, than a short hop in 2026. None of the splits beat the baseline on both later seasons.
+
+NHL goals, same design. One-hour back-to-backs are real (81 team-games in 2026, 86 in 2025) and two-hour ones do not occur. The flat back-to-back, which the shot term already approximates, helped both later seasons (2026 Brier 0.24402 → 0.24363, CRPS 0.9735 → 0.9724; 2027 0.24354 → 0.24240, 0.9885 → 0.9856, coefficient −0.20 goals). Adding the one-hour flag moved the coefficient to 0.00. A third game in four days was −0.005 goals. Shot volume: the one-hour flag on top of the flat term moved Brier by about 0.0002 (2026 0.24908 → 0.24885, 2027 0.24981 → 0.24953, 2025 0.24941 → 0.24930). That is the size of the power-play tilt that was already dropped, and on 2027 shots the flat term itself was worse than no fatigue term (0.24954 → 0.24981). No new schedule flag was added.
+
+### Officials (dropped for the sim)
+
+Pregame, checked the evening of 21 Dec 2026. NBA crews for that night's ten games were on `official.nba.com/referee-assignments` (the page says they post around 9:00am ET). ESPN's scoreboard and summary had no officials for any of those scheduled games, and had the three-referee crew once the game was final (19 and 20 Dec). The sportsdataverse schedule does not carry names. So a same-day NBA crew is available, from the league page, not from the feeds `bsim/data.py` already downloads.
+
+NHL crews were on the ESPN summary for two of five scoreboard games about ninety minutes before puck drop, and missing for the later games and for the next day. The schedule file's `officials` column is `true` or `false`, not a name. That is not a crew for the whole slate before tip.
+
+Historical NBA crews, for the test, came from ESPN's core officials endpoint: 4,107 of 4,126 completed regular-season games, 2023-24 through 21 Dec 2026. A referee's tendency is his prior games' free-throw attempts minus the league, shrunk by 15 games. The crew is the average of the three.
+
+Game free-throw attempts, baseline = each team's season-to-date rate, coefficient fit on 2024 and 2025:
+
+| Holdout | n | Baseline Brier / CRPS | With the crew |
+|---|---|---|---|
+| 2026 | 1,231 | 0.24962 / 6.689 | **0.24747 / 6.626** |
+| 2027 | 425 | 0.24968 / 7.034 | **0.24663 / 6.958** |
+| 2025, fit on 2024 | 1,231 | 0.24977 / 5.977 | **0.24819 / 5.951** |
+
+Fouls moved the same way (2026 Brier 0.25367 → 0.24740, 2027 0.25662 → 0.24790, 2025 0.24989 → 0.24555). Game points did not. Correlation of the crew with the points residual was +0.006, +0.019 and +0.013, and the Brier stayed 0.24996 → 0.24995, 0.24984 → 0.24977, 0.25021 → 0.25030.
+
+Player points, rotation (18+ minutes, 12+ earlier games), were checked in case foul-drawers picked up the extra free throws. The interaction of the crew with the player's own free-throw attempts per point did not move the chance of beating his average, or the 65–90% band (a line three points under his average, where the baseline sits in that band):
+
+| Holdout | n in band | Baseline band Brier | With the interaction |
+|---|---|---|---|
+| 2026 | 16,557 | 0.16773 | 0.16772 |
+| 2027 | 5,458 | 0.20084 | 0.20085 |
+| 2025 | 16,273 | 0.17545 | 0.17544 |
+
+The sim prices points, rebounds, assists and threes. `stat_from_text_nba` drops free-throw markets, so the free-throw win has nowhere to land. A points adjustment would have been the noise in the table above. NHL crew rates were not fit: the pregame list does not cover the slate, and the NBA result says a whistle tendency does not move the points the sim prices. The power-play goal tilt stays dropped.
+
+### MLB (audited, nothing new kept)
+
+The plate-appearance sim is in `bsim/mlb.py` and prices Hits, Total Bases and Strikeouts through `bsim/mlb_props.py`. Park factors and starter/lineup platoon splits are already on and were the part of the Dec 19 walk-forward that lowered game-total CRPS (2.501 → 2.457 in 2025) and beat the stats model on those props in both seasons. Temperature on home runs (`tempHR`) was already measured and left off: it helped 2025 game totals and hurt 2026. It was not turned back on.
+
+Two inputs that sim does not have were scored on Retrosheet.
+
+Wind, from the event-file `winddir` / `windspeed`, joined to the game log (2,429 games in 2024, 2,430 in 2023 and 2025). "Out" is +1 mph toward center and +0.6 toward a corner. Park fixed effects, so Coors is not counted as wind. Home runs per game improved on both holdouts (2024 Brier 0.24054 → 0.24038, CRPS 0.9050 → 0.9045; 2025 0.24550 → 0.24465, 0.9484 → 0.9454; about +0.022 home runs per mph out). Runs did not: 2024 got worse (Brier 0.24940 → 0.24967, CRPS 2.474 → 2.476) and 2025 was a split (RMSE and CRPS a hair better, Brier 0.24865 → 0.24872). Hits improved in 2024 and got worse in 2025. The props the sim prices follow hits and runs, not the home-run count on its own.
+
+Bullpen fatigue: relievers used yesterday, on days the team played again the next day (game log, 2023-25, about 4,100 team-games a year). One extra reliever was +0.06 to +0.10 runs allowed the next day in the fit. Held out, 2024 improved (Brier 0.25250 → 0.25230, CRPS 1.7226 → 1.7213) and 2025 got worse (0.24997 → 0.25023, 1.7851 → 1.7865). The heavy-workload bucket (4+ relievers) was above the mean in 2024 and below it in 2025. Not added.
