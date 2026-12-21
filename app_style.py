@@ -1099,38 +1099,47 @@ BASE_CSS = """
     *, *::before, *::after {animation: none !important; transition: none !important;}
   }
 
-  /* ===== Dec 2026 redesign (Figma "Better Bets – UI redesign"): one quiet dark ground, one lime
-     accent, status colors that mean one thing each, condensed scoreboard numerals. Last in the
-     sheet on purpose: it overrides the older gold and glow skins above. ===== */
+  /* ===== Midnight Pop shell. Last in the sheet on purpose: deep navy surfaces,
+     emerald selected states, gold accents. Overrides the older lime skins above. ===== */
   :root {
-    --night: #0B0D11; --rink: #151920; --rink2: #1E232C; --line: #262C37; --edge: #262C37;
-    --chalk: #F3F5F8; --fog: #8B94A5; --hit: #2FD17C; --miss: #FF5C61; --heat: #F5B53D;
-    --gold: #D2FF3C; --brand: #D2FF3C; --onpace: #4D8DFF; --live: #FF4B3E; --wait: #8B94A5;
+    --night: #070B14; --rink: #0C1425; --rink2: #142038; --line: rgba(148, 178, 224, .22); --edge: rgba(148, 178, 224, .28);
+    --chalk: #F4F8FF; --fog: #9BAAC2; --hit: #10E8A0; --miss: #FF4D6A; --heat: #FFD166;
+    --gold: #FFB830; --brand: #10E8A0; --onpace: #38BDF8; --live: #FF4D6A; --wait: #9BAAC2;
     --display: 'Barlow Condensed', 'Arial Narrow', sans-serif; --body: 'DM Sans', system-ui, sans-serif;
   }
-  [data-testid="stAppViewContainer"], [data-testid="stHeader"] {background: var(--night) !important;}
-  [data-testid="stSidebar"] {background: var(--rink) !important; border-right: 1px solid var(--line);}
+  [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
+    background:
+      radial-gradient(75% 28% at 50% -6%, rgba(16, 232, 160, .11), transparent 65%),
+      radial-gradient(45% 22% at 85% 4%, rgba(56, 189, 248, .07), transparent 60%),
+      var(--night) !important;}
+  [data-testid="stSidebar"] {background: var(--night) !important; border-right: 1px solid var(--line);}
   h1, h2, h3, [data-testid="stHeading"] * {font-family: var(--display) !important; font-weight: 700 !important; letter-spacing: 0 !important;}
-  [data-testid="stHeading"] h3::after {background: var(--brand) !important; box-shadow: none !important;}
-  .mast .wm i {background: none !important; -webkit-text-fill-color: var(--brand) !important; color: var(--brand) !important;
+  [data-testid="stHeading"] h3::after {background: var(--gold) !important; box-shadow: none !important;}
+  /* "AI" in the wordmark: emerald into gold, never the old acid lime */
+  .mast .wm i {background: linear-gradient(100deg, #10E8A0 10%, #FFD166 95%) !important;
+      -webkit-background-clip: text !important; background-clip: text !important;
+      -webkit-text-fill-color: transparent !important; color: #10E8A0 !important;
       filter: none !important; animation: none !important;}
-  /* buttons: lime primary with dark text, quiet secondary */
+  /* buttons: emerald primary, navy secondary, gold focus */
   .stButton button, [data-testid="stPopover"] button, .stDownloadButton button {border-radius: 12px !important;
       background: var(--rink2) !important; border: 1px solid var(--line) !important; color: var(--chalk) !important;
       box-shadow: none !important;}
-  .stButton button[kind="primary"] {background: var(--brand) !important; border-color: var(--brand) !important;
-      color: #0B0D11 !important; box-shadow: none !important;}
-  .stButton button[kind="primary"] p {color: #0B0D11 !important; font-weight: 700;}
+  .stButton button[kind="primary"] {background: linear-gradient(90deg, #10E8A0, #00D4B8) !important;
+      border-color: transparent !important; color: #031A12 !important;
+      box-shadow: 0 0 14px rgba(16, 232, 160, .28) !important;}
+  .stButton button[kind="primary"] p {color: #031A12 !important; font-weight: 700;}
+  .stButton button:focus-visible {outline: 2px solid var(--gold) !important; outline-offset: 2px;}
   [data-baseweb="tab-highlight"] {background: var(--brand) !important; box-shadow: none !important;}
-  [data-baseweb="tab"][aria-selected="true"] p {text-shadow: none !important;}
-  /* cards */
+  [data-baseweb="tab"][aria-selected="true"] {color: var(--chalk) !important;}
+  [data-baseweb="tab"][aria-selected="true"] p {text-shadow: none !important; color: var(--chalk) !important;}
+  /* cards: deep navy, emerald when it's a play, gold left on a high-% lean */
   .tk, .gh, details.pl, .cal-panel, .rcap {border-radius: 18px !important; border-color: var(--line) !important;
-      background: var(--rink) !important; box-shadow: none !important;}
-  .tk.v-play {border-color: rgba(210,255,60,.5) !important;}
-  .c-play, .tk.v-play .vd {background: var(--brand) !important; background-image: none !important; color: #0B0D11 !important;
-      -webkit-text-fill-color: #0B0D11 !important; animation: none !important;}
-  .sd.play {border-color: var(--brand) !important; background: rgba(210,255,60,.08) !important; box-shadow: none !important;}
-  .gt {background: var(--rink2) !important;} .g-pass {background: rgba(47,209,124,.14) !important; color: var(--hit) !important;}
+      background: linear-gradient(180deg, var(--rink2), var(--rink)) !important; box-shadow: none !important;}
+  .tk.v-play {border-color: rgba(16, 232, 160, .55) !important;}
+  .c-play, .tk.v-play .vd {background: linear-gradient(90deg, #10E8A0, #00D4B8) !important; background-image: none !important;
+      color: #031A12 !important; -webkit-text-fill-color: #031A12 !important; animation: none !important;}
+  .sd.play {border-color: var(--brand) !important; background: rgba(16, 232, 160, .10) !important; box-shadow: none !important;}
+  .gt {background: var(--rink2) !important;} .g-pass {background: rgba(16, 232, 160, .16) !important; color: var(--hit) !important;}
   .hs, .kx {box-shadow: none !important;}
 
   /* top bar */
@@ -1139,7 +1148,12 @@ BASE_CSS = """
       color: var(--chalk) !important; font-family: var(--body) !important; font-weight: 600 !important; font-size: .9rem !important;
       padding: 0 14px !important; min-height: 40px !important;}
   .bb-where {font-family: var(--display) !important; font-weight: 700 !important; font-size: 1.85rem !important;
-      line-height: 1 !important; color: var(--chalk) !important; letter-spacing: 0;}
+      line-height: 1.05 !important; color: var(--chalk) !important; letter-spacing: 0;
+      white-space: nowrap; overflow: visible; text-overflow: clip;}
+  @media (max-width: 639.98px) {
+    .bb-where {font-size: 1.28rem !important;}
+    .mast .wm {font-size: 1.85rem !important;}
+  }
 
   /* page navigation: a bottom tab bar on every screen size */
   .st-key-nav_pages {position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 999992; margin: 0 !important;
@@ -1150,29 +1164,98 @@ BASE_CSS = """
       border: 0 !important; border-radius: 0 !important; box-shadow: none !important; position: relative;}
   .st-key-nav_pages button p {color: var(--fog) !important; font-family: var(--body) !important; font-weight: 500 !important;
       font-size: .86rem !important;}
-  .st-key-nav_pages button[aria-checked="true"], .st-key-nav_pages button[data-selected="true"] {background: transparent !important;}
+  .st-key-nav_pages button p {white-space: nowrap !important; overflow: visible !important; text-overflow: clip !important;}
+  .st-key-nav_pages button[aria-checked="true"],
+  .st-key-nav_pages button[data-selected],
+  .st-key-nav_pages button[kind$="Active"] {background: transparent !important;}
   .st-key-nav_pages button[aria-checked="true"] p,
-  .st-key-nav_pages button[data-selected="true"] p {color: var(--chalk) !important; font-weight: 700 !important;}
+  .st-key-nav_pages button[data-selected] p,
+  .st-key-nav_pages button[kind$="Active"] p {color: var(--chalk) !important; font-weight: 700 !important;}
   .st-key-nav_pages button[aria-checked="true"]::before,
-  .st-key-nav_pages button[data-selected="true"]::before {content: ""; position: absolute; top: 2px;
-      left: 50%; width: 26px; height: 3px; margin-left: -13px; border-radius: 2px; background: var(--brand);}
-  /* views on a page: pills */
+  .st-key-nav_pages button[data-selected]::before,
+  .st-key-nav_pages button[kind$="Active"]::before {content: ""; position: absolute; top: 2px;
+      left: 50%; width: 26px; height: 3px; margin-left: -13px; border-radius: 2px; background: #10E8A0;
+      box-shadow: 0 0 10px rgba(16, 232, 160, .75);}
+  /* every other pill (legacy views, sim parts, settings, stat chips): navy at rest, emerald when picked.
+     Streamlit 1.68 marks the picked one with data-selected and kind ending in Active, not only aria-checked. */
+  [data-testid="stButtonGroup"] button:not(:where([data-testid="stTooltipIcon"] button)) {
+      background: var(--rink) !important; border: 1px solid var(--line) !important; color: var(--chalk) !important;
+      box-shadow: none !important;}
+  [data-testid="stButtonGroup"] button[aria-checked="true"],
+  [data-testid="stButtonGroup"] button[aria-pressed="true"],
+  [data-testid="stButtonGroup"] button[data-selected],
+  [data-testid="stButtonGroup"] button[kind$="Active"] {
+      background: linear-gradient(90deg, #10E8A0, #00D4B8) !important; border-color: transparent !important;
+      color: #031A12 !important; box-shadow: 0 0 14px rgba(16, 232, 160, .28) !important;}
+  [data-testid="stButtonGroup"] button[aria-checked="true"] p,
+  [data-testid="stButtonGroup"] button[aria-pressed="true"] p,
+  [data-testid="stButtonGroup"] button[data-selected] p,
+  [data-testid="stButtonGroup"] button[kind$="Active"] p {color: #031A12 !important; font-weight: 700 !important;}
+  /* views on a page: pills. The active one is the same emerald as the bottom-nav tick. */
   .st-key-nav_views {margin: 2px 0 8px;}
-  .st-key-nav_views [data-testid="stButtonGroup"] > div {gap: 8px !important; flex-wrap: wrap;}
+  .st-key-nav_views [data-testid="stButtonGroup"] > div {gap: 8px !important; flex-wrap: wrap !important;
+      overflow: visible !important; mask-image: none !important; -webkit-mask-image: none !important;}
   .st-key-nav_views button {border-radius: 999px !important; background: transparent !important; border: 1px solid var(--line) !important;
       min-height: 38px !important; padding: 0 14px !important; box-shadow: none !important; flex: 0 0 auto !important;}
-  .st-key-nav_views button p {color: var(--fog) !important; font-weight: 500 !important; font-size: .86rem !important;}
+  .st-key-nav_views button p {color: var(--fog) !important; font-weight: 500 !important; font-size: .86rem !important;
+      white-space: nowrap !important; overflow: visible !important; text-overflow: clip !important;}
   .st-key-nav_views button[aria-checked="true"],
-  .st-key-nav_views button[data-selected="true"] {background: var(--brand) !important; border-color: var(--brand) !important;}
+  .st-key-nav_views button[data-selected],
+  .st-key-nav_views button[kind$="Active"] {
+      background: linear-gradient(90deg, #10E8A0, #00D4B8) !important; border-color: transparent !important;
+      box-shadow: 0 0 14px rgba(16, 232, 160, .35) !important;}
   .st-key-nav_views button[aria-checked="true"] p,
-  .st-key-nav_views button[data-selected="true"] p {color: #0B0D11 !important; font-weight: 700 !important;}
-  /* sport chips: rounded squares, the picked one outlined in lime */
+  .st-key-nav_views button[data-selected] p,
+  .st-key-nav_views button[kind$="Active"] p {color: #031A12 !important; font-weight: 700 !important;}
+  /* sport chips: rounded squares on navy, the picked one emerald instead of acid lime */
   .st-key-sport_nav button {border-radius: 12px !important; background: var(--rink) !important; border: 1px solid var(--line) !important;
       box-shadow: none !important;}
-  .st-key-sport_nav button p {color: var(--fog) !important;}
-  .st-key-sport_nav button[aria-checked="true"], .st-key-sport_nav button[aria-pressed="true"] {
-      background: var(--rink2) !important; border-color: var(--brand) !important;}
-  .st-key-sport_nav button[aria-checked="true"] p, .st-key-sport_nav button[aria-pressed="true"] p {color: var(--chalk) !important; font-weight: 700;}
+  .st-key-sport_nav button p {color: var(--fog) !important; white-space: nowrap !important; overflow: visible !important;}
+  .st-key-sport_nav button[aria-checked="true"],
+  .st-key-sport_nav button[aria-pressed="true"],
+  .st-key-sport_nav button[data-selected],
+  .st-key-sport_nav button[kind$="Active"] {
+      background: rgba(16, 232, 160, .16) !important; border-color: #10E8A0 !important;
+      box-shadow: 0 0 12px rgba(16, 232, 160, .28) !important;}
+  .st-key-sport_nav button[aria-checked="true"] p,
+  .st-key-sport_nav button[aria-pressed="true"] p,
+  .st-key-sport_nav button[data-selected] p,
+  .st-key-sport_nav button[kind$="Active"] p {color: var(--chalk) !important; font-weight: 700 !important;}
+  /* phone-only one-tap jumps. Off the bottom bar, and off the desktop layout. */
+  .st-key-phone_jumps {display: none !important;}
+  @media (max-width: 639.98px) {
+    .st-key-phone_jumps {display: block !important; margin: 2px 0 8px !important;}
+    .st-key-phone_jumps [data-testid="stHorizontalBlock"] {flex-direction: row !important; flex-wrap: nowrap !important; gap: 8px !important;}
+    .st-key-phone_jumps [data-testid="stColumn"],
+    .st-key-phone_jumps [data-testid="column"] {min-width: 0 !important; flex: 1 1 0 !important; width: auto !important;}
+    .st-key-phone_jumps button {border-radius: 999px !important; min-height: 40px !important;
+        background: rgba(16, 232, 160, .12) !important; border: 1px solid #10E8A0 !important; box-shadow: none !important;}
+    .st-key-phone_jumps button p {color: #F4F8FF !important; font-weight: 700 !important; font-size: .92rem !important;
+        white-space: nowrap !important; overflow: visible !important; text-overflow: clip !important;}
+    .st-key-nav_pages button p {font-size: .78rem !important;}
+    /* Full labels, no fade-cut. Beats the earlier sport-row nowrap (same specificity).
+       The bottom bar stays one row. */
+    [data-testid="stButtonGroup"] > div,
+    .st-key-sport_nav div[data-testid="stButtonGroup"] > div,
+    [class*="st-key-nav_"] div[data-testid="stButtonGroup"] > div {
+        flex-wrap: wrap !important; overflow: visible !important;
+        mask-image: none !important; -webkit-mask-image: none !important;}
+    .st-key-nav_pages div[data-testid="stButtonGroup"] > div {flex-wrap: nowrap !important; overflow: hidden !important;
+        mask-image: none !important; -webkit-mask-image: none !important;}
+  }
+  [data-testid="stMain"]:has(.bb-hide-sports) .st-key-sport_nav {display: none !important;}
+  /* The shared selected-pill rule is just as specific as these. Restate the
+     bottom bar so a picked page stays a light label plus an emerald tick. */
+  .st-key-nav_pages button,
+  .st-key-nav_pages button[aria-checked="true"],
+  .st-key-nav_pages button[data-selected],
+  .st-key-nav_pages button[kind$="Active"] {
+      background: transparent !important; border: 0 !important; border-radius: 0 !important;
+      box-shadow: none !important;}
+  .st-key-nav_pages button p {color: var(--fog) !important; font-weight: 500 !important;}
+  .st-key-nav_pages button[aria-checked="true"] p,
+  .st-key-nav_pages button[data-selected] p,
+  .st-key-nav_pages button[kind$="Active"] p {color: var(--chalk) !important; font-weight: 700 !important;}
   /* the slip sits above the tab bar, its two buttons side by side */
   .slip {bottom: calc(136px + env(safe-area-inset-bottom, 0px)) !important; background: var(--rink2) !important;
       color: var(--chalk) !important; border: 1px solid var(--line) !important; border-radius: 16px !important;
@@ -1189,7 +1272,20 @@ BASE_CSS = """
   .mast::after, .mast::before {background: var(--line) !important; box-shadow: none !important; filter: none !important;}
   .mast .wm {background: none !important; -webkit-text-fill-color: var(--chalk) !important; color: var(--chalk) !important;
       text-shadow: none !important; filter: none !important; font-family: var(--display) !important; font-weight: 800 !important;}
+  .mast .wm i {background: linear-gradient(100deg, #10E8A0 10%, #FFD166 95%) !important;
+      -webkit-background-clip: text !important; background-clip: text !important;
+      -webkit-text-fill-color: transparent !important; color: #10E8A0 !important;}
   .mast .dt b {font-family: var(--display) !important;}
   .tk-bp {font-size: .8rem; color: var(--fog); margin: 4px 0 2px;}
+  /* Pill rows wrap so a label is never cut off by a scrolling mask.
+     The bottom bar is the one row that stays single-line. */
+  [data-testid="stButtonGroup"] > div,
+  .st-key-sport_nav div[data-testid="stButtonGroup"] > div,
+  [class*="st-key-nav_"] div[data-testid="stButtonGroup"] > div {
+      flex-wrap: wrap !important; overflow: visible !important;
+      mask-image: none !important; -webkit-mask-image: none !important;}
+  .st-key-nav_pages div[data-testid="stButtonGroup"] > div {
+      flex-wrap: nowrap !important; overflow: hidden !important;
+      mask-image: none !important; -webkit-mask-image: none !important;}
 </style>
 """
