@@ -1,8 +1,9 @@
 """PropsMadness-style research UI for Better Bets AI.
 
 Presentation only: matchup grades, hit-rate charts, board filters, and
-bet-tracker math. The 100k simulator, gates, and pricing engine stay in
-their own modules; this file never imports them.
+bet-tracker math. The 100k simulator and the gates stay in their own
+modules. Kalshi's taker fee is read from pricing.kalshi_fee so the
+explore pill and the Price vs sim card use the same fee the check uses.
 
 Game logs on a row are either `pm_games` (oldest first, one dict per
 game) or the board's `recent_games` pairs. Grades read opponent defense
@@ -723,6 +724,491 @@ def kalshi_of(row):
     return None
 
 
+def _team_key(name):
+    """Nickname key, same last-word rule the board uses for team joins."""
+    words = str(name or "").lower().replace(".", "").split()
+    if not words:
+        return ""
+    return " ".join(words[-2:]) if words[-1] == "sox" else words[-1]
+
+
+def _pkey(name):
+    try:
+        from names import player_key
+        return player_key(name)
+    except Exception:
+        return " ".join(str(name or "").lower().split())
+
+
+def _same_player(a, b):
+    ka, kb = _pkey(a), _pkey(b)
+    return bool(ka) and ka == kb
+
+
+def _same_team(a, b):
+    aa, bb = str(a or "").strip().lower(), str(b or "").strip().lower()
+    if not aa or not bb:
+        return False
+    if aa == bb:
+        return True
+    ka, kb = _team_key(aa), _team_key(bb)
+    return bool(ka) and ka == kb
+
+
+def _last_name(name):
+    parts = str(name or "").replace(".", " ").split()
+    while parts and parts[-1].lower().rstrip(".") in {"jr", "sr", "ii", "iii", "iv"}:
+        parts.pop()
+    return parts[-1] if parts else ""
+
+
+def _out_kind(text):
+    """IR, suspension, out-for-season, doubtful, or a plain Out. None otherwise."""
+    low = " ".join(str(text or "").lower().replace("-", " ").replace("_", " ").split())
+    if not low:
+        return None
+    if "injured reserve" in low:
+        return "IR"
+    if "out for season" in low or "out for the season" in low:
+        return "Out"
+    if "suspen" in low:
+        return "Suspended"
+    if "doubtful" in low:
+        return "Doubtful"
+    padded = f" {low} "
+    if " ir " in padded:
+        return "IR"
+    if " out " in padded:
+        return "Out"
+    return None
+
+
+def _sources(row):
+    """The row, then a nested game context when the board attached one."""
+    found = []
+    if isinstance(row, dict):
+        found.append(row)
+        for key in ("ctx", "context"):
+            nested = row.get(key)
+            if isinstance(nested, dict):
+                found.append(nested)
+    return found
+
+
+def _is_goalie_market(row):
+    market = str(row.get("market") or "").lower()
+    pos = str(row.get("pos") or row.get("position") or "").lower()
+    if "save" in market:
+        return True
+    return pos in ("g", "gk", "goalie")
+
+
+def _opp_team(row):
+    home = str(row.get("home_team") or "")
+    away = str(row.get("away_team") or "")
+    mine = str(row.get("team") or "")
+    if mine and home and _same_team(mine, home):
+        return away
+    if mine and away and _same_team(mine, away):
+        return home
+    if row.get("home") is True and away:
+        return away
+    if row.get("home") is False and home:
+        return home
+    game = str(row.get("game") or "")
+    if " @ " in game and mine:
+        left, right = [part.strip() for part in game.split(" @ ", 1)]
+        if _same_team(mine, right):
+            return left
+        if _same_team(mine, left):
+            return right
+    return str(row.get("opp") or row.get("opponent") or "")
+
+
+def _goalie_records(row):
+    """Named starters from probables / probable_status, plus any goalie list."""
+    records = []
+    for src in _sources(row):
+        raw = src.get("goalies")
+        if isinstance(raw, dict):
+            items = []
+            for team, val in raw.items():
+                if isinstance(val, list):
+                    items.extend({**g, "team": g.get("team") or team} for g in val if isinstance(g, dict))
+                elif isinstance(val, dict):
+                    items.append({**val, "team": val.get("team") or team})
+                elif isinstance(val, str) and val:
+                    items.append({"name": val, "team": team})
+            raw = items
+        if isinstance(raw, list):
+            for goalie in raw:
+                if isinstance(goalie, dict):
+                    records.append({
+                        "name": goalie.get("name") or goalie.get("n") or "",
+                        "team": goalie.get("team") or "",
+                        "status": goalie.get("status") or "",
+                        "out": goalie.get("out"),
+                        "inj": goalie.get("inj") or "",
+                        "role": goalie.get("role") or "",
+                    })
+        probs = src.get("probables") if isinstance(src.get("probables"), dict) else {}
+        status = src.get("probable_status") if isinstance(src.get("probable_status"), dict) else {}
+        ids = src.get("probable_ids") if isinstance(src.get("probable_ids"), dict) else {}
+        teams = list(probs) + [t for t in list(status) + list(ids) if t not in probs]
+        seen = set()
+        for team in teams:
+            if team in seen:
+                continue
+            seen.add(team)
+            val = probs.get(team)
+            extra = val if isinstance(val, dict) else {}
+            name = val if isinstance(val, str) else (extra.get("name") or extra.get("n") or "")
+            nick = _team_key(team)
+            named = None
+            for key in (team, nick):
+                if isinstance(ids.get(key), dict):
+                    named = ids[key]
+                    break
+            if named and not name:
+                name = named.get("name") or named.get("n") or ""
+            st = ""
+            for key in (team, nick):
+                if status.get(key):
+                    st = status[key]
+                    break
+            if not st:
+                st = extra.get("status") or ""
+            if not name and not st:
+                continue
+            records.append({
+                "name": name,
+                "team": extra.get("team") or team,
+                "status": st,
+                "out": extra.get("out"),
+                "inj": extra.get("inj") or "",
+                "role": extra.get("role") or "",
+            })
+        for key, role in (("goalie", ""), ("my_goalie", "self"), ("opp_goalie", "opp")):
+            goalie = src.get(key)
+            if isinstance(goalie, dict):
+                records.append({
+                    "name": goalie.get("name") or goalie.get("n") or "",
+                    "team": goalie.get("team") or "",
+                    "status": goalie.get("status") or "",
+                    "out": goalie.get("out"),
+                    "inj": goalie.get("inj") or "",
+                    "role": goalie.get("role") or role,
+                })
+            elif isinstance(goalie, str) and goalie and role == "opp":
+                records.append({"name": goalie, "team": "", "status": "", "out": None,
+                                "inj": "", "role": "opp"})
+    return _merge_goalies(records)
+
+
+def _merge_goalies(records):
+    """One row per goalie. An IR flag on any copy sticks, so a confirmed listing cannot hide it."""
+    by, order = {}, []
+    for rec in records:
+        name = rec.get("name") or ""
+        key = _pkey(name) or f"anon:{_team_key(rec.get('team'))}:{len(order)}"
+        if key not in by:
+            by[key] = dict(rec)
+            by[key]["name"] = name
+            order.append(key)
+            continue
+        dest = by[key]
+        if rec.get("out"):
+            dest["out"] = True
+        if rec.get("inj") and not dest.get("inj"):
+            dest["inj"] = rec["inj"]
+        if rec.get("status") and not dest.get("status"):
+            dest["status"] = rec["status"]
+        if rec.get("team") and not dest.get("team"):
+            dest["team"] = rec["team"]
+        if rec.get("role") and not dest.get("role"):
+            dest["role"] = rec["role"]
+    return [by[key] for key in order]
+
+
+def _goalie_state(rec):
+    """Out beats confirmed: the sim will not start an IR, suspended, or doubtful goalie."""
+    status = str(rec.get("status") or "")
+    kind = _out_kind(rec.get("inj"))
+    if status.lower() not in ("confirmed", "probable"):
+        kind = kind or _out_kind(status)
+    if rec.get("out") is True or kind:
+        return "out", kind or "Out"
+    low = status.lower()
+    if low == "confirmed":
+        return "confirmed", "Confirmed"
+    if low == "probable":
+        return "probable", "Probable"
+    return None, None
+
+
+def _prefer_goalie(records):
+    """The announced starter, not an IR backup who never got a confirmed/probable tag."""
+    if not records:
+        return None
+    def rank(rec):
+        announced = 0 if str(rec.get("status") or "").lower() in ("confirmed", "probable") else 1
+        named = 0 if rec.get("name") else 1
+        return (announced, named)
+    return sorted(records, key=rank)[0]
+
+
+def _goalie_label(role, name, text):
+    if role != "opp":
+        return text
+    last = _last_name(name)
+    if last:
+        return f"Opp {last} · {text}"
+    return f"Opp {text}"
+
+
+def _badge_from_goalie(rec, role):
+    state, kind = _goalie_state(rec)
+    if state is None:
+        return None
+    who = rec.get("name") or "Goalie"
+    if state == "out":
+        label, tone = _goalie_label(role, who, "IR / Out"), "no"
+        title = f"{who} is flagged {kind or 'out'}"
+    elif state == "confirmed":
+        label, tone = _goalie_label(role, who, "Confirmed"), "go"
+        title = f"{who} is confirmed to start"
+    else:
+        label, tone = _goalie_label(role, who, "Probable"), "cy"
+        title = f"{who} is probable to start"
+    if role == "opp":
+        title = "Opposing goalie. " + title
+    return {"label": label, "tone": tone, "title": title}
+
+
+def _goalie_from_gates(row):
+    """A saves row with no context still shows the lineup gate the board already stored."""
+    if not _is_goalie_market(row):
+        return None
+    gates = row.get("gates") if isinstance(row.get("gates"), dict) else {}
+    raw = gates.get("Lineup")
+    state, detail = "", ""
+    if isinstance(raw, (list, tuple)) and raw:
+        state = str(raw[0] or "")
+        detail = str(raw[1] or "") if len(raw) > 1 else ""
+    kind = _out_kind(row.get("alerts")) or _out_kind(row.get("status")) or _out_kind(row.get("inj")) or _out_kind(detail)
+    if kind:
+        return _badge_from_goalie({"name": _player(row), "out": True, "inj": kind}, "self")
+    if state == "pass" and not row.get("goalie_uncertain"):
+        return _badge_from_goalie({"name": _player(row), "status": "confirmed"}, "self")
+    return None
+
+
+def goalie_badge(row):
+    """Confirmed, probable, or IR / Out for the goalie this prop cares about.
+
+    A saves prop badges that goalie. A skater badges the opposing starter
+    when the row or its game context names one. Nothing when it does not.
+    """
+    row = row if isinstance(row, dict) else {}
+    sport = str(row.get("sport") or "").upper()
+    if sport and sport != "NHL":
+        return None
+    if not sport and not _is_goalie_market(row):
+        return None
+    records = _goalie_records(row)
+    if _is_goalie_market(row):
+        mine = [rec for rec in records if rec.get("name") and _same_player(rec["name"], _player(row))]
+        if not mine:
+            mine = [rec for rec in records
+                    if _same_team(rec.get("team"), row.get("team")) and _goalie_state(rec)[0]]
+        picked = _prefer_goalie(mine)
+        if picked and _goalie_state(picked)[0]:
+            return _badge_from_goalie(picked, "self")
+        return _goalie_from_gates(row)
+    opp = _opp_team(row)
+    pool = [rec for rec in records if rec.get("role") == "opp" or (opp and _same_team(rec.get("team"), opp))]
+    announced = [rec for rec in pool
+                 if str(rec.get("status") or "").lower() in ("confirmed", "probable") or rec.get("role") == "opp"]
+    picked = _prefer_goalie(announced or pool)
+    if not picked:
+        return None
+    return _badge_from_goalie(picked, "opp")
+
+
+def _lineup_map(row):
+    for src in _sources(row):
+        lineup = src.get("lineup")
+        if isinstance(lineup, dict) and lineup:
+            return lineup
+    return {}
+
+
+def _lineup_entry(row, lineup):
+    if not lineup:
+        return {}
+    name = _player(row)
+    for cand in (_pkey(name), name, str(name).lower()):
+        info = lineup.get(cand)
+        if isinstance(info, dict):
+            return info
+    for key, info in lineup.items():
+        if not isinstance(info, dict):
+            continue
+        if _same_player(key, name) or _same_player(info.get("name") or info.get("n") or "", name):
+            return info
+    return {}
+
+
+def lineup_badge(row):
+    """Posted NBA lineup: starter-minutes lift, a confirmed lineup, or a late scratch.
+
+    Reads the ESPN lineup dict the sim uses (`starter` / `active` / `did_not_play`),
+    on the row or on row['ctx']. One pill, scratch first.
+    """
+    row = row if isinstance(row, dict) else {}
+    if str(row.get("sport") or "").upper() != "NBA":
+        return None
+    lineup = _lineup_map(row)
+    info = _lineup_entry(row, lineup)
+    gates = row.get("gates") if isinstance(row.get("gates"), dict) else {}
+    raw = gates.get("Lineup")
+    detail, state = "", ""
+    if isinstance(raw, (list, tuple)) and raw:
+        state = str(raw[0] or "")
+        detail = str(raw[1] or "") if len(raw) > 1 else ""
+    low = detail.lower()
+    scratched = bool(info.get("did_not_play")) or info.get("active") is False
+    if row.get("late_scratch") is True or row.get("did_not_play") in (True, "true", "True"):
+        scratched = True
+    if not scratched and state == "fail" and ("inactive" in low or "scratch" in low or "did not play" in low):
+        scratched = True
+    if scratched:
+        return {"label": "Late scratch", "tone": "no",
+                "title": "Posted lineup lists him inactive. The scratch adjustment is on."}
+    if info.get("starter"):
+        return {"label": "Starter lift", "tone": "go",
+                "title": "Confirmed starter. Minutes move toward a starter night."}
+    if lineup or row.get("lineup_posted") is True:
+        return {"label": "Lineup confirmed", "tone": "cy",
+                "title": "Pregame lineup is posted."}
+    return None
+
+
+def signal_badges(row):
+    badges = []
+    goalie = goalie_badge(row)
+    if goalie:
+        badges.append(goalie)
+    lineup = lineup_badge(row)
+    if lineup:
+        badges.append(lineup)
+    return badges
+
+
+def _pill(label, tone, title=""):
+    tip = f' title="{esc(title)}"' if title else ""
+    return f'<span class="pm-pill {esc(tone)}"{tip}>{esc(label)}</span>'
+
+
+def pills_html(row):
+    badges = signal_badges(row)
+    if not badges:
+        return ""
+    return '<div class="pm-pills">' + "".join(
+        _pill(b["label"], b["tone"], b.get("title") or "") for b in badges) + "</div>"
+
+
+def kalshi_view(row, sim_prob=None):
+    """Ask, implied percent, taker fee, and net edge vs the sim.
+
+    Net edge is the sim hit chance minus the ask and pricing.kalshi_fee,
+    in percentage points. None when the row has no usable Kalshi ask.
+    A missing sim leaves the fee in place and the net empty.
+    """
+    row = row if isinstance(row, dict) else {}
+    quote = row.get("kalshi")
+    if not isinstance(quote, dict):
+        return None
+    cents = _num(quote.get("ask_cents"))
+    if cents is None:
+        ask = _num(quote.get("ask"))
+        if ask is not None and 0 < ask < 1:
+            cents = ask * 100.0
+        elif ask is not None and 1 < ask < 100:
+            cents = ask
+    if cents is None or not 0 < cents < 100:
+        return None
+    action = str(quote.get("action") or "YES").strip().upper() or "YES"
+    if action not in ("YES", "NO"):
+        action = "YES"
+    fee_cents = None
+    try:
+        import pricing
+        fee = pricing.kalshi_fee(cents / 100.0)
+    except Exception:
+        fee = None
+    fee_n = _num(fee)
+    if fee_n is not None and fee_n >= 0:
+        fee_cents = fee_n * 100.0
+    sim = _num(sim_prob)
+    net = None
+    if sim is not None and fee_cents is not None:
+        net = sim - cents - fee_cents
+    return {
+        "action": action,
+        "cents": cents,
+        "implied": cents,
+        "fee_cents": fee_cents,
+        "net": None if net is None else net,
+    }
+
+
+def kalshi_label(view):
+    """Compact explore text. `Kalshi 54¢ · +7.4% net`, or the implied percent when no sim."""
+    if not view:
+        return ""
+    action = ""
+    if view.get("action") and view["action"] != "YES":
+        action = f"{view['action']} "
+    cents = view["cents"]
+    if view.get("net") is not None:
+        return f"Kalshi {action}{cents:.0f}¢ · {view['net']:+.1f}% net"
+    return f"Kalshi {action}{cents:.0f}¢ ({view['implied']:.0f}%)"
+
+
+def _fee_text(fee_cents):
+    if fee_cents is None:
+        return "—"
+    if abs(fee_cents - round(fee_cents)) < 0.05:
+        return f"{fee_cents:.0f}¢"
+    return f"{fee_cents:.1f}¢"
+
+
+def kalshi_break_html(view, compare=True):
+    """Full ask / implied / fee / net breakdown. Net stays off when the sim is for another line."""
+    if not view:
+        return ""
+    action = esc(view.get("action") or "YES")
+    net_cell = ""
+    if compare:
+        if view.get("net") is None:
+            net_cell = '<div><small>Net vs sim</small><b>—</b></div>'
+        else:
+            net = view["net"]
+            cls = "up" if net >= 0 else "down"
+            net_cell = (
+                f'<div title="Sim hit chance minus the ask and the taker fee">'
+                f'<small>Net vs sim</small><b class="{cls}">{net:+.1f}%</b></div>'
+            )
+    return (
+        f'<div class="pm-kx-break">'
+        f'<div><small>Kalshi {action}</small><b>{view["cents"]:.0f}¢</b></div>'
+        f'<div><small>Implied</small><b>{view["implied"]:.0f}%</b></div>'
+        f'<div><small>Taker fee</small><b>{esc(_fee_text(view.get("fee_cents")))}</b></div>'
+        f'{net_cell}</div>'
+    )
+
+
 def underdog_of(row):
     u = row.get("underdog")
     if isinstance(u, dict) and (u.get("line") is not None or u.get("price") is not None):
@@ -751,16 +1237,16 @@ def card_html(card):
     ev_html = "" if ev is None else f'<span class="{"up" if ev >= 0 else "down"}">{ev:+.1f}% EV</span>'
     edge = card["edge"]
     edge_html = "" if edge is None else f'<span class="pm-edge-pill">{edge:+.1f} pts</span>'
-    k = kalshi_of(row)
+    view = kalshi_view(row, card.get("sim"))
     kalshi = ""
-    if k:
-        cents = _num(k.get("ask_cents"))
-        kalshi = f'<span class="pm-kx-pill">Kalshi {cents:.0f}¢</span>'
+    if view:
+        kalshi = f'<span class="pm-kx-pill">{esc(kalshi_label(view))}</span>'
     return (
         f'<article class="pm-card">'
         f'<header><div class="who"><div class="name">{esc(who)}{star}</div>'
         f'<div class="sub">{esc(_matchup(row))}</div></div>'
         f'<div class="badge {grade_class(grade)}" title="Matchup grade">{esc(grade)}</div></header>'
+        f'{pills_html(row)}'
         f'<div class="mkt"><span class="side">{esc(side)}</span> <b>{esc(line)}</b> {esc(market)}'
         f'<span class="odds">{esc(odds)}</span><span class="book">{esc(book)}</span>{kalshi}</div>'
         f'<div class="strip">{dots_html(ten_marks(row))}'
@@ -926,17 +1412,8 @@ def prices_html(row, sim_prob=None, compare=True):
     if not compare:
         sim_prob = None
     blocks = []
-    k = kalshi_of(row)
-    if k:
-        cents = _num(k.get("ask_cents")) or 0
-        implied = cents  # cents is already a percent price
-        edge = None if sim_prob is None else sim_prob - implied
-        edge_txt = "" if edge is None else (
-            f'<span class="pm-edge-pill">{edge:+.1f} pts</span>')
-        action = str(k.get("action") or "YES")
-        blocks.append(
-            f'<div><small>Kalshi {esc(action)}</small><b>{cents:.0f}¢</b>{edge_txt}</div>'
-        )
+    # Net edge uses the sim only while it still belongs to this posted line.
+    lead = kalshi_break_html(kalshi_view(row, sim_prob if compare else None), compare=compare)
     u = underdog_of(row)
     if u:
         line = u.get("line", u.get("point"))
@@ -960,7 +1437,7 @@ def prices_html(row, sim_prob=None, compare=True):
         '<div class="pm-muted">Prices are for the posted line. '
         'Edge shows after a sim at the adjusted line.</div>')
     return (f'<section class="pm-block"><h3>Price vs sim</h3>'
-            f'<div class="pm-prices">{"".join(blocks)}</div>{note}</section>')
+            f'{lead}<div class="pm-prices">{"".join(blocks)}</div>{note}</section>')
 
 
 def grade_html(graded):
@@ -1029,6 +1506,7 @@ def research_head(row, line, window_hit):
         f'<h2>{esc(_player(row))}</h2>'
         f'<div class="sub">{esc(_matchup(row))}</div></div>'
         f'<div class="badge sm {tone}">{esc(badge)}</div></header>'
+        f'{pills_html(row)}'
         f'<div class="pm-line-read"><b>{esc(str(row.get("side") or "Over"))} {esc(fmt_line(line))}</b>'
         f' {esc(row.get("market") or "")}'
         f'<span>{esc(rate_txt)}{esc(avg_txt)}</span></div>'
@@ -1378,7 +1856,7 @@ def sample_slate():
              game="Milwaukee Bucks @ Philadelphia 76ers", home_team="Philadelphia 76ers",
              away_team="Milwaukee Bucks", home=False, event="pm-mil-phi", market="Pts+Reb+Ast",
              line=46.5, price=125, prob=52, sim=54.0, model=53.0, def_rank=11, rest=1,
-             exp_min=34, mate="Damian Lillard", mean=45.2, sd=7.0, kalshi=46, median=45,
+             exp_min=34, mate="Damian Lillard", mean=52.0, sd=6.0, kalshi=46, median=51,
              p10=33, p90=58, book="BetMGM"),
         dict(sport="NBA", player="Shai Gilgeous-Alexander", team="Oklahoma City Thunder", abbr="OKC",
              opp="MIN", game="Minnesota Timberwolves @ Oklahoma City Thunder",
@@ -1396,8 +1874,8 @@ def sample_slate():
              game="Toronto Maple Leafs @ Boston Bruins", home_team="Boston Bruins",
              away_team="Toronto Maple Leafs", home=False, event="pm-tor-bos", market="Shots on Goal",
              line=3.5, price=105, prob=48, sim=47.0, model=49.0, def_rank=3, rest=0,
-             exp_min=20, mate="Mitch Marner", mean=3.2, sd=1.4, kalshi=52, median=3,
-             p10=1, p90=6, book="DraftKings", cold=True, def_of=32,
+             exp_min=20, mate="Mitch Marner", mean=4.2, sd=1.3, kalshi=52, median=4,
+             p10=1, p90=6, book="DraftKings", def_of=32,
              alerts="😴 Back-to-back"),
         dict(sport="NFL", player="Travis Kelce", team="Kansas City Chiefs", abbr="KC", opp="BUF",
              game="Buffalo Bills @ Kansas City Chiefs", home_team="Kansas City Chiefs",
@@ -1417,6 +1895,12 @@ def sample_slate():
              line=19.5, price=140, prob=44, sim=43.0, model=45.0, def_rank=2, rest=0,
              exp_min=30, mate="Scottie Barnes", mean=16.4, sd=5.0, kalshi=49, median=16,
              p10=8, p90=26, book="BetMGM", cold=True, alerts="Questionable — ankle"),
+        dict(sport="NHL", player="Joonas Korpisalo", team="Boston Bruins", abbr="BOS", opp="TOR",
+             game="Toronto Maple Leafs @ Boston Bruins", home_team="Boston Bruins",
+             away_team="Toronto Maple Leafs", home=True, event="pm-tor-bos-gk", market="Saves",
+             line=24.5, price=115, prob=41, sim=39.0, model=40.0, def_rank=14, rest=2,
+             exp_min=None, mate="", mean=29.0, sd=3.2, kalshi=48, median=29,
+             p10=16, p90=30, book="FanDuel", def_of=32, alerts="Injured Reserve"),
     ]
     rows = []
     for i, spec in enumerate(specs):
@@ -1436,7 +1920,77 @@ def sample_slate():
                 if rng.random() < 0.72:
                     g["value"] = max(0, int(g["value"] * 0.72))
         rows.append(_spec_row(spec, games))
+    _stamp_demo_signals(rows)
     return rows
+
+
+def _stamp_demo_signals(rows):
+    """Sample context so DEMO=1 shows the three live signals.
+
+    Shapes match the board: NHL `probables` / `probable_status`, NBA `lineup`
+    entries `{starter, active, did_not_play}`.
+    """
+    def pk(name):
+        return _pkey(name)
+
+    bos = {
+        pk("Jayson Tatum"): {"starter": True, "active": True, "did_not_play": False},
+        pk("Jaylen Brown"): {"starter": True, "active": True, "did_not_play": False},
+        pk("Derrick White"): {"starter": True, "active": True, "did_not_play": False},
+        pk("Jrue Holiday"): {"starter": True, "active": True, "did_not_play": False},
+        pk("Al Horford"): {"starter": True, "active": True, "did_not_play": False},
+    }
+    den = {
+        pk("Nikola Jokic"): {"starter": False, "active": True, "did_not_play": False},
+        pk("Jamal Murray"): {"starter": True, "active": True, "did_not_play": False},
+    }
+    mil = {
+        pk("Giannis Antetokounmpo"): {"starter": False, "active": False, "did_not_play": True},
+        pk("Damian Lillard"): {"starter": True, "active": True, "did_not_play": False},
+    }
+    for row in rows:
+        who = row.get("selection")
+        if who == "Jayson Tatum":
+            row["ctx"] = {"lineup": bos}
+        elif who == "Nikola Jokic":
+            row["ctx"] = {"lineup": den}
+        elif who == "Giannis Antetokounmpo":
+            row["ctx"] = {"lineup": mil}
+            row["exp_min"] = None
+            row["alerts"] = ""
+            gates = dict(row.get("gates") or {})
+            gates["Lineup"] = ("fail", "Inactive in confirmed lineup")
+            row["gates"] = gates
+        elif who == "Connor McDavid":
+            row["ctx"] = {
+                "probables": {"Edmonton Oilers": "Stuart Skinner", "Calgary Flames": "Dustin Wolf"},
+                "probable_status": {"oilers": "probable", "flames": "confirmed"},
+                "probable_ids": {
+                    "oilers": {"id": "1", "name": "Stuart Skinner"},
+                    "flames": {"id": "2", "name": "Dustin Wolf"},
+                },
+            }
+        elif who == "Auston Matthews":
+            row["ctx"] = {
+                "probables": {"Toronto Maple Leafs": "Joseph Woll", "Boston Bruins": "Jeremy Swayman"},
+                "probable_status": {"leafs": "confirmed", "bruins": "probable"},
+                "probable_ids": {
+                    "leafs": {"name": "Joseph Woll"},
+                    "bruins": {"name": "Jeremy Swayman"},
+                },
+            }
+        elif who == "Joonas Korpisalo":
+            row["ctx"] = {
+                "probables": {"Boston Bruins": "Joonas Korpisalo", "Toronto Maple Leafs": "Joseph Woll"},
+                "probable_status": {"bruins": "confirmed", "leafs": "confirmed"},
+                "goalies": [{
+                    "name": "Joonas Korpisalo", "team": "Boston Bruins",
+                    "status": "confirmed", "out": True, "inj": "Injured Reserve",
+                }],
+            }
+            gates = dict(row.get("gates") or {})
+            gates["Lineup"] = ("fail", "Listed Injured Reserve")
+            row["gates"] = gates
 
 
 def sample_bets():
@@ -1539,10 +2093,25 @@ CSS = """
   padding: 1px 7px; border-radius: 999px; background: rgba(255,184,48,.16); color: #FFD166 !important;
   border: 1px solid rgba(255,184,48,.45); font-size: 11px; font-weight: 700; line-height: 1.35;}
 .pm .kx, .pm-kx-pill {display: inline-flex !important; align-items: center; width: auto !important;
-  height: auto !important; margin: 0 !important; padding: 1px 7px !important; border-radius: 999px;
-  background: rgba(56,189,248,.14) !important; color: #7DD3FC !important;
+  max-width: 100%; height: auto !important; margin: 0 !important; padding: 1px 7px !important;
+  border-radius: 999px; background: rgba(56,189,248,.14) !important; color: #7DD3FC !important;
   border: 1px solid rgba(56,189,248,.45) !important; font-size: 11px; font-weight: 700; line-height: 1.35;
-  box-shadow: none !important;}
+  white-space: nowrap; box-shadow: none !important; font-variant-numeric: tabular-nums;}
+.pm-pills {display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 0; min-width: 0; max-width: 100%;}
+.pm-pill {display: inline-flex; align-items: center; max-width: 100%; width: auto;
+  padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; line-height: 1.35;
+  white-space: nowrap; letter-spacing: .01em; border: 1px solid transparent;
+  font-variant-numeric: tabular-nums;}
+.pm-pill.go {background: rgba(16,232,160,.16); color: #4ADE80; border-color: rgba(16,232,160,.45);}
+.pm-pill.cy {background: rgba(56,189,248,.14); color: #7DD3FC; border-color: rgba(56,189,248,.45);}
+.pm-pill.no {background: rgba(255,77,106,.16); color: #FDA4AF; border-color: rgba(255,77,106,.45);}
+.pm-kx-break {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 0 0 8px;}
+.pm-kx-break div {background: rgba(7,11,20,.45); border-radius: 10px; padding: 8px 6px; min-width: 0;}
+.pm-kx-break small {display: block; color: #9BAAC2; font-size: 11px; line-height: 1.3; overflow-wrap: anywhere;}
+.pm-kx-break b {font-size: 16px; display: block; color: #F4F8FF; font-variant-numeric: tabular-nums;
+  white-space: nowrap;}
+.pm-kx-break .up {color: #4ADE80;}
+.pm-kx-break .down {color: #FDA4AF;}
 .pm-card .mkt {margin-top: 8px; font-size: 13.5px; color: #F4F8FF; display: flex; flex-wrap: wrap;
   gap: 6px; align-items: center;}
 .pm-card .mkt b {font-size: 16px; color: #F4F8FF;}
@@ -1627,6 +2196,7 @@ CSS = """
   .st-key-pm_split [data-testid="stHorizontalBlock"] {flex-direction: column !important;}
   .st-key-pm_split [data-testid="stColumn"] {width: 100% !important; flex: 1 1 auto !important; min-width: 0 !important;}
   .pm-metrics, .pm-prices {grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 6px !important;}
+  .pm-kx-break {grid-template-columns: repeat(2, minmax(0, 1fr)) !important;}
   .pm-metrics div, .pm-prices div {padding: 8px 6px;}
   .pm-metrics b, .pm-prices b {font-size: 15px;}
   .pm-gates {grid-template-columns: repeat(3, minmax(0, 1fr));}
@@ -1648,11 +2218,11 @@ CSS = """
   box-shadow: 0 0 14px rgba(16, 232, 160, 0.28) !important;}
 [data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[aria-checked="true"] p,
 [data-testid="stMain"]:has(.pm) .stButton button[kind="primary"] p {color: #031A12 !important;}
-[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]) [data-testid="stHorizontalBlock"] {
+[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stHorizontalBlock"] {
   flex-direction: row !important; flex-wrap: nowrap !important; gap: 6px !important; align-items: center !important;}
-[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]) [data-testid="stColumn"]:first-child {
+[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stColumn"]:first-child {
   flex: 0 0 44px !important; width: 44px !important; max-width: 44px !important; min-width: 44px !important;}
-[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]) [data-testid="stColumn"]:not(:first-child) {
+[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stColumn"]:not(:first-child) {
   flex: 1 1 0 !important; width: auto !important; min-width: 0 !important;}
 .st-key-pm_grid [class*="st-key-btnrow"] {margin-top: -4px; margin-bottom: 8px;}
 """

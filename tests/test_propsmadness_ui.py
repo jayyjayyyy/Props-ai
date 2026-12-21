@@ -198,3 +198,113 @@ def test_adjusted_line_does_not_borrow_the_posted_quote():
     loud = pm.prices_html(row, sim_prob=60, compare=True)
     assert "posted line" in quiet and "pts" not in quiet and "EV" not in quiet
     assert "pts" in loud and "EV" in loud
+
+
+def test_nhl_goalie_badges_confirmed_probable_and_ir():
+    rows = pm.sample_slate()
+    mcdavid = next(r for r in rows if r["selection"] == "Connor McDavid")
+    matthews = next(r for r in rows if r["selection"] == "Auston Matthews")
+    korpisalo = next(r for r in rows if r["selection"] == "Joonas Korpisalo")
+    confirmed = pm.goalie_badge(mcdavid)
+    probable = pm.goalie_badge(matthews)
+    ir = pm.goalie_badge(korpisalo)
+    assert confirmed["label"] == "Opp Wolf · Confirmed" and confirmed["tone"] == "go"
+    assert probable["label"] == "Opp Swayman · Probable" and probable["tone"] == "cy"
+    assert ir["label"] == "IR / Out" and ir["tone"] == "no"
+    # A confirmed listing does not hide an IR flag. The sim will not start him.
+    still_out = pm.goalie_badge({
+        "sport": "NHL", "market": "Saves", "selection": "Joonas Korpisalo",
+        "team": "Boston Bruins",
+        "ctx": {"goalies": [{
+            "name": "Joonas Korpisalo", "team": "Boston Bruins",
+            "status": "confirmed", "out": True, "inj": "Injured Reserve",
+        }]},
+    })
+    assert still_out["tone"] == "no" and "IR / Out" in still_out["label"]
+    for status, kind in (("Suspension", "Suspended"), ("Out For Season", "Out"), ("Doubtful", "Doubtful")):
+        badge = pm.goalie_badge({
+            "sport": "NHL", "market": "Saves", "selection": "Backup",
+            "alerts": status,
+            "gates": {"Lineup": ("fail", f"Listed {status}")},
+        })
+        assert badge["tone"] == "no" and badge["label"] == "IR / Out", status
+        assert kind in badge["title"]
+    # No goalie context: no pill, including on a skater and on other leagues.
+    assert pm.goalie_badge({"sport": "NHL", "selection": "Connor McDavid", "market": "Points",
+                            "team": "Edmonton Oilers"}) is None
+    assert pm.goalie_badge({"sport": "NBA", "selection": "Jayson Tatum", "market": "Points"}) is None
+    card = pm.card_html(pm.prepare(mcdavid))
+    head = pm.research_head(mcdavid, mcdavid["point"], {"hits": 7, "n": 10, "rate": 0.7})
+    assert "pm-pill go" in card and "Opp Wolf · Confirmed" in card
+    assert "Opp Wolf · Confirmed" in head and "pm-pills" in head
+
+
+def test_nba_posted_lineup_and_scratch_badges():
+    rows = pm.sample_slate()
+    tatum = next(r for r in rows if r["selection"] == "Jayson Tatum" and r["market"] == "Points")
+    jokic = next(r for r in rows if r["selection"] == "Nikola Jokic")
+    giannis = next(r for r in rows if r["selection"] == "Giannis Antetokounmpo")
+    shai = next(r for r in rows if r["selection"] == "Shai Gilgeous-Alexander")
+    assert pm.lineup_badge(tatum)["label"] == "Starter lift"
+    assert pm.lineup_badge(tatum)["tone"] == "go"
+    assert pm.lineup_badge(jokic)["label"] == "Lineup confirmed"
+    assert pm.lineup_badge(jokic)["tone"] == "cy"
+    assert pm.lineup_badge(giannis)["label"] == "Late scratch"
+    assert pm.lineup_badge(giannis)["tone"] == "no"
+    assert pm.lineup_badge(shai) is None
+    # Live rows only have the lineup gate, not the ESPN dict.
+    scratch = pm.lineup_badge({
+        "sport": "NBA", "selection": "Jrue Holiday",
+        "gates": {"Lineup": ("fail", "Inactive in confirmed lineup")},
+    })
+    assert scratch["label"] == "Late scratch"
+    assert pm.lineup_badge({"sport": "NHL", "selection": "Connor McDavid",
+                            "lineup_posted": True}) is None
+    html = pm.card_html(pm.prepare(tatum))
+    assert "Starter lift" in html and "pm-pill go" in html
+    assert "Late scratch" in pm.card_html(pm.prepare(giannis))
+    assert "Lineup confirmed" in pm.research_head(jokic, jokic["point"], {})
+
+
+def test_kalshi_ask_fee_and_net_edge():
+    import pricing
+    ask = 0.54
+    fee = pricing.kalshi_fee(ask)
+    sim = 63.4
+    row = {"kalshi": {"ask_cents": 54, "action": "YES"}, "price": -110, "book": "FanDuel", "ev": 4.2}
+    view = pm.kalshi_view(row, sim_prob=sim)
+    assert view["cents"] == 54 and view["implied"] == 54
+    assert view["fee_cents"] == fee * 100
+    assert abs(view["net"] - (sim - 54 - fee * 100)) < 1e-9
+    label = pm.kalshi_label(view)
+    assert label == f"Kalshi 54¢ · {view['net']:+.1f}% net"
+    no = pm.kalshi_view({"kalshi": {"ask_cents": 46, "action": "NO"}}, sim_prob=55)
+    assert pm.kalshi_label(no).startswith("Kalshi NO 46¢") and "net" in pm.kalshi_label(no)
+    # Ask on the 0-1 scale, no ask_cents.
+    from_ask = pm.kalshi_view({"kalshi": {"ask": ask, "action": "YES"}}, sim_prob=sim)
+    assert from_ask["fee_cents"] == view["fee_cents"]
+    panel = pm.prices_html(row, sim_prob=sim, compare=True)
+    assert "Kalshi YES" in panel and "Implied" in panel and "Taker fee" in panel
+    assert "54¢" in panel and "54%" in panel and f"{fee * 100:.0f}¢" in panel
+    assert "Net vs sim" in panel and f"{view['net']:+.1f}%" in panel
+    moved = pm.prices_html(row, sim_prob=sim, compare=False)
+    assert "Taker fee" in moved and "Net vs sim" not in moved and "net" not in moved.lower()
+    # No Kalshi price: the book still renders, and the card grows no pill.
+    bare = {"selection": "A", "market": "Points", "side": "Over", "point": 10,
+            "price": -110, "book": "FanDuel"}
+    assert pm.kalshi_view(bare) is None
+    assert pm.kalshi_view({"kalshi": {}}) is None
+    assert pm.kalshi_view({"kalshi": {"ask_cents": 0}}) is None
+    assert pm.kalshi_view({"kalshi": {"ask_cents": 100}}) is None
+    assert "Kalshi" not in pm.prices_html(bare, sim_prob=60, compare=True)
+    assert "FanDuel" in pm.prices_html(bare, sim_prob=60, compare=True)
+    assert "Kalshi" not in pm.card_html(pm.prepare(bare))
+    demo = next(r for r in pm.sample_slate() if r["selection"] == "Jayson Tatum" and r["market"] == "Points")
+    demo_view = pm.kalshi_view(demo, pm.prepare(demo)["sim"])
+    demo_card = pm.card_html(pm.prepare(demo))
+    assert f"{demo_view['net']:+.1f}% net" in demo_card
+    blob = "\n".join(pm.card_html(pm.prepare(r)) for r in pm.sample_slate())
+    assert "Opp Wolf · Confirmed" in blob
+    assert "Opp Swayman · Probable" in blob
+    assert "IR / Out" in blob
+    assert "Starter lift" in blob and "Lineup confirmed" in blob and "Late scratch" in blob
