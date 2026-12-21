@@ -1240,3 +1240,30 @@ Live ESPN power-play ice time is not in the public box scores. A player's own sh
 | NBA | 24 | 0.1305 | 0.1665 | 0.430 | 0.513 |
 
 The sim beat the ask on the NHL slices and lost to it on the NBA slice. Twenty-four to forty contracts is still short of the graded sample `pick_blend` waits for, and the NBA slice says the market is the one to lean on. The 0.80 weight stays.
+
+## Dec 21 2026: why the NBA total trails a Kalshi ask
+
+The 24-contract NBA slice (sim Brier 0.1665, log loss 0.513, against an ask-plus-fee of 0.1305 / 0.430) is the unblended sim. `score_kalshi` plays the game from team ratings alone. It does not apply the 0.80 lean on a posted total, because a Kalshi strike is not that total.
+
+A wider slice, 14 dates from 5 Nov 2025 to 24 Feb 2026, 46 games, 82 asks at the strikes nearest 220.5 and 230.5, 700 runs:
+
+| | Brier | Log loss |
+|---|---|---|
+| Ask + fee | 0.1990 | 0.582 |
+| Raw sim | 0.2269 | 0.654 |
+| 50% market | 0.2081 | 0.606 |
+| 80% market | 0.2015 | 0.589 |
+| 95% market | 0.1995 | 0.583 |
+
+The raw sim beat the ask on 4 of 12 dates (one of them by a lot: 11 Feb, 0.190 against 0.257). The 80% blend beat the ask on 4 of 12 as well, and sat 0.0025 behind it overall. Moving from 0.80 to 0.95 won 8 of 12 dates but only by that 0.002. Not enough to retune the blend; a day the sim is right would be thrown away.
+
+The level is not the hole. On 131 walk-forward games (10 dates in 2025-26, 6 in 2026-27, 500 runs) the sim's total averaged 0.45 points high, MAE 14.6, RMSE 18.8. On the 46 Kalshi games the bias was +0.37 (sim 230.9, actual 230.5). Back-to-backs were +2.4 (31 games) and slow-pace games +3.8 (43 games); with an 19-point RMSE those are about one standard error.
+
+The spread is not a clear miss either. Shipped noise (`gameSd` 3.9, `sideSd` 6.4) had the best total CRPS on a 64-game sweep, 10.855, with 81% of results inside the sim's middle 80%. Wider settings (game noise 5.0 to 6.6, or both noises scaled up) made CRPS worse and the interval too wide (86–91%). A larger 131-game pass put only 72% inside that band, so the width moves around with the sample. It is not a knob that helps on the dates where it was scored.
+
+What was tried and dropped, 8 dates, about 60 games, 400–450 runs, judged on total CRPS and on points Brier and CRPS for rotation players:
+
+- Stronger pace (slow games slower, fast games faster), contrast 1.15, 1.3, 1.5. Total CRPS improved on 5 of 8 dates by about 0.01. Points CRPS improved on 3, 3 and 1 of 8. The points got worse, so the pace stays as it is.
+- Overtime points per team. 2025-26 linescores: 54 overtime games in 1,231 (4.4%), 25.2 points for both teams together (12.6 each; the median game was 11.3 each). The sim adds 10.5. Trying 12.6 improved total CRPS on 5 of 8 dates (10.924 to 10.916) and made points CRPS worse on 6 of 8. 8 and 14 were no better. 10.5 stays.
+
+The gap versus Kalshi is the unblended sim's 15-to-19-point miss against a sharp price, not a totals formula that is systematically high, low, or much too narrow. When a line is up, the app already puts 80% of the weight on it. That is the number that should be compared with the ask, and on this slice it is within 0.003 Brier of the ask.
