@@ -1071,7 +1071,7 @@ BASE_CSS = """
     [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
         min-width: 0 !important; width: auto !important; flex: 1 1 0 !important;}
     [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] button {
-        padding-left: 4px !important; padding-right: 4px !important; min-height: 40px;}
+        padding-left: 6px !important; padding-right: 6px !important; min-height: 44px;}
     [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] button p {
         font-size: .82rem !important; white-space: nowrap;}
     /* Parlay legs: text and the ✕ stay on one line. */
@@ -1144,7 +1144,7 @@ BASE_CSS = """
   /* page navigation: a bottom tab bar on every screen size */
   .st-key-nav_pages {position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 999992; margin: 0 !important;
       background: var(--rink); border-top: 1px solid var(--line);
-      padding: 6px max(10px, calc((100% - 760px) / 2)) calc(12px + env(safe-area-inset-bottom, 0px));}
+      padding: 6px max(10px, calc((100% - 760px) / 2)) calc(12px + max(env(safe-area-inset-bottom, 0px), var(--bb-vv-bottom, 0px)));}
   .st-key-nav_pages [data-testid="stButtonGroup"], .st-key-nav_pages [data-testid="stButtonGroup"] > div {width: 100%; gap: 0 !important;}
   .st-key-nav_pages button {flex: 1 1 0 !important; min-height: 52px !important; background: transparent !important;
       border: 0 !important; border-radius: 0 !important; box-shadow: none !important; position: relative;}
@@ -1156,11 +1156,13 @@ BASE_CSS = """
   .st-key-nav_pages button[aria-checked="true"]::before,
   .st-key-nav_pages button[data-selected="true"]::before {content: ""; position: absolute; top: 2px;
       left: 50%; width: 26px; height: 3px; margin-left: -13px; border-radius: 2px; background: var(--brand);}
-  /* views on a page: pills */
+  /* views on a page: one even row of full-height pills */
   .st-key-nav_views {margin: 2px 0 8px;}
-  .st-key-nav_views [data-testid="stButtonGroup"] > div {gap: 8px !important; flex-wrap: wrap;}
+  .st-key-nav_views [data-testid="stButtonGroup"],
+  .st-key-nav_views [data-testid="stButtonGroup"] > div {width: 100%; gap: 6px !important; flex-wrap: nowrap !important;}
   .st-key-nav_views button {border-radius: 999px !important; background: transparent !important; border: 1px solid var(--line) !important;
-      min-height: 38px !important; padding: 0 14px !important; box-shadow: none !important; flex: 0 0 auto !important;}
+      min-height: 44px !important; padding: 6px 8px !important; box-shadow: none !important;
+      flex: 1 1 0 !important; min-width: 0 !important;}
   .st-key-nav_views button p {color: var(--fog) !important; font-weight: 500 !important; font-size: .86rem !important;}
   .st-key-nav_views button[aria-checked="true"],
   .st-key-nav_views button[data-selected="true"] {background: var(--brand) !important; border-color: var(--brand) !important;}
@@ -1191,5 +1193,84 @@ BASE_CSS = """
       text-shadow: none !important; filter: none !important; font-family: var(--display) !important; font-weight: 800 !important;}
   .mast .dt b {font-family: var(--display) !important;}
   .tk-bp {font-size: .8rem; color: var(--fog); margin: 4px 0 2px;}
+
+  /* phone usability: even touch targets, thumb-sized line slider, sample banner */
+  .st-key-nav_views [data-testid="stButtonGroup"] button,
+  .st-key-board_show [data-testid="stButtonGroup"] button {
+      flex: 1 1 0 !important; min-width: 0 !important; min-height: 44px !important;}
+  .st-key-board_show [data-testid="stButtonGroup"],
+  .st-key-board_show [data-testid="stButtonGroup"] > div {width: 100%; gap: 6px !important; flex-wrap: nowrap !important;}
+  .st-key-board_show button {flex: 1 1 0 !important; min-width: 0 !important; min-height: 44px !important;
+      padding: 6px 8px !important; border-radius: 999px !important;}
+  .st-key-nav_views button p, .st-key-board_show button p {
+      text-align: center; white-space: nowrap !important;
+      font-size: clamp(.72rem, 2.7vw, .86rem) !important;}
+  .sample-banner {position: sticky; top: 0; z-index: 30; background: #F5B53D; color: #0B0D11;
+      font-weight: 800; letter-spacing: .03em; text-transform: uppercase; text-align: center;
+      padding: 12px 14px; border-radius: 12px; margin: 0 0 10px; font-size: .95rem; line-height: 1.35;}
+  .sample-badge {display: inline-flex; align-items: center; background: #F5B53D; color: #0B0D11;
+      font-weight: 800; letter-spacing: .08em; font-size: .72rem; line-height: 1; padding: 4px 8px;
+      border-radius: 6px; margin-right: 6px; vertical-align: middle;}
+  .tk.tk-sample {box-shadow: inset 0 0 0 2px #F5B53D;}
+  .line-now {display: flex; align-items: baseline; justify-content: center; gap: 10px;
+      font-size: 1rem; color: var(--fog); margin: 0;}
+  .line-now b {font-family: var(--display); font-size: 2.6rem; font-weight: 800; color: var(--chalk);
+      letter-spacing: .02em; font-variant-numeric: tabular-nums; line-height: 1;}
+  .st-key-line_slider [data-testid="stSlider"],
+  .st-key-pm_line_slider [data-testid="stSlider"] {padding: 18px 10px 12px !important;}
+  .st-key-line_slider [role="slider"],
+  .st-key-line_slider [data-baseweb="slider"] [role="slider"],
+  .st-key-pm_line_slider [role="slider"],
+  .st-key-pm_line_slider [data-baseweb="slider"] [role="slider"] {
+      width: 36px !important; height: 36px !important;}
+  @media (max-width: 639.98px) {
+    [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] {gap: 8px !important;}
+    [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        flex: 1 1 0 !important; min-width: 0 !important;}
+    [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] button,
+    [class*="st-key-btnrow"] [data-testid="stPopover"] > button {
+        min-height: 44px !important; width: 100% !important; padding: 8px 6px !important;}
+    [class*="st-key-btnrow"] [data-testid="stPopover"] {width: 100% !important;}
+    .mast {padding: 0 2px 6px !important; margin-bottom: 4px !important;}
+    .status-strip {margin: 2px 0 6px; padding: 5px 8px;}
+    .tiles {margin: 2px 0 6px;}
+    .gh {padding: 8px 10px !important;}
+    /* Phone system nav (Android 3-button bar) paints over the tab labels
+       when safe-area-inset-bottom is 0. Keep the labels above that bar. */
+    .st-key-nav_pages {padding-bottom: calc(32px + max(env(safe-area-inset-bottom, 0px), var(--bb-vv-bottom, 0px))) !important;}
+    .slip {bottom: calc(168px + max(env(safe-area-inset-bottom, 0px), var(--bb-vv-bottom, 0px))) !important;}
+    .st-key-slip_open_parlay, .st-key-slip_place_bet {
+        bottom: calc(112px + max(env(safe-area-inset-bottom, 0px), var(--bb-vv-bottom, 0px))) !important;}
+  }
+  /* 5-gate verdict: one tap selects a tile and opens its reason under the grid */
+  .g5 {margin: 8px 0 4px; padding: 10px; border: 1px solid var(--line); border-radius: 16px; background: #10151c;}
+  .g5-h {font-family: var(--display); font-weight: 800; letter-spacing: .06em; font-size: .78rem;
+      color: var(--fog); margin-bottom: 8px;}
+  .g5-grid {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; position: relative;}
+  .g5-in {position: absolute; opacity: 0; width: 0; height: 0; pointer-events: none;}
+  .g5-tile {min-height: 64px; border-radius: 12px; background: #1a2030; border: 1px solid #2a3344;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+      cursor: pointer; text-align: center; padding: 8px 4px; -webkit-tap-highlight-color: transparent;}
+  .g5-tile b {font-size: .92rem; font-weight: 700; line-height: 1.1; color: inherit;}
+  .g5-tile span {font-size: .68rem; letter-spacing: .06em; font-weight: 700; color: var(--fog);}
+  .g5-pass {color: #2FD17C;} .g5-fail {color: #FF7A93;}
+  .g5-pending, .g5-caution {color: #E6C15A;} .g5-na {color: var(--fog);}
+  .g5-pick-lineup:checked ~ .g5-lab-lineup,
+  .g5-pick-price:checked ~ .g5-lab-price,
+  .g5-pick-matchup:checked ~ .g5-lab-matchup,
+  .g5-pick-situation:checked ~ .g5-lab-situation,
+  .g5-pick-risk:checked ~ .g5-lab-risk {box-shadow: inset 0 0 0 2px currentColor; background: #222a38;}
+  .g5-why {display: none; grid-column: 1 / -1; background: #0d1218; border-radius: 12px;
+      padding: 12px 14px; border: 1px solid #2a3344;}
+  .g5-why p {margin: 0 0 8px; font-size: .92rem; line-height: 1.4; color: var(--chalk);}
+  .g5-why p:last-child {margin-bottom: 0;}
+  .g5-why-h {font-weight: 800; margin-bottom: 6px; font-size: .95rem;}
+  .g5-why-h span {letter-spacing: .04em; font-size: .78rem;}
+  .g5-pick-lineup:checked ~ .g5-panel-lineup,
+  .g5-pick-price:checked ~ .g5-panel-price,
+  .g5-pick-matchup:checked ~ .g5-panel-matchup,
+  .g5-pick-situation:checked ~ .g5-panel-situation,
+  .g5-pick-risk:checked ~ .g5-panel-risk {display: block;}
+  .g5-foot {margin-top: 8px; font-size: .8rem; color: var(--fog); line-height: 1.35;}
 </style>
 """

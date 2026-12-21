@@ -779,6 +779,58 @@ def gates_why_html(r):
     return f'<div class="more-sec"><div class="more-h">Every check</div>{why}{risks}</div>' + ui_panels.checks_html(r)
 
 
+def gate_board_html(r):
+    """Tappable 5-gate grid. The open panel is that gate's stored reason,
+    plus the numbers that gate already computed. One radio group per card
+    so a tap selects a gate and a second tap closes it."""
+    r = ui_guard.render_row(r) or {}
+    gates = r.get("gates") if isinstance(r.get("gates"), dict) else None
+    if not gates:
+        return ""
+    try:
+        raw_id = str(pk(r))
+    except Exception:
+        raw_id = "|".join(str(r.get(k) or "") for k in
+                          ("event_id", "market", "selection", "side", "point", "pick"))
+    gid = f"{zlib.crc32(raw_id.encode()) & 0xFFFFFFFF:x}"
+    inputs, tiles, panels = [], [], []
+    n_pass = 0
+    for name in GATES:
+        status, lines = ui_panels.gate_explain(r, name)
+        if status == "pass":
+            n_pass += 1
+        word = ui_panels.GATE_STATUS.get(status, "NO DATA")
+        slug = name.lower()
+        fid = f"g5-{gid}-{slug}"
+        inputs.append(
+            f'<input class="g5-in g5-pick-{slug}" type="radio" name="g5-{gid}" id="{fid}">')
+        tiles.append(
+            f'<label class="g5-tile g5-lab-{slug} g5-{status}" for="{fid}">'
+            f'<b>{_esc(name)}</b><span>{word}</span></label>')
+        body = "".join(f"<p>{_esc(line)}</p>" for line in lines)
+        panels.append(
+            f'<div class="g5-why g5-panel-{slug}"><div class="g5-why-h">{_esc(name)}'
+            f' · <span>{word}</span></div>{body}</div>')
+    # Failed profile checks stay visible: compact cards used to name them
+    # beside the gates, and the grid must not hide why a bet is not a play.
+    prof = [c for c in (r.get("profile_checks") or [])
+            if isinstance(c, dict) and c.get("status") in ("fail", "pending")
+            and not c.get("demoted")]
+    prof.sort(key=lambda c: c.get("status") != "fail")
+    chips = "".join(
+        f'<span class="gt g-{c.get("status")} g-prof">{ICON_FALLBACK.get(c.get("status"), "⚠️")} '
+        f'{_esc(c.get("label"))}</span>' for c in prof[:CHIP_ROOM])
+    if len(prof) > CHIP_ROOM:
+        chips += f'<span class="gt g-more">+{len(prof) - CHIP_ROOM} more</span>'
+    chip_row = f'<div class="gates">{chips}</div>' if chips else ""
+    verdict = ui_panels.effective_verdict(r) or "NO"
+    return (
+        f'<section class="g5"><div class="g5-h">5-GATE VERDICT</div>'
+        f'<div class="g5-grid">{"".join(inputs)}{"".join(tiles)}{"".join(panels)}</div>'
+        f'<div class="g5-foot">{n_pass} of 5 passing. Tap a gate to see why. '
+        f'The engine verdict stays {verdict}.</div>{chip_row}</section>')
+
+
 def dots_html(marks):
     """Last-10 results as dots, oldest → newest: green = this side would have hit."""
     if not marks:
@@ -1173,6 +1225,8 @@ def card(r, highlight, compact=False, score=None):
     gm = short_game(r)
     tv = team_vars(r)
     vcls = (ui_panels.effective_verdict(r) or "no").lower()
+    sample_cls = " tk-sample" if r.get("sample") else ""
+    sample_badge = '<span class="sample-badge">SAMPLE</span>' if r.get("sample") else ""
     edge = ui_panels.edge_html(r, label=compact or r.get("conviction") is None)
     flag = signals.flag_label(r)
     flag_html = f'<span class="pill p-warn">{_esc(flag)}</span>' if flag else ""
@@ -1183,8 +1237,8 @@ def card(r, highlight, compact=False, score=None):
                        + gates_why_html(r) + history_chart(r)
                        + model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))
                        + ui_panels.options_html(r, limit=None) + books_html(r))
-        return H(f"""<div class="tk tk-compact v-{vcls}{' tc' if tv else ''}" style="{tv}">
-    <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{gm} · {when}</span>{pill}</div>
+        return H(f"""<div class="tk tk-compact v-{vcls}{sample_cls}{' tc' if tv else ''}" style="{tv}">
+    <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{gm} · {when}</span>{sample_badge}{pill}</div>
     {score_strip_html(score)}
     <div class="tk-body">
       <div class="sb rg">{ring(r['prob'], sub="to hit", size=72, big=True)}</div>
@@ -1201,10 +1255,10 @@ def card(r, highlight, compact=False, score=None):
         {f'<div class="pc-sub">{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
       </div>
     </div>
-    <div class="tk-foot">{top_reason(r)}{alt}{good}{warns}{flag_html}{gates_html(r, detail=False)}
+    <div class="tk-foot">{top_reason(r)}{alt}{good}{warns}{flag_html}{gate_board_html(r)}
     <details class="bks tk-more"><summary>Why this bet · stats · books</summary>{read_strip(r)}{detail_bits}</details></div></div>""")
-    return H(f"""<div class="tk v-{vcls}{' tc' if tv else ''}" style="{tv}">
-    <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{gm} · {when}</span>{pill}</div>
+    return H(f"""<div class="tk v-{vcls}{sample_cls}{' tc' if tv else ''}" style="{tv}">
+    <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{gm} · {when}</span>{sample_badge}{pill}</div>
     {score_strip_html(score)}
     <div class="tk-body">
       <div class="sb rg">{ring(r['prob'], sub="to hit", size=112, big=True)}</div>
@@ -1222,7 +1276,7 @@ def card(r, highlight, compact=False, score=None):
       </div>
     </div>
     {stat_strip(r)}
-    <div class="tk-foot">{read_strip(r)}{top_reason(r)}{alt}{good}{warns}{flag_html}{gates_html(r, detail=False)}
+    <div class="tk-foot">{read_strip(r)}{top_reason(r)}{alt}{good}{warns}{flag_html}{gate_board_html(r)}
     <details class="bks tk-more"><summary>More: why, every check, charts and books</summary>
     {extra}{why_html(r, nested=False)}{line_shop_html(r)}{gates_why_html(r)}
     {bars_html(r)}
@@ -3387,7 +3441,8 @@ def player_html(name, rs, open_):
     pend_n = sum(r.get("verdict") == "PENDING" for r in _cards)
     pend = bool(pend_n)
     top = max(rs, key=lambda r: (r.get("verdict") in ("PLAY", "HIGH"), r["prob"]))
-    chips = (f'<span class="ch c-play">✅ {plays}</span>' if plays else "") + \
+    chips = ('<span class="sample-badge">SAMPLE</span>' if r0.get("sample") else "") + \
+            (f'<span class="ch c-play">✅ {plays}</span>' if plays else "") + \
             (f'<span class="ch c-hi">🔥 {flags - plays}</span>' if flags - plays else "") + \
             (f'<span class="ch c-pend">⏳ {pend_n}</span>' if pend else "")
     body = "".join(market_block(mk, line, sides, alts) for mk, line, sides, alts in market_rows(rs))
@@ -3407,11 +3462,15 @@ def game_header(gv, score=None):
     logo = lambda t: img((c.get("logo") or {}).get(tkey(t), ""), "tlogo")
     col = lambda t: (c.get("color") or {}).get(tkey(t), "334155")
     src = "auto-pull" if gv.get("credits") is None else "live"
+    if gv.get("sample"):
+        meta = '<span class="sample-badge">SAMPLE</span> Example props, not live odds'
+    else:
+        meta = f"{c.get('listed') or when} · odds from {local_time(gv['pulled'])} ({src})"
     return H(f"""<div class="gh" style="background:linear-gradient(110deg, #{col(g['away_team'])}55, #131a26 45%, #131a26 55%, #{col(g['home_team'])}55)">
       <div class="ghm"><div class="tm">{logo(g['away_team'])}<span class="{fit(g['away_team'], 16, 21)}">{g['away_team']}</span></div><div class="at">@</div>
       <div class="tm">{logo(g['home_team'])}<span class="{fit(g['home_team'], 16, 21)}">{g['home_team']}</span></div></div>
       {score_strip_html(score)}
-      <div>{c.get('listed') or when} · odds from {local_time(gv['pulled'])} ({src})</div>
+      <div>{meta}</div>
       <div>{" · ".join(describe(c))}</div></div>""")
 
 
@@ -3530,18 +3589,23 @@ def game_view(gv, min_prob):
         return
 
     ui_guard.repair_choice_state(st.session_state, "view", VIEW_OPTS, "All")
-    view = st.segmented_control("Show", VIEW_OPTS, key="view", label_visibility="collapsed",
-                                format_func=lambda v: VIEW_LABEL.get(v, v),
-                                **({} if "view" in st.session_state else {"default": "All"})) or "All"
+    # The show chips are the filter people use every time. Markets and
+    # player search sit in a collapsed drawer so the first prop card is
+    # on screen without a screen of controls above it.
+    with st.container(key="board_show"):
+        view = st.segmented_control("Show", VIEW_OPTS, key="view", label_visibility="collapsed",
+                                    format_func=lambda v: VIEW_LABEL.get(v, v),
+                                    **({} if "view" in st.session_state else {"default": "All"})) or "All"
     present_set = {r["market"] for r in rows}
     present = [m for m in MARKET_NAMES.values() if m in present_set]
     present += sorted(present_set - set(present))
     pills_key = f"pills_{gv.get('id') or 'game'}"
     ui_guard.repair_choices_state(st.session_state, pills_key, present)
-    with st.container(key="nav_markets"):  # market chips: one swipeable row on phones
-        picked = st.pills("Markets", present, selection_mode="multi", key=pills_key,
-                          label_visibility="collapsed") or []
-    search = st.text_input("Find a player", placeholder="🔎 Find a player", label_visibility="collapsed")
+    with st.expander("Filters — markets and player", expanded=False):
+        with st.container(key="nav_markets"):  # market chips: one swipeable row on phones
+            picked = st.pills("Markets", present, selection_mode="multi", key=pills_key,
+                              label_visibility="collapsed") or []
+        search = st.text_input("Find a player", placeholder="🔎 Find a player", label_visibility="collapsed")
     keep = lambda r: (not picked or r["market"] in picked) and \
         (view != "🔥 + ✅" or r.get("verdict") in ("PLAY", "HIGH")) and (view != "✅ only" or r.get("verdict") == "PLAY")
 
@@ -3885,7 +3949,56 @@ def refresh_tonight_board(sport, due, markets, sharp, exchanges, stale_min, min_
     return " · ".join(parts) + "."
 
 
+def sample_banner():
+    """Full-width banner. Sample props must not be readable as live picks."""
+    st.markdown(
+        '<div class="sample-banner">Sample data — not live picks. '
+        'These props are examples for layout only. Pull a game for real odds.</div>',
+        unsafe_allow_html=True)
+
+
+def _pull_missing(sport, missing, markets, sharp, exchanges, stale_min, min_prob, alts, primary):
+    if not missing:
+        return
+    cost = credits_per_game(markets, sharp, exchanges, alts) * len(missing)
+    if st.button(f"⚡ Pull {len(missing)} game{'s' if len(missing) > 1 else ''} without a board (~{cost} credits)",
+                 width="stretch", type="primary" if primary else "secondary",
+                 key=f"pull_missing_{sport}"):
+        bar = st.progress(0.0, "Pulling…")
+        for i, g in enumerate(missing):
+            bar.progress((i + 1) / len(missing), f"{g['away_team']} @ {g['home_team']}")
+            try:
+                load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=alts,
+                          team_props=st.session_state.get("team_props", True))
+            except requests.HTTPError as e:
+                st.error(f"Odds API error: {redact(e)}")
+                break
+        boards_cached.clear()
+        st.rerun()
+
+
 def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min):
+    games = [g for g in ui_guard.dict_rows(games) if g.get("id")]
+    boards = boards if isinstance(boards, dict) else {}
+    have = {g["id"]: boards[g["id"]] for g in games
+            if isinstance(boards.get(g["id"]), dict)}
+    missing = [g for g in games if g["id"] not in have]
+    if not have:
+        # Live mode never fills the board with sample props on its own.
+        # Preview is an explicit opt-in, and those rows stay out of the
+        # parlay pool (returned as []).
+        if st.session_state.get("preview_samples"):
+            sample_banner()
+            if st.button("Hide sample props", key="preview_samples_off", width="stretch"):
+                st.session_state["preview_samples"] = False
+                st.rerun()
+            show(demo_board.sample_rows(), "gate", "sample", limit=4)
+        elif st.button("Preview sample props", key="preview_samples_on", width="stretch"):
+            st.session_state["preview_samples"] = True
+            st.rerun()
+        _pull_missing(sport, missing, markets, sharp, exchanges, stale_min, min_prob, alts, True)
+        return []
+    st.session_state["preview_samples"] = False
     st.subheader("Tonight's best bets")
     scope_opts = [f"{SPORT_LABEL.get(sport, sport)} only", "⭐ Every sport"]
     ui_guard.repair_choice_state(st.session_state, "best_scope",
@@ -3893,11 +4006,6 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
     scope = st.segmented_control("Scope", scope_opts,
                                  default=scope_opts[0], key="best_scope",
                                  label_visibility="collapsed") or scope_opts[0]
-    games = [g for g in ui_guard.dict_rows(games) if g.get("id")]
-    boards = boards if isinstance(boards, dict) else {}
-    have = {g["id"]: boards[g["id"]] for g in games
-            if isinstance(boards.get(g["id"]), dict)}
-    missing = [g for g in games if g["id"] not in have]
     rows = [r for gv in have.values()
             for r in ui_guard.dict_rows(gv.get("rows"))]
     pool, pool_games = rows, games
@@ -3925,46 +4033,40 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
     tonight_10s(pool, pool_games)
     books_seen = sorted({b.get("book") for r in pool for b in (r.get("book_lines") or [])
                          if b.get("book")})
-    if have:
-        # Oldest board behind the picks, not newest: one fresh game must
-        # not make a slate of stale boards read "board 4 min old".
-        age = max((board_age_min(gv) or 0) for gv in have.values())
-        ok_, left_, _, _ = odds_key_status(core.odds_key())
-        left_n = core.parse_credits(left_)
-        credits = f" · {left_n:,} credits" if left_n is not None else ""
-        mins_to_start = min((ts(g["commence_time"]) - datetime.now(timezone.utc)).total_seconds() / 60
-                            for g in games) if games else None
-        far = mins_to_start is not None and mins_to_start > 180
-        st.caption(f"Oldest board {age_words(age)} old{credits}."
-                   + (" Saved board only — it refreshes closer to game time." if far else ""))
-        if age is not None and age > 60 and not far:
-            st.warning("⏳ Board is over an hour old — prices are too old for PLAY checks. "
-                       "Tap 🔄 Refresh tonight's board below.")
-        due = core.refresh_due_games(games, have)
-        est = credits_per_game(markets, sharp, exchanges, alts) * len(due)
-        label = (f"🔄 Refresh tonight's board ({len(due)} stale "
-                 f"game{'s' if len(due) != 1 else ''} · up to ~{est} credits)"
-                 if due else
-                 "🔄 Refresh tonight's board (already fresh — reload saved boards)")
-        if st.button(label, width="stretch", key=f"refresh_tonight_{sport}",
-                     type="primary" if age is not None and age > 60 and not far else "secondary"):
-            st.session_state["refresh_msg"] = (sport, refresh_tonight_board(
-                sport, due, markets, sharp, exchanges, stale_min, min_prob, alts))
-            st.rerun()
-        rm = st.session_state.pop("refresh_msg", None)
-        if rm and rm[0] == sport:
-            st.caption("🔄 " + rm[1])
+    # One line of board age above the cards. Refresh, parlay builders and
+    # the book picker sit under the first card so a phone doesn't scroll
+    # through them to reach a prop.
+    age = max((board_age_min(gv) or 0) for gv in have.values())
+    ok_, left_, _, _ = odds_key_status(core.odds_key())
+    left_n = core.parse_credits(left_)
+    credits = f" · {left_n:,} credits" if left_n is not None else ""
+    mins_to_start = min((ts(g["commence_time"]) - datetime.now(timezone.utc)).total_seconds() / 60
+                        for g in games) if games else None
+    far = mins_to_start is not None and mins_to_start > 180
+    st.caption(f"Oldest board {age_words(age)} old{credits}."
+               + (" Saved board only — it refreshes closer to game time." if far else ""))
+    if age is not None and age > 60 and not far:
+        st.warning("⏳ Board is over an hour old — prices are too old for PLAY checks. "
+                   "Tap 🔄 Refresh tonight's board below.")
+    due = core.refresh_due_games(games, have)
+    est = credits_per_game(markets, sharp, exchanges, alts) * len(due)
+    refresh_label = (f"🔄 Refresh tonight's board ({len(due)} stale "
+                     f"game{'s' if len(due) != 1 else ''} · up to ~{est} credits)"
+                     if due else
+                     "🔄 Refresh tonight's board (already fresh — reload saved boards)")
     if best:
+        show(best, "gate", "b", limit=6, compact=True)
+        st.caption("Open the game for the full breakdown: charts, every book's price, every line.")
         n_legs = ui_guard.int_slider(ui_prefs().get("parlay_legs"), 2, 6, 4)
-        c1, c2, c3 = st.columns([3, 3, 2], vertical_alignment="bottom")
+        c1, c2, c3 = button_row("best_parlay", spec=[3, 3, 2])
         if c1.button(f"🎰 Best {n_legs} PLAYs → parlay", width="stretch", type="primary"):
-            chosen, label = auto_parlay(pool, n_legs, "ev")
-            st.toast(f"Built {len(chosen)}-leg slip: {label}")
+            chosen, built = auto_parlay(pool, n_legs, "ev")
+            st.toast(f"Built {len(chosen)}-leg slip: {built}")
             _open_parlay()
             st.rerun()
         if c2.button(f"🛡️ Safest {n_legs} → parlay", width="stretch"):
-            chosen, label = auto_parlay(pool, n_legs, "prob")
-            st.toast(f"Built {len(chosen)}-leg slip: {label}")
+            chosen, built = auto_parlay(pool, n_legs, "prob")
+            st.toast(f"Built {len(chosen)}-leg slip: {built}")
             _open_parlay()
             st.rerun()
         picked_n = c3.selectbox("Parlay legs", [2, 3, 4, 5, 6],
@@ -3975,10 +4077,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         if picked_n != n_legs:
             save_ui_prefs(parlay_legs=picked_n)
             st.rerun()
-    if best:
-        show(best, "gate", "b", limit=6, compact=True)
-        st.caption("Open the game for the full breakdown: charts, every book's price, every line.")
-    elif have:
+    else:
         far_only = games and min((ts(g["commence_time"]) - datetime.now(timezone.utc)).total_seconds() / 60
                                  for g in games) > 180
         st.markdown(ui_panels.empty_html(
@@ -3989,15 +4088,23 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         if not far_only:
             st.button("🎯 See the close shots — bets nearest to a play", key="to_close_shots",
                       width="stretch", on_click=_go_section, args=("🎯 Close shots",))
+    if st.button(refresh_label, width="stretch", key=f"refresh_tonight_{sport}",
+                 type="primary" if age is not None and age > 60 and not far else "secondary"):
+        st.session_state["refresh_msg"] = (sport, refresh_tonight_board(
+            sport, due, markets, sharp, exchanges, stale_min, min_prob, alts))
+        st.rerun()
+    rm = st.session_state.pop("refresh_msg", None)
+    if rm and rm[0] == sport:
+        st.caption("🔄 " + rm[1])
     if books_seen:
         # Below the cards, collapsed: picking your book is a once-ever
         # setting, not something between Justin and the first pick. The
         # cards above already use the saved book for line-shop warnings;
         # changing it reruns and repaints them.
         cur = ui_prefs().get("your_book")
-        label = f"🏦 Your book: {cur} (line-shop warnings)" if cur else \
+        book_label = f"🏦 Your book: {cur} (line-shop warnings)" if cur else \
             "🏦 Your book (for line-shop warnings)"
-        with st.expander(label, expanded=False):
+        with st.expander(book_label, expanded=False):
             opts = ["(pick your book)"] + books_seen[:100]
             ui_guard.repair_choice_state(st.session_state, "your_book_pick",
                                          opts, opts[0])
@@ -4007,21 +4114,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
             if picked_book != "(pick your book)" and picked_book != cur:
                 save_ui_prefs(your_book=picked_book)
                 st.rerun()
-    if missing:
-        cost = credits_per_game(markets, sharp, exchanges, alts) * len(missing)
-        if st.button(f"⚡ Pull {len(missing)} game{'s' if len(missing) > 1 else ''} without a board (~{cost} credits)",
-                     width="stretch", type="primary" if not have else "secondary"):
-            bar = st.progress(0.0, "Pulling…")
-            for i, g in enumerate(missing):
-                bar.progress((i + 1) / len(missing), f"{g['away_team']} @ {g['home_team']}")
-                try:
-                    load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=alts,
-                              team_props=st.session_state.get("team_props", True))
-                except requests.HTTPError as e:
-                    st.error(f"Odds API error: {redact(e)}")
-                    break
-            boards_cached.clear()
-            st.rerun()
+    _pull_missing(sport, missing, markets, sharp, exchanges, stale_min, min_prob, alts, False)
     return rows
 
 
@@ -4252,10 +4345,14 @@ def tonight_digest(boards, total_games=None, game_ids=None):
     rows = [r for b in boards.values() if isinstance(b, dict)
             for r in ui_guard.dict_rows(b.get("rows"))]
     if not rows:
-        if total_games:
+        # Sample props are never the default. The preview button under
+        # Tonight's best bets is the only way to see them, and it labels
+        # every card SAMPLE. Skip this box once that preview is open so
+        # it doesn't sit above the sample cards.
+        if total_games and not st.session_state.get("preview_samples"):
             st.markdown(ui_panels.empty_html(
                 "No games pulled yet",
-                f"0 of {total_games} games pulled yet — pull below to see best bets."),
+                f"0 of {total_games} games on the board. Pull a game below for real odds."),
                 unsafe_allow_html=True)
         return
     d = signals.digest_counts(core.combine_cards(rows))
@@ -4811,6 +4908,54 @@ def past_seasons_panel(sport, name, market):
         st.caption("From the warehouse of past seasons. The model's numbers above use this season's games.")
 
 
+def _set_line(key, value):
+    st.session_state[key] = value
+
+
+def _nudge_line(key, delta, lo, hi, step):
+    cur = st.session_state.get(key, lo)
+    if not isinstance(cur, (int, float)):
+        cur = lo
+    st.session_state[key] = ui_guard.slider_value(cur + delta, lo, hi, lo, step)
+
+
+def prop_line_control(key, default_line, vals, book_line=None, step=0.5):
+    """Full-width line control for a thumb: big value, +/- steps, presets, slider.
+
+    The slider spans the posted line and recent games. Reaching the top
+    end widens the window on the next run so + keeps working."""
+    vals = [float(v) for v in (vals or []) if isinstance(v, (int, float))]
+    lo, hi, snapped = ui_guard.line_bounds(default_line, vals, step=step)
+    saved = st.session_state.get(key)
+    if isinstance(saved, (int, float)) and float(saved) >= hi - step:
+        hi = ui_guard.slider_value(min(400.0, max(hi + 10.0, float(saved))),
+                                   lo, 400.0, hi, step)
+    ui_guard.repair_slider_state(st.session_state, key, lo, hi, snapped, step)
+    cur = st.session_state.get(key, snapped)
+    presets = []
+    if isinstance(book_line, (int, float)):
+        presets.append(("Book", ui_guard.slider_value(book_line, lo, hi, snapped, step)))
+    if vals:
+        avg = sum(vals) / len(vals)
+        presets.append(("Avg", ui_guard.slider_value(avg, lo, hi, snapped, step)))
+    with st.container(key="line_slider"):
+        st.markdown(f'<div class="line-now">Line <b>{float(cur):g}</b></div>',
+                    unsafe_allow_html=True)
+        minus, plus = button_row("line_step")
+        minus.button(f"− {step:g}", key=f"{key}_minus", width="stretch",
+                     on_click=_nudge_line, args=(key, -step, lo, hi, step))
+        plus.button(f"+ {step:g}", key=f"{key}_plus", width="stretch",
+                    on_click=_nudge_line, args=(key, step, lo, hi, step))
+        if presets:
+            cols = button_row("line_presets", spec=[1] * len(presets))
+            for col, (lab, val) in zip(cols, presets):
+                col.button(f"{lab} {val:g}", key=f"{key}_pre_{lab}", width="stretch",
+                           on_click=_set_line, args=(key, val))
+        line = st.slider("Line", min_value=float(lo), max_value=float(hi),
+                         step=float(step), key=key, label_visibility="collapsed")
+    return float(line)
+
+
 def check_tab(sport):
     st.subheader("🧮 Check any prop")
     st.caption("Pick any player, stat and line. The stats model runs every check on his games and, "
@@ -4905,16 +5050,13 @@ def check_tab(sport):
     default_line = _mr_point if _mr_point is not None else \
         (round(sum(vals) / len(vals) * 2) / 2 - 0.5 if vals else 0.5)
     default_line = ui_guard.clamp(default_line, 0.5, 100000, 0.5)
-    c1, c2, c3 = st.columns([1, 1, 1])
-    ui_guard.repair_number_state(
-        st.session_state, f"cl_{sport}_{pick['id']}_{mk}",
-        0.0, 100000.0, default_line)
-    line = c1.number_input("Line", value=float(default_line), step=0.5, min_value=0.0,
-                           key=f"cl_{sport}_{pick['id']}_{mk}")
+    line = prop_line_control(
+        f"cl_{sport}_{pick['id']}_{mk}", default_line, vals, book_line=_mr_point)
     ui_guard.repair_choice_state(
         st.session_state, f"cs_{sport}_{pick['id']}",
         ["Over", "Under"], "Over")
-    side = c2.segmented_control("Side", ["Over", "Under"], default="Over", key=f"cs_{sport}_{pick['id']}") or "Over"
+    side = st.segmented_control("Side", ["Over", "Under"], default="Over",
+                                key=f"cs_{sport}_{pick['id']}", width="stretch") or "Over"
     if side not in ("Over", "Under"):
         side = "Over"
     mr_raw = market_row.get(side)
@@ -4925,7 +5067,7 @@ def check_tab(sport):
     ui_guard.repair_text_state(
         st.session_state, f"co_{sport}_{pick['id']}_{mk}_{side}",
         odds_default, 30)
-    odds_txt = c3.text_input("Odds", value=odds_default, key=f"co_{sport}_{pick['id']}_{mk}_{side}")
+    odds_txt = st.text_input("Odds", value=odds_default, key=f"co_{sport}_{pick['id']}_{mk}_{side}")
     tl = [t for t in ui_guard.dict_rows(_model().teams(sport))
           if t.get("id") is not None and ui_guard.text(t.get("name"))]
     tl = list({str(t["id"]): t for t in tl}.values())[:100]
@@ -7629,21 +7771,26 @@ def sim_game(sport, D):
                 st.session_state, f"sg_who_{gid}", names, names[0])
             ui_guard.repair_choice_state(
                 st.session_state, f"sg_k_{gid}", stat_keys, stat_keys[0])
-            ui_guard.repair_number_state(
-                st.session_state, f"sg_ln_{gid}", -10000.0, 10000.0, 0.5)
-            a, b, c = st.columns([2, 2, 1])
+            a, b = button_row("sim_line_who")
             who = a.selectbox("Player", names, key=f"sg_who_{gid}")
             kk = b.selectbox(
                 "Stat", stat_keys,
                 format_func=lambda x: ui_guard.text(labels.get(x), 80) or x,
                 key=f"sg_k_{gid}")
-            ln = c.number_input("Line", value=0.5, step=1.0, key=f"sg_ln_{gid}")
             stt = by.get(bsim.common.norm(who))
             arr = bsim.dfs.arr_for(stt, kk) if stt else None
             try:
                 empty = arr is None or not len(arr)
+                sim_vals = [] if empty else [float(x) for x in list(arr)[:30]
+                                              if isinstance(x, (int, float))]
             except Exception:
                 empty = True
+                sim_vals = []
+            sim_default = 0.5
+            if sim_vals:
+                mid = sorted(sim_vals)[len(sim_vals) // 2]
+                sim_default = ui_guard.slider_value(mid, 0.5, 400.0, 0.5, 0.5)
+            ln = prop_line_control(f"sg_ln_{gid}", sim_default, sim_vals)
             if empty:
                 st.caption("The sim doesn't track that stat for this player.")
             else:
@@ -7860,22 +8007,24 @@ def _pm_choice(key, options, default):
 
 
 def _pm_filters(fav_only=False):
-    """Board filters. Returns the kwargs for pm_ui.filter_board."""
+    """Board filters. League and window stay up front; the rest fold away
+    so the first prop card is not a screen of controls down the phone."""
     with st.container(key="pm_filters"):
         league = _pm_choice("pm_league", pm_ui.LEAGUES, "All")
         window = _pm_choice("pm_window", pm_ui.BOARD_WINDOWS, "L10")
-        hit_opts = ["Any", "50%+", "60%+", "70%+", "80%+"]
-        hit_pick = _pm_choice("pm_minhit", hit_opts, "Any")
-        grade = _pm_choice("pm_grade", pm_ui.GRADE_FILTERS, "Any")
-        odds = _pm_choice("pm_odds", pm_ui.ODDS_CHIPS, "Any")
-        sort = _pm_choice("pm_sort", pm_ui.SORTS, "Hit rate")
-        ui_guard.repair_text_state(st.session_state, "pm_q", "", 80)
-        query = st.text_input("Search", key="pm_q", placeholder="Player or team",
-                              label_visibility="collapsed")
-        star_only = fav_only
-        if not fav_only:
-            ui_guard.repair_bool_state(st.session_state, "pm_star_only", False)
-            star_only = st.toggle("Starred only", key="pm_star_only")
+        with st.expander("More filters", expanded=False):
+            hit_opts = ["Any", "50%+", "60%+", "70%+", "80%+"]
+            hit_pick = _pm_choice("pm_minhit", hit_opts, "Any")
+            grade = _pm_choice("pm_grade", pm_ui.GRADE_FILTERS, "Any")
+            odds = _pm_choice("pm_odds", pm_ui.ODDS_CHIPS, "Any")
+            sort = _pm_choice("pm_sort", pm_ui.SORTS, "Hit rate")
+            ui_guard.repair_text_state(st.session_state, "pm_q", "", 80)
+            query = st.text_input("Search", key="pm_q", placeholder="Player or team",
+                                  label_visibility="collapsed")
+            star_only = fav_only
+            if not fav_only:
+                ui_guard.repair_bool_state(st.session_state, "pm_star_only", False)
+                star_only = st.toggle("Starred only", key="pm_star_only")
     hit_min = {"Any": 0, "50%+": 50, "60%+": 60, "70%+": 70, "80%+": 80}.get(hit_pick, 0)
     return {
         "league": league or "All",
@@ -7921,9 +8070,7 @@ def _pm_board(rows, sample, fav_only=False, back="board"):
         f'<h2>{kicker}</h2><div class="sub">Tonight\'s props, graded and filterable.</div></div></div>',
         unsafe_allow_html=True)
     if sample:
-        st.markdown(pm_ui.note_html(
-            "Sample slate for this layout. Open Upcoming and pull a game to replace it with the live board."),
-            unsafe_allow_html=True)
+        sample_banner()
     filt = _pm_filters(fav_only=fav_only)
     cards = pm_ui.filter_board(rows, **filt)
     st.caption(f"{len(cards)} prop{'s' if len(cards) != 1 else ''}")
@@ -8051,13 +8198,16 @@ def _pm_research(rows, row, sample, back=None):
         st.session_state["pm_mkt_id"] = rid
         st.session_state["pm_line_off"] = 0.0
     ui_guard.repair_slider_state(st.session_state, "pm_line_off", -8.0, 8.0, 0.0, 0.5)
-    with st.container(key="btnrow_pm_line"):
-        d1, d2, d3 = st.columns([1, 2.2, 1])
-        d1.button("−0.5", key="pm_dn", on_click=_pm_nudge_line, args=(-0.5,))
-        off = d2.slider("Line adjust", -8.0, 8.0, 0.0, 0.5, key="pm_line_off",
-                        label_visibility="collapsed")
-        d3.button("+0.5", key="pm_up", on_click=_pm_nudge_line, args=(0.5,))
     base = pm_ui._num(row.get("point")) or 0.0
+    shown_off = pm_ui._num(st.session_state.get("pm_line_off")) or 0.0
+    shown_line = max(0.0, round(base + float(shown_off), 2))
+    st.markdown(f'<div class="line-now">Line <b>{shown_line:g}</b></div>', unsafe_allow_html=True)
+    with st.container(key="pm_line_slider"):
+        off = st.slider("Line adjust", -8.0, 8.0, 0.0, 0.5, key="pm_line_off",
+                        label_visibility="collapsed")
+    a_line, b_line = button_row("pm_line_step")
+    a_line.button("− 0.5", key="pm_dn", on_click=_pm_nudge_line, args=(-0.5,), width="stretch")
+    b_line.button("+ 0.5", key="pm_up", on_click=_pm_nudge_line, args=(0.5,), width="stretch")
     line = max(0.0, round(base + float(off or 0), 2))
     window = _pm_choice("pm_r_window", pm_ui.WINDOWS, "L10") or "L10"
     games_all = pm_ui.games_of(row)
@@ -8250,8 +8400,7 @@ def render_demo():
             "Nothing cleared every check. That is a result, not a miss. Check back after the next pull."),
             unsafe_allow_html=True)
         return
-    st.caption("Demo board. These picks are samples, not live odds. "
-               "Leave DEMO unset and drop ?demo=1 to use the real board.")
+    sample_banner()
     _pm_demo()
 
 
@@ -8592,6 +8741,43 @@ _VIEWPORT_JS = """<script>
     doc.head.appendChild(m);
   }
   if (!/viewport-fit/.test(m.content)) m.content = m.content + ", viewport-fit=cover";
+  // Android 3-button nav often reports no safe-area inset and paints over
+  // the fixed tab bar. The leftover overlap becomes --bb-vv-bottom.
+  function inset() {
+    const vv = win.visualViewport;
+    if (!vv) return 0;
+    return Math.max(0, Math.round(win.innerHeight - vv.offsetTop - vv.height));
+  }
+  function apply() {
+    doc.documentElement.style.setProperty("--bb-vv-bottom", inset() + "px");
+  }
+  apply();
+  if (win.visualViewport) {
+    win.visualViewport.addEventListener("resize", apply);
+    win.visualViewport.addEventListener("scroll", apply);
+  }
+  win.addEventListener("resize", apply);
+})();
+</script>"""
+
+# Tap a 5-gate tile to open its reason; tap the open tile again to close it.
+# Radios keep a single gate selected. Installs once per page.
+_GATE_JS = """<script>
+(function () {
+  const doc = window.parent && window.parent.document ? window.parent.document : document;
+  const win = doc.defaultView || window;
+  if (win.__bbGates) return;
+  win.__bbGates = true;
+  doc.addEventListener("click", function (e) {
+    const lab = e.target.closest && e.target.closest("label.g5-tile");
+    if (!lab) return;
+    const input = lab.htmlFor && doc.getElementById(lab.htmlFor);
+    if (!input) return;
+    if (input.checked) {
+      e.preventDefault();
+      input.checked = false;
+    }
+  }, true);
 })();
 </script>"""
 
@@ -9119,6 +9305,7 @@ try:
     with st.container(key="js_side_menu"):
         st.html(_SIDE_MENU_JS, unsafe_allow_javascript=True)
         st.html(_VIEWPORT_JS, unsafe_allow_javascript=True)
+        st.html(_GATE_JS, unsafe_allow_javascript=True)
 except Exception:
     pass
 if section == "🏟️ Tonight":

@@ -11,6 +11,7 @@ rank, recent hit rate, home/away and rest splits, and the model/sim edge
 already stored on the row.
 """
 
+import hashlib
 import html
 import random
 from datetime import datetime, timedelta, timezone
@@ -1457,40 +1458,55 @@ def grade_html(graded):
 
 
 def gates_html(row):
+    """Five gates. A tap opens the reason the engine stored for that gate."""
+    import ui_panels
     gates = row.get("gates") if isinstance(row.get("gates"), dict) else {}
     order = ("Lineup", "Price", "Matchup", "Situation", "Risk")
-    cells = []
-    passed = 0
-    for name in order:
-        raw = gates.get(name)
-        state, detail = "na", ""
-        if isinstance(raw, (list, tuple)) and raw:
-            state = str(raw[0] or "na")
-            detail = str(raw[1] or "") if len(raw) > 1 else ""
-        if state == "pass":
-            passed += 1
-        cls = {"pass": "ok", "fail": "no", "pending": "wait"}.get(state, "na")
-        cells.append(f'<div class="gate {cls}" title="{esc(detail)}"><b>{esc(name)}</b><span>{esc(state)}</span></div>')
+    tone = {"pass": "ok", "fail": "no", "pending": "wait", "caution": "caution"}
     if not gates:
         checks = row.get("profile_checks")
+        cells, passed = [], 0
         if isinstance(checks, list):
-            cells = []
-            passed = 0
             for c in checks[:5]:
                 if not isinstance(c, dict):
                     continue
                 state = str(c.get("status") or "na")
                 if state == "pass":
                     passed += 1
-                cls = {"pass": "ok", "fail": "no", "pending": "wait"}.get(state, "na")
+                cls = tone.get(state, "na")
                 cells.append(
                     f'<div class="gate {cls}" title="{esc(c.get("detail") or "")}">'
                     f'<b>{esc(c.get("label") or "Check")}</b><span>{esc(state)}</span></div>'
                 )
+        return (
+            f'<section class="pm-block"><h3>5-gate verdict</h3>'
+            f'<div class="pm-gates">{"".join(cells)}</div>'
+            f'<div class="pm-muted">{passed} passing on this card. The engine still decides PLAY.</div></section>'
+        )
+    gid = hashlib.sha1(row_id(row).encode()).hexdigest()[:10]
+    inputs, tiles, panels = [], [], []
+    passed = 0
+    for name in order:
+        status, lines = ui_panels.gate_explain(row, name)
+        if status == "pass":
+            passed += 1
+        word = ui_panels.GATE_STATUS.get(status, "NO DATA")
+        slug = name.lower()
+        fid = f"g5-{gid}-{slug}"
+        inputs.append(
+            f'<input class="g5-in g5-pick-{slug}" type="radio" name="g5-{gid}" id="{fid}">')
+        tiles.append(
+            f'<label class="gate g5-tile g5-lab-{slug} {tone.get(status, "na")}" for="{fid}">'
+            f'<b>{esc(name)}</b><span>{esc(word)}</span></label>')
+        body = "".join(f"<p>{esc(line)}</p>" for line in lines)
+        panels.append(
+            f'<div class="g5-why g5-panel-{slug}"><div class="g5-why-h">{esc(name)}'
+            f' · <span>{esc(word)}</span></div>{body}</div>')
     return (
         f'<section class="pm-block"><h3>5-gate verdict</h3>'
-        f'<div class="pm-gates">{"".join(cells)}</div>'
-        f'<div class="pm-muted">{passed} passing on this card. The engine still decides PLAY.</div></section>'
+        f'<div class="pm-gates">{"".join(inputs)}{"".join(tiles)}{"".join(panels)}</div>'
+        f'<div class="pm-muted">{passed} passing on this card. The engine still decides PLAY. '
+        f'Tap a gate to see why.</div></section>'
     )
 
 
@@ -2169,11 +2185,27 @@ CSS = """
 .pm-band span {position: absolute; top: 14px; font-size: 11px; color: #93a0b5;}
 .pm-band span:last-child {right: 0;}
 .pm-muted {color: #6B7C96; font-size: 12px; margin-top: 6px;}
-.pm-gates {display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px;}
-.gate {background: rgba(7,11,20,.45); border-radius: 10px; padding: 8px 4px; text-align: center; min-width: 0;}
+.pm-gates {display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; position: relative;}
+.pm-gates .g5-in {position: absolute; opacity: 0; width: 0; height: 0; pointer-events: none;}
+.gate {background: rgba(7,11,20,.45); border-radius: 10px; padding: 8px 4px; text-align: center; min-width: 0;
+  min-height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; cursor: pointer;}
 .gate b {display: block; font-size: 11px; font-weight: 700;}
 .gate span {font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: #9BAAC2;}
-.gate.ok b {color: #4ADE80;} .gate.no b {color: #FDA4AF;} .gate.wait b {color: #FFD166;}
+.gate.ok b {color: #4ADE80;} .gate.no b {color: #FDA4AF;} .gate.wait b, .gate.caution b {color: #FFD166;}
+.pm-gates .g5-why {display: none; grid-column: 1 / -1; text-align: left; background: rgba(7,11,20,.65);
+  border-radius: 12px; padding: 10px 12px;}
+.pm-gates .g5-why p {margin: 0 0 6px; font-size: 13px; line-height: 1.4; color: #F4F8FF;}
+.pm-gates .g5-why-h {font-weight: 800; margin-bottom: 6px;}
+.g5-pick-lineup:checked ~ .g5-lab-lineup,
+.g5-pick-price:checked ~ .g5-lab-price,
+.g5-pick-matchup:checked ~ .g5-lab-matchup,
+.g5-pick-situation:checked ~ .g5-lab-situation,
+.g5-pick-risk:checked ~ .g5-lab-risk {box-shadow: inset 0 0 0 2px currentColor;}
+.g5-pick-lineup:checked ~ .g5-panel-lineup,
+.g5-pick-price:checked ~ .g5-panel-price,
+.g5-pick-matchup:checked ~ .g5-panel-matchup,
+.g5-pick-situation:checked ~ .g5-panel-situation,
+.g5-pick-risk:checked ~ .g5-panel-risk {display: block;}
 .pm-kpis {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 4px 0 8px;}
 .kpi {padding: 10px 12px; min-width: 0;}
 .kpi small {display: block; color: #9BAAC2; font-size: 11px; letter-spacing: .04em; text-transform: uppercase;}
