@@ -2729,6 +2729,53 @@ CSS = """
 [data-testid="stMain"]:has(.pm) [data-testid="stVerticalBlock"],
 [data-testid="stMain"]:has(.pm) [data-testid="stVerticalBlockBorderWrapper"],
 [data-testid="stMain"]:has(.pm) .block-container {overflow: visible;}
+.st-key-btnrow_pm_research [data-testid="stHorizontalBlock"] {
+  flex-direction: row !important; flex-wrap: nowrap !important; gap: 6px !important;}
+.st-key-btnrow_pm_research [data-testid="stColumn"] {
+  flex: 0 0 auto !important; width: auto !important; min-width: 0 !important;}
+.st-key-btnrow_pm_research button {
+  padding: 0 10px !important; min-height: 40px !important; width: auto !important; white-space: nowrap !important;}
+.st-key-btnrow_pm_research button p {
+  font-size: 13px !important; white-space: nowrap !important; overflow: visible !important; text-overflow: clip !important;}
+[class*="st-key-pm_leg_"] [data-testid="stHorizontalBlock"] {
+  flex-direction: row !important; flex-wrap: nowrap !important; gap: 8px !important; align-items: center !important;}
+[class*="st-key-pm_leg_"] [data-testid="stColumn"]:first-child {flex: 1 1 auto !important; min-width: 0 !important; width: auto !important;}
+[class*="st-key-pm_leg_"] [data-testid="stColumn"]:last-child {
+  flex: 0 0 44px !important; width: 44px !important; max-width: 44px !important; min-width: 44px !important;}
+.st-key-pm_combo_copy pre, .st-key-pm_combo_copy code {
+  white-space: pre-wrap !important; word-break: break-word !important;}
+.st-key-pm_slip_jump {margin: 4px 0 8px;}
+.st-key-pm_slip_jump button {
+  background: #131B2E !important; border: 1px solid #10E8A0 !important;
+  border-radius: 999px !important; box-shadow: none !important; min-height: 40px !important; width: 100% !important;}
+.st-key-pm_slip_jump button p {
+  color: #F4F8FF !important; font-weight: 700 !important; white-space: nowrap !important;
+  overflow: visible !important; text-overflow: clip !important;}
+.pm-combo {background: #131B2E; color: #F4F8FF; border: 1px solid rgba(16,232,160,.45);
+  border-radius: 16px; padding: 12px 12px 8px; margin: 8px 0 10px;}
+.pm-combo h3 {margin: 0; font-size: 18px; letter-spacing: .01em; color: #F4F8FF;}
+.pm-combo-kicker, .pm-combo-note {margin: 6px 0; color: #C5D0E2; font-size: 13px; line-height: 1.35;}
+.pm-combo ul {list-style: none; margin: 8px 0 4px; padding: 0;}
+.pm-combo li {display: flex; flex-direction: column; gap: 2px; padding: 8px 0;
+  border-top: 1px solid rgba(245,183,49,.28); min-width: 0;}
+.pm-combo .who {font-weight: 700; overflow-wrap: anywhere;}
+.pm-combo .st {font-size: 12px; overflow-wrap: anywhere;}
+.pm-combo li.ok .st {color: #10E8A0;}
+.pm-combo li.no .st {color: #FF5C7C;}
+.pm-combo li.wait .st {color: #F5B731;}
+.pm-combo-id {background: #0B1020; border-radius: 10px; padding: 8px 10px; margin-top: 8px;}
+.pm-combo-id b {display: block; color: #10E8A0; overflow-wrap: anywhere;}
+.pm-combo-id span {color: #C5D0E2; font-size: 12px;}
+.pm-leg {display: flex; flex-direction: column; gap: 2px; padding: 6px 0; min-width: 0;}
+.pm-leg b {color: #F4F8FF; overflow-wrap: anywhere;}
+.pm-leg span {color: #C5D0E2; font-size: 13px;}
+a.pm-link {display: block; text-align: center; margin: 8px 0 12px; padding: 10px 12px;
+  background: #131B2E; color: #10E8A0 !important; border: 1px solid #10E8A0; border-radius: 999px;
+  font-weight: 700; text-decoration: none;}
+@media (max-width: 420px) {
+  [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) button {
+    padding-left: 8px !important; padding-right: 8px !important;}
+}
 /* Ask AI sits under the prop. Closed it is one button; open, the chips,
    field, and Send stay full-width 44px targets on a 390px phone.
    Scoped to st-key-askai_ so the card star/research row keeps its own sizing. */
