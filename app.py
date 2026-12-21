@@ -7938,10 +7938,12 @@ def _pm_open_row(rid, back="board"):
     st.session_state["pm_line_off"] = 0.0
     st.session_state.pop("pm_mkt", None)
     st.session_state.pop("pm_mkt_id", None)
+    st.session_state["pm_scroll_top"] = True
 
 
 def _pm_close_row():
     st.session_state.pop("pm_open", None)
+    st.session_state["pm_scroll_top"] = True
 
 
 def _pm_track_row(row):
@@ -8008,37 +8010,186 @@ def _pm_choice(key, options, default):
                                 key=key, required=True)
 
 
-def _pm_filters(fav_only=False):
-    """Board filters. League and window stay up front; the rest fold away
-    so the first prop card is not a screen of controls down the phone."""
-    with st.container(key="pm_filters"):
-        league = _pm_choice("pm_league", pm_ui.LEAGUES, "All")
-        window = _pm_choice("pm_window", pm_ui.BOARD_WINDOWS, "L10")
-        with st.expander("More filters", expanded=False):
-            hit_opts = ["Any", "50%+", "60%+", "70%+", "80%+"]
-            hit_pick = _pm_choice("pm_minhit", hit_opts, "Any")
-            grade = _pm_choice("pm_grade", pm_ui.GRADE_FILTERS, "Any")
-            odds = _pm_choice("pm_odds", pm_ui.ODDS_CHIPS, "Any")
-            sort = _pm_choice("pm_sort", pm_ui.SORTS, "Hit rate")
-            ui_guard.repair_text_state(st.session_state, "pm_q", "", 80)
-            query = st.text_input("Search", key="pm_q", placeholder="Player or team",
-                                  label_visibility="collapsed")
-            star_only = fav_only
-            if not fav_only:
-                ui_guard.repair_bool_state(st.session_state, "pm_star_only", False)
-                star_only = st.toggle("Starred only", key="pm_star_only")
-    hit_min = {"Any": 0, "50%+": 50, "60%+": 60, "70%+": 70, "80%+": 80}.get(hit_pick, 0)
+_PM_NARROW_PX = 800
+_PM_HIT_MIN = {"Any": 0, "50%+": 50, "60%+": 60, "70%+": 70, "80%+": 80}
+_PM_SCROLL_JS = """<script>
+(function () {
+  const doc = window.parent && window.parent.document ? window.parent.document : document;
+  const win = doc.defaultView || window;
+  function toTop() {
+    const seen = new Set();
+    ["[data-testid='stMain']", "[data-testid='stAppViewContainer']", "section.main", ".main"].forEach(function (sel) {
+      doc.querySelectorAll(sel).forEach(function (el) { seen.add(el); });
+    });
+    doc.querySelectorAll("section, div").forEach(function (el) {
+      if (el.clientHeight > 280 && el.scrollHeight > el.clientHeight + 80) seen.add(el);
+    });
+    seen.forEach(function (el) { el.scrollTop = 0; });
+    if (doc.scrollingElement) doc.scrollingElement.scrollTop = 0;
+    try { win.scrollTo(0, 0); } catch (e) {}
+  }
+  toTop();
+  let n = 0;
+  const timer = win.setInterval(function () {
+    toTop();
+    if (++n > 16) win.clearInterval(timer);
+  }, 50);
+})();
+</script>"""
+_PM_NARROW_JS = """<script>
+(function () {
+  const doc = window.parent && window.parent.document ? window.parent.document : document;
+  const win = doc.defaultView || window;
+  if (win.__pmNarrowWatch) return;
+  win.__pmNarrowWatch = true;
+  const BREAK = 800;
+  function sync() {
+    const marker = doc.querySelector(".pm-narrow-flag");
+    if (!marker) return;
+    const want = win.innerWidth < BREAK ? "1" : "0";
+    if (marker.getAttribute("data-narrow") === want) return;
+    const key = want === "1" ? "pm_narrow_yes" : "pm_narrow_no";
+    const btn = doc.querySelector(".st-key-" + key + " button");
+    if (!btn || btn.dataset.pmSent === want) return;
+    btn.dataset.pmSent = want;
+    btn.click();
+  }
+  sync();
+  win.addEventListener("resize", function () {
+    win.clearTimeout(win.__pmNarrowTimer);
+    win.__pmNarrowTimer = win.setTimeout(sync, 180);
+  });
+  const obs = new win.MutationObserver(sync);
+  obs.observe(doc.body, {childList: true, subtree: true});
+  win.setTimeout(function () { obs.disconnect(); }, 4000);
+})();
+</script>"""
+
+
+def _pm_scroll_reset():
+    """Jump the main scroller to the top once, after Research opens or closes."""
+    if not st.session_state.pop("pm_scroll_top", False):
+        return
+    with st.container(key="pm_scroll"):
+        st.html(_PM_SCROLL_JS, unsafe_allow_javascript=True)
+
+
+def _pm_query_flag(name):
+    try:
+        raw = st.query_params.get(name)
+    except Exception:
+        return ""
+    if isinstance(raw, (list, tuple)):
+        raw = raw[0] if raw else ""
+    return str(raw or "")
+
+
+def _pm_user_narrow():
+    try:
+        headers = st.context.headers
+        ua = headers.get("User-Agent") or headers.get("user-agent") or ""
+    except Exception:
+        ua = ""
+    ua = str(ua).lower()
+    return any(tok in ua for tok in ("iphone", "ipod", "android", "mobile"))
+
+
+def _pm_is_narrow():
+    """True on a phone-width viewport. Query param wins, then the synced flag."""
+    q = _pm_query_flag("pm_narrow")
+    if q in ("1", "0"):
+        return q == "1"
+    if "pm_narrow" in st.session_state:
+        return bool(st.session_state["pm_narrow"])
+    narrow = _pm_user_narrow()
+    st.session_state["pm_narrow"] = narrow
+    return narrow
+
+
+def _pm_set_narrow(flag):
+    st.session_state["pm_narrow"] = bool(flag)
+
+
+def _pm_narrow_sync():
+    with st.container(key="pm_narrow_sync"):
+        st.button("Phone layout", key="pm_narrow_yes", on_click=_pm_set_narrow, args=(True,))
+        st.button("Desk layout", key="pm_narrow_no", on_click=_pm_set_narrow, args=(False,))
+    st.html(_PM_NARROW_JS, unsafe_allow_javascript=True)
+
+
+def _pm_hit_min(hit_pick):
+    return _PM_HIT_MIN.get(hit_pick or "Any", 0)
+
+
+def _pm_filter_fields(fav_only):
+    """League, window, hit rate, grade, odds, sort, and the starred toggle."""
+    league = _pm_choice("pm_league", pm_ui.LEAGUES, "All")
+    window = _pm_choice("pm_window", pm_ui.BOARD_WINDOWS, "L10")
+    hit_pick = _pm_choice("pm_minhit", list(_PM_HIT_MIN), "Any")
+    grade = _pm_choice("pm_grade", pm_ui.GRADE_FILTERS, "Any")
+    odds = _pm_choice("pm_odds", pm_ui.ODDS_CHIPS, "Any")
+    sort = _pm_choice("pm_sort", pm_ui.SORTS, "Hit rate")
+    star_only = fav_only
+    if not fav_only:
+        ui_guard.repair_bool_state(st.session_state, "pm_star_only", False)
+        star_only = st.toggle("Starred only", key="pm_star_only")
     return {
         "league": league or "All",
         "window": window or "L10",
-        "min_hit": hit_min,
+        "min_hit": _pm_hit_min(hit_pick),
         "grade": grade or "Any",
         "odds": odds or "Any",
-        "query": query or "",
         "favorites_only": bool(star_only),
-        "names": _pm_star_names(),
         "sort": sort or "Hit rate",
     }
+
+
+def _pm_filters(fav_only=False):
+    """Board filters. Phones get search plus a Filters popover; desktop stays expanded."""
+    narrow = _pm_is_narrow()
+    active = pm_ui.active_filter_count(
+        league=st.session_state.get("pm_league") or "All",
+        window=st.session_state.get("pm_window") or "L10",
+        min_hit=_pm_hit_min(st.session_state.get("pm_minhit") or "Any"),
+        grade=st.session_state.get("pm_grade") or "Any",
+        odds=st.session_state.get("pm_odds") or "Any",
+        sort=st.session_state.get("pm_sort") or "Hit rate",
+        favorites_only=False if fav_only else bool(st.session_state.get("pm_star_only")),
+    )
+    ui_guard.repair_text_state(st.session_state, "pm_q", "", 80)
+    with st.container(key="pm_filters"):
+        st.markdown(
+            f'<div class="pm-narrow-flag" data-narrow="{"1" if narrow else "0"}" hidden></div>',
+            unsafe_allow_html=True)
+        if narrow:
+            label = "Filters" if not active else f"Filters ({active})"
+            with st.container(key="pm_filterbar"):
+                search_col, pop_col = st.columns([2.4, 1.15])
+                with search_col:
+                    query = st.text_input("Search", key="pm_q", placeholder="Player or team",
+                                          label_visibility="collapsed")
+                with pop_col:
+                    with st.popover(label, width="stretch"):
+                        chosen = _pm_filter_fields(fav_only)
+        else:
+            query = st.text_input("Search", key="pm_q", placeholder="Player or team",
+                                  label_visibility="collapsed")
+            chosen = _pm_filter_fields(fav_only)
+    chosen = dict(chosen)
+    chosen["query"] = query or ""
+    chosen["names"] = _pm_star_names()
+    return chosen
+
+
+def _pm_quick():
+    """One-tap chips above the board. Returns filter_board flags."""
+    labels = [label for _, label in pm_ui.QUICK_FILTERS]
+    ui_guard.repair_choices_state(st.session_state, "pm_quick", labels, default=[])
+    with st.container(key="pm_chips"):
+        picked = st.pills("Quick filters", labels, selection_mode="multi", key="pm_quick",
+                          label_visibility="collapsed", wrap=True)
+    picked = set(picked or [])
+    return {key: label in picked for key, label in pm_ui.QUICK_FILTERS}
 
 
 def _pm_card_actions(card, sample, back="board"):
@@ -8050,15 +8201,16 @@ def _pm_card_actions(card, sample, back="board"):
     st.markdown(pm_ui.card_html(card), unsafe_allow_html=True)
     with st.container(key=f"btnrow_pm_{kid}"):
         a, b, c = st.columns(3)
-        a.button("★" if card.get("starred") else "☆", key=f"pm_star_{kid}",
+        a.button("★" if card.get("starred") else "☆", key=f"pm_star_{kid}", width="content",
                  on_click=_pm_star_on, args=(who, persist), help="Star this player")
-        b.button("Research", key=f"pm_go_{kid}", type="primary",
+        b.button("Research", key=f"pm_go_{kid}", type="primary", width="content",
                  on_click=_pm_open_row, args=(rid, back))
         if sample or not SB_ON:
             slim = {k: row.get(k) for k in (
                 "sport", "market", "selection", "player/team", "side", "point",
                 "price", "book", "game", "best odds")}
-            c.button("Track", key=f"pm_tr_{kid}", on_click=_pm_track_row, args=(slim,))
+            c.button("Track", key=f"pm_tr_{kid}", width="content",
+                     on_click=_pm_track_row, args=(slim,))
         else:
             with c:
                 placed_it(row, f"pm_{kid}")
@@ -8121,8 +8273,12 @@ def _pm_board(rows, sample, fav_only=False, back="board"):
         unsafe_allow_html=True)
     if sample:
         sample_banner()
+    _pm_narrow_sync()
     filt = _pm_filters(fav_only=fav_only)
-    cards = pm_ui.filter_board(rows, **filt)
+    quick = _pm_quick()
+    cards = pm_ui.filter_board(
+        rows, five_gate=quick["five_gate"], confirmed=quick["confirmed"],
+        kalshi_ev=quick["kalshi_ev"], **filt)
     _pm_lineup_bar([c["row"] for c in cards], sample, "explore")
     st.caption(f"{len(cards)} prop{'s' if len(cards) != 1 else ''}")
     if not cards:
@@ -8225,12 +8381,9 @@ def _pm_run_mlb(row, line):
 def _pm_research(rows, row, sample, back=None):
     _pm_styles()
     back = back or st.session_state.get("pm_origin") or "board"
-    st.button("← Favorites" if back == "favorites" else "← Board",
-              key="pm_back", on_click=_pm_close_row)
     sibs = pm_ui.siblings(rows, row)
-    _pm_lineup_bar(sibs or [row], sample, "research")
+    labels, ids = [], []
     if len(sibs) > 1:
-        labels, ids = [], []
         for r in sibs:
             lab = f"{r.get('side') or 'Over'} {pm_ui.fmt_line(r.get('point'))} {r.get('market') or ''}".strip()
             if lab in labels:
@@ -8240,7 +8393,7 @@ def _pm_research(rows, row, sample, back=None):
         current = pm_ui.row_id(row)
         default = labels[ids.index(current)] if current in ids else labels[0]
         ui_guard.repair_choice_state(st.session_state, "pm_mkt", labels, default)
-        pick = st.segmented_control("Market", labels, key="pm_mkt", required=True)
+        pick = st.session_state.get("pm_mkt")
         if pick in labels:
             chosen = pm_ui.find_row(rows, ids[labels.index(pick)])
             if chosen:
@@ -8249,6 +8402,23 @@ def _pm_research(rows, row, sample, back=None):
     if st.session_state.get("pm_mkt_id") != rid:
         st.session_state["pm_mkt_id"] = rid
         st.session_state["pm_line_off"] = 0.0
+    off = pm_ui._num(st.session_state.get("pm_line_off")) or 0.0
+    base = pm_ui._num(row.get("point")) or 0.0
+    shown = max(0.0, round(base + float(off), 2))
+    back_label = "← Favorites" if back == "favorites" else "← Board"
+    with st.container(key="pm_backbar"):
+        bcol, tcol = st.columns([1, 2.6], vertical_alignment="center")
+        bcol.button(back_label, key="pm_back", on_click=_pm_close_row, width="content")
+        tcol.markdown(
+            f'<div class="pm-back-title">{pm_ui.esc(pm_ui.research_bar_title(row, shown))}</div>',
+            unsafe_allow_html=True)
+    _pm_lineup_bar(sibs or [row], sample, "research")
+    if labels:
+        pick = st.segmented_control("Market", labels, key="pm_mkt", required=True)
+        if pick in labels:
+            chosen = pm_ui.find_row(rows, ids[labels.index(pick)])
+            if chosen:
+                row = chosen
     ui_guard.repair_slider_state(st.session_state, "pm_line_off", -8.0, 8.0, 0.0, 0.5)
     base = pm_ui._num(row.get("point")) or 0.0
     shown_off = pm_ui._num(st.session_state.get("pm_line_off")) or 0.0
@@ -8387,6 +8557,8 @@ def _pm_tracker(sample):
 def _pm_page(which):
     # Tracker reads the bet log. An empty upcoming board is normal after tip
     # and must not swap saved bets for the sample book.
+    _pm_styles()
+    _pm_scroll_reset()
     if which == "tracker":
         _pm_tracker(sample=bool(DEMO))
         return
@@ -8405,6 +8577,8 @@ def _pm_page(which):
     if st.session_state.pop("pm_force_research", False) and which != "favorites" \
             and rows and not st.session_state.get("pm_open"):
         st.session_state["pm_open"] = pm_ui.row_id(rows[0])
+        st.session_state["pm_scroll_top"] = True
+        _pm_scroll_reset()
     row = pm_ui.find_row(rows, st.session_state.get("pm_open"))
     if row:
         _pm_research(rows, row, sample, back=back)
@@ -8418,6 +8592,8 @@ def _pm_page(which):
 
 
 def _pm_demo_go(name):
+    if st.session_state.get("pm_open"):
+        st.session_state["pm_scroll_top"] = True
     st.session_state["pm_demo_view"] = name
     if name != "board":
         st.session_state.pop("pm_open", None)
@@ -9286,6 +9462,28 @@ def live_tab(sport, cfg=None):
     _live_fragment(sport, espn_path, day, cfg)
 
 
+def show_sport_nav(section):
+    """True when the top NBA / NHL / NFL chips are this view's league control.
+
+    Explore and Favorites carry their own league filter. Tracker, live bets,
+    recap, and the record read every league, so the chips would sit there
+    doing nothing. Upcoming, Live, Close calls, Parlay, the Tools views, Sim,
+    and Settings (its train block) take the selected sport and have no second
+    picker — hiding the chips there would drop the only filter.
+    """
+    return section in {
+        "🏟️ Tonight",
+        "📺 Live",
+        "🎯 Close shots",
+        "🎰 Parlay",
+        "🔍 Scan",
+        "🧮 Check a prop",
+        "🧾 Analyze a bet",
+        "🎲 Sim",
+        "⚙️ Settings",
+    }
+
+
 # Three pages, each a short row of views. Every old section is still a view
 # routed by name below, so jumps (Tonight's Best -> Parlay) keep working.
 PAGES = {
@@ -9347,6 +9545,20 @@ if section not in views:
     section = _page_last if _page_last in views else views[0]
 st.session_state.last_section = section
 st.session_state[f"last_view_{page}"] = section
+if not show_sport_nav(section):
+    # The chips already rendered above; this marker hides them. The widget
+    # stays mounted so the saved sport is still there on the next sports page.
+    st.markdown('<div class="bb-hide-sports"></div>', unsafe_allow_html=True)
+# Favorites and Tracker live under My bets, so from any other page they took
+# two taps. These two open them directly. CSS shows the row on a phone only,
+# and My bets already leads with the same two pills.
+if page != "🎟️ My bets":
+    with _nav_slot, st.container(key="phone_jumps"):
+        _jump_fav, _jump_trk = st.columns(2)
+        _jump_fav.button("Favorites", key="jump_favorites", width="stretch",
+                         on_click=_go_section, args=("⭐ Favorites",))
+        _jump_trk.button("Tracker", key="jump_tracker", width="stretch",
+                         on_click=_go_section, args=("📊 Tracker",))
 # Menu button (filters, profile, saved views live in the side menu) and where you are.
 _topbar.html('<div class="bb-topbar"><button type="button" class="bb-menu-open">☰&nbsp;Menu</button>'
              f'<span class="bb-where">{_esc(VIEW_LABEL.get(section, section))}</span></div>')

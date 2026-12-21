@@ -310,6 +310,103 @@ def test_kalshi_ask_fee_and_net_edge():
     assert "Starter lift" in blob and "Lineup confirmed" in blob and "Late scratch" in blob
 
 
+def test_quick_filters_follow_gate_goalie_lineup_and_kalshi_signals():
+    rows = pm.sample_slate()
+    gates = pm.filter_board(rows, five_gate=True)
+    assert gates
+    assert all(pm.passes_five_gates(c["row"]) for c in gates)
+    blocked = {"RJ Barrett", "Auston Matthews", "Joonas Korpisalo", "Giannis Antetokounmpo"}
+    assert blocked.isdisjoint({c["row"]["selection"] for c in gates})
+    # A missing gate, or any gate that is not pass, is not a 5-gate play.
+    assert pm.passes_five_gates({}) is False
+    assert pm.passes_five_gates({"gates": {"Lineup": ("pass", ""), "Price": ("fail", "")}}) is False
+
+    confirmed = pm.filter_board(rows, confirmed=True)
+    names = {c["row"]["selection"] for c in confirmed}
+    assert names == {"Connor McDavid", "Jayson Tatum", "Nikola Jokic"}
+    assert all(pm.confirmed_listing(c["row"]) for c in confirmed)
+    probable = next(r for r in rows if r["selection"] == "Auston Matthews")
+    scratched = next(r for r in rows if r["selection"] == "Giannis Antetokounmpo")
+    assert pm.confirmed_listing(probable) is False
+    assert pm.confirmed_listing(scratched) is False
+
+    plus = pm.filter_board(rows, kalshi_ev=True)
+    assert plus
+    assert all(pm.kalshi_plus(c["row"], c["sim"]) for c in plus)
+    short = {"selection": "A", "market": "Points", "side": "Over", "point": 10,
+             "price": -110, "sport": "NBA", "sim": {"prob": 40},
+             "kalshi": {"ask_cents": 70, "action": "YES"}}
+    rich = dict(short, sim={"prob": 80})
+    assert pm.filter_board([short], kalshi_ev=True) == []
+    assert pm.kalshi_plus(rich)
+    assert pm.filter_board([rich], kalshi_ev=True)
+    # Chips stack with the league filter.
+    nba = pm.filter_board(rows, league="NBA", confirmed=True)
+    assert nba and all(c["row"]["sport"] == "NBA" for c in nba)
+    assert all(c["row"]["selection"] != "Connor McDavid" for c in nba)
+    labels = [label for _, label in pm.QUICK_FILTERS]
+    assert labels == ["5-Gate plays", "Confirmed goalies / lineups", "+EV Kalshi"]
+
+
+def test_active_filter_count_ignores_defaults_and_search():
+    assert pm.active_filter_count() == 0
+    assert pm.active_filter_count(league="All", window="L10", min_hit=0, grade="Any",
+                                  odds="Any", sort="Hit rate", favorites_only=False,
+                                  query="tatum") == 0
+    assert pm.active_filter_count(league="NBA", grade="A or better") == 2
+    assert pm.active_filter_count(window="L5", odds="Plus money", favorites_only=True) == 3
+    assert pm.active_filter_count(min_hit=60, sort="Sim edge") == 2
+    assert pm.active_filter_count(query="mcdavid") == 0
+
+
+def test_profit_svg_has_axes_fill_baseline_and_callouts():
+    stats = pm.tracker_stats(pm.sample_bets())
+    curve = stats["curve"]
+    svg = pm.profit_svg(curve)
+    assert svg.startswith('<div class="pm-profit">')
+    height = int(svg.split('viewBox="0 0 360 ')[1].split('"')[0])
+    assert height > 92
+    assert "#131B2E" in svg and "#0B1020" in svg and "#F5B731" in svg
+    assert 'class="zero"' in svg
+    assert "$0" in svg
+    assert pm._money(max(curve)) in svg
+    assert pm._money(min(curve)) in svg
+    assert "$+" not in svg and "$-" not in svg
+    assert svg.count('class="bet"') == len(curve)
+    assert "Bet 1 ·" in svg and f"Bet {len(curve)} ·" in svg
+    assert 'class="xlab"' in svg and ">1</text>" in svg and f">{len(curve)}</text>" in svg
+    assert 'class="fill"' in svg
+    assert 'class="call"' in svg
+    mixed = pm.profit_svg([12.5, -4.0, 3.0, -8.25])
+    assert mixed.count('class="fill"') >= 2
+    assert "#10E8A0" in mixed and "#FF5C7C" in mixed
+    assert pm.profit_svg([1]) == ""
+    assert pm.profit_svg([]) == ""
+    title = pm.research_bar_title(
+        {"selection": "Jayson Tatum", "side": "Over", "point": 27.5, "market": "Points"}, 28)
+    assert title == "Jayson Tatum · Over 28 Points"
+
+
+def test_explore_mobile_flow_is_wired_in_the_handlers():
+    app = _src("app.py")
+    css = pm.CSS
+    opened = app[app.index("def _pm_open_row"):app.index("def _pm_close_row")]
+    closed = app[app.index("def _pm_close_row"):app.index("def _pm_track_row")]
+    assert "pm_scroll_top" in opened and "pm_scroll_top" in closed
+    assert "scrollTop" in app and "stMain" in app
+    research = app[app.index("def _pm_research"):app.index("def _pm_tracker")]
+    assert "pm_backbar" in research and "← Board" in research
+    assert "research_bar_title" in research
+    filters = app[app.index("def _pm_filters"):app.index("def _pm_quick")]
+    assert "st.popover" in filters and "Filters ({active})" in filters
+    assert "active_filter_count" in filters and "_pm_filter_fields" in filters
+    board = app[app.index("def _pm_board"):app.index("def _pm_nudge_line")]
+    assert "_pm_quick()" in board and "QUICK_FILTERS" in app
+    assert "five_gate" in board and "confirmed" in board and "kalshi_ev" in board
+    assert "max-content" in css and "pm_backbar" in css and "pm-profit" in css
+    assert "flex: 1 1 0" not in css
+
+
 def test_live_board_context_renders_goalie_and_starter_badges():
     """Live rows have no ctx. The board stores it beside them, keyed the way core.game_context does."""
     import core

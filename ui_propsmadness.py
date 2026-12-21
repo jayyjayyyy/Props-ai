@@ -55,6 +55,13 @@ GRADE_FILTERS = ("Any", "A+", "A or better", "B or better", "C or better")
 SORTS = ("Hit rate", "Matchup grade", "Sim edge", "Line")
 VENUES = ("All", "Home", "Away")
 RESTS = ("All", "0D", "1D", "2D", "3D+")
+# One-tap Explore chips. Keys are filter_board flags; labels are the chips.
+QUICK_FILTERS = (
+    ("five_gate", "5-Gate plays"),
+    ("confirmed", "Confirmed goalies / lineups"),
+    ("kalshi_ev", "+EV Kalshi"),
+)
+_FIVE_GATES = ("Lineup", "Price", "Matchup", "Situation", "Risk")
 
 
 def grade_name(score):
@@ -533,9 +540,89 @@ def prepare(row, window="L10"):
     }
 
 
+def passes_five_gates(row):
+    """True when Lineup, Price, Matchup, Situation, and Risk all pass."""
+    row = row if isinstance(row, dict) else {}
+    gates = row.get("gates") if isinstance(row.get("gates"), dict) else None
+    if not gates:
+        return False
+    for name in _FIVE_GATES:
+        raw = gates.get(name)
+        if isinstance(raw, (list, tuple)):
+            state = raw[0] if raw else ""
+        else:
+            state = raw
+        if str(state or "") != "pass":
+            return False
+    return True
+
+
+def confirmed_listing(row):
+    """Confirmed NHL goalie, or an NBA starter lift / posted lineup.
+
+    Probable goalies, IR / Out goalies, and late scratches stay off.
+    """
+    row = row if isinstance(row, dict) else {}
+    goalie = goalie_badge(row)
+    if goalie and goalie.get("tone") == "go":
+        return True
+    lineup = lineup_badge(row)
+    return bool(lineup and lineup.get("label") in ("Starter lift", "Lineup confirmed"))
+
+
+def kalshi_plus(row, sim_prob=None):
+    """True when the Kalshi net edge (sim minus ask minus taker fee) is positive."""
+    row = row if isinstance(row, dict) else {}
+    if sim_prob is None:
+        sim = row.get("sim") if isinstance(row.get("sim"), dict) else {}
+        sim_prob = as_percent(sim.get("prob"))
+    view = kalshi_view(row, sim_prob)
+    net = None if not view else view.get("net")
+    return net is not None and net > 0
+
+
+def active_filter_count(league="All", window="L10", min_hit=0, grade="Any",
+                        odds="Any", sort="Hit rate", favorites_only=False,
+                        query=""):
+    """How many Explore filters differ from the defaults.
+
+    The search box sits outside the Filters popover, so `query` is ignored.
+    """
+    n = 0
+    if str(league or "All") not in ("All", ""):
+        n += 1
+    if str(window or "L10") not in ("L10", ""):
+        n += 1
+    hit = _num(min_hit)
+    if hit not in (None, 0):
+        n += 1
+    if str(grade or "Any") not in ("Any", ""):
+        n += 1
+    if str(odds or "Any") not in ("Any", ""):
+        n += 1
+    if str(sort or "Hit rate") not in ("Hit rate", ""):
+        n += 1
+    if favorites_only:
+        n += 1
+    return n
+
+
+def research_bar_title(row, line=None):
+    """Slim Player Research title: player, side, line, and market."""
+    row = row if isinstance(row, dict) else {}
+    shown = row.get("point") if line is None else line
+    return (f"{_player(row)} · {row.get('side') or 'Over'} "
+            f"{fmt_line(shown)} {row.get('market') or 'Prop'}").strip()
+
+
 def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
-                 odds="Any", query="", favorites_only=False, names=None, sort="Hit rate"):
-    """Return prepared cards that pass the board filters, best match first."""
+                 odds="Any", query="", favorites_only=False, names=None, sort="Hit rate",
+                 five_gate=False, confirmed=False, kalshi_ev=False):
+    """Return prepared cards that pass the board filters, best match first.
+
+    five_gate, confirmed, and kalshi_ev are the one-tap chips: all five gates
+    passing, a confirmed goalie or NBA lineup/lift, and a positive Kalshi net.
+    """
     names = {str(n).strip().lower() for n in (names or []) if str(n).strip()}
     q = (query or "").strip().lower()
     out = []
@@ -558,6 +645,12 @@ def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
         if not _passes_grade(card["grade"], grade):
             continue
         if odds not in ("Any", "", None) and card["bucket"] != odds:
+            continue
+        if five_gate and not passes_five_gates(row):
+            continue
+        if confirmed and not confirmed_listing(row):
+            continue
+        if kalshi_ev and not kalshi_plus(row, card.get("sim")):
             continue
         card["starred"] = who.strip().lower() in names
         out.append(card)
@@ -1844,24 +1937,211 @@ def _money(n):
     return f"{sign}${amount:,.2f}"
 
 
+def _axis_money(value):
+    """Dollar axis text. The zero baseline reads $0; the rest keep the sign."""
+    v = _num(value) or 0.0
+    if abs(v) < 0.005:
+        return "$0"
+    return _money(v)
+
+
+def _profit_dense(curve):
+    """Running profit with a point inserted wherever the line crosses zero."""
+    pts = [(float(i), float(v)) for i, v in enumerate(curve)]
+    dense = [pts[0]]
+    for i in range(len(pts) - 1):
+        x1, v1 = pts[i]
+        x2, v2 = pts[i + 1]
+        crosses = v1 != 0 and v2 != 0 and (v1 > 0) != (v2 > 0)
+        if crosses:
+            t = (0.0 - v1) / (v2 - v1)
+            dense.append((x1 + (x2 - x1) * t, 0.0))
+        dense.append(pts[i + 1])
+    return dense
+
+
+def _profit_runs(dense):
+    """Split the dense line into above-zero and below-zero runs."""
+    def side(v):
+        if v > 0:
+            return 1
+        if v < 0:
+            return -1
+        return 0
+
+    runs = []
+    current = [dense[0]]
+    prev = side(dense[0][1])
+    for pt in dense[1:]:
+        mark = side(pt[1])
+        current.append(pt)
+        if mark == 0:
+            runs.append(current)
+            current = [pt]
+            prev = 0
+        elif prev == 0:
+            prev = mark
+        elif mark != prev:
+            runs.append(current)
+            current = [pt]
+            prev = mark
+    if len(current) >= 2:
+        runs.append(current)
+    return runs
+
+
 def profit_svg(curve):
-    if len(curve) < 2:
+    """Midnight Pop profit chart: dollar axis, bet numbers, fill, and callouts.
+
+    Each bet is a hover/tap target. The callout sits in the SVG (hidden until
+    hover or focus) and a <title> supplies the native tooltip.
+    """
+    vals = []
+    for value in curve or []:
+        n = _num(value)
+        if n is None:
+            return ""
+        vals.append(n)
+    if len(vals) < 2:
         return ""
-    width, height = 360, 92
-    lo, hi = min(curve + [0]), max(curve + [0])
+    width, height = 360, 188
+    left, right, top, bot = 72, 14, 18, 30
+    lo, hi = min(vals + [0.0]), max(vals + [0.0])
     if hi - lo < 1:
         hi = lo + 1
-    def x(i):
-        return 6 + i * (width - 12) / (len(curve) - 1)
-    def y(v):
-        return 10 + (hi - v) / (hi - lo) * (height - 24)
-    pts = " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(curve))
-    color = "#10b981" if curve[-1] >= 0 else "#ef4444"
-    zero = y(0)
+    pad = (hi - lo) * 0.14
+    lo -= pad
+    hi += pad
+    span = hi - lo
+    plot_w = width - left - right
+    plot_h = height - top - bot
+
+    def x_of(i):
+        return left + (i / (len(vals) - 1)) * plot_w
+
+    def y_of(v):
+        return top + (hi - v) / span * plot_h
+
+    zero_y = y_of(0.0)
+    emerald, coral, gold = "#10E8A0", "#FF5C7C", "#F5B731"
+    ink, surface, fog, chalk = "#0B1020", "#131B2E", "#9BAAC2", "#F4F8FF"
+
+    fills = []
+    for run in _profit_runs(_profit_dense(vals)):
+        nonzero = [v for _, v in run if abs(v) > 1e-9]
+        if len(run) < 2 or not nonzero:
+            continue
+        color = emerald if sum(nonzero) >= 0 else coral
+        cmds = [f"M {x_of(run[0][0]):.1f} {y_of(run[0][1]):.1f}"]
+        for idx, val in run[1:]:
+            cmds.append(f"L {x_of(idx):.1f} {y_of(val):.1f}")
+        cmds.append(f"L {x_of(run[-1][0]):.1f} {zero_y:.1f}")
+        cmds.append(f"L {x_of(run[0][0]):.1f} {zero_y:.1f} Z")
+        fills.append(
+            f'<path class="fill" d="{" ".join(cmds)}" fill="{color}" fill-opacity="0.20"/>'
+        )
+
+    lines = []
+    for i in range(len(vals) - 1):
+        v1, v2 = vals[i], vals[i + 1]
+        crosses = v1 != 0 and v2 != 0 and (v1 > 0) != (v2 > 0)
+        if not crosses:
+            color = gold if v1 == 0 and v2 == 0 else (emerald if (v1 + v2) >= 0 else coral)
+            lines.append(
+                f'<line x1="{x_of(i):.1f}" y1="{y_of(v1):.1f}" x2="{x_of(i + 1):.1f}" y2="{y_of(v2):.1f}" '
+                f'stroke="{color}" stroke-width="2.3" stroke-linecap="round"/>'
+            )
+            continue
+        t = (0.0 - v1) / (v2 - v1)
+        xm = x_of(i + t)
+        c1 = emerald if v1 > 0 else coral
+        c2 = emerald if v2 > 0 else coral
+        lines.append(
+            f'<line x1="{x_of(i):.1f}" y1="{y_of(v1):.1f}" x2="{xm:.1f}" y2="{zero_y:.1f}" '
+            f'stroke="{c1}" stroke-width="2.3" stroke-linecap="round"/>'
+        )
+        lines.append(
+            f'<line x1="{xm:.1f}" y1="{zero_y:.1f}" x2="{x_of(i + 1):.1f}" y2="{y_of(v2):.1f}" '
+            f'stroke="{c2}" stroke-width="2.3" stroke-linecap="round"/>'
+        )
+
+    y_labels = []
+    seen = set()
+    for val in (max(vals), 0.0, min(vals)):
+        text = _axis_money(val)
+        if text in seen:
+            continue
+        seen.add(text)
+        y_labels.append([y_of(val), text])
+    y_labels.sort(key=lambda item: item[0])
+    for i in range(1, len(y_labels)):
+        if y_labels[i][0] - y_labels[i - 1][0] < 13:
+            y_labels[i][0] = y_labels[i - 1][0] + 13
+    for item in y_labels:
+        item[0] = min(max(item[0], 12), height - 14)
+    y_svg = "".join(
+        f'<text class="ylab" x="{left - 8:.0f}" y="{y + 3:.1f}" text-anchor="end" '
+        f'fill="{fog}" font-size="10">{esc(text)}</text>'
+        for y, text in y_labels
+    )
+
+    n = len(vals)
+    indexes = [0, n - 1]
+    if n >= 5:
+        indexes.insert(1, (n - 1) // 2)
+    if n >= 9:
+        indexes = [0, (n - 1) // 4, (n - 1) // 2, (3 * (n - 1)) // 4, n - 1]
+    kept = []
+    for i in indexes:
+        xx = x_of(i)
+        if kept and xx - kept[-1][0] < 26:
+            if i == n - 1:
+                while kept and xx - kept[-1][0] < 26:
+                    kept.pop()
+            else:
+                continue
+        kept.append((xx, i))
+    x_svg = "".join(
+        f'<text class="xlab" x="{xx:.1f}" y="{height - 9}" text-anchor="middle" '
+        f'fill="{fog}" font-size="10">{i + 1}</text>'
+        for xx, i in kept
+    )
+
+    bets = []
+    for i, val in enumerate(vals):
+        color = gold if abs(val) < 1e-9 else (emerald if val > 0 else coral)
+        cx, cy = x_of(i), y_of(val)
+        label = f"Bet {i + 1} · {_money(val)}"
+        tw = min(6.5 * len(label) + 16, width - 8)
+        th = 18
+        tx = min(max(4.0, cx - tw / 2), width - tw - 4)
+        ty = cy - th - 10
+        if ty < 6:
+            ty = min(cy + 12, height - th - 6)
+        bets.append(
+            f'<g class="bet" tabindex="0">'
+            f'<title>{esc(label)}</title>'
+            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="13" fill="transparent"/>'
+            f'<circle class="dot" cx="{cx:.1f}" cy="{cy:.1f}" r="3.4" fill="{ink}" '
+            f'stroke="{color}" stroke-width="1.8"/>'
+            f'<g class="call">'
+            f'<rect x="{tx:.1f}" y="{ty:.1f}" width="{tw:.1f}" height="{th:.1f}" rx="7" '
+            f'fill="{ink}" stroke="{color}" stroke-width="1"/>'
+            f'<text x="{tx + tw / 2:.1f}" y="{ty + 12.5:.1f}" text-anchor="middle" '
+            f'fill="{chalk}" font-size="10">{esc(label)}</text></g></g>'
+        )
+
+    aria = f"Profit by bet, ending at {_money(vals[-1])}"
     return (
-        f'<svg class="pm-spark" viewBox="0 0 {width} {height}" role="img" aria-label="Profit curve">'
-        f'<line x1="0" x2="{width}" y1="{zero:.1f}" y2="{zero:.1f}" stroke="rgba(148,163,184,.35)"/>'
-        f'<polyline fill="none" stroke="{color}" stroke-width="2.4" points="{pts}"/></svg>'
+        f'<div class="pm-profit">'
+        f'<svg class="pm-spark" viewBox="0 0 {width} {height}" role="img" aria-label="{esc(aria)}">'
+        f'<rect x="0.5" y="0.5" width="{width - 1}" height="{height - 1}" rx="14" '
+        f'fill="{surface}" stroke="rgba(148,178,224,.28)"/>'
+        f'{"".join(fills)}'
+        f'<line class="zero" x1="{left}" x2="{width - right}" y1="{zero_y:.1f}" y2="{zero_y:.1f}" '
+        f'stroke="{gold}" stroke-width="1.25" stroke-dasharray="3 3"/>'
+        f'{"".join(lines)}{y_svg}{x_svg}{"".join(bets)}'
+        f'</svg></div>'
     )
 
 
@@ -2423,7 +2703,17 @@ CSS = """
 .kpi small {display: block; color: #9BAAC2; font-size: 11px; letter-spacing: .04em; text-transform: uppercase;}
 .kpi b {font-size: 22px; letter-spacing: -.02em; color: #F4F8FF;}
 .kpi.up b {color: #4ADE80;} .kpi.down b {color: #FDA4AF;}
-.pm-spark {width: 100%; height: auto; display: block; margin: 4px 0 8px;}
+.pm-spark, .pm-profit svg {width: 100%; height: auto; display: block; margin: 4px 0 8px;}
+.pm-profit {margin: 2px 0 8px; min-width: 0;}
+.pm-profit svg {overflow: visible;}
+.pm-profit text {font-family: "DM Sans", system-ui, sans-serif;}
+.pm-profit .call {opacity: 0; pointer-events: none;}
+.pm-profit .bet {cursor: pointer; outline: none;}
+.pm-profit .bet:hover .call,
+.pm-profit .bet:focus .call,
+.pm-profit .bet:focus-visible .call {opacity: 1;}
+.pm-back-title {color: #F4F8FF; font-weight: 700; font-size: 14px; line-height: 1.25;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;}
 .pm-break {display: flex; flex-direction: column;}
 .br {display: grid; grid-template-columns: minmax(0, 1.4fr) auto auto auto; gap: 8px; align-items: center;
   padding: 7px 0; border-top: 1px solid rgba(148,163,184,.16); font-size: 13px;}
@@ -2439,7 +2729,7 @@ CSS = """
   .st-key-pm_grid [data-testid="stColumn"] {width: 100% !important; flex: 1 1 100% !important; min-width: 0 !important;}
   .st-key-pm_grid [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] {flex-direction: row !important;}
   .st-key-pm_grid [class*="st-key-btnrow"] [data-testid="stColumn"] {
-    width: auto !important; flex: 1 1 0 !important; min-width: 0 !important;}
+    width: auto !important; flex: 0 0 auto !important; min-width: 0 !important;}
   .st-key-pm_split [data-testid="stHorizontalBlock"] {flex-direction: column !important;}
   .st-key-pm_split [data-testid="stColumn"] {width: 100% !important; flex: 1 1 auto !important; min-width: 0 !important;}
   .pm-metrics, .pm-prices {grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 6px !important;}
@@ -2466,10 +2756,82 @@ CSS = """
 [data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[aria-checked="true"] p,
 [data-testid="stMain"]:has(.pm) .stButton button[kind="primary"] p {color: #031A12 !important;}
 [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stHorizontalBlock"] {
-  flex-direction: row !important; flex-wrap: nowrap !important; gap: 6px !important; align-items: center !important;}
+  flex-direction: row !important; flex-wrap: nowrap !important; gap: 8px !important;
+  align-items: center !important; justify-content: flex-start !important;
+  width: max-content !important; max-width: 100% !important;}
+[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stColumn"] {
+  flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; max-width: none !important;}
 [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stColumn"]:first-child {
-  flex: 0 0 44px !important; width: 44px !important; max-width: 44px !important; min-width: 44px !important;}
-[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stColumn"]:not(:first-child) {
-  flex: 1 1 0 !important; width: auto !important; min-width: 0 !important;}
+  flex: 0 0 auto !important; width: auto !important; min-width: 44px !important; max-width: 52px !important;}
+[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) button {
+  min-height: 44px !important; white-space: nowrap !important; width: auto !important;
+  padding-left: 12px !important; padding-right: 12px !important;}
+[data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stColumn"]:first-child button {
+  min-width: 44px !important; min-height: 44px !important; padding-left: 0 !important; padding-right: 0 !important;}
 .st-key-pm_grid [class*="st-key-btnrow"] {margin-top: -4px; margin-bottom: 8px;}
+/* The layout wrapper around the bar is only as tall as the bar, so sticky
+   would scroll away with it. Drop that box and stick the bar in the page column. */
+[data-testid="stLayoutWrapper"]:has(.st-key-pm_backbar) {display: contents;}
+.st-key-pm_backbar {
+  position: sticky; top: 2.75rem; z-index: 40;
+  background: #0B1020; border: 1px solid rgba(148, 178, 224, 0.28);
+  border-radius: 14px; padding: 4px 8px 4px 4px; margin: 0 0 10px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);}
+.st-key-pm_backbar [data-testid="stHorizontalBlock"] {
+  flex-direction: row !important; flex-wrap: nowrap !important; align-items: center !important;
+  gap: 6px !important; width: 100% !important;}
+.st-key-pm_backbar [data-testid="stColumn"] {min-width: 0 !important; width: auto !important;}
+.st-key-pm_backbar [data-testid="stColumn"]:first-child {
+  flex: 0 0 auto !important; width: auto !important; max-width: 46% !important;}
+.st-key-pm_backbar [data-testid="stColumn"]:last-child {flex: 1 1 auto !important;}
+.st-key-pm_backbar [data-testid="stElementContainer"] {margin-bottom: 0 !important;}
+.st-key-pm_backbar button {
+  min-height: 36px !important; white-space: nowrap !important; width: auto !important;
+  padding: 2px 10px !important;}
+@media (min-width: 801px) {
+  .st-key-pm_backbar {top: 4rem;}
+}
+.st-key-pm_filterbar [data-testid="stHorizontalBlock"] {
+  flex-direction: row !important; flex-wrap: nowrap !important; align-items: center !important;
+  gap: 8px !important; width: 100% !important;}
+.st-key-pm_filterbar [data-testid="stColumn"] {min-width: 0 !important;}
+.st-key-pm_filterbar [data-testid="stColumn"]:first-child {
+  flex: 1 1 auto !important; width: auto !important;}
+.st-key-pm_filterbar [data-testid="stColumn"]:last-child {
+  flex: 0 0 auto !important; width: auto !important; min-width: 112px !important; max-width: 150px !important;}
+.st-key-pm_filterbar [data-testid="stPopover"] button,
+.st-key-pm_filterbar button[data-testid="stPopoverButton"] {
+  min-height: 40px !important; white-space: nowrap !important; width: 100% !important;
+  padding-left: 10px !important; padding-right: 10px !important;}
+.st-key-pm_chips {margin: 2px 0 6px;}
+.st-key-pm_chips [data-testid="stButtonGroup"] > div,
+.st-key-pm_chips [data-baseweb="button-group"] {
+  flex-wrap: wrap !important; gap: 6px !important; overflow: visible !important;
+  mask-image: none !important; -webkit-mask-image: none !important;}
+.st-key-pm_chips button {
+  min-height: 36px !important; white-space: nowrap !important; width: auto !important;}
+/* The filter popover is portaled to the page body, outside the main scroller. */
+[data-testid="stPopoverBody"] {
+  max-width: calc(100vw - 16px) !important;
+  max-height: min(78vh, 640px) !important;
+  overflow: auto !important;
+  box-sizing: border-box !important;}
+[data-testid="stPopoverBody"] [data-testid="stButtonGroup"],
+[data-testid="stPopoverBody"] [data-testid="stButtonGroup"] > div,
+[data-testid="stPopoverBody"] [data-baseweb="button-group"] {
+  flex-wrap: wrap !important; width: 100% !important; max-width: 100% !important;
+  overflow: visible !important; mask-image: none !important; -webkit-mask-image: none !important;
+  gap: 6px !important;}
+[data-testid="stPopoverBody"] [data-testid="stVerticalBlock"] {padding-bottom: 8px;}
+@media (max-width: 800px) {
+  .pm-head {margin-bottom: 2px;}
+  .pm-note {padding: 8px 10px; margin: 0 0 6px;}
+}
+.st-key-pm_narrow_sync, .st-key-pm_scroll {
+  position: fixed !important; width: 1px !important; height: 1px !important;
+  margin: 0 !important; padding: 0 !important; overflow: hidden !important;
+  opacity: 0 !important; clip: rect(0 0 0 0) !important; white-space: nowrap !important;}
+[data-testid="stMain"]:has(.pm) [data-testid="stVerticalBlock"],
+[data-testid="stMain"]:has(.pm) [data-testid="stVerticalBlockBorderWrapper"],
+[data-testid="stMain"]:has(.pm) .block-container {overflow: visible;}
 """
