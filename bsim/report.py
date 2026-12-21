@@ -136,7 +136,9 @@ def game_report(sport, D, g, L=None, rows=None, ctx=None, home_name=None, away_n
     goalie = None
     if sport == "NHL":
         goalie = nhl.starters_from_context(D, g, ctx, home_name, away_name) or (g or {}).get("goalie_ids")
-    R0 = engine.run(sport, D, g, L, n=RUNS, goalie=goalie)
+    line_out, starters, benched = engine.lineup_roles(D, g, ctx)
+    R0 = engine.run(sport, D, g, L, n=RUNS, goalie=goalie, out=line_out,
+                    starters=starters, benched=benched)
     base, (h0, a0) = _means(R0), _team_pts(R0)
     out_base = {}
     for t in (g["away"], g["home"]):
@@ -147,14 +149,16 @@ def game_report(sport, D, g, L=None, rows=None, ctx=None, home_name=None, away_n
                 out_base[p["id"]] = bool(p.get("out"))
     inj = []
     for t, p, status in _fresh_outs(sport, D, g):
-        R1 = engine.run(sport, D, g, L, n=RUNS, out={**out_base, p["id"]: False}, goalie=goalie)
+        R1 = engine.run(sport, D, g, L, n=RUNS, out={**(line_out or {}), **out_base, p["id"]: False},
+                        goalie=goalie, starters=starters, benched=benched)
         h1, a1 = _team_pts(R1)
         inj.append({"team": t, "name": p["n"], "status": status, "total": (h0 + a0) - (h1 + a1),
                     "team_pts": (h0 - h1) if t == g["home"] else (a0 - a1),
                     "moves": _diff(base, _means(R1), sport, p["id"])})
     qs = []
     for t, p, status in _questionable(sport, D, g):
-        R1 = engine.run(sport, D, g, L, n=RUNS, out={**out_base, p["id"]: True}, goalie=goalie)
+        R1 = engine.run(sport, D, g, L, n=RUNS, out={**(line_out or {}), **out_base, p["id"]: True},
+                        goalie=goalie, starters=starters, benched=benched)
         h1, a1 = _team_pts(R1)
         qs.append({"team": t, "name": p["n"], "status": status, "total": (h1 + a1) - (h0 + a0),
                    "team_pts": (h1 - h0) if t == g["home"] else (a1 - a0),

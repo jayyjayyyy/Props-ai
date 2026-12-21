@@ -430,6 +430,26 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
         # they do (rot), so the 240 minutes go to the players who will be on the floor.
         pr = [float(p.get("pr", 1.0)) if o.get("rot", True) and not p.get("q") else 1.0 for p in act]
         pr = [min(1.0, max(0.05, x)) for x in pr]
+        # A posted lineup: confirmed starters play, and (if startLift > 0) their
+        # minutes move toward a starter's night while the confirmed bench gives
+        # some back. The team total is refit just below, so the nudge is a share.
+        starters = set(o.get("starters") or ())
+        benched = set(o.get("benched") or ())
+        # 0.25: posted starters' minutes and points Brier improved on 6 of 8
+        # walk-forward dates (Dec 21 2026). 0.5 and 1.0 won fewer dates.
+        # Passed startLift overrides this, including 0.
+        if "startLift" in kw:
+            lift = float(kw.get("startLift") or 0)
+        else:
+            lift = 0.25 if (starters or benched) else 0.0
+        if starters or benched:
+            for i, p in enumerate(act):
+                if p["id"] in starters:
+                    pr[i] = 1.0
+                    if lift and m[i] < 28:
+                        m[i] = m[i] + lift * (28 - m[i])
+                elif p["id"] in benched and lift and m[i] > 22:
+                    m[i] = max(8.0, m[i] - lift * 0.4 * (m[i] - 18))
         if o.get("elastic"):
             m, pr = fill_minutes(m, pr, ROT_LISTED, o["elastic"], float(o.get("prLift", 0) or 0))
         else:

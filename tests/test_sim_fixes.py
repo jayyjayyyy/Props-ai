@@ -189,6 +189,71 @@ def test_confirmed_goalie_is_wired_into_prop_checks_and_the_report():
     assert seen["goalie"]["BOS"] == "99"
 
 
+def test_posted_lineup_scratches_and_starters():
+    from names import player_key
+    from bsim import engine
+    D = {"players": {"BOS": [
+        {"id": "1", "n": "Jaylen Brown"},
+        {"id": "2", "n": "Sam Hauser"},
+    ], "TOR": []}}
+    g = {"home": "BOS", "away": "TOR"}
+    ctx = {"lineup": {
+        player_key("Jaylen Brown"): {"starter": True, "active": True, "did_not_play": False},
+        player_key("Sam Hauser"): {"starter": False, "active": False, "did_not_play": True},
+    }}
+    out, starters, benched = engine.lineup_roles(D, g, ctx)
+    assert out["2"] is True and out["1"] is False
+    assert starters == {"1"} and not benched
+    assert engine.lineup_roles(D, g, {}) == (None, None, None)
+
+
+def test_confirmed_starter_minutes_rise():
+    pa = {k: 0.3 for k in ("pts", "reb", "ast", "fg3m", "stl", "blk", "tov")}
+
+    def guy(i, minutes, pr):
+        return {"id": str(i), "n": f"P{i}", "pos": "G", "min": minutes, "missed": 0, "out": False,
+                "pr": pr, "mins": 1500, "rate": dict(pa), "hrate": dict(pa), "avg": {"pts": 10}}
+
+    roster = [guy(i, 30 if i < 5 else 14, 1 if i < 5 else 0.55) for i in range(9)]
+    roster.append(guy(20, 16, 0.6))
+    teams = {t: {"off": 0, "def": 0, "pace": 100, "oreb": 1, "oast": 1, "o3": 1} for t in ("H", "A")}
+    DD = {"lg": {"poss": 100, "ppp": 1.12}, "teams": teams, "posAvg": {"G": pa, "F": pa},
+          "players": {"H": roster, "A": [guy(100 + i, 24, 1) for i in range(8)]}}
+    gg = {"id": "1", "home": "H", "away": "A", "day": "2026-12-20"}
+    base = nba.simulate(DD, gg, n=500, seed=3)
+    lifted = nba.simulate(DD, gg, n=500, seed=3, starters={"20"}, startLift=1)
+
+    def mean_min(R):
+        for p, st in zip(R["sides"][0]["act"], R["sides"][0]["stats"]):
+            if p["id"] == "20":
+                return float(st["min"].mean())
+        return 0.0
+
+    assert mean_min(lifted) > mean_min(base) + 1
+
+
+def test_posted_lineup_reaches_prop_checks():
+    from unittest.mock import patch
+    from names import player_key
+    from bsim import engine
+    D = {"games": [{"id": "1", "home": "BOS", "away": "TOR", "day": "2026-12-21"}],
+         "players": {"BOS": [{"id": "9", "n": "Jrue Holiday", "out": False}], "TOR": []},
+         "goalies": {}, "teams": {}, "lg": {}}
+    seen = {}
+
+    def fake_run(*a, **k):
+        seen["out"] = k.get("out")
+        seen["starters"] = k.get("starters")
+        return {"sides": []}
+
+    ctx = {"lineup": {player_key("Jrue Holiday"): {"starter": True, "active": False, "did_not_play": True}}}
+    rows = [{"market": "Points", "selection": "Someone", "side": "Over", "point": 15.5, "price": -110}]
+    with patch.object(engine.data, "load", lambda sport: D), patch.object(engine, "run", fake_run):
+        engine.prop_checks("NBA", rows, "Boston Celtics", "Toronto Raptors", n=10, deep=10, ctx=ctx)
+    assert seen["out"]["9"] is True
+    assert not seen["starters"]
+
+
 def test_defensemen_shrink_toward_a_lower_shooting_rate():
     # Same 2 goals on 20 shots. A forward prior stays higher than a defense prior.
     assert nhl.shrunk_sh(2, 20, 0.12) > nhl.shrunk_sh(2, 20, 0.055)

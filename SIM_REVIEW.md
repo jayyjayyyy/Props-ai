@@ -1186,3 +1186,19 @@ No coefficient beat the shipped path on both Brier and CRPS in most windows. The
 `empty_net_goals` returns two kinds of extra goal: the leader scoring into an empty net, and the trailer scoring 6-on-5 with the goalie still there. Both were stored as `eng_goals` and subtracted from goals on the goalie, and neither was added to his shots. A 6-on-5 goal is a shot and a goal against him. An empty-net goal is neither.
 
 The save total did not move. Shots and goals against were both short by the same 6-on-5 goals, so saves (shots minus goals) were already right. The split keeps that: the 6-on-5 goal is added back to shots and left in goals against, and only the empty-net goal is removed. On a 4,000-run game the new save vector matches the old formula exactly. Saves CRPS and Brier are unchanged, so NHL `VERSION` stays 6. The unit test locks the split and the save identity.
+
+### Posted lineups (kept, starter lift 0.25)
+
+A confirmed inactive was not in the sim's out map, so a late scratch still played. `engine.lineup_roles` reads `feeds.parse_lineup_summary`: inactive or did-not-play is out, and a player the lineup lists as active overrides a stale out flag. Confirmed starters play (their bench play-rate no longer sits them).
+
+Moving their minutes was swept on 8 dates (58 games, 816 rotation player-games, 700 runs), using the box score's starter flag the way a posted lineup would. Versus no lineup:
+
+| | Minute error | Points Brier | Points CRPS | Dates both better |
+|---|---|---|---|---|
+| No lineup | 4.423 | 0.2390 | 3.556 | — |
+| Starters play, no minute move | 4.421 | 0.2393 | 3.558 | 1/8 |
+| Lift 0.25 toward 28 | **4.335** | **0.2375** | **3.542** | **6/8** |
+| Lift 0.50 | 4.290 | 0.2375 | 3.529 | 5/8 |
+| Lift 1.00 | 4.306 | 0.2373 | 3.537 | 3/8 |
+
+0.25 won the most dates on starter minutes and points together. It is the default when a lineup is posted. NBA `VERSION` stays 3: the shift is small and only on games whose lineup is already in.

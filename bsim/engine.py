@@ -113,7 +113,41 @@ def lines_from_odds(ev):
     return L
 
 
-def run(sport, D, g, L=None, n=8000, mkt=None, out=None, goalie=None, weather=None, seed=None, use_matchup=True):
+def lineup_roles(D, g, ctx):
+    """Posted ESPN lineup -> (out map, starter ids, confirmed-bench ids).
+
+    A player the lineup lists inactive or did-not-play is out. One it lists
+    active is in, which overrides a stale injury flag. Starters and the
+    confirmed bench are separate so minutes can move once the lineup is up.
+    Returns Nones when nothing has been posted.
+    """
+    lineup = (ctx or {}).get("lineup") or {}
+    if not isinstance(lineup, dict) or not lineup or not g:
+        return None, None, None
+    from names import player_key
+    out, starters, benched = {}, set(), set()
+    for t in (g.get("home"), g.get("away")):
+        for p in (D.get("players") or {}).get(t) or []:
+            info = lineup.get(player_key(p.get("n") or ""))
+            if not isinstance(info, dict):
+                continue
+            pid = p.get("id")
+            if info.get("active") is False or info.get("did_not_play"):
+                out[pid] = True
+                continue
+            if info.get("active") is True:
+                out[pid] = False
+            if info.get("starter"):
+                starters.add(pid)
+            elif info.get("active") is True:
+                benched.add(pid)
+    if not out and not starters and not benched:
+        return None, None, None
+    return out or None, starters or None, benched or None
+
+
+def run(sport, D, g, L=None, n=8000, mkt=None, out=None, goalie=None, weather=None, seed=None,
+        use_matchup=True, starters=None, benched=None, start_lift=None):
     """Simulate one game. L: lines (tot / spread / fairH...). Returns the sim result with win chances added."""
     if seed is None:
         seed = game_seed(sport, g.get("id"), g.get("home"), g.get("away"), g.get("day"), g.get("at"))
@@ -149,7 +183,16 @@ def run(sport, D, g, L=None, n=8000, mkt=None, out=None, goalie=None, weather=No
         mod = nba if sport == "NBA" else nhl
         if sport == "NHL" and not goalie:
             goalie = g2.get("goalie_ids") or None
-        kw = {"goalie": goalie, "qMix": True} if sport == "NHL" else {"qMix": True}
+        if sport == "NHL":
+            kw = {"goalie": goalie, "qMix": True}
+        else:
+            kw = {"qMix": True}
+            if starters:
+                kw["starters"] = starters
+            if benched:
+                kw["benched"] = benched
+            if start_lift:
+                kw["startLift"] = start_lift
         R = mod.simulate(D, g2, n=n, seed=seed, out=out, mw=mkt if has else 0, **kw)
         hw, aw = int(np.sum(R["margin"] > 0)), int(np.sum(R["margin"] < 0))
         ph = hw / (hw + aw) if hw + aw else 0.5
@@ -219,6 +262,7 @@ def prop_checks(sport, rows, home_name, away_name, n=FIRST_RUNS, deep=DEEP_RUNS,
     if not g:
         return 0
     L = lines_from_rows(rows, home_name)
+    line_out, starters, benched = lineup_roles(D, g, ctx)
     goalie = None
     if sport == "NHL":
         # ESPN's confirmed/probable starter, mapped onto the sim's goalie id.
@@ -260,8 +304,10 @@ def prop_checks(sport, rows, home_name, away_name, n=FIRST_RUNS, deep=DEEP_RUNS,
             priced.append(r)
         return priced
 
-    priced = price(run(sport, D, g, L, n=n, goalie=goalie), rows)
+    priced = price(run(sport, D, g, L, n=n, out=line_out, goalie=goalie,
+                       starters=starters, benched=benched), rows)
     close = [r for r in priced if close_call(r["rsim"]["prob"] / 100, r.get("price"))]
     if close and deep > n:
-        price(run(sport, D, g, L, n=deep, goalie=goalie), close)
+        price(run(sport, D, g, L, n=deep, out=line_out, goalie=goalie,
+                  starters=starters, benched=benched), close)
     return len(priced)
