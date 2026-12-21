@@ -64,8 +64,9 @@ def test_sample_banner_and_card_badge():
     assert "tk-sample" in app
     assert ".sample-banner" in css and ".sample-badge" in css
     demo = app[app.index("def render_demo"):app.index("if DEMO:", app.index("def render_demo"))]
-    assert "sample_banner()" in demo
+    assert "sample_banner()" in demo and "_pm_demo()" in demo
     assert "These picks are samples, not live odds" not in demo
+    assert "<<<<<<<" not in app
 
 
 def test_gate_explain_uses_stored_reasons_only():
@@ -134,6 +135,18 @@ def test_gate_board_is_tappable_and_nav_clears_the_system_bar():
     assert "min-height: 64px" in css
     assert "safe-area-inset-bottom" in css and "--bb-vv-bottom" in css
     assert "padding-bottom: calc(32px + max(env(safe-area-inset-bottom, 0px), var(--bb-vv-bottom, 0px)))" in css
+
+
+def test_explore_gates_open_the_stored_reason():
+    import ui_propsmadness as pm
+    row = next(r for r in pm.sample_slate()
+               if r.get("selection") == "Jayson Tatum" and r.get("market") == "Points")
+    html = pm.gates_html(row)
+    assert 'type="radio"' in html and "g5-tile" in html
+    assert "5-gate verdict" in html and "Tap a gate to see why" in html
+    reason = row["gates"]["Matchup"][1]
+    assert reason in html
+    assert "The engine still decides PLAY" in html
 
 
 def test_touch_targets_and_line_slider_are_full_width():

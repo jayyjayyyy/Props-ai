@@ -194,100 +194,195 @@ def show(label, before, after, keys):
                   f"{aa['logloss']:.3f}->{bb['logloss']:.3f}")
 
 
-def kalshi_closes(limit_games=24):
-    """Pregame Kalshi mid for NHL totals on days we also have box scores.
+# Sim abbreviations that Kalshi shortens on NHL total tickers.
+_KALSHI_ABBR = {"SJS": "SJ", "TBL": "TB", "NJD": "NJ", "LAK": "LA"}
+_MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
 
-    The public history list starts at the newest settled markets (2026-27), which
-    this machine's box scores do not cover. Looking up the event for a known game
-    (away team, then home team) reaches the 2025-26 season.
-    """
-    import csv as csvmod
+
+def _box_path(*names):
+    for name in names:
+        path = os.path.join(RAW, name)
+        if os.path.exists(path):
+            return path
+    raise FileNotFoundError(names[0])
+
+
+def _kalshi_get(url):
     import json
     import urllib.request
+    req = urllib.request.Request(url, headers={"accept": "application/json", "User-Agent": "PropsAI"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+def _pregame_ask(candles):
+    """Last yes-ask before the candle that settles the game. None if there is no quiet print."""
+    ask = None
+    for c in candles:
+        price = c.get("price") or {}
+        yes = (c.get("yes_ask") or {})
+        try:
+            close = float(price.get("close"))
+            high, low = float(price.get("high")), float(price.get("low"))
+            quoted = float(yes.get("close") if yes.get("close") is not None else close)
+        except (TypeError, ValueError):
+            continue
+        if not (0.08 < quoted < 0.92) or high - low > 0.20:
+            continue
+        ask = quoted
+    return ask
+
+
+def kalshi_quotes(games, strikes_near, limit_rows=80):
+    """Pregame yes-ask, plus the taker fee, for each game's strikes nearest `strikes_near`.
+
+    `games` items need day, home, away, gf, event. The fee is pricing.kalshi_fee on the ask,
+    so the number scored is what a one-contract taker actually pays.
+    """
+    import pricing
     from datetime import datetime
-    from kalshi_client import _SHORT
-
-    months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
-
-    def get(url):
-        req = urllib.request.Request(url, headers={"accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
-
-    def kcode(abbr):
-        return _SHORT.get(abbr, abbr)
-
-    want_days = {"2026-01-15", "2026-01-16", "2026-03-01", "2026-03-02", "2025-03-01", "2025-01-15"}
-    games = []
-    by = {}
-    for r in csvmod.DictReader(open(os.path.join(RAW, "nhl_team_box_2026.csv"))):
-        day = r["game_date"][:10]
-        if day not in want_days or str(r["game_id"])[4:6] != "02":
-            continue
-        by.setdefault(r["game_id"], []).append(r)
-    for gid, pair in by.items():
-        if len(pair) != 2:
-            continue
-        home = next(r for r in pair if r["home_away"] == "home")
-        away = next(r for r in pair if r["home_away"] == "away")
-        day = home["game_date"][:10]
-        yy, mon, dd = day[2:4], months[int(day[5:7]) - 1], day[8:10]
-        event = f"KXNHLTOTAL-{yy}{mon}{dd}{kcode(away['team_abbrev'])}{kcode(home['team_abbrev'])}"
-        games.append({"day": day, "home": home["team_abbrev"], "away": away["team_abbrev"],
-                      "gf": float(home["goals"]) + float(away["goals"]), "event": event})
     rows = []
     for g in games:
-        data = get("https://api.elections.kalshi.com/trade-api/v2/historical/markets?limit=20&event_ticker="
-                   + g["event"])
+        try:
+            data = _kalshi_get("https://api.elections.kalshi.com/trade-api/v2/historical/markets?limit=20&event_ticker="
+                               + g["event"])
+        except Exception:
+            continue
         ms = [m for m in (data.get("markets") or []) if m.get("floor_strike") is not None]
         if not ms:
             continue
-        m = min(ms, key=lambda x: abs(float(x["floor_strike"]) - 6.0))
-        open_ts = int(datetime.fromisoformat(m["open_time"].replace("Z", "+00:00")).timestamp())
-        close_ts = int(datetime.fromisoformat(m["close_time"].replace("Z", "+00:00")).timestamp())
-        try:
-            candles = get(
-                "https://api.elections.kalshi.com/trade-api/v2/historical/markets/"
-                f"{m['ticker']}/candlesticks?start_ts={open_ts - 60}&end_ts={close_ts}&period_interval=60"
-            ).get("candlesticks") or []
-        except Exception:
-            continue
-        mid = None
-        for c in candles:
-            price = c.get("price") or {}
+        picked = []
+        for target in strikes_near:
+            m = min(ms, key=lambda x: abs(float(x["floor_strike"]) - target))
+            if m not in picked:
+                picked.append(m)
+        for m in picked:
+            open_ts = int(datetime.fromisoformat(m["open_time"].replace("Z", "+00:00")).timestamp())
+            close_ts = int(datetime.fromisoformat(m["close_time"].replace("Z", "+00:00")).timestamp())
             try:
-                close, high, low = float(price.get("close")), float(price.get("high")), float(price.get("low"))
-            except (TypeError, ValueError):
+                candles = _kalshi_get(
+                    "https://api.elections.kalshi.com/trade-api/v2/historical/markets/"
+                    f"{m['ticker']}/candlesticks?start_ts={open_ts - 60}&end_ts={close_ts}&period_interval=60"
+                ).get("candlesticks") or []
+            except Exception:
                 continue
-            # Skip the candle where the game ends and the price runs to 0 or 1.
-            if not (0.08 < close < 0.92) or high - low > 0.20:
+            ask = _pregame_ask(candles)
+            if ask is None:
                 continue
-            mid = close
-        if mid is None:
-            continue
-        rows.append({**g, "strike": float(m["floor_strike"]), "mid": mid, "ticker": m["ticker"],
-                     "yes": 1.0 if m.get("result") == "yes" else 0.0})
-        if len(rows) >= limit_games:
-            break
+            fee = pricing.kalshi_fee(ask)
+            cost = ask + (fee if fee == fee else 0.0)
+            if not 0 < cost < 1:
+                continue
+            rows.append({**g, "strike": float(m["floor_strike"]), "ask": ask, "cost": cost,
+                         "ticker": m["ticker"], "yes": 1.0 if m.get("result") == "yes" else 0.0})
+            if len(rows) >= limit_rows:
+                return rows
     return rows
 
 
+def kalshi_closes(limit_rows=80):
+    """NHL and NBA game-total asks on days the box scores cover.
+
+    More dates than the original four, and two strikes per game. The price is the
+    pregame yes ask plus pricing.kalshi_fee, not the last traded mid.
+    """
+    import csv as csvmod
+    # Every 10th distinct day in the 2025-26 NHL file, plus a late slice, capped.
+    days = sorted({r["game_date"][:10] for r in csvmod.DictReader(open(_box_path(
+        "nhl_team_box_2026.csv", "team_box_2026.csv"))) if str(r["game_id"])[4:6] == "02"})
+    want = set(days[20::14][:8])
+    games = []
+
+    def add(path, reg, home_key, abbr_key, score_key, series, near):
+        by = {}
+        for r in csvmod.DictReader(open(path)):
+            if reg and not reg(r):
+                continue
+            day = r["game_date"][:10]
+            if day not in want and series.startswith("KXNHL"):
+                continue
+            if series.startswith("KXNBA") and day not in want:
+                continue
+            by.setdefault(r["game_id"], []).append(r)
+        out = []
+        for pair in by.values():
+            if len(pair) != 2:
+                continue
+            home = next((r for r in pair if r[home_key] == "home"), None)
+            away = next((r for r in pair if r[home_key] == "away"), None)
+            if not home or not away:
+                continue
+            day = home["game_date"][:10]
+            yy, mon, dd = day[2:4], _MONTHS[int(day[5:7]) - 1], day[8:10]
+            ha = _KALSHI_ABBR.get(home[abbr_key], home[abbr_key])
+            aa = _KALSHI_ABBR.get(away[abbr_key], away[abbr_key])
+            event = f"{series}-{yy}{mon}{dd}{aa}{ha}"
+            try:
+                gf = float(home[score_key]) + float(away[score_key])
+            except (TypeError, ValueError):
+                continue
+            out.append({"sport": "NHL" if series.startswith("KXNHL") else "NBA", "day": day,
+                        "home": home[abbr_key], "away": away[abbr_key], "gf": gf, "event": event,
+                        "near": near})
+        return out
+
+    nhl_path = _box_path("nhl_team_box_2026.csv", "team_box_2026.csv")
+    games += add(nhl_path, lambda r: str(r["game_id"])[4:6] == "02", "home_away", "team_abbrev", "goals",
+                 "KXNHLTOTAL", (5.5, 6.5))
+    try:
+        nba_path = _box_path("nba_team_box_2026.csv", "team_box_2026.csv")
+        games += add(nba_path, lambda r: r.get("season_type") == "2", "team_home_away", "team_abbreviation",
+                     "team_score", "KXNBATOTAL", (220.5, 230.5))
+    except FileNotFoundError:
+        pass
+    # Group by the strike pair, then fetch. Cap games so a run stays a few minutes.
+    rows = []
+    by_sport = {}
+    for g in games:
+        by_sport.setdefault(g["sport"], []).append(g)
+    sports = list(by_sport)
+    each = max(8, limit_rows // max(1, len(sports)))
+    for sport in sports:
+        gs = by_sport[sport][:24]
+        near = gs[0]["near"] if gs else ()
+        rows += kalshi_quotes(gs, near, limit_rows=each)
+    return rows[:limit_rows]
+
+
 def score_kalshi(rows):
-    """Sim probability the total clears the strike, against the Kalshi pregame mid."""
+    """Sim probability the total clears the strike, against the ask plus the taker fee."""
     out = []
     cache = {}
-    csv = {"skater": read("skater_box_2026.csv"), "goalie": read("goalie_box_2026.csv"),
-           "team": read("nhl_team_box_2026.csv"), "sched": read("nhl_schedule_2026.csv"), "roster": ""}
+    nhl_csv = {"skater": open(_box_path("nhl_skater_box_2026.csv", "skater_box_2026.csv")).read(),
+               "goalie": open(_box_path("nhl_goalie_box_2026.csv", "goalie_box_2026.csv")).read(),
+               "team": open(_box_path("nhl_team_box_2026.csv", "team_box_2026.csv")).read(),
+               "sched": open(_box_path("nhl_nhl_schedule_2026.csv", "nhl_schedule_2026.csv")).read(),
+               "roster": ""}
+    nba_csv = None
+    try:
+        nba_csv = {"player": open(_box_path("nba_player_box_2026.csv")).read(),
+                   "team": open(_box_path("nba_team_box_2026.csv")).read(),
+                   "sched": open(_box_path("nba_nba_schedule_2026.csv")).read()}
+    except FileNotFoundError:
+        nba_csv = None
     for i, row in enumerate(rows):
-        D = cache.get(row["day"])
+        key = (row["sport"], row["day"])
+        D = cache.get(key)
         if D is None:
-            D = cache[row["day"]] = nhl.build(csv, today=row["day"])
+            if row["sport"] == "NHL":
+                D = nhl.build(nhl_csv, today=row["day"])
+            elif nba_csv:
+                D = nba.build(nba_csv, today=row["day"])
+            else:
+                continue
+            cache[key] = D
         if row["home"] not in D["teams"] or row["away"] not in D["teams"]:
             continue
-        R = nhl.simulate(D, {"home": row["home"], "away": row["away"], "hrest": 2, "arest": 2},
-                         n=300, seed=50 + i)
+        mod = nhl if row["sport"] == "NHL" else nba
+        R = mod.simulate(D, {"home": row["home"], "away": row["away"], "hrest": 2, "arest": 2,
+                             "neutral": False}, n=400, seed=50 + i)
         p = min(max(float(np.mean(R["total"] > row["strike"])), 1e-3), 1 - 1e-3)
-        out.append((row["mid"], p, row["yes"], row["ticker"], row["gf"], row["strike"]))
+        out.append((row["cost"], p, row["yes"], row["ticker"], row["gf"], row["strike"], row["sport"], row["ask"]))
     return out
 
 
@@ -307,7 +402,7 @@ def main():
             on.append(score_nhl(D, games, actual, posSh=True))
     show("position prior", off, on, names)
 
-    print("\nKalshi pregame mid vs the sim, NHL game totals.")
+    print("\nKalshi pregame ask plus fee vs the sim. NHL totals at 5.5 and 6.5, NBA at 220.5 and 230.5.")
     try:
         rows = kalshi_closes()
     except Exception as exc:
@@ -318,13 +413,15 @@ def main():
     if not scored:
         print("no comparable games")
         return
-    mids = [x[0] for x in scored]
-    sims = [x[1] for x in scored]
-    ys = [x[2] for x in scored]
-    print(f"n={len(ys)} market brier {brier(mids, ys):.4f} logloss {logloss(mids, ys):.3f}")
-    print(f"n={len(ys)} sim    brier {brier(sims, ys):.4f} logloss {logloss(sims, ys):.3f}")
-    for mid, sim, y, ticker, gf, strike in scored:
-        print(f"  {ticker} close {mid:.2f} sim {sim:.2f} goals {gf:.0f} line {strike} hit {int(y)}")
+    for sport in ("NHL", "NBA", "ALL"):
+        part = scored if sport == "ALL" else [x for x in scored if x[6] == sport]
+        if not part:
+            continue
+        costs = [x[0] for x in part]
+        sims = [x[1] for x in part]
+        ys = [x[2] for x in part]
+        print(f"{sport} n={len(ys)} ask+fee brier {brier(costs, ys):.4f} logloss {logloss(costs, ys):.3f}")
+        print(f"{sport} n={len(ys)} sim     brier {brier(sims, ys):.4f} logloss {logloss(sims, ys):.3f}")
 
 
 if __name__ == "__main__":

@@ -1202,3 +1202,178 @@ Moving their minutes was swept on 8 dates (58 games, 816 rotation player-games, 
 | Lift 1.00 | 4.306 | 0.2373 | 3.537 | 3/8 |
 
 0.25 won the most dates on starter minutes and points together. It is the default when a lineup is posted. NBA `VERSION` stays 3: the shift is small and only on games whose lineup is already in.
+
+## Dec 21 2026, later: four checks that did not earn a change
+
+### Pace-adjusted opponent rebounds, assists, threes (dropped)
+
+Allowed rebounds, assists and threes were per game, so a fast pace looked like a soft defense. Dividing by the possessions the defense faced was tried on 8 dates (58 games, 816 rotation player-games, 700 runs).
+
+| | Per game Brier / CRPS | Per possession | Dates Brier better | Dates CRPS better |
+|---|---|---|---|---|
+| Rebounds | 0.2457 / 1.398 | 0.2458 / 1.396 | 3/8 | 6/8 |
+| Assists | 0.2467 / 1.059 | 0.2463 / 1.061 | 5/8 | 1/8 |
+| Threes | 0.2210 / 0.688 | 0.2201 / 0.687 | 6/8 | 4/8 |
+
+Assists got worse on CRPS in 7 of 8 dates. Rebounds' Brier did not improve. The per-game rates stay.
+
+### NFL defense vs position (dropped)
+
+`dvpRush` is 0 and receiving `dvp` is 1. Swept rush 0, 0.2, 0.4, 0.6 and receiving 0.4, 0.6, 0.8, 1.0 on 2025 weeks 8, 12, 16 and held-out 2026 weeks 7, 11, 15 (1,306 player-games, 500 runs). Receiving-yards CRPS on 2026 moved from 17.670 at dvp 1.0 to 17.664 at 0.4. Rushing-yards CRPS moved from 16.036 at dvpRush 0 to 16.029 at 0.6, and the 2025 weeks went the other way (18.513 to 18.533). Both moves are a few thousandths of a yard of CRPS, inside the noise of 500 runs. The shipped weights stay.
+
+### Matchup factors when a line is blended (dropped)
+
+Home/away splits and head-to-head (±8% cap) were turned off and on for NFL weeks 12 and 16 of 2025 and weeks 8 and 12 of 2026, against the closing total and spread, 200 runs. With the line blended at 0.8, dropping the factors lowered total CRPS in 3 of 4 weeks and the Over Brier in 2 of 4. Without a line, total CRPS was better without the factors in 2 of 4 weeks and margin CRPS in 4 of 4, but the gaps were about 0.05 on a 7-point CRPS. Not enough weeks agreed. The factors stay on, including when a line is blended.
+
+### NHL power-play role (dropped)
+
+Live ESPN power-play ice time is not in the public box scores. A player's own share of goals that came on the power play is, and his goal rate already includes those goals. Tilting shooting toward that share (weight 0.4) and putting the team total back made anytime-goal Brier worse on 4 of 5 dates, including the players with a power-play share of 0.25 or more (1 of 5 dates better). Not added. The older opponent-penalty tilt stays dropped too.
+
+### Kalshi ask plus fee (measured, blend unchanged)
+
+`scripts/sim_round2.py` now prices the pregame yes ask plus `pricing.kalshi_fee`, on two strikes per game, for more dates than the original four. NHL totals at 5.5 and 6.5, NBA totals near 220.5 and 230.5.
+
+| Slice | n | Ask + fee Brier | Sim Brier | Ask + fee log loss | Sim log loss |
+|---|---|---|---|---|---|
+| NHL, one pass | 40 | 0.2256 | 0.2226 | 0.642 | 0.636 |
+| NHL, second pass | 24 | 0.2394 | 0.2075 | 0.676 | 0.605 |
+| NBA | 24 | 0.1305 | 0.1665 | 0.430 | 0.513 |
+
+The sim beat the ask on the NHL slices and lost to it on the NBA slice. Twenty-four to forty contracts is still short of the graded sample `pick_blend` waits for, and the NBA slice says the market is the one to lean on. The 0.80 weight stays.
+
+## Dec 21 2026: why the NBA total trails a Kalshi ask
+
+The 24-contract NBA slice (sim Brier 0.1665, log loss 0.513, against an ask-plus-fee of 0.1305 / 0.430) is the unblended sim. `score_kalshi` plays the game from team ratings alone. It does not apply the 0.80 lean on a posted total, because a Kalshi strike is not that total.
+
+A wider slice, 14 dates from 5 Nov 2025 to 24 Feb 2026, 46 games, 82 asks at the strikes nearest 220.5 and 230.5, 700 runs:
+
+| | Brier | Log loss |
+|---|---|---|
+| Ask + fee | 0.1990 | 0.582 |
+| Raw sim | 0.2269 | 0.654 |
+| 50% market | 0.2081 | 0.606 |
+| 80% market | 0.2015 | 0.589 |
+| 95% market | 0.1995 | 0.583 |
+
+The raw sim beat the ask on 4 of 12 dates (one of them by a lot: 11 Feb, 0.190 against 0.257). The 80% blend beat the ask on 4 of 12 as well, and sat 0.0025 behind it overall. Moving from 0.80 to 0.95 won 8 of 12 dates but only by that 0.002. Not enough to retune the blend; a day the sim is right would be thrown away.
+
+The level is not the hole. On 131 walk-forward games (10 dates in 2025-26, 6 in 2026-27, 500 runs) the sim's total averaged 0.45 points high, MAE 14.6, RMSE 18.8. On the 46 Kalshi games the bias was +0.37 (sim 230.9, actual 230.5). Back-to-backs were +2.4 (31 games) and slow-pace games +3.8 (43 games); with an 19-point RMSE those are about one standard error.
+
+The spread is not a clear miss either. Shipped noise (`gameSd` 3.9, `sideSd` 6.4) had the best total CRPS on a 64-game sweep, 10.855, with 81% of results inside the sim's middle 80%. Wider settings (game noise 5.0 to 6.6, or both noises scaled up) made CRPS worse and the interval too wide (86–91%). A larger 131-game pass put only 72% inside that band, so the width moves around with the sample. It is not a knob that helps on the dates where it was scored.
+
+What was tried and dropped, 8 dates, about 60 games, 400–450 runs, judged on total CRPS and on points Brier and CRPS for rotation players:
+
+- Stronger pace (slow games slower, fast games faster), contrast 1.15, 1.3, 1.5. Total CRPS improved on 5 of 8 dates by about 0.01. Points CRPS improved on 3, 3 and 1 of 8. The points got worse, so the pace stays as it is.
+- Overtime points per team. 2025-26 linescores: 54 overtime games in 1,231 (4.4%), 25.2 points for both teams together (12.6 each; the median game was 11.3 each). The sim adds 10.5. Trying 12.6 improved total CRPS on 5 of 8 dates (10.924 to 10.916) and made points CRPS worse on 6 of 8. 8 and 14 were no better. 10.5 stays.
+
+The gap versus Kalshi is the unblended sim's 15-to-19-point miss against a sharp price, not a totals formula that is systematically high, low, or much too narrow. When a line is up, the app already puts 80% of the weight on it. That is the number that should be compared with the ask, and on this slice it is within 0.003 Brier of the ask.
+
+## Dec 21 2026, evening: where the prop error still is
+
+Walk-forward reliability, several lines per player so some chances land in the 65–90% zone Justin bets. Predicted chance minus how often it happened. A negative gap means the sim was too sure.
+
+NBA, 8 dates, 400 runs, rotation players (18+ minutes):
+
+| Stat | 65–80% pred / hit (n) | 80–90% pred / hit (n) |
+|---|---|---|
+| Points | 0.730 / 0.732 (1,111) | 0.843 / 0.816 (543) |
+| Rebounds | 0.731 / 0.730 (533) | 0.849 / 0.855 (400) |
+| Assists | 0.746 / 0.765 (251) | 0.849 / 0.884 (318) |
+| Threes | 0.765 / 0.744 (39) | 0.854 / 0.854 (192) |
+| Pts+Reb+Ast | 0.718 / 0.725 (1,309) | 0.831 / 0.789 (246) |
+
+Points and the combo are about 3–4 points too sure in the 80–90% band. Assists are about 3 points too shy there, and 4 points too shy at 35–50% (n=624). Rebounds and threes are on the number.
+
+NHL, 5 dates, 500 runs, skaters at 12+ minutes:
+
+| Stat | The band that matters | Pred / hit |
+|---|---|---|
+| Points, 50–65% (stars clearing 0.5) | n=340 | 0.556 / 0.491 |
+| Saves, 65–80% | n=137 | 0.733 / 0.708 |
+| Saves, 80–90% | n=117 | 0.843 / 0.821 |
+| Shots, 80–90% | n=334 | 0.868 / 0.856 |
+
+Team shots in the sim were 27.22 against 27.54 in the box score. The shot total already matches. The points miss changes sign by date: on 20 Nov 2025 the sim said a point 0.386 and it happened 0.283; on 8 Dec 2026 it said 0.390 and it happened 0.451. That is the season moving, not a knob.
+
+NFL, nine weeks (2025 weeks 8, 11, 13, 16 and 2026 weeks 6, 9, 11, 13, 15), 350 runs. A thinner five-week slice had said lead backs were 10% low; this one does not.
+
+| | 2025 level | 2026 level |
+|---|---|---|
+| RB, 10+ carries, rush yards | −0.3% (n=112) | +3.9% (n=138) |
+| QB pass yards | +2.6% | +2.0% |
+| WR/TE, 6+ targets, yards | +9.6% | +2.5% |
+| WR/TE catches | +3.3% | +4.9% |
+
+### Tried from that breakdown, not kept
+
+**More bad NBA scoring nights** (`ptsLean` 0.20 to 0.28 and 0.35). Seven dates held out of the first table. Points Brier improved on 4 of 7 at 0.28 and 2 of 7 at 0.35. Points CRPS improved on 1 of 7 and 0 of 7. The 65–90% gap did not get smaller. 0.20 stays.
+
+**A wider NBA points night** (shape 11 to 9 and to 8). Five dates. Brier improved on 2 of 5 either way. CRPS improved on 1 of 5 and 2 of 5. The 80–90% gap moved the wrong way as often as the right way. Shape 11 stays.
+
+**A higher NBA assist mean** (3% and 5%). Eight dates. Assist Brier improved on 2 of 8 at both. Assist CRPS on 3 of 8. Pts+Reb+Ast did not improve enough to pay for that. The mean stays.
+
+**A lower NHL goal level** (`goalLvl` 0.95 to 0.93 and 0.91). Five dates. Goal Brier improved on 1 of 5 and 2 of 5. Point Brier on 2 of 5 both times. Cutting goals made the cold dates worse and barely touched the hot ones. 0.95 stays.
+
+**Extra noise on NHL saves** (1.2 and 2.0 saves). Seven dates. Save CRPS improved on 1 of 7 at both. The 65–90% gap did not tighten. Saves stay as the shot model draws them.
+
+## Dec 21 2026, night: rest, travel, officials, MLB live inputs
+
+New schedule and crew inputs, scored on earlier seasons and checked on later ones. Nothing here beat the shipped sim on the markets it prices, so nothing was wired in. NBA `VERSION` stays 3, NHL stays 6, MLB stays 1. The flat NBA back-to-back (0.75 points) and the NHL shot back-to-back (4%) were left as they are; this round did not retune them.
+
+Team points and goals below are a walk-forward of the box scores, not a Monte Carlo. Each team-game is predicted from that season's games before it (home, the team's own scoring, the opponent's scoring allowed). A fatigue flag is added only when a coefficient fit on older seasons improves Brier and CRPS on a later season. Brier is the chance of going over the baseline prediction, with the training residual as the spread.
+
+### NBA and NHL schedule fatigue (dropped)
+
+What the sim already uses is one number: days since the previous game. `hrest == 1` takes 0.75 points off that NBA team and 4% off that NHL team's shots. It does not know a road back-to-back from a home one, a third game in four days, the miles, or a time-zone change. Those were built from the sportsdataverse schedule (NBA venue city) and each club's home city (NHL). Distance and time zone use the same city coordinates as `feeds.rest_travel`. Houston was added for this check; it is missing from that table.
+
+Seasons are the file years (2024 = 2023-24). Training is 2024 and 2025 unless a row says otherwise.
+
+NBA team points. There is no back-to-back that crosses two time zones in these four seasons (the longest, Phoenix after Minneapolis on 18 Nov 2024, is 1,278 miles and one hour). One-hour trips are about 100 team-games in a full season.
+
+| Holdout | n | Baseline Brier / CRPS | Flat back-to-back | Flat + one-hour trip |
+|---|---|---|---|---|
+| 2026 | 2,201 | 0.25025 / 6.921 | 0.25067 / 6.926 | 0.25054 / 6.923 |
+| 2027 to Dec 21 | 600 | 0.25013 / 6.595 | 0.25073 / 6.598 | 0.25078 / 6.597 |
+| 2025, fit on 2024 only | 2,197 | 0.24993 / 6.690 | **0.24916 / 6.677** | 0.24918 / 6.677 |
+
+The one-hour coefficient fit on 2024 was +0.08 points (the wrong way). Fit on 2024-25 it was −0.72, and on the 2026 holdout those games did score 2 points under same-zone back-to-backs (−3.71 residual against −1.77, n=100). That showed up after the fit, so the older seasons could not have priced it. East versus west flipped by season. Home versus road back-to-backs flipped too (2026: home −2.86 residual, road −1.46; 2027: home +2.18, road −3.46, n=40 and 44). A third game in four days, on top of the flat back-to-back, made 2026 worse (Brier 0.25081 against a 0.25028 baseline) and 2027 a little better (0.24981 against 0.25005). Miles of 800 or more on a back-to-back scored higher, not lower, than a short hop in 2026. None of the splits beat the baseline on both later seasons.
+
+NHL goals, same design. One-hour back-to-backs are real (81 team-games in 2026, 86 in 2025) and two-hour ones do not occur. The flat back-to-back, which the shot term already approximates, helped both later seasons (2026 Brier 0.24402 → 0.24363, CRPS 0.9735 → 0.9724; 2027 0.24354 → 0.24240, 0.9885 → 0.9856, coefficient −0.20 goals). Adding the one-hour flag moved the coefficient to 0.00. A third game in four days was −0.005 goals. Shot volume: the one-hour flag on top of the flat term moved Brier by about 0.0002 (2026 0.24908 → 0.24885, 2027 0.24981 → 0.24953, 2025 0.24941 → 0.24930). That is the size of the power-play tilt that was already dropped, and on 2027 shots the flat term itself was worse than no fatigue term (0.24954 → 0.24981). No new schedule flag was added.
+
+### Officials (dropped for the sim)
+
+Pregame, checked the evening of 21 Dec 2026. NBA crews for that night's ten games were on `official.nba.com/referee-assignments` (the page says they post around 9:00am ET). ESPN's scoreboard and summary had no officials for any of those scheduled games, and had the three-referee crew once the game was final (19 and 20 Dec). The sportsdataverse schedule does not carry names. So a same-day NBA crew is available, from the league page, not from the feeds `bsim/data.py` already downloads.
+
+NHL crews were on the ESPN summary for two of five scoreboard games about ninety minutes before puck drop, and missing for the later games and for the next day. The schedule file's `officials` column is `true` or `false`, not a name. That is not a crew for the whole slate before tip.
+
+Historical NBA crews, for the test, came from ESPN's core officials endpoint: 4,107 of 4,126 completed regular-season games, 2023-24 through 21 Dec 2026. A referee's tendency is his prior games' free-throw attempts minus the league, shrunk by 15 games. The crew is the average of the three.
+
+Game free-throw attempts, baseline = each team's season-to-date rate, coefficient fit on 2024 and 2025:
+
+| Holdout | n | Baseline Brier / CRPS | With the crew |
+|---|---|---|---|
+| 2026 | 1,231 | 0.24962 / 6.689 | **0.24747 / 6.626** |
+| 2027 | 425 | 0.24968 / 7.034 | **0.24663 / 6.958** |
+| 2025, fit on 2024 | 1,231 | 0.24977 / 5.977 | **0.24819 / 5.951** |
+
+Fouls moved the same way (2026 Brier 0.25367 → 0.24740, 2027 0.25662 → 0.24790, 2025 0.24989 → 0.24555). Game points did not. Correlation of the crew with the points residual was +0.006, +0.019 and +0.013, and the Brier stayed 0.24996 → 0.24995, 0.24984 → 0.24977, 0.25021 → 0.25030.
+
+Player points, rotation (18+ minutes, 12+ earlier games), were checked in case foul-drawers picked up the extra free throws. The interaction of the crew with the player's own free-throw attempts per point did not move the chance of beating his average, or the 65–90% band (a line three points under his average, where the baseline sits in that band):
+
+| Holdout | n in band | Baseline band Brier | With the interaction |
+|---|---|---|---|
+| 2026 | 16,557 | 0.16773 | 0.16772 |
+| 2027 | 5,458 | 0.20084 | 0.20085 |
+| 2025 | 16,273 | 0.17545 | 0.17544 |
+
+The sim prices points, rebounds, assists and threes. `stat_from_text_nba` drops free-throw markets, so the free-throw win has nowhere to land. A points adjustment would have been the noise in the table above. NHL crew rates were not fit: the pregame list does not cover the slate, and the NBA result says a whistle tendency does not move the points the sim prices. The power-play goal tilt stays dropped.
+
+### MLB (audited, nothing new kept)
+
+The plate-appearance sim is in `bsim/mlb.py` and prices Hits, Total Bases and Strikeouts through `bsim/mlb_props.py`. Park factors and starter/lineup platoon splits are already on and were the part of the Dec 19 walk-forward that lowered game-total CRPS (2.501 → 2.457 in 2025) and beat the stats model on those props in both seasons. Temperature on home runs (`tempHR`) was already measured and left off: it helped 2025 game totals and hurt 2026. It was not turned back on.
+
+Two inputs that sim does not have were scored on Retrosheet.
+
+Wind, from the event-file `winddir` / `windspeed`, joined to the game log (2,429 games in 2024, 2,430 in 2023 and 2025). "Out" is +1 mph toward center and +0.6 toward a corner. Park fixed effects, so Coors is not counted as wind. Home runs per game improved on both holdouts (2024 Brier 0.24054 → 0.24038, CRPS 0.9050 → 0.9045; 2025 0.24550 → 0.24465, 0.9484 → 0.9454; about +0.022 home runs per mph out). Runs did not: 2024 got worse (Brier 0.24940 → 0.24967, CRPS 2.474 → 2.476) and 2025 was a split (RMSE and CRPS a hair better, Brier 0.24865 → 0.24872). Hits improved in 2024 and got worse in 2025. The props the sim prices follow hits and runs, not the home-run count on its own.
+
+Bullpen fatigue: relievers used yesterday, on days the team played again the next day (game log, 2023-25, about 4,100 team-games a year). One extra reliever was +0.06 to +0.10 runs allowed the next day in the fit. Held out, 2024 improved (Brier 0.25250 → 0.25230, CRPS 1.7226 → 1.7213) and 2025 got worse (0.24997 → 0.25023, 1.7851 → 1.7865). The heavy-workload bucket (4+ relievers) was above the mean in 2024 and below it in 2025. Not added.

@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -129,6 +129,7 @@ import quickadd  # noqa: E402
 execution = experience  # seen-vs-got helpers live in experience.py
 import appearance  # noqa: E402
 import demo_board  # noqa: E402
+import ui_propsmadness as pm_ui  # noqa: E402
 for _mod in (ui_auth, ui_panels, demo_board):
     try:
         if os.path.getmtime(_mod.__file__) > getattr(_mod, "LOADED_AT", 0):
@@ -152,6 +153,8 @@ if not isinstance(_appr_prefs, dict):
 _theme, _text_size = appearance.parse_appearance(_appr_prefs)
 st.markdown("<style>" + appearance.appearance_css(_theme, _text_size)
             + "</style>", unsafe_allow_html=True)
+if _theme == "night":
+    st.markdown("<style>" + pm_ui.THEME_CSS + "</style>", unsafe_allow_html=True)
 ui_auth.gate()
 
 # Grade finished picks and placed bets in the background when the app opens
@@ -7878,8 +7881,519 @@ if isinstance(_mem, dict) and _mem.get("action") == "evict":
                "keep the app up — boards may take a moment to reload.")
 
 
+def _pm_styles():
+    st.markdown("<style>" + pm_ui.CSS + "</style>", unsafe_allow_html=True)
+    st.markdown('<div class="pm" style="display:none"></div>', unsafe_allow_html=True)
+
+
+def _pm_ensure_stars():
+    """Session list is the only star state. Seed it once from saved pins."""
+    if isinstance(st.session_state.get("pm_stars"), list):
+        return
+    names = []
+    if SB_ON and not DEMO:
+        try:
+            fav = favorites()
+            if isinstance(fav, dict):
+                names.extend(str(n) for n in (fav.get("players") or []) if str(n).strip())
+                names.extend(str(n) for n in (fav.get("teams") or []) if str(n).strip())
+        except Exception:
+            pass
+    st.session_state["pm_stars"] = names
+
+
+def _pm_star_names():
+    _pm_ensure_stars()
+    return [str(x) for x in (st.session_state.get("pm_stars") or []) if str(x).strip()]
+
+
+def _pm_star_on(name, persist=False):
+    """Flip the session star. persist writes Supabase only outside demo/sample."""
+    name = str(name or "").strip()
+    if not name:
+        return
+    _pm_ensure_stars()
+    cur = _pm_star_names()
+    on = any(x.lower() == name.lower() for x in cur)
+    if on:
+        cur = [x for x in cur if x.lower() != name.lower()]
+    else:
+        cur.append(name)
+    st.session_state["pm_stars"] = cur
+    if not persist or not SB_ON or DEMO:
+        return
+    try:
+        fav = favorites(force=True)
+        db_on = any(str(n).strip().lower() == name.lower()
+                    for n in ((fav or {}).get("players") or []))
+        if db_on != (not on):
+            _toggle_pin("players", name)
+    except Exception:
+        pass
+
+
+def _pm_open_row(rid, back="board"):
+    st.session_state["pm_open"] = rid
+    st.session_state["pm_origin"] = back if back == "favorites" else "board"
+    st.session_state["pm_line_off"] = 0.0
+    st.session_state.pop("pm_mkt", None)
+    st.session_state.pop("pm_mkt_id", None)
+
+
+def _pm_close_row():
+    st.session_state.pop("pm_open", None)
+
+
+def _pm_track_row(row):
+    row = row if isinstance(row, dict) else {}
+    bag = [b for b in (st.session_state.get("pm_tracked") or []) if isinstance(b, dict)]
+    bag.insert(0, pm_ui.as_bet(row))
+    st.session_state["pm_tracked"] = bag[:80]
+    st.toast(f"Tracking {row.get('selection') or 'prop'}")
+
+
+def _pm_seed_stars(sample):
+    if sample and "pm_stars" not in st.session_state:
+        st.session_state["pm_stars"] = ["Jayson Tatum", "Connor McDavid"]
+
+
+def _pm_live_rows():
+    """Player props already on a saved board. No new odds pull.
+
+    Each league keeps its own cap, so a full NBA slate cannot hide NHL, NFL, or MLB.
+    """
+    found = []
+    sports = [s for s in ("NBA", "NHL", "NFL", "MLB") if s in SPORTS]
+    extra = st.session_state.get("sport")
+    if extra in SPORTS and extra not in sports:
+        sports.append(extra)
+    cap = pm_ui.LEAGUE_CAP
+    for sp in sports:
+        got = 0
+        try:
+            boards = boards_cached(sp, limit=16)
+        except Exception:
+            boards = {}
+        if not isinstance(boards, dict):
+            continue
+        for gv in list(boards.values())[:16]:
+            if got >= cap or not isinstance(gv, dict):
+                break
+            for row in ui_guard.dict_rows(gv.get("rows")):
+                if row.get("market") in TEAM_MARKETS or row.get("alt"):
+                    continue
+                if not ui_guard.text(row.get("selection"), 120):
+                    continue
+                found.append(row)
+                got += 1
+                if got >= cap:
+                    break
+    return pm_ui.dedupe_rows(found)
+
+
+_PM_LABELS = {
+    "pm_league": "League", "pm_window": "Window", "pm_minhit": "Min hit rate",
+    "pm_grade": "Matchup grade", "pm_odds": "Odds", "pm_sort": "Sort",
+    "pm_r_window": "Window", "pm_venue": "Home / away", "pm_rest": "Rest",
+    "pm_mate": "Teammate",
+}
+
+
+def _pm_choice(key, options, default):
+    options = list(options)
+    ui_guard.repair_choice_state(st.session_state, key, options, default)
+    return st.segmented_control(_PM_LABELS.get(key, "Filter"), options,
+                                key=key, required=True)
+
+
+def _pm_filters(fav_only=False):
+    """Board filters. League and window stay up front; the rest fold away
+    so the first prop card is not a screen of controls down the phone."""
+    with st.container(key="pm_filters"):
+        league = _pm_choice("pm_league", pm_ui.LEAGUES, "All")
+        window = _pm_choice("pm_window", pm_ui.BOARD_WINDOWS, "L10")
+        with st.expander("More filters", expanded=False):
+            hit_opts = ["Any", "50%+", "60%+", "70%+", "80%+"]
+            hit_pick = _pm_choice("pm_minhit", hit_opts, "Any")
+            grade = _pm_choice("pm_grade", pm_ui.GRADE_FILTERS, "Any")
+            odds = _pm_choice("pm_odds", pm_ui.ODDS_CHIPS, "Any")
+            sort = _pm_choice("pm_sort", pm_ui.SORTS, "Hit rate")
+            ui_guard.repair_text_state(st.session_state, "pm_q", "", 80)
+            query = st.text_input("Search", key="pm_q", placeholder="Player or team",
+                                  label_visibility="collapsed")
+            star_only = fav_only
+            if not fav_only:
+                ui_guard.repair_bool_state(st.session_state, "pm_star_only", False)
+                star_only = st.toggle("Starred only", key="pm_star_only")
+    hit_min = {"Any": 0, "50%+": 50, "60%+": 60, "70%+": 70, "80%+": 80}.get(hit_pick, 0)
+    return {
+        "league": league or "All",
+        "window": window or "L10",
+        "min_hit": hit_min,
+        "grade": grade or "Any",
+        "odds": odds or "Any",
+        "query": query or "",
+        "favorites_only": bool(star_only),
+        "names": _pm_star_names(),
+        "sort": sort or "Hit rate",
+    }
+
+
+def _pm_card_actions(card, sample, back="board"):
+    row = card["row"]
+    rid = card["id"]
+    kid = hashlib.sha1(rid.encode()).hexdigest()[:10]
+    who = str(row.get("selection") or "")
+    persist = (not sample) and (not DEMO)
+    st.markdown(pm_ui.card_html(card), unsafe_allow_html=True)
+    with st.container(key=f"btnrow_pm_{kid}"):
+        a, b, c = st.columns(3)
+        a.button("★" if card.get("starred") else "☆", key=f"pm_star_{kid}",
+                 on_click=_pm_star_on, args=(who, persist), help="Star this player")
+        b.button("Research", key=f"pm_go_{kid}", type="primary",
+                 on_click=_pm_open_row, args=(rid, back))
+        if sample or not SB_ON:
+            slim = {k: row.get(k) for k in (
+                "sport", "market", "selection", "player/team", "side", "point",
+                "price", "book", "game", "best odds")}
+            c.button("Track", key=f"pm_tr_{kid}", on_click=_pm_track_row, args=(slim,))
+        else:
+            with c:
+                placed_it(row, f"pm_{kid}")
+
+
+def _pm_board(rows, sample, fav_only=False, back="board"):
+    _pm_styles()
+    kicker = "Favorites" if fav_only else "Explore"
+    st.markdown(
+        f'<div class="pm-head"><div><div class="kicker">Better Bets AI</div>'
+        f'<h2>{kicker}</h2><div class="sub">Tonight\'s props, graded and filterable.</div></div></div>',
+        unsafe_allow_html=True)
+    if sample:
+        sample_banner()
+    filt = _pm_filters(fav_only=fav_only)
+    cards = pm_ui.filter_board(rows, **filt)
+    st.caption(f"{len(cards)} prop{'s' if len(cards) != 1 else ''}")
+    if not cards:
+        st.markdown(pm_ui.empty_html(
+            "Nothing matches",
+            "Loosen a filter, or star a player from Explore."), unsafe_allow_html=True)
+        return
+    shown = cards[:24]
+    if len(cards) > len(shown):
+        st.caption(f"Showing {len(shown)} of {len(cards)}. Search to narrow it.")
+    with st.container(key="pm_grid"):
+        for i in range(0, len(shown), 2):
+            c1, c2 = st.columns(2)
+            with c1:
+                _pm_card_actions(shown[i], sample, back=back)
+            if i + 1 < len(shown):
+                with c2:
+                    _pm_card_actions(shown[i + 1], sample, back=back)
+
+
+def _pm_nudge_line(step):
+    cur = pm_ui._num(st.session_state.get("pm_line_off")) or 0.0
+    cur = round(cur * 2) / 2
+    st.session_state["pm_line_off"] = max(-8.0, min(8.0, cur + step))
+
+
+def _pm_run_sim(row, line):
+    """On-demand 100k sim at this line. A failed run does not reuse the posted-line sim."""
+    saved = row.get("sim") if isinstance(row.get("sim"), dict) else {}
+    if DEMO:
+        if pm_ui.same_line(line, row.get("point")):
+            sim = dict(saved)
+            sim["runs"] = max(int(sim.get("runs") or 0), 100000)
+            sim["src"] = sim.get("src") or "full rosters"
+            return {"ok": True, "sim": sim,
+                    "note": "Sample slate keeps the stored 100k read at the posted line."}
+        return {"ok": False, "sim": None,
+                "note": "The sample sim is only for the posted line."}
+    sport = row.get("sport")
+    if sport == "MLB":
+        return _pm_run_mlb(row, line)
+    if sport not in ("NBA", "NHL", "NFL"):
+        return {"ok": False, "sim": None,
+                "note": "Full-roster sim covers NBA, NHL, and NFL. MLB uses the plate-appearance sim."}
+    try:
+        import copy
+        sim_mod = _load_bsim()
+        trial = copy.deepcopy(row)
+        if line is not None:
+            trial["point"] = line
+        game = str(trial.get("game") or "")
+        away, home = "", ""
+        if " @ " in game:
+            away, home = [p.strip() for p in game.split(" @ ", 1)]
+        home = trial.get("home_team") or home
+        away = trial.get("away_team") or away
+        n = sim_mod.engine.prop_checks(sport, [trial], home, away, n=100000, deep=100000)
+        if n and isinstance(trial.get("rsim"), dict):
+            return {"ok": True, "sim": trial["rsim"], "note": "100,000 full-roster runs for this line."}
+        return {"ok": False, "sim": None,
+                "note": "No matching lineup in the sim for this line."}
+    except Exception as exc:
+        try:
+            core.log_fail("app.pm_sim", exc)
+        except Exception:
+            pass
+        return {"ok": False, "sim": None, "note": "The sim didn't finish for this line."}
+
+
+def _pm_run_mlb(row, line):
+    """MLB plate-appearance sim. The NBA/NHL/NFL engine does not cover baseball."""
+    try:
+        import copy
+        _load_bsim()
+        from bsim import mlb_props
+        trial = copy.deepcopy(row)
+        if line is not None:
+            trial["point"] = line
+        ctx = trial.get("ctx") if isinstance(trial.get("ctx"), dict) else {}
+        game = str(trial.get("game") or "")
+        away, home = "", ""
+        if " @ " in game:
+            away, home = [p.strip() for p in game.split(" @ ", 1)]
+        home = trial.get("home_team") or trial.get("home") or home
+        away = trial.get("away_team") or trial.get("away") or away
+        n = mlb_props.prop_checks([trial], ctx, home, away, n=100000)
+        if n and isinstance(trial.get("rsim"), dict):
+            return {"ok": True, "sim": trial["rsim"],
+                    "note": "MLB plate-appearance sim for this line."}
+        return {"ok": False, "sim": None,
+                "note": "MLB sim needs tonight's lineup and probable starters. No fresh run."}
+    except Exception as exc:
+        try:
+            core.log_fail("app.pm_sim_mlb", exc)
+        except Exception:
+            pass
+        return {"ok": False, "sim": None, "note": "The MLB sim didn't finish for this line."}
+
+
+def _pm_research(rows, row, sample, back=None):
+    _pm_styles()
+    back = back or st.session_state.get("pm_origin") or "board"
+    st.button("← Favorites" if back == "favorites" else "← Board",
+              key="pm_back", on_click=_pm_close_row)
+    sibs = pm_ui.siblings(rows, row)
+    if len(sibs) > 1:
+        labels, ids = [], []
+        for r in sibs:
+            lab = f"{r.get('side') or 'Over'} {pm_ui.fmt_line(r.get('point'))} {r.get('market') or ''}".strip()
+            if lab in labels:
+                lab = f"{lab} · {str(r.get('book') or '')[:12]}"
+            labels.append(lab)
+            ids.append(pm_ui.row_id(r))
+        current = pm_ui.row_id(row)
+        default = labels[ids.index(current)] if current in ids else labels[0]
+        ui_guard.repair_choice_state(st.session_state, "pm_mkt", labels, default)
+        pick = st.segmented_control("Market", labels, key="pm_mkt", required=True)
+        if pick in labels:
+            chosen = pm_ui.find_row(rows, ids[labels.index(pick)])
+            if chosen:
+                row = chosen
+    rid = pm_ui.row_id(row)
+    if st.session_state.get("pm_mkt_id") != rid:
+        st.session_state["pm_mkt_id"] = rid
+        st.session_state["pm_line_off"] = 0.0
+    ui_guard.repair_slider_state(st.session_state, "pm_line_off", -8.0, 8.0, 0.0, 0.5)
+    base = pm_ui._num(row.get("point")) or 0.0
+    shown_off = pm_ui._num(st.session_state.get("pm_line_off")) or 0.0
+    shown_line = max(0.0, round(base + float(shown_off), 2))
+    st.markdown(f'<div class="line-now">Line <b>{shown_line:g}</b></div>', unsafe_allow_html=True)
+    with st.container(key="pm_line_slider"):
+        off = st.slider("Line adjust", -8.0, 8.0, 0.0, 0.5, key="pm_line_off",
+                        label_visibility="collapsed")
+    a_line, b_line = button_row("pm_line_step")
+    a_line.button("− 0.5", key="pm_dn", on_click=_pm_nudge_line, args=(-0.5,), width="stretch")
+    b_line.button("+ 0.5", key="pm_up", on_click=_pm_nudge_line, args=(0.5,), width="stretch")
+    line = max(0.0, round(base + float(off or 0), 2))
+    window = _pm_choice("pm_r_window", pm_ui.WINDOWS, "L10") or "L10"
+    games_all = pm_ui.games_of(row)
+    rich = any(g.get("home") is not None for g in games_all)
+    venue, rest, mate, h2h = "All", "All", "All", False
+    if rich:
+        venue = _pm_choice("pm_venue", pm_ui.VENUES, "All") or "All"
+        rest = _pm_choice("pm_rest", pm_ui.RESTS, "All") or "All"
+        ui_guard.repair_bool_state(st.session_state, "pm_h2h", False)
+        h2h = st.toggle("Head-to-head vs opponent", key="pm_h2h")
+        if any(g.get("mate") for g in games_all):
+            mate = _pm_choice("pm_mate", ("All", "On", "Off"), "All") or "All"
+    else:
+        st.caption("Home, rest, and teammate splits show up when the saved log has them. "
+                   "The chart still uses every result on the card.")
+    opp = pm_ui._opp_abbr(row)
+    picked = pm_ui.filter_games(games_all, window=window, venue=venue, h2h=h2h,
+                                rest=rest, mate=mate, opp=opp)
+    splits = venue != "All" or rest != "All" or mate != "All" or (bool(h2h) and window != "H2H")
+    summary = pm_ui.window_summary(row, picked, line, window, row.get("side"), splits=splits)
+    st.markdown(pm_ui.research_head(row, line, summary), unsafe_allow_html=True)
+    scratch = dict(row)
+    scratch["pm_games"] = picked
+    scratch["_posted_point"] = row.get("point")
+    scratch["point"] = line
+    graded = pm_ui.matchup_grade(scratch, window=window or "L10", line=line,
+                                 use_form=not splits)
+    cache_key = pm_ui.sim_cache_key(rid, line)
+    cached = (st.session_state.get("pm_sim_cache") or {}).get(cache_key) or {}
+    posted = pm_ui.same_line(line, row.get("point"))
+    compare = False
+    sim = {}
+    note = ""
+    if cached.get("ok") and isinstance(cached.get("sim"), dict):
+        sim, note, compare = cached["sim"], cached.get("note") or "", True
+    elif cached and not cached.get("ok"):
+        note = cached.get("note") or "The sim didn't finish for this line."
+    elif posted and isinstance(row.get("sim"), dict):
+        sim, compare = row["sim"], True
+    elif not posted:
+        note = "Run the 100k sim to price this adjusted line."
+    sim_p = pm_ui.as_percent(sim.get("prob")) if compare else None
+    with st.container(key="pm_split"):
+        left, right = st.columns([1.25, 1])
+        with left:
+            st.markdown(pm_ui.chart_html(picked, line, row.get("side"), row.get("market") or ""),
+                        unsafe_allow_html=True)
+        with right:
+            st.markdown(
+                pm_ui.grade_html(graded)
+                + pm_ui.sim_html(sim, line, note)
+                + pm_ui.prices_html(row, sim_p, compare=compare and posted),
+                unsafe_allow_html=True)
+            if st.button("Run 100k sim", key=f"pm_run_{hashlib.sha1(cache_key.encode()).hexdigest()[:8]}",
+                         type="primary"):
+                with st.spinner("Playing the game 100,000 times…"):
+                    out = _pm_run_sim(row, line)
+                bag = dict(st.session_state.get("pm_sim_cache") or {})
+                bag[cache_key] = out
+                st.session_state["pm_sim_cache"] = bag
+                st.rerun()
+            st.markdown(pm_ui.gates_html(row), unsafe_allow_html=True)
+    who = str(row.get("selection") or "")
+    with st.container(key="btnrow_pm_research"):
+        a, b = st.columns(2)
+        starred = any(x.lower() == who.lower() for x in _pm_star_names())
+        a.button("★ Starred" if starred else "★ Star",
+                 key="pm_star_research", on_click=_pm_star_on,
+                 args=(who, (not sample) and (not DEMO)))
+        if sample or not SB_ON:
+            slim = {k: row.get(k) for k in (
+                "sport", "market", "selection", "player/team", "side", "point",
+                "price", "book", "game", "best odds")}
+            slim["point"] = line
+            b.button("+ Track", key="pm_track_research", on_click=_pm_track_row, args=(slim,))
+        else:
+            with b:
+                placed_it(row, "pm_research")
+
+
+def _pm_tracker(sample):
+    _pm_styles()
+    st.markdown(
+        '<div class="pm-head"><div><div class="kicker">Better Bets AI</div>'
+        '<h2>Bet tracker</h2><div class="sub">Profit, ROI, record, streak, and closing line value.</div></div></div>',
+        unsafe_allow_html=True)
+    tracked = [b for b in (st.session_state.get("pm_tracked") or []) if isinstance(b, dict)]
+    saved = []
+    if not sample and SB_ON:
+        try:
+            saved = ui_guard.dict_rows(cached_bets())
+        except Exception:
+            saved = []
+    if sample and not saved:
+        book = list(tracked) + pm_ui.sample_bets()
+        if tracked:
+            st.markdown(pm_ui.note_html(
+                "Tracked props from this session sit on top of a sample book."),
+                unsafe_allow_html=True)
+        else:
+            st.markdown(pm_ui.note_html(
+                "Sample book so the dashboard has a shape. Saved bets replace it when the record is on."),
+                unsafe_allow_html=True)
+    else:
+        book = list(tracked) + list(saved)
+        if not book:
+            st.markdown(pm_ui.empty_html(
+                "No bets yet",
+                "Tap Track on a prop, or log one with Placed on a card."),
+                unsafe_allow_html=True)
+            return
+    clv_avg = None
+    if saved and not sample:
+        try:
+            done = [b for b in saved if b.get("result") in ("win", "loss")]
+            clv = cached_clv(done[:400]) if done else None
+            if isinstance(clv, dict) and clv.get("n"):
+                clv_avg = clv.get("avg")
+        except Exception:
+            clv_avg = None
+    stats = pm_ui.tracker_stats(book, clv_avg=clv_avg)
+    st.markdown(pm_ui.tracker_html(stats), unsafe_allow_html=True)
+
+
+def _pm_page(which):
+    # Tracker reads the bet log. An empty upcoming board is normal after tip
+    # and must not swap saved bets for the sample book.
+    if which == "tracker":
+        _pm_tracker(sample=bool(DEMO))
+        return
+    if DEMO or which == "demo":
+        rows, sample = pm_ui.sample_slate(), True
+    else:
+        rows = _pm_live_rows()
+        sample = False
+        if not rows:
+            rows, sample = pm_ui.sample_slate(), True
+    _pm_seed_stars(sample)
+    if not sample:
+        _pm_ensure_stars()
+    back = "favorites" if which == "favorites" else "board"
+    if st.session_state.pop("pm_force_research", False) and which != "favorites" \
+            and rows and not st.session_state.get("pm_open"):
+        st.session_state["pm_open"] = pm_ui.row_id(rows[0])
+    row = pm_ui.find_row(rows, st.session_state.get("pm_open"))
+    if row:
+        _pm_research(rows, row, sample, back=back)
+        return
+    if st.session_state.get("pm_open"):
+        st.session_state.pop("pm_open", None)
+    if which == "favorites":
+        _pm_board(rows, sample, fav_only=True, back="favorites")
+    else:
+        _pm_board(rows, sample, fav_only=False, back="board")
+
+
+def _pm_demo_go(name):
+    st.session_state["pm_demo_view"] = name
+    if name != "board":
+        st.session_state.pop("pm_open", None)
+
+
+def _pm_demo():
+    q = st.query_params.get("view") if "pm_demo_view" not in st.session_state else ""
+    if isinstance(q, (list, tuple)):
+        q = q[0] if q else ""
+    if "pm_demo_view" not in st.session_state:
+        q = str(q or "board")
+        st.session_state["pm_demo_view"] = {"tracker": "tracker", "favorites": "favorites"}.get(q, "board")
+        if q == "research":
+            st.session_state["pm_open"] = pm_ui.row_id(pm_ui.sample_slate()[0])
+    _pm_styles()
+    with st.container(key="btnrow_pm_nav"):
+        a, b, c = st.columns(3)
+        a.button("Explore", key="pm_nav_board", on_click=_pm_demo_go, args=("board",))
+        b.button("Favorites", key="pm_nav_fav", on_click=_pm_demo_go, args=("favorites",))
+        c.button("Tracker", key="pm_nav_tr", on_click=_pm_demo_go, args=("tracker",))
+    view = st.session_state.get("pm_demo_view") or "board"
+    _pm_page({"tracker": "tracker", "favorites": "favorites"}.get(view, "board") if view != "board" else "demo")
+    # demo and board both render the explore flow; "demo" forces the sample slate.
+    if view == "board":
+        return
+
+
 def render_demo():
-    """Real cards and charts, filled with sample picks. Off unless DEMO or ?demo=1."""
+    """Sample Explore / Research / Tracker. Off unless DEMO or ?demo=1."""
     if DEMO_MODE == "empty":
         st.markdown(ui_panels.empty_html(
             "No plays tonight",
@@ -7887,17 +8401,7 @@ def render_demo():
             unsafe_allow_html=True)
         return
     sample_banner()
-    st.markdown(ui_panels.slate_html(demo_board.slate()), unsafe_allow_html=True)
-    game_view(demo_board.game(DEMO_MODE), 60)
-    best_parlay_section(60)
-    st.subheader("Sport and market ROI")
-    st.markdown(ui_panels.roi_bars(demo_board.roi_rows()), unsafe_allow_html=True)
-    over_lean_panel(demo_board.lean_rows())
-    st.subheader("Calibration")
-    st.caption("Bottom axis is the model's chance. Side axis is how often those picks hit. "
-               "The green line is perfect calibration.")
-    labels, predicted, actual = demo_board.calibration()
-    st.markdown(ui_panels.calibration_svg(labels, predicted, actual), unsafe_allow_html=True)
+    _pm_demo()
 
 
 if DEMO:
@@ -8732,12 +9236,13 @@ def live_tab(sport, cfg=None):
 # Three pages, each a short row of views. Every old section is still a view
 # routed by name below, so jumps (Tonight's Best -> Parlay) keep working.
 PAGES = {
-    "🏟️ Games": ["🏟️ Tonight", "📺 Live", "🎯 Close shots"],
-    "🎟️ My bets": ["🎰 Parlay", "📡 Live bets", "🏁 Recap", "📈 Record"],
+    "🏟️ Games": ["🧭 Explore", "🏟️ Tonight", "📺 Live", "🎯 Close shots"],
+    "🎟️ My bets": ["⭐ Favorites", "📊 Tracker", "🎰 Parlay", "📡 Live bets", "🏁 Recap", "📈 Record"],
     "🧰 Tools": ["🔍 Scan", "🧮 Check a prop", "🧾 Analyze a bet", "🎲 Sim"],
     "⚙️": ["⚙️ Settings"],
 }
-VIEW_LABEL = {"🏟️ Tonight": "Upcoming", "📺 Live": "Live & final", "🎯 Close shots": "Close calls",
+VIEW_LABEL = {"🧭 Explore": "Explore", "🏟️ Tonight": "Upcoming", "📺 Live": "Live & final",
+              "🎯 Close shots": "Close calls", "⭐ Favorites": "Favorites", "📊 Tracker": "Tracker",
               "🎰 Parlay": "Slip & parlay", "📡 Live bets": "Live bets", "🏁 Recap": "Recap",
               "📈 Record": "Record", "🔍 Scan": "Scan", "🧮 Check a prop": "Check a prop",
               "🧾 Analyze a bet": "Analyze a bet", "🎲 Sim": "Sim", "⚙️ Settings": "Settings"}
@@ -8746,6 +9251,19 @@ SECTIONS = [v for vs in PAGES.values() for v in vs]
 PAGE_OF = {v: p for p, vs in PAGES.items() for v in vs}
 # Apply a queued section jump (e.g. Tonight's Best 4 PLAYs -> parlay)
 # BEFORE the nav widgets exist; assigning their keys afterwards crashes.
+if not st.session_state.get("pm_q_applied"):
+    _qv = st.query_params.get("view") if hasattr(st, "query_params") else ""
+    if isinstance(_qv, (list, tuple)):
+        _qv = _qv[0] if _qv else ""
+    _qv = str(_qv or "")
+    if _qv == "tracker":
+        st.session_state["pending_section"] = "📊 Tracker"
+    elif _qv == "favorites":
+        st.session_state["pending_section"] = "⭐ Favorites"
+    elif _qv == "research":
+        st.session_state["pending_section"] = "🧭 Explore"
+        st.session_state["pm_force_research"] = True
+    st.session_state["pm_q_applied"] = True
 _pending_section = st.session_state.pop("pending_section", None)
 if _pending_section in SECTIONS:
     st.session_state.nav_page = PAGE_OF[_pending_section]
@@ -8806,7 +9324,13 @@ for _pool_key in list(pools):
         pools.pop(_pool_key, None)
         continue
     pools[_pool_key] = ui_guard.render_rows(pools.get(_pool_key))[:300]
-if section == "🏟️ Tonight":
+if section == "🧭 Explore":
+    _pm_page("board")
+elif section == "⭐ Favorites":
+    _pm_page("favorites")
+elif section == "📊 Tracker":
+    _pm_page("tracker")
+elif section == "🏟️ Tonight":
     # Games already under way leave Upcoming: point at them instead of hiding them.
     try:
         _path = (SPORTS.get(sport) or (None, None))[1]
