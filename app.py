@@ -8064,6 +8064,54 @@ def _pm_card_actions(card, sample, back="board"):
                 placed_it(row, f"pm_{kid}")
 
 
+def _pm_apply_lineup(rows):
+    """Session copies from the last lineup check. Cached board rows stay put."""
+    import lineup_check as lc
+    return lc.overlay_rows(rows, st.session_state.get("pm_lineup_overlay"))
+
+
+def _pm_lineup_bar(rows, sample, scope):
+    """Check Team Lineup. Explore refreshes the filtered slate; Research, one game."""
+    import lineup_check as lc
+    key = lc.RESEARCH_KEY if scope == "research" else lc.EXPLORE_KEY
+    bar = "pm_lineup_bar_research" if scope == "research" else "pm_lineup_bar_explore"
+    with st.container(key=bar):
+        clicked = st.button(
+            lc.BUTTON_LABEL, key=key, type="primary", width="stretch",
+            help="Refresh who's starting, questionable, or out, then reprice these props.")
+    if clicked:
+        with st.spinner("Checking lineups and repricing props…"):
+            try:
+                result = lc.check_lineup(
+                    rows, demo=bool(sample or DEMO),
+                    previous=st.session_state.get("pm_lineup_states"),
+                    session=st.session_state)
+            except Exception as exc:
+                try:
+                    core.log_fail("app.lineup_check", exc)
+                except Exception:
+                    pass
+                result = lc.failed_result(
+                    "Lineup check didn't finish. The board is unchanged.")
+        result = dict(result or {})
+        result["scope"] = scope
+        st.session_state["pm_lineup_panel"] = result
+        overlay = dict(st.session_state.get("pm_lineup_overlay") or {})
+        if isinstance(result.get("overlay"), dict):
+            overlay.update(result["overlay"])
+        st.session_state["pm_lineup_overlay"] = overlay
+        if isinstance(result.get("states"), dict) and result["states"]:
+            states = dict(st.session_state.get("pm_lineup_states") or {})
+            states.update(result["states"])
+            st.session_state["pm_lineup_states"] = states
+        st.rerun()
+    panel = st.session_state.get("pm_lineup_panel")
+    if isinstance(panel, dict) and panel.get("scope") == scope:
+        html = pm_ui.lineup_panel_html(panel)
+        if html:
+            st.markdown(html, unsafe_allow_html=True)
+
+
 def _pm_board(rows, sample, fav_only=False, back="board"):
     _pm_styles()
     kicker = "Favorites" if fav_only else "Explore"
@@ -8075,6 +8123,7 @@ def _pm_board(rows, sample, fav_only=False, back="board"):
         sample_banner()
     filt = _pm_filters(fav_only=fav_only)
     cards = pm_ui.filter_board(rows, **filt)
+    _pm_lineup_bar([c["row"] for c in cards], sample, "explore")
     st.caption(f"{len(cards)} prop{'s' if len(cards) != 1 else ''}")
     if not cards:
         st.markdown(pm_ui.empty_html(
@@ -8179,6 +8228,7 @@ def _pm_research(rows, row, sample, back=None):
     st.button("← Favorites" if back == "favorites" else "← Board",
               key="pm_back", on_click=_pm_close_row)
     sibs = pm_ui.siblings(rows, row)
+    _pm_lineup_bar(sibs or [row], sample, "research")
     if len(sibs) > 1:
         labels, ids = [], []
         for r in sibs:
@@ -8350,6 +8400,7 @@ def _pm_page(which):
     _pm_seed_stars(sample)
     if not sample:
         _pm_ensure_stars()
+    rows = _pm_apply_lineup(rows)
     back = "favorites" if which == "favorites" else "board"
     if st.session_state.pop("pm_force_research", False) and which != "favorites" \
             and rows and not st.session_state.get("pm_open"):

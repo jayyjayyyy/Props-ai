@@ -1648,6 +1648,87 @@ def note_html(text):
     return f'<div class="pm-note">{esc(text)}</div>'
 
 
+def _lineup_people(names, limit=8):
+    names = [str(n) for n in names or [] if str(n or "").strip()]
+    if not names:
+        return "—"
+    if len(names) <= limit:
+        return ", ".join(names)
+    return ", ".join(names[:limit]) + f" +{len(names) - limit}"
+
+
+def _lineup_tagged(rows):
+    bits = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "").strip()
+        if not name:
+            continue
+        status = str(row.get("status") or "").strip()
+        bits.append(f"{name} ({status})" if status else name)
+    return _lineup_people(bits, limit=6)
+
+
+def lineup_panel_html(result):
+    """Compact team-lineup drawer. Empty when there is nothing to show."""
+    if not isinstance(result, dict):
+        return ""
+    games = [g for g in (result.get("games") or []) if isinstance(g, dict)]
+    notice = str(result.get("notice") or "").strip()
+    if not games:
+        return note_html(notice) if notice else ""
+    when = str(result.get("refreshed_label") or "").strip() or "just now"
+    blocks = []
+    for game in games[:12]:
+        team_html = []
+        for team in game.get("teams") or []:
+            if not isinstance(team, dict):
+                continue
+            goalie = team.get("goalie") if isinstance(team.get("goalie"), dict) else None
+            goalie_html = ""
+            if goalie and (goalie.get("name") or goalie.get("status")):
+                st = str(goalie.get("status") or "").strip()
+                who = str(goalie.get("name") or "Goalie")
+                tag = f"{who} · {st}" if st else who
+                tone = "in" if st == "confirmed" else "q"
+                goalie_html = f'<p class="{tone}"><span class="lbl">Goalie</span> {esc(tag)}</p>'
+            team_html.append(
+                f'<div class="pm-lineup-team"><b>{esc(team.get("name") or "Team")}</b>'
+                f'<p class="in"><span class="lbl">Starters</span> {esc(_lineup_people(team.get("starters"), 5))}</p>'
+                f'<p><span class="lbl">Active</span> {esc(_lineup_people(team.get("active")))}</p>'
+                f'<p class="out"><span class="lbl">Out</span> {esc(_lineup_tagged(team.get("out")))}</p>'
+                f'<p class="q"><span class="lbl">Questionable</span> {esc(_lineup_tagged(team.get("questionable")))}</p>'
+                f'{goalie_html}</div>'
+            )
+        changes = [str(c) for c in (game.get("changes") or []) if str(c).strip()]
+        change_html = (
+            f'<div class="pm-lineup-chg">New · {esc("; ".join(changes))}</div>'
+            if changes else '<div class="pm-lineup-chg quiet">No new scratches since the last check.</div>'
+        )
+        win = game.get("win") if isinstance(game.get("win"), dict) else None
+        win_html = ""
+        if win and win.get("home") is not None and win.get("away") is not None:
+            win_html = (
+                f'<div class="pm-lineup-win">Win · {esc(win.get("away_name") or "Away")} '
+                f'{win["away"]:.0f}% · {esc(win.get("home_name") or "Home")} {win["home"]:.0f}%</div>'
+            )
+        note = str(game.get("note") or "").strip()
+        note_html_bit = f'<div class="pm-lineup-win">{esc(note)}</div>' if note else ""
+        blocks.append(
+            f'<div class="pm-lineup-game"><div class="vs">{esc(game.get("label") or "Game")}'
+            f' · {esc(game.get("sport") or "")}</div>'
+            f'<div class="pm-lineup-teams">{"".join(team_html)}</div>'
+            f'{win_html}{change_html}{note_html_bit}</div>'
+        )
+    notice_html = f'<div class="pm-lineup-win">{esc(notice)}</div>' if notice else ""
+    return (
+        f'<section class="pm-lineup"><div class="pm-lineup-top">'
+        f'<b>Team lineup</b><span>Refreshed {esc(when)}</span></div>'
+        f'{"".join(blocks)}{notice_html}</section>'
+    )
+
+
 # ----- bet tracker -------------------------------------------------------
 
 def bet_profit(bet):
@@ -2178,6 +2259,27 @@ CSS = """
 .pm-note {background: linear-gradient(180deg, #142038 0%, #0C1425 100%);
   border: 1px solid rgba(148,178,224,.22); border-radius: 14px;
   padding: 10px 12px; color: #9BAAC2; font-size: 13px; margin: 0 0 10px;}
+.pm-lineup {background: linear-gradient(180deg, #142038 0%, #0C1425 100%);
+  border: 1px solid rgba(148,178,224,.22); border-radius: 18px;
+  padding: 12px; margin: 0 0 10px;}
+.pm-lineup-top {display: flex; justify-content: space-between; gap: 8px; align-items: baseline; flex-wrap: wrap;}
+.pm-lineup-top b {color: #F4F8FF; font-size: 15px;}
+.pm-lineup-top span {color: #9BAAC2; font-size: 12px;}
+.pm-lineup-game {margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(148,178,224,.16);}
+.pm-lineup-game .vs {color: #F4F8FF; font-weight: 700; font-size: 13px; margin-bottom: 6px;}
+.pm-lineup-teams {display: grid; grid-template-columns: 1fr 1fr; gap: 8px;}
+.pm-lineup-team {background: rgba(7,11,20,.45); border-radius: 12px; padding: 8px; min-width: 0;}
+.pm-lineup-team b {display: block; color: #F4F8FF; font-size: 13px; margin-bottom: 4px;}
+.pm-lineup-team p {margin: 0 0 4px; font-size: 12px; line-height: 1.35; color: #C5D2E6; overflow-wrap: anywhere;}
+.pm-lineup-team .lbl {display: inline-block; min-width: 78px; color: #9BAAC2; font-weight: 700;
+  font-size: 10px; letter-spacing: .04em; text-transform: uppercase;}
+.pm-lineup-team .out {color: #FDA4AF;}
+.pm-lineup-team .q {color: #FFD166;}
+.pm-lineup-team .in {color: #4ADE80;}
+.pm-lineup-chg {margin-top: 8px; font-size: 12.5px; color: #FFD166;}
+.pm-lineup-chg.quiet {color: #9BAAC2;}
+.pm-lineup-win {color: #9BAAC2; font-size: 12px; margin-top: 4px;}
+.st-key-pm_lineup_bar_explore button, .st-key-pm_lineup_bar_research button {min-height: 44px;}
 .pm-empty {background: linear-gradient(180deg, #142038 0%, #0C1425 100%);
   border: 1px dashed rgba(148,178,224,.35); border-radius: 18px;
   padding: 18px 14px; color: #9BAAC2; display: flex; flex-direction: column; gap: 4px;}
@@ -2328,6 +2430,9 @@ CSS = """
 .br span:first-child {overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
 @media (min-width: 800px) {
   .pm-kpis {grid-template-columns: repeat(5, minmax(0, 1fr));}
+}
+@media (max-width: 640px) {
+  .pm-lineup-teams {grid-template-columns: 1fr;}
 }
 @media (max-width: 700px) {
   .st-key-pm_grid [data-testid="stHorizontalBlock"] {flex-direction: column !important;}
