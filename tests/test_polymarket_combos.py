@@ -1,8 +1,6 @@
 """Parlay slip toggle and Polymarket US combo matching, create, and fallback."""
 import os
 
-import pytest
-
 import polymarket_combos as px
 
 
@@ -335,9 +333,11 @@ def test_app_wires_the_button_settings_and_slip():
 
 
 def test_ed25519_headers_verify():
-    pytest.importorskip("cryptography")
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ed25519
+    except ImportError:
+        return
     import base64
-    from cryptography.hazmat.primitives.asymmetric import ed25519
     key = ed25519.Ed25519PrivateKey.generate()
     raw = key.private_bytes_raw()
     secret = base64.b64encode(raw).decode()
