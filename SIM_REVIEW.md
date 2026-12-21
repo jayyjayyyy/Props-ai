@@ -1267,3 +1267,51 @@ What was tried and dropped, 8 dates, about 60 games, 400–450 runs, judged on t
 - Overtime points per team. 2025-26 linescores: 54 overtime games in 1,231 (4.4%), 25.2 points for both teams together (12.6 each; the median game was 11.3 each). The sim adds 10.5. Trying 12.6 improved total CRPS on 5 of 8 dates (10.924 to 10.916) and made points CRPS worse on 6 of 8. 8 and 14 were no better. 10.5 stays.
 
 The gap versus Kalshi is the unblended sim's 15-to-19-point miss against a sharp price, not a totals formula that is systematically high, low, or much too narrow. When a line is up, the app already puts 80% of the weight on it. That is the number that should be compared with the ask, and on this slice it is within 0.003 Brier of the ask.
+
+## Dec 21 2026, evening: where the prop error still is
+
+Walk-forward reliability, several lines per player so some chances land in the 65–90% zone Justin bets. Predicted chance minus how often it happened. A negative gap means the sim was too sure.
+
+NBA, 8 dates, 400 runs, rotation players (18+ minutes):
+
+| Stat | 65–80% pred / hit (n) | 80–90% pred / hit (n) |
+|---|---|---|
+| Points | 0.730 / 0.732 (1,111) | 0.843 / 0.816 (543) |
+| Rebounds | 0.731 / 0.730 (533) | 0.849 / 0.855 (400) |
+| Assists | 0.746 / 0.765 (251) | 0.849 / 0.884 (318) |
+| Threes | 0.765 / 0.744 (39) | 0.854 / 0.854 (192) |
+| Pts+Reb+Ast | 0.718 / 0.725 (1,309) | 0.831 / 0.789 (246) |
+
+Points and the combo are about 3–4 points too sure in the 80–90% band. Assists are about 3 points too shy there, and 4 points too shy at 35–50% (n=624). Rebounds and threes are on the number.
+
+NHL, 5 dates, 500 runs, skaters at 12+ minutes:
+
+| Stat | The band that matters | Pred / hit |
+|---|---|---|
+| Points, 50–65% (stars clearing 0.5) | n=340 | 0.556 / 0.491 |
+| Saves, 65–80% | n=137 | 0.733 / 0.708 |
+| Saves, 80–90% | n=117 | 0.843 / 0.821 |
+| Shots, 80–90% | n=334 | 0.868 / 0.856 |
+
+Team shots in the sim were 27.22 against 27.54 in the box score. The shot total already matches. The points miss changes sign by date: on 20 Nov 2025 the sim said a point 0.386 and it happened 0.283; on 8 Dec 2026 it said 0.390 and it happened 0.451. That is the season moving, not a knob.
+
+NFL, nine weeks (2025 weeks 8, 11, 13, 16 and 2026 weeks 6, 9, 11, 13, 15), 350 runs. A thinner five-week slice had said lead backs were 10% low; this one does not.
+
+| | 2025 level | 2026 level |
+|---|---|---|
+| RB, 10+ carries, rush yards | −0.3% (n=112) | +3.9% (n=138) |
+| QB pass yards | +2.6% | +2.0% |
+| WR/TE, 6+ targets, yards | +9.6% | +2.5% |
+| WR/TE catches | +3.3% | +4.9% |
+
+### Tried from that breakdown, not kept
+
+**More bad NBA scoring nights** (`ptsLean` 0.20 to 0.28 and 0.35). Seven dates held out of the first table. Points Brier improved on 4 of 7 at 0.28 and 2 of 7 at 0.35. Points CRPS improved on 1 of 7 and 0 of 7. The 65–90% gap did not get smaller. 0.20 stays.
+
+**A wider NBA points night** (shape 11 to 9 and to 8). Five dates. Brier improved on 2 of 5 either way. CRPS improved on 1 of 5 and 2 of 5. The 80–90% gap moved the wrong way as often as the right way. Shape 11 stays.
+
+**A higher NBA assist mean** (3% and 5%). Eight dates. Assist Brier improved on 2 of 8 at both. Assist CRPS on 3 of 8. Pts+Reb+Ast did not improve enough to pay for that. The mean stays.
+
+**A lower NHL goal level** (`goalLvl` 0.95 to 0.93 and 0.91). Five dates. Goal Brier improved on 1 of 5 and 2 of 5. Point Brier on 2 of 5 both times. Cutting goals made the cold dates worse and barely touched the hot ones. 0.95 stays.
+
+**Extra noise on NHL saves** (1.2 and 2.0 saves). Seven dates. Save CRPS improved on 1 of 7 at both. The 65–90% gap did not tighten. Saves stay as the shot model draws them.
