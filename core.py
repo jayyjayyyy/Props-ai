@@ -3300,7 +3300,9 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                     mlb_props.prop_checks(rs, ctx.get(rs[0]["event_id"], {}),
                                           rs[0].get("home", ""), rs[0].get("away", ""))
                     continue
-                __import__('bsim.engine', fromlist=['prop_checks']).prop_checks(sport, rs, rs[0].get("home", ""), rs[0].get("away", ""))
+                __import__('bsim.engine', fromlist=['prop_checks']).prop_checks(
+                    sport, rs, rs[0].get("home", ""), rs[0].get("away", ""),
+                    ctx=ctx.get(rs[0]["event_id"], {}))
             except Exception as _exc:
                 log_fail("core", _exc)
                 continue

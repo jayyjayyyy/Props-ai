@@ -5,7 +5,7 @@ so the difference is what his absence does to the total and to each teammate's (
 Questionable players get the reverse: what changes if he sits. Matchups are read off the team ratings."""
 import numpy as np
 
-from . import dfs, engine, nfl, splits
+from . import dfs, engine, nfl, nhl, splits
 from .common import norm, over_prob
 
 RUNS = 3000
@@ -131,9 +131,12 @@ def _matchups(sport, D, g, R):
     return notes
 
 
-def game_report(sport, D, g, L=None, rows=None):
+def game_report(sport, D, g, L=None, rows=None, ctx=None, home_name=None, away_name=None):
     L = L or {}
-    R0 = engine.run(sport, D, g, L, n=RUNS)
+    goalie = None
+    if sport == "NHL":
+        goalie = nhl.starters_from_context(D, g, ctx, home_name, away_name) or (g or {}).get("goalie_ids")
+    R0 = engine.run(sport, D, g, L, n=RUNS, goalie=goalie)
     base, (h0, a0) = _means(R0), _team_pts(R0)
     out_base = {}
     for t in (g["away"], g["home"]):
@@ -144,14 +147,14 @@ def game_report(sport, D, g, L=None, rows=None):
                 out_base[p["id"]] = bool(p.get("out"))
     inj = []
     for t, p, status in _fresh_outs(sport, D, g):
-        R1 = engine.run(sport, D, g, L, n=RUNS, out={**out_base, p["id"]: False})
+        R1 = engine.run(sport, D, g, L, n=RUNS, out={**out_base, p["id"]: False}, goalie=goalie)
         h1, a1 = _team_pts(R1)
         inj.append({"team": t, "name": p["n"], "status": status, "total": (h0 + a0) - (h1 + a1),
                     "team_pts": (h0 - h1) if t == g["home"] else (a0 - a1),
                     "moves": _diff(base, _means(R1), sport, p["id"])})
     qs = []
     for t, p, status in _questionable(sport, D, g):
-        R1 = engine.run(sport, D, g, L, n=RUNS, out={**out_base, p["id"]: True})
+        R1 = engine.run(sport, D, g, L, n=RUNS, out={**out_base, p["id"]: True}, goalie=goalie)
         h1, a1 = _team_pts(R1)
         qs.append({"team": t, "name": p["n"], "status": status, "total": (h1 + a1) - (h0 + a0),
                    "team_pts": (h1 - h0) if t == g["home"] else (a1 - a0),

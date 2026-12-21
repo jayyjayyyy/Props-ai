@@ -7453,7 +7453,9 @@ def sim_game(sport, D):
                       if x.get("id") is not None and ui_guard.text(x.get("n"))]
                 gl = list({str(x["id"]): x for x in gl}.values())[:20]
                 if gl:
-                    starter = bsim.nhl.starter(D, t, g)
+                    named = (g.get("goalie_ids") or {}).get(t)
+                    named_g = next((x for x in gl if str(x.get("id")) == str(named)), None) if named else None
+                    starter = named_g or bsim.nhl.starter(D, t, g)
                     starter_id = starter.get("id") if isinstance(starter, dict) else None
                     goalie_ids = [x["id"] for x in gl]
                     default_id = starter_id if starter_id in goalie_ids else goalie_ids[0]

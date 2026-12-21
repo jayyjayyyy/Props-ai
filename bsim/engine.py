@@ -147,6 +147,8 @@ def run(sport, D, g, L=None, n=8000, mkt=None, out=None, goalie=None, weather=No
             g2["spread"] = L["spread"]
         has = L.get("tot") is not None and (sport == "NHL" or L.get("spread") is not None)
         mod = nba if sport == "NBA" else nhl
+        if sport == "NHL" and not goalie:
+            goalie = g2.get("goalie_ids") or None
         kw = {"goalie": goalie, "qMix": True} if sport == "NHL" else {"qMix": True}
         R = mod.simulate(D, g2, n=n, seed=seed, out=out, mw=mkt if has else 0, **kw)
         hw, aw = int(np.sum(R["margin"] > 0)), int(np.sum(R["margin"] < 0))
@@ -199,7 +201,7 @@ SIM_VERSION = {"NBA": getattr(nba, "VERSION", 1), "NHL": getattr(nhl, "VERSION",
 
 
 # ---- Better Bets: the full-roster sim as a check on every player prop the board has
-def prop_checks(sport, rows, home_name, away_name, n=FIRST_RUNS, deep=DEEP_RUNS):
+def prop_checks(sport, rows, home_name, away_name, n=FIRST_RUNS, deep=DEEP_RUNS, ctx=None):
     """Adds r['rsim'] = {prob (this bet's side, %), median, runs} for player props the sim covers.
     Board pulls run FIRST_RUNS (10k) per game; if any prop is a close call at its price
     (common.close_call), the game is re-run DEEP_RUNS (100k) and those props are priced off
@@ -217,6 +219,11 @@ def prop_checks(sport, rows, home_name, away_name, n=FIRST_RUNS, deep=DEEP_RUNS)
     if not g:
         return 0
     L = lines_from_rows(rows, home_name)
+    goalie = None
+    if sport == "NHL":
+        # ESPN's confirmed/probable starter, mapped onto the sim's goalie id.
+        # Falls through to the goalie_ids stamped at load when the board has none.
+        goalie = nhl.starters_from_context(D, g, ctx, home_name, away_name) or g.get("goalie_ids")
 
     def price(R, todo):
         by = {}
@@ -253,8 +260,8 @@ def prop_checks(sport, rows, home_name, away_name, n=FIRST_RUNS, deep=DEEP_RUNS)
             priced.append(r)
         return priced
 
-    priced = price(run(sport, D, g, L, n=n), rows)
+    priced = price(run(sport, D, g, L, n=n, goalie=goalie), rows)
     close = [r for r in priced if close_call(r["rsim"]["prob"] / 100, r.get("price"))]
     if close and deep > n:
-        price(run(sport, D, g, L, n=deep), close)
+        price(run(sport, D, g, L, n=deep, goalie=goalie), close)
     return len(priced)
