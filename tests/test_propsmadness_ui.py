@@ -308,3 +308,228 @@ def test_kalshi_ask_fee_and_net_edge():
     assert "Opp Swayman · Probable" in blob
     assert "IR / Out" in blob
     assert "Starter lift" in blob and "Lineup confirmed" in blob and "Late scratch" in blob
+
+
+def test_quick_filters_follow_gate_goalie_lineup_and_kalshi_signals():
+    rows = pm.sample_slate()
+    gates = pm.filter_board(rows, five_gate=True)
+    assert gates
+    assert all(pm.passes_five_gates(c["row"]) for c in gates)
+    blocked = {"RJ Barrett", "Auston Matthews", "Joonas Korpisalo", "Giannis Antetokounmpo"}
+    assert blocked.isdisjoint({c["row"]["selection"] for c in gates})
+    # A missing gate, or any gate that is not pass, is not a 5-gate play.
+    assert pm.passes_five_gates({}) is False
+    assert pm.passes_five_gates({"gates": {"Lineup": ("pass", ""), "Price": ("fail", "")}}) is False
+
+    confirmed = pm.filter_board(rows, confirmed=True)
+    names = {c["row"]["selection"] for c in confirmed}
+    assert names == {"Connor McDavid", "Jayson Tatum", "Nikola Jokic"}
+    assert all(pm.confirmed_listing(c["row"]) for c in confirmed)
+    probable = next(r for r in rows if r["selection"] == "Auston Matthews")
+    scratched = next(r for r in rows if r["selection"] == "Giannis Antetokounmpo")
+    assert pm.confirmed_listing(probable) is False
+    assert pm.confirmed_listing(scratched) is False
+
+    plus = pm.filter_board(rows, kalshi_ev=True)
+    assert plus
+    assert all(pm.kalshi_plus(c["row"], c["sim"]) for c in plus)
+    short = {"selection": "A", "market": "Points", "side": "Over", "point": 10,
+             "price": -110, "sport": "NBA", "sim": {"prob": 40},
+             "kalshi": {"ask_cents": 70, "action": "YES"}}
+    rich = dict(short, sim={"prob": 80})
+    assert pm.filter_board([short], kalshi_ev=True) == []
+    assert pm.kalshi_plus(rich)
+    assert pm.filter_board([rich], kalshi_ev=True)
+    # Chips stack with the league filter.
+    nba = pm.filter_board(rows, league="NBA", confirmed=True)
+    assert nba and all(c["row"]["sport"] == "NBA" for c in nba)
+    assert all(c["row"]["selection"] != "Connor McDavid" for c in nba)
+    labels = [label for _, label in pm.QUICK_FILTERS]
+    assert labels == ["5-Gate plays", "Confirmed goalies / lineups", "+EV Kalshi"]
+
+
+def test_active_filter_count_ignores_defaults_and_search():
+    assert pm.active_filter_count() == 0
+    assert pm.active_filter_count(league="All", window="L10", min_hit=0, grade="Any",
+                                  odds="Any", sort="Hit rate", favorites_only=False,
+                                  query="tatum") == 0
+    assert pm.active_filter_count(league="NBA", grade="A or better") == 2
+    assert pm.active_filter_count(window="L5", odds="Plus money", favorites_only=True) == 3
+    assert pm.active_filter_count(min_hit=60, sort="Sim edge") == 2
+    assert pm.active_filter_count(query="mcdavid") == 0
+
+
+def test_profit_svg_has_axes_fill_baseline_and_callouts():
+    stats = pm.tracker_stats(pm.sample_bets())
+    curve = stats["curve"]
+    svg = pm.profit_svg(curve)
+    assert svg.startswith('<div class="pm-profit">')
+    height = int(svg.split('viewBox="0 0 360 ')[1].split('"')[0])
+    assert height > 92
+    assert "#131B2E" in svg and "#0B1020" in svg and "#F5B731" in svg
+    assert 'class="zero"' in svg
+    assert "$0" in svg
+    assert pm._money(max(curve)) in svg
+    assert pm._money(min(curve)) in svg
+    assert "$+" not in svg and "$-" not in svg
+    assert svg.count('class="bet"') == len(curve)
+    assert "Bet 1 ·" in svg and f"Bet {len(curve)} ·" in svg
+    assert 'class="xlab"' in svg and ">1</text>" in svg and f">{len(curve)}</text>" in svg
+    assert 'class="fill"' in svg
+    assert 'class="call"' in svg
+    mixed = pm.profit_svg([12.5, -4.0, 3.0, -8.25])
+    assert mixed.count('class="fill"') >= 2
+    assert "#10E8A0" in mixed and "#FF5C7C" in mixed
+    assert pm.profit_svg([1]) == ""
+    assert pm.profit_svg([]) == ""
+    title = pm.research_bar_title(
+        {"selection": "Jayson Tatum", "side": "Over", "point": 27.5, "market": "Points"}, 28)
+    assert title == "Jayson Tatum · Over 28 Points"
+
+
+def test_explore_mobile_flow_is_wired_in_the_handlers():
+    app = _src("app.py")
+    css = pm.CSS
+    opened = app[app.index("def _pm_open_row"):app.index("def _pm_close_row")]
+    closed = app[app.index("def _pm_close_row"):app.index("def _pm_track_row")]
+    assert "pm_scroll_top" in opened and "pm_scroll_top" in closed
+    assert "scrollTop" in app and "stMain" in app
+    research = app[app.index("def _pm_research"):app.index("def _pm_tracker")]
+    assert "pm_backbar" in research and "← Board" in research
+    assert "research_bar_title" in research
+    filters = app[app.index("def _pm_filters"):app.index("def _pm_quick")]
+    assert "st.popover" in filters and "Filters ({active})" in filters
+    assert "active_filter_count" in filters and "_pm_filter_fields" in filters
+    board = app[app.index("def _pm_board"):app.index("def _pm_nudge_line")]
+    assert "_pm_quick()" in board and "QUICK_FILTERS" in app
+    assert "five_gate" in board and "confirmed" in board and "kalshi_ev" in board
+    assert "max-content" in css and "pm_backbar" in css and "pm-profit" in css
+    assert "flex: 1 1 0" not in css
+
+
+def test_live_board_context_renders_goalie_and_starter_badges():
+    """Live rows have no ctx. The board stores it beside them, keyed the way core.game_context does."""
+    import core
+    from names import player_key
+
+    app = _src("app.py")
+    live = app[app.index("def _pm_live_rows"):app.index("_PM_LABELS")]
+    assert "attach_board_context" in live
+
+    eid = "live-nhl"
+    info = {
+        "probables": {"Boston Bruins": "Jeremy Swayman", "Toronto Maple Leafs": "Joseph Woll"},
+        "probable_ids": {
+            core.tkey("Boston Bruins"): {"id": "1", "name": "Jeremy Swayman"},
+            core.tkey("Toronto Maple Leafs"): {"id": "2", "name": "Joseph Woll"},
+        },
+        "probable_status": {
+            core.tkey("Boston Bruins"): "probable",
+            core.tkey("Toronto Maple Leafs"): "confirmed",
+        },
+        "abbr": {
+            core.tkey("Boston Bruins"): "BOS",
+            core.tkey("Toronto Maple Leafs"): "TOR",
+        },
+    }
+    board = {eid: info}
+    pastrnak = {
+        "sport": "NHL", "selection": "David Pastrnak", "market": "Shots on Goal",
+        "team": "BOS", "home": "Boston Bruins", "away": "Toronto Maple Leafs",
+        "game": "Toronto Maple Leafs @ Boston Bruins", "event_id": eid,
+        "side": "Over", "point": 3.5, "price": -110,
+    }
+    assert "ctx" not in pastrnak
+    wired = pm.attach_board_context(pastrnak, board)
+    assert "ctx" not in pastrnak and wired is not pastrnak
+    wired["ctx"]["probable_ids"]["extra"] = {"name": "Nobody"}
+    assert "extra" not in info["probable_ids"]
+    badge = pm.goalie_badge(wired)
+    assert badge["label"] == "Opp Woll · Confirmed" and badge["tone"] == "go"
+    card = pm.card_html(pm.prepare(wired))
+    assert "Opp Woll · Confirmed" in card and "pm-pill go" in card
+    matthews = pm.attach_board_context({
+        "sport": "NHL", "selection": "Auston Matthews", "market": "Shots on Goal",
+        "team": "TOR", "home": "Boston Bruins", "away": "Toronto Maple Leafs",
+        "game": "Toronto Maple Leafs @ Boston Bruins", "event_id": eid,
+        "side": "Over", "point": 3.5, "price": -115,
+    }, board)
+    assert pm.goalie_badge(matthews)["label"] == "Opp Swayman · Probable"
+
+    # IR on the opposing goalie still wins over a confirmed listing.
+    ir_info = dict(info, goalies=[{
+        "name": "Jeremy Swayman", "team": "Boston Bruins",
+        "status": "confirmed", "out": True, "inj": "Injured Reserve",
+    }])
+    ir_row = pm.attach_board_context(
+        {k: v for k, v in matthews.items() if k != "ctx"}, {eid: ir_info})
+    assert "IR / Out" in pm.goalie_badge(ir_row)["label"]
+
+    # Nickname-only maps: multi-word keys, no full-name probables, no preattached ctx.
+    nick_eid = "live-nick"
+    nick = {
+        "probable_ids": {
+            "golden knights": {"name": "Adin Hill"},
+            "blue jackets": {"name": "Elvis Merzlikins"},
+            "red wings": {"name": "Cam Talbot"},
+            "maple leafs": {"name": "Joseph Woll"},
+            "utah hockey club": {"name": "Karel Vejmelka"},
+            "avalanche": {"name": "Alexandar Georgiev"},
+        },
+        "probable_status": {
+            "golden knights": "confirmed", "blue jackets": "probable",
+            "red wings": "confirmed", "maple leafs": "confirmed",
+            "utah hockey club": "confirmed", "mammoth": "confirmed",
+            "avalanche": "confirmed",
+        },
+        "abbr": {
+            core.tkey("Vegas Golden Knights"): "VGK",
+            core.tkey("Columbus Blue Jackets"): "CBJ",
+            core.tkey("Detroit Red Wings"): "DET",
+            core.tkey("Toronto Maple Leafs"): "TOR",
+            core.tkey("Utah Hockey Club"): "UTA",
+            core.tkey("Colorado Avalanche"): "COL",
+        },
+    }
+    vegas = pm.attach_board_context({
+        "sport": "NHL", "selection": "Jack Eichel", "market": "Shots on Goal",
+        "team": "VGK", "home": "Columbus Blue Jackets", "away": "Vegas Golden Knights",
+        "game": "Vegas Golden Knights @ Columbus Blue Jackets", "event_id": nick_eid,
+        "side": "Over", "point": 3.5, "price": -110,
+    }, {nick_eid: nick})
+    assert pm.goalie_badge(vegas)["label"] == "Opp Merzlikins · Probable"
+    wings = pm.attach_board_context({
+        "sport": "NHL", "selection": "Dylan Larkin", "market": "Points",
+        "team": "DET", "home": "Toronto Maple Leafs", "away": "Detroit Red Wings",
+        "event_id": nick_eid, "side": "Over", "point": 0.5, "price": -120,
+    }, {nick_eid: nick})
+    assert pm.goalie_badge(wings)["label"] == "Opp Woll · Confirmed"
+    # Odds say Mammoth; the board key is still "utah hockey club" / tkey "club".
+    utah = pm.attach_board_context({
+        "sport": "NHL", "selection": "Clayton Keller", "market": "Points",
+        "team": "UTA", "home": "Colorado Avalanche", "away": "Utah Mammoth",
+        "event_id": nick_eid, "side": "Over", "point": 0.5, "price": -110,
+    }, {nick_eid: nick})
+    assert pm.goalie_badge(utah)["label"] == "Opp Georgiev · Confirmed"
+    # The whole {event_id: info} map, not the inner dict, still resolves.
+    wrapped = dict(vegas)
+    wrapped["ctx"] = {nick_eid: nick}
+    assert pm.goalie_badge(wrapped)["label"] == "Opp Merzlikins · Probable"
+
+    nba_eid = "live-nba"
+    lineup = {player_key("Jayson Tatum"): {"starter": True, "active": True, "did_not_play": False}}
+    tatum = {
+        "sport": "NBA", "selection": "Jayson Tatum", "market": "Points",
+        "team": "BOS", "home": "Boston Celtics", "away": "Denver Nuggets",
+        "game": "Denver Nuggets @ Boston Celtics", "event_id": nba_eid,
+        "side": "Over", "point": 27.5, "price": -115,
+    }
+    assert "ctx" not in tatum
+    nba = pm.attach_board_context(tatum, {nba_eid: {"lineup": lineup}})
+    assert "ctx" not in tatum
+    assert pm.lineup_badge(nba)["label"] == "Starter lift"
+    assert pm.lineup_badge(nba)["tone"] == "go"
+    html = pm.card_html(pm.prepare(nba))
+    head = pm.research_head(nba, nba["point"], {"hits": 6, "n": 10, "rate": 0.6})
+    assert "Starter lift" in html and "pm-pill go" in html
+    assert "Starter lift" in head

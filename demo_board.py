@@ -103,6 +103,7 @@ def _row(**extra):
         "recent_rate": 0.7,
         "alerts": "",
         "alt": False,
+        "sample": True,
         "verdict": "PLAY",
         "units": 1.5,
         "lean": "Solid play",
@@ -237,6 +238,7 @@ def game(mode="board"):
         "credits": 0,
         "openers": when,
         "inj": [],
+        "sample": True,
     }
 
 

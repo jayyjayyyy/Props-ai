@@ -353,39 +353,83 @@ def match_goalie(lst, info):
     return None
 
 
+def _context_keys(name, abbr):
+    """Full name, abbreviation, ``core.tkey`` nickname, and multi-word nickname.
+
+    Both Utah names share ``UTA``, so a board keyed ``club`` still matches a
+    game labeled Mammoth, and the reverse.
+    """
+    keys = []
+
+    def add(key):
+        key = " ".join(str(key or "").split())
+        if key and key not in keys:
+            keys.append(key)
+
+    if abbr:
+        add(abbr)
+        add(str(abbr).lower())
+    names = []
+    if name:
+        names.append(name)
+    if abbr:
+        for full, ab in TEAMS.items():
+            if ab == abbr and full not in names:
+                names.append(full)
+    try:
+        from names import team_match_keys
+    except Exception:
+        team_match_keys = lambda s: [str(s or "").lower()]
+    try:
+        from core import tkey
+    except Exception:
+        tkey = None
+    for nm in names:
+        for key in team_match_keys(nm):
+            add(key)
+        if tkey is not None:
+            add(tkey(nm))
+    return keys
+
+
 def starters_from_context(D, g, ctx, home_name=None, away_name=None):
     """``{team abbr: sim goalie id}`` from ESPN ``probable_ids`` / ``probable_status``.
 
-    Confirmed and probable starters are both named. An out, IR or suspended goalie
-    is left unset so ``starter_mixture`` draws the next healthy goalie. Returns None
-    when the context names nobody the sim can use.
+    Confirmed and probable starters are both named. Keys may be the full team
+    name, the sim abbreviation, or the board nickname (``core.tkey``, including
+    multi-word nicknames such as ``maple leafs`` and ``golden knights``). An
+    out, IR or suspended goalie is left unset so ``starter_mixture`` draws the
+    next healthy goalie. Returns None when the context names nobody the sim
+    can use.
     """
     ctx = ctx or {}
     pids = ctx.get("probable_ids") or {}
     if not pids or not g:
         return None
-    status = {str(k): str(v or "").lower() for k, v in (ctx.get("probable_status") or {}).items()}
-    try:
-        from names import team_name_key
-    except Exception:
-        team_name_key = lambda s: str(s or "").lower()
-    named = []
-    if home_name and g.get("home"):
-        named.append((team_name_key(home_name), g["home"]))
-    if away_name and g.get("away"):
-        named.append((team_name_key(away_name), g["away"]))
-    for ab in (g.get("home"), g.get("away")):
-        if ab and (ab in pids or ab in status):
-            named.append((ab, ab))
+    pids_l = {str(k).strip().lower(): v for k, v in pids.items()}
+    status_l = {str(k).strip().lower(): str(v or "").strip().lower()
+                for k, v in (ctx.get("probable_status") or {}).items()}
+    sides = []
+    if g.get("home"):
+        sides.append((g["home"], home_name))
+    if g.get("away"):
+        sides.append((g["away"], away_name))
     goalie, seen = {}, set()
-    for tk, ab in named:
+    for ab, name in sides:
         if not ab or ab in seen:
             continue
-        st = status.get(tk) or ""
-        if st and st not in ("confirmed", "probable"):
-            continue
-        info = pids.get(tk)
+        keys = _context_keys(name, ab)
+        info = None
+        for tk in keys:
+            cand = pids_l.get(str(tk).strip().lower())
+            if isinstance(cand, dict):
+                info = cand
+                break
         if not isinstance(info, dict):
+            continue
+        # Any alias marked out, IR, or suspended hides a confirmed key for the same team.
+        if any(status_l.get(str(tk).strip().lower(), "") not in ("", "confirmed", "probable")
+               for tk in keys):
             continue
         gid = match_goalie((D.get("goalies") or {}).get(ab) or [], info)
         if gid is not None:

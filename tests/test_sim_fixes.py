@@ -147,7 +147,7 @@ def test_espn_ir_and_suspension_are_out():
 def test_confirmed_goalie_is_wired_into_prop_checks_and_the_report():
     from unittest.mock import patch
     from names import team_name_key
-    from bsim import data, engine, report
+    from bsim import engine, report
     bos, tor = team_name_key("Boston Bruins"), team_name_key("Toronto Maple Leafs")
     D = {"games": [{"id": "1", "home": "BOS", "away": "TOR", "day": "2026-12-21",
                     "hrest": 2, "arest": 2}],
@@ -187,6 +187,93 @@ def test_confirmed_goalie_is_wired_into_prop_checks_and_the_report():
         report.game_report("NHL", D, D["games"][0], ctx=ctx,
                            home_name="Boston Bruins", away_name="Toronto Maple Leafs")
     assert seen["goalie"]["BOS"] == "99"
+
+
+def test_board_nickname_keys_drive_starters_checks_and_report():
+    """Board goalie maps are keyed by core.tkey, not the full team name."""
+    import core
+    from unittest.mock import patch
+    from names import team_match_keys
+    from bsim import engine, report
+
+    by_ab = {}
+    for name, ab in nhl.TEAMS.items():
+        keys = {k.lower() for k in team_match_keys(name)}
+        keys.add(str(core.tkey(name)).lower())
+        keys.add(ab.lower())
+        by_ab.setdefault(ab, set()).update(keys)
+    abbrs = list(by_ab)
+    for i, a in enumerate(abbrs):
+        for b in abbrs[i + 1:]:
+            overlap = by_ab[a] & by_ab[b]
+            assert not overlap, (a, b, overlap)
+
+    goalies = {ab: [{"id": ab, "n": f"Starter {ab}", "recent": 6}] for ab in by_ab}
+    bare = {"goalies": goalies}
+    for name, ab in nhl.TEAMS.items():
+        away = "BOS" if ab != "BOS" else "TOR"
+        g = {"home": ab, "away": away}
+        words = name.lower().replace(".", "").split()
+        for key in (core.tkey(name), " ".join(words[-2:])):
+            ctx = {"probable_ids": {key: {"id": "espn", "name": f"Starter {ab}"}},
+                   "probable_status": {key: "confirmed"}}
+            got = nhl.starters_from_context(bare, g, ctx, name, None)
+            assert got == {ab: ab}, (name, key, got)
+
+    # ESPN still says Hockey Club; the odds feed says Mammoth. Same starter.
+    utah = {"home": "UTA", "away": "COL"}
+    club = core.tkey("Utah Hockey Club")
+    ctx = {"probable_ids": {club: {"name": "Starter UTA"}},
+           "probable_status": {club: "confirmed"}}
+    assert nhl.starters_from_context(
+        bare, utah, ctx, "Utah Mammoth", "Colorado Avalanche") == {"UTA": "UTA"}
+    ctx = {"probable_ids": {"utah hockey club": {"name": "Starter UTA"}},
+           "probable_status": {"mammoth": "probable"}}
+    assert nhl.starters_from_context(
+        bare, utah, ctx, "Utah Hockey Club", None) == {"UTA": "UTA"}
+    # An IR status on the nickname leaves that goalie unset even if he is healthy in the list.
+    ir_only = {"probable_ids": {"golden knights": {"name": "Starter VGK"}},
+               "probable_status": {"golden knights": "injured reserve"}}
+    assert nhl.starters_from_context(
+        bare, {"home": "VGK", "away": "BOS"}, ir_only, "Vegas Golden Knights", None) is None
+
+    D = {"games": [{"id": "1", "home": "BOS", "away": "TOR", "hrest": 2, "arest": 2}],
+         "goalies": {"BOS": [{"id": "99", "n": "Jeremy Swayman", "recent": 8, "svp": 0.915},
+                             {"id": "100", "n": "Joonas Korpisalo", "recent": 1, "svp": 0.890, "out": True}],
+                     "TOR": [{"id": "77", "n": "Joseph Woll", "recent": 6, "svp": 0.910}]},
+         "players": {"BOS": [], "TOR": []},
+         "teams": {t: {"sf": 1, "sa": 1, "sh": 0.1, "off": 0, "def": 0, "pace": 100}
+                   for t in ("BOS", "TOR")},
+         "lg": {"poss": 100, "ppp": 1.1, "sh": 0.1, "gk": 0.1}}
+    # "bruins" is core.tkey; "maple leafs" is the multi-word nickname. Korpisalo is IR.
+    ctx = {"probable_ids": {"bruins": {"id": "100", "name": "Joonas Korpisalo"},
+                            "maple leafs": {"id": "espn-77", "name": "Joseph Woll"},
+                            "blue jackets": {"name": "Starter CBJ"},
+                            "red wings": {"name": "Starter DET"}},
+           "probable_status": {"bruins": "confirmed", "maple leafs": "probable",
+                               "blue jackets": "confirmed", "red wings": "confirmed"}}
+    assert nhl.starters_from_context(
+        D, D["games"][0], ctx, "Boston Bruins", "Toronto Maple Leafs") == {"TOR": "77"}
+    seen = {}
+
+    def fake_run(*a, **k):
+        seen["goalie"] = k.get("goalie")
+        return {"sport": "NHL", "sides": [
+            {"score": np.array([3.0]), "t": "BOS", "act": [], "stats": []},
+            {"score": np.array([2.0]), "t": "TOR", "act": [], "stats": []}],
+            "ph": 0.55, "pa": 0.45, "L": {}, "total": np.array([5.0]), "margin": np.array([1.0]),
+            "runs": 10, "matchup": {}, "poss": 100}
+
+    rows = [{"market": "Saves", "selection": "Joseph Woll", "side": "Over",
+             "point": 25.5, "price": -110, "prob": 50}]
+    with patch.object(engine.data, "load", lambda sport: D), patch.object(engine, "run", fake_run):
+        engine.prop_checks("NHL", rows, "Boston Bruins", "Toronto Maple Leafs", n=10, deep=10, ctx=ctx)
+    assert seen["goalie"] == {"TOR": "77"}
+    seen.clear()
+    with patch.object(report.engine, "run", fake_run):
+        report.game_report("NHL", D, D["games"][0], ctx=ctx,
+                           home_name="Boston Bruins", away_name="Toronto Maple Leafs")
+    assert seen["goalie"] == {"TOR": "77"}
 
 
 def test_posted_lineup_scratches_and_starters():

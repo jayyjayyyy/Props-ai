@@ -79,6 +79,102 @@ def recent_label(recent):
     return out + (f" · averaged {avg} per game" if avg else "")
 
 
+GATE_STATUS = {
+    "pass": "PASS", "fail": "FAIL", "pending": "PENDING",
+    "caution": "CAUTION", "na": "NO DATA",
+}
+# Words that tie a saved profile check to one of the five gates. A check
+# is shown under a gate only when its label actually contains one of these.
+_GATE_HINTS = {
+    "Lineup": ("lineup", "injury", "goalie", "starter", "questionable"),
+    "Price": ("price", "ev", "odds", "kalshi"),
+    "Matchup": ("matchup", "defense", "last 5", "last 10", "season", "head to head", "h2h", "opponent"),
+    "Situation": ("situation", "rest", "weather", "back-to-back", "b2b"),
+    "Risk": ("risk", "sample", "juice", "books disagree"),
+}
+
+
+def gate_status(pair):
+    """(status, reason) from a stored gate tuple. Missing gates are 'na'."""
+    if isinstance(pair, (list, tuple)) and pair:
+        status = str(pair[0] or "na").strip().lower()
+        reason = str(pair[1]).strip() if len(pair) > 1 and pair[1] else ""
+        if status not in GATE_STATUS:
+            status = "na"
+        return status, reason
+    return "na", ""
+
+
+def gate_explain(r, name):
+    """Plain-language lines for one gate, from data the engine already stored.
+
+    The first line is the gate's own reason. Later lines are numbers that
+    gate reads (EV, line move, rest, the risk list) when those fields are
+    present. Nothing is filled in when the row doesn't have it."""
+    r = r if isinstance(r, dict) else {}
+    gates = r.get("gates") if isinstance(r.get("gates"), dict) else {}
+    status, reason = gate_status(gates.get(name))
+    lines = [reason] if reason else []
+    if name == "Price":
+        move = ui_guard.finite(r.get("move_pp"), None)
+        if move is not None:
+            lines.append(
+                f"Line move is {move:+.0f} pts."
+                + (" The price gate fails when the line moves 3 pts or more against this side."
+                   if move <= -3 else ""))
+        edge = ui_guard.finite(r.get("edge_pp"), None)
+        if edge is not None:
+            vs = "vs the books" if r.get("edge_kind") == "model" else "vs the price"
+            lines.append(f"Edge {vs}: {edge:+.1f} pts.")
+        k = kalshi_quote(r)
+        if k:
+            action = str(k.get("action") or "YES").upper()
+            lines.append(f"Kalshi ask is {action} {int(k['ask_cents'])}¢.")
+    elif name == "Matchup":
+        form = r.get("form") if isinstance(r.get("form"), dict) else {}
+        defense = form.get("defense")
+        if isinstance(defense, str) and defense.strip() and defense.strip() not in reason:
+            lines.append(defense.strip())
+        model = r.get("model") if isinstance(r.get("model"), dict) else {}
+        proj = ui_guard.finite(model.get("proj"), None)
+        point = ui_guard.finite(r.get("point"), None)
+        if proj is not None and point is not None and f"{proj:g}" not in reason:
+            lines.append(f"Stats model projects {proj:g} against a {point:g} line.")
+    elif name == "Situation":
+        days = ui_guard.finite(r.get("rest_days"), None)
+        if days is not None:
+            lines.append(f"Rest days before this game: {days:g}.")
+        edge = ui_guard.finite(r.get("rest_edge"), None)
+        if edge is not None and edge != 0:
+            lines.append("Opponent is on a back-to-back, this side is rested."
+                         if edge > 0 else
+                         "This side is on a back-to-back.")
+    elif name == "Risk":
+        for item in r.get("risks") or []:
+            text = str(item).strip() if isinstance(item, str) else ""
+            if text and text not in reason and text not in lines:
+                lines.append(text)
+    hints = _GATE_HINTS.get(name, ())
+    for check in r.get("profile_checks") or []:
+        if not isinstance(check, dict):
+            continue
+        if check.get("status") not in ("fail", "pending", "caution"):
+            continue
+        label = str(check.get("label") or "").strip()
+        detail = str(check.get("detail") or "").strip()
+        if not label or not detail:
+            continue
+        low = label.lower()
+        if not any(h in low for h in hints):
+            continue
+        bit = f"{label}: {detail}"
+        if bit not in lines and detail not in reason:
+            lines.append(bit)
+    if not lines:
+        lines = ["No detail was saved for this gate."]
+    return status, lines[:8]
+
+
 def kalshi_quote(r):
     """The Kalshi contract on this row, or None when the price is a sportsbook."""
     k = r.get("kalshi") if isinstance(r, dict) else None

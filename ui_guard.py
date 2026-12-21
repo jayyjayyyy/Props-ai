@@ -78,6 +78,27 @@ def int_slider(value, lo, hi, default, step=1):
     return int(round(slider_value(value, lo, hi, default, step)))
 
 
+def line_bounds(default_line, vals=(), step=0.5, lo=0.5, hi_cap=400.0):
+    """Slider window for a prop line.
+
+    Starts at `lo`, stretches past the posted line and recent games so a
+    thumb has room to move, and snaps every edge to `step` (Streamlit
+    rejects an off-grid slider)."""
+    step = step or 0.5
+    default_line = slider_value(default_line, lo, hi_cap, lo, step)
+    nums = [default_line]
+    for v in vals or ():
+        n = finite(v, None)
+        if n is not None and n > 0:
+            nums.append(float(n))
+    peak = max(nums)
+    hi = min(hi_cap, max(peak * 1.75, default_line + 10.0, lo + 10.0))
+    hi = slider_value(hi, lo, hi_cap, lo + 10.0, step)
+    if hi <= lo:
+        hi = slider_value(lo + step * 4, lo, hi_cap, lo + step, step)
+    return lo, hi, default_line
+
+
 def choice(value, options, default=None):
     """value if it is still one of options, else default (or first/None)."""
     opts = list(options or [])
