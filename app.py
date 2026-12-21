@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -131,6 +131,7 @@ import appearance  # noqa: E402
 import demo_board  # noqa: E402
 import ui_propsmadness as pm_ui  # noqa: E402
 import polymarket_combos  # noqa: E402
+import prop_chat  # noqa: E402
 for _mod in (ui_auth, ui_panels, demo_board):
     try:
         if os.path.getmtime(_mod.__file__) > getattr(_mod, "LOADED_AT", 0):
@@ -8358,6 +8359,8 @@ def _pm_card_actions(card, sample, back="board"):
         d.button("✓ Parlay" if on_slip else "+ Parlay", key=f"pm_parlay_{kid}",
                  type="primary" if on_slip else "secondary", width="content",
                  on_click=_pm_toggle_parlay, args=(leg_key, row))
+    # One quiet button until opened, so the feed stays a list of props.
+    prop_chat.render(row, allow_live=not DEMO)
 
 
 def _pm_board(rows, sample, fav_only=False, back="board"):
@@ -8545,7 +8548,6 @@ def _pm_research(rows, row, sample, back=None):
                                 rest=rest, mate=mate, opp=opp)
     splits = venue != "All" or rest != "All" or mate != "All" or (bool(h2h) and window != "H2H")
     summary = pm_ui.window_summary(row, picked, line, window, row.get("side"), splits=splits)
-    st.markdown(pm_ui.research_head(row, line, summary), unsafe_allow_html=True)
     scratch = dict(row)
     scratch["pm_games"] = picked
     scratch["_posted_point"] = row.get("point")
@@ -8567,6 +8569,11 @@ def _pm_research(rows, row, sample, back=None):
     elif not posted:
         note = "Run the 100k sim to price this adjusted line."
     sim_p = pm_ui.as_percent(sim.get("prob")) if compare else None
+    st.markdown(pm_ui.research_head(row, line, summary), unsafe_allow_html=True)
+    # Right under the prop the research page is showing, above the chart.
+    prop_chat.render(
+        row, line=line, window=window, summary=summary,
+        sim=sim if compare else None, graded=graded, allow_live=not DEMO)
     with st.container(key="pm_split"):
         left, right = st.columns([1.25, 1])
         with left:

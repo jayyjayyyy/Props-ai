@@ -5217,22 +5217,29 @@ def gemini_models(client):
     return [m for m in dict.fromkeys(models) if m]
 
 
-def gemini(contents, system=None):
-    """Ask Gemini with Google Search grounding (falls back to no search). contents: a prompt string, or
-    a chat as [(role 'user'|'model', text), ...]."""
+def gemini(contents, system=None, search=True):
+    """Ask Gemini. contents: a prompt string, or a chat as [(role 'user'|'model', text), ...].
+
+    search=True (the default) tries Google Search grounding, then a plain call.
+    search=False stays on the prompt and does not look anything up.
+    """
     from google import genai
     from google.genai import types
     client = genai.Client(api_key=GEMINI_KEY)
     if not isinstance(contents, str):
         contents = [types.Content(role=r, parts=[types.Part(text=t)]) for r, t in contents]
-    search = types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())],
-                                         system_instruction=system)
+    search_cfg = types.GenerateContentConfig(
+        tools=[types.Tool(google_search=types.GoogleSearch())],
+        system_instruction=system) if search else None
     plain = types.GenerateContentConfig(system_instruction=system) if system else None
     # Google retires model names now and then. Try the one you set (GEMINI_MODEL secret), then
     # the current ones, and move on whenever a model is gone. Search grounding first, then plain.
+    # search=False never builds the search tool, so a prop chat cannot pull outside news.
+    configs = (search_cfg, plain) if search else (
+        plain if plain is not None else types.GenerateContentConfig(system_instruction=system),)
     err = None
     for m in gemini_models(client):
-        for c in (search, plain):
+        for c in configs:
             try:
                 resp = client.models.generate_content(model=m, contents=contents, **({"config": c} if c else {}))
                 if resp.text:
