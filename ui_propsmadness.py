@@ -2225,4 +2225,16 @@ CSS = """
 [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stColumn"]:not(:first-child) {
   flex: 1 1 0 !important; width: auto !important; min-width: 0 !important;}
 .st-key-pm_grid [class*="st-key-btnrow"] {margin-top: -4px; margin-bottom: 8px;}
+/* Ask AI sits under the prop. Closed it is one button; open, the chips,
+   field, and Send stay full-width 44px targets on a 390px phone. */
+[class*="st-key-askai_"] {margin: 2px 0 10px; max-width: 100%; min-width: 0;}
+[class*="st-key-askai_"] .stButton > button {
+  min-height: 44px !important; height: auto !important;
+  white-space: normal !important; padding: 8px 12px !important;}
+[class*="st-key-askai_"] .stButton > button p {
+  white-space: normal !important; line-height: 1.3 !important; overflow-wrap: anywhere;}
+[class*="st-key-askai_"] [data-testid="stTextInput"] input {min-height: 44px !important;}
+[class*="st-key-askai_"] [data-testid="stChatMessage"],
+[class*="st-key-askai_"] [data-testid="stMarkdown"] {
+  max-width: 100%; overflow-wrap: anywhere;}
 """

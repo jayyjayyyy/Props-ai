@@ -120,6 +120,7 @@ Optional **Variables**: `PULL_SPORTS` (default `NBA,NHL,NFL,MLB`; add `NCAAB,NCA
 - **Line movement** – opening vs current fair odds and lines (needs Supabase).
 - **Recent form** – each player's last 10 games vs the line (ESPN game logs).
 - **AI breakdown** – Gemini + Google Search for lineups, practice reports, sharp money, matchups.
+- **Ask AI** on each Explore card and on the Research view answers questions about that prop. It uses the same `GEMINI_API_KEY` (Streamlit secret or environment variable). With no key, in demo mode, or if Gemini doesn't answer, it answers from the prop's stored stats and 5-gate reasons.
 
 ## Track record (needs Supabase)
 Every pick shown is logged, auto-graded from ESPN final scores/box scores, and scored for
