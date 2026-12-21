@@ -2729,4 +2729,17 @@ CSS = """
 [data-testid="stMain"]:has(.pm) [data-testid="stVerticalBlock"],
 [data-testid="stMain"]:has(.pm) [data-testid="stVerticalBlockBorderWrapper"],
 [data-testid="stMain"]:has(.pm) .block-container {overflow: visible;}
+/* Ask AI sits under the prop. Closed it is one button; open, the chips,
+   field, and Send stay full-width 44px targets on a 390px phone.
+   Scoped to st-key-askai_ so the card star/research row keeps its own sizing. */
+[class*="st-key-askai_"] {margin: 2px 0 10px; max-width: 100%; min-width: 0;}
+[class*="st-key-askai_"] .stButton > button {
+  min-height: 44px !important; height: auto !important;
+  white-space: normal !important; padding: 8px 12px !important;}
+[class*="st-key-askai_"] .stButton > button p {
+  white-space: normal !important; line-height: 1.3 !important; overflow-wrap: anywhere;}
+[class*="st-key-askai_"] [data-testid="stTextInput"] input {min-height: 44px !important;}
+[class*="st-key-askai_"] [data-testid="stChatMessage"],
+[class*="st-key-askai_"] [data-testid="stMarkdown"] {
+  max-width: 100%; overflow-wrap: anywhere;}
 """
