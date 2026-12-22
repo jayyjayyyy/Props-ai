@@ -52,6 +52,29 @@ def test_mixed_parlay_stays_in_all_only():
     assert pm.filter_by_league([mixed, single], "All") == [mixed, single]
 
 
+def test_saved_ticket_with_a_top_level_sport_is_judged_by_its_legs():
+    mixed = {"sport": "NBA", "result": "win", "stake": 10, "price": 300,
+             "legs": [{"sport": "NBA"}, {"sport": "NHL"}]}
+    assert pm.bet_league(mixed) == ""
+    assert pm.filter_by_league([mixed], "NBA") == []
+    assert pm.bet_league(dict(mixed, legs=[{"sport": "NBA"}])) == "NBA"
+    # Older tickets saved no sport on the legs.
+    assert pm.bet_league(dict(mixed, legs=[{"label": "x"}])) == "NBA"
+
+
+def test_bankroll_chart_gets_each_bets_profit_not_the_running_total():
+    import bankroll
+    curve = bankroll.bankroll_curve(
+        [{"result": "win", "stake": 10, "price": 100, "created_at": "2026-12-01"},
+         {"result": "win", "stake": 20, "price": 100, "created_at": "2026-12-02"},
+         {"result": "loss", "stake": 5, "price": 100, "created_at": "2026-12-03"}], {"bankroll": 1000})
+    pts = curve["points"]
+    assert sum(b[1] - a[1] for a, b in zip(pts, pts[1:])) == curve["profit"] == 25
+    app = open(os.path.join(os.path.dirname(__file__), "..", "app.py"), encoding="utf-8").read()
+    part = app[app.index("def bankroll_record_section"):app.index("def bankroll_record_section") + 2600]
+    assert "now[1] - was[1]" in part and 'val - curve["start"]' not in part
+
+
 def test_filtered_record_win_pct_profit_units_roi_and_curve():
     book = _book()
     everything = pm.tracker_stats(book)

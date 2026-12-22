@@ -99,6 +99,82 @@ def test_summary_curve_is_monotone_and_labeled_for_every_stat():
     assert len(set(hits_at_anchor)) == 4
 
 
+def test_summary_passes_through_the_quoted_chance_at_the_posted_line():
+    # A rounded median on or beside the line used to throw the curve off its own number.
+    for median, prob, side, anchor in ((1, 50, "Over", 0.5), (1, 66.7, "Over", 1),
+                                       (29, 51, "Over", 27.5), (29, 35, "Over", 29.5),
+                                       (6, 58, "Under", 5.5)):
+        for extra in ({}, {"stat": "points", "sport": "NBA"}, {"stat": "assists", "sport": "NHL"}):
+            dist = dict({"kind": "summary", "median": median, "prob": prob,
+                         "side": side, "anchor": anchor}, **extra)
+            want = prob / 100 if side == "Over" else 1 - prob / 100
+            assert abs(ps.over_rate(dist, anchor) - want) < 1e-6, dist
+            _assert_monotone(dist, 0.0, 40.0)
+            assert ps.quote(dist, anchor)["mean"] == median
+
+
+def test_a_line_far_from_a_coin_flip_still_moves():
+    # 51% at 27.5 with a median of 29 once implied a 60-point spread.
+    dist = {"kind": "summary", "median": 29, "prob": 51, "side": "Over", "anchor": 27.5,
+            "stat": "points", "sport": "NBA"}
+    assert ps.over_rate(dist, 15.5) > 0.70
+    assert ps.over_rate(dist, 40.5) < 0.30
+
+
+def test_trials_use_the_sim_cards_calibration_and_summaries_do_not():
+    from bsim import dfs
+    values = _counts(27, seed=5)
+    packed = ps.bundle_from_stats({"pts": values})["points"]
+    assert packed["key"] == "pts"
+    raw = ps.quote(packed, 22.5)
+    card = ps.quote(packed, 22.5, calibrate=dfs.calibrate)
+    assert card["hit"] == dfs.calibrate(raw["hit"], "pts") != raw["hit"]
+    assert "same as the sim chance" in card["label"]
+    hits = [ps.quote(packed, x / 2, calibrate=dfs.calibrate)["hit"] for x in range(1, 100)]
+    assert all(a >= b for a, b in zip(hits, hits[1:]))
+    saved = {"kind": "summary", "median": 27, "prob": 60, "side": "Over", "anchor": 26.5}
+    assert abs(ps.quote(saved, 26.5, calibrate=dfs.calibrate)["hit"] - 0.60) < 1e-6
+
+
+def test_leagues_only_offer_stats_they_have():
+    ids = lambda sport: [s["id"] for s in ps.stats_for(sport)]
+    assert ids("NBA") == ["points", "assists", "rebounds", "threes"]
+    assert ids("NHL") == ["points", "assists"]
+    assert ids("NFL") == ids("MLB") == []
+
+
+def _app_function(name, **env):
+    import ast
+    path = os.path.join(os.path.dirname(__file__), "..", "app.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
+    exec(compile(ast.Module([node], []), path, "exec"), env)
+    return env[name]
+
+
+def test_capture_shares_one_lock_across_reruns_and_ignores_other_sessions():
+    import threading
+    import types
+    engine = types.SimpleNamespace(run=lambda who: {"who": who})
+    plain = engine.run
+    # Two reruns of app.py are two separate function objects.
+    first, second = _app_function("_capture_sim_run"), _app_function("_capture_sim_run")
+    seen = {}
+
+    def price():
+        engine.run("mine")
+        other = threading.Thread(target=lambda: engine.run("theirs"))
+        other.start()
+        other.join()
+        seen["nested"] = second(engine, lambda: engine.run("late"))
+        return 1
+    n, played = first(engine, price)
+    assert n == 1 and seen["nested"][1] is None
+    assert played["who"] != "theirs"
+    assert engine.run is plain
+    assert second(engine, lambda: engine.run("next"))[1] == {"who": "next"}
+
+
 def test_missing_sim_is_labeled_and_does_not_invent_a_percentage():
     for label in ("Points", "Assists", "Rebounds", "Threes"):
         card = ps.quote({"kind": "none"}, 10.5, book_line=9.5, stat=label)
@@ -152,7 +228,7 @@ def test_research_slider_is_wired_without_touching_the_simulator():
     assert research.index("research_head") < research.index("prop_chat.render")
     assert research.index("prop_chat.render") < research.index("chart_html")
     assert "_prop_line_slider" in research
-    assert "Points, assists, rebounds, and threes" in app or "points, assists, rebounds, and threes" in research
+    assert "prop_slider.stats_for(row.get(\"sport\"))" in research
     sim = app[app.index("def _pm_run_sim"):app.index("def _pm_research")]
     assert 'sport == "MLB"' in sim and "mlb_props" in sim and '"sim": None' in sim
     assert "_capture_sim_run" in sim

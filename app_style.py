@@ -1316,11 +1316,11 @@ BASE_CSS = """
   .line-now b {font-family: var(--display); font-size: 2.6rem; font-weight: 800; color: var(--chalk);
       letter-spacing: .02em; font-variant-numeric: tabular-nums; line-height: 1;}
   .st-key-line_slider [data-testid="stSlider"],
-  .st-key-pm_line_slider [data-testid="stSlider"] {padding: 18px 10px 12px !important;}
-  .st-key-line_slider [role="slider"],
-  .st-key-line_slider [data-baseweb="slider"] [role="slider"],
-  .st-key-pm_line_slider [role="slider"],
-  .st-key-pm_line_slider [data-baseweb="slider"] [role="slider"] {
+  .st-key-pm_line_slider [data-testid="stSlider"],
+  [class*="_simslide"] [data-testid="stSlider"] {padding: 18px 18px 12px !important;}
+  /* Streamlit 1.68 draws the thumb as the div around the value label. */
+  :is(.st-key-line_slider, .st-key-pm_line_slider, [class*="_simslide"])
+      div:has(> [data-testid="stSliderThumbValue"]) {
       width: 36px !important; height: 36px !important;}
   @media (max-width: 639.98px) {
     [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] {gap: 8px !important;}
