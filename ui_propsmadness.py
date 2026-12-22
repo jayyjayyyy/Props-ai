@@ -1757,6 +1757,75 @@ def bet_profit(bet):
     return 0.0
 
 
+def unit_profit(bet):
+    """Flat 1 unit. A win without a usable price is left out (None), not a fake 0.
+
+    Losses without a price are left out too, so a missing number cannot
+    count on one side of the ledger only.
+    """
+    bet = bet if isinstance(bet, dict) else {}
+    result = str(bet.get("result") or "")
+    if result == "push":
+        return 0.0
+    if result not in ("win", "loss"):
+        return None
+    dec = decimal_odds(bet.get("price"))
+    if dec is None:
+        return None
+    return (dec - 1.0) if result == "win" else -1.0
+
+
+_LEAGUE_ORDER = ("NBA", "NHL", "NFL", "MLB", "NCAAB", "NCAAF")
+
+
+def bet_league(bet):
+    """League on the bet, or the single league shared by every leg."""
+    if not isinstance(bet, dict):
+        return ""
+    sport = str(bet.get("sport") or bet.get("league") or "").strip()
+    if sport:
+        return sport
+    legs = bet.get("legs")
+    if not isinstance(legs, list):
+        return ""
+    sports = []
+    for leg in legs:
+        if not isinstance(leg, dict):
+            continue
+        name = str(leg.get("sport") or "").strip()
+        if name and name not in sports:
+            sports.append(name)
+    return sports[0] if len(sports) == 1 else ""
+
+
+def graded_league_options(bets):
+    """All, then the supported leagues that actually appear, then any other."""
+    seen = []
+    for bet in bets or []:
+        league = bet_league(bet)
+        if league and league not in seen:
+            seen.append(league)
+    ordered = [league for league in _LEAGUE_ORDER if league in seen]
+    rest = sorted(league for league in seen if league not in ordered)
+    return ["All"] + ordered + rest
+
+
+def filter_by_league(bets, league="All"):
+    """Keep the book for one league. All returns every bet, order unchanged.
+
+    A parlay that mixes leagues stays in All and drops out of a single-league view.
+    """
+    league = str(league or "All")
+    out = []
+    for bet in bets or []:
+        if not isinstance(bet, dict):
+            continue
+        if league not in ("All", "") and bet_league(bet) != league:
+            continue
+        out.append(bet)
+    return out
+
+
 def _graded(bets):
     out = []
     for bet in bets or []:
@@ -1826,13 +1895,17 @@ def tracker_stats(bets, clv_avg=None):
     for bet in reversed(done):
         running += bet_profit(bet)
         curve.append(running)
+    units_known = [u for u in (unit_profit(b) for b in done) if u is not None]
+    decided = wins + losses
     return {
         "n": len(bets),
         "open": sum(1 for b in bets if b.get("result") not in ("win", "loss", "push", "void")),
         "profit": profit,
+        "units": sum(units_known) if units_known else 0.0,
         "roi": (profit / staked) if staked else None,
         "staked": staked,
         "record": f"{wins}-{losses}" + (f"-{pushes}" if pushes else ""),
+        "win_pct": (wins / decided) if decided else None,
         "wins": wins,
         "losses": losses,
         "pushes": pushes,
@@ -2082,10 +2155,14 @@ def _break_html(title, rows):
 def tracker_html(stats):
     roi = "—" if stats["roi"] is None else f'{stats["roi"] * 100:+.1f}%'
     clv = "—" if stats["clv"] is None else f'{stats["clv"]:+.1f} pts'
+    win = "—" if stats.get("win_pct") is None else f'{stats["win_pct"] * 100:.1f}%'
+    units = stats.get("units") or 0.0
     tiles = [
         ("Net profit", _money(stats["profit"]), "up" if stats["profit"] >= 0 else "down"),
+        ("Units", f"{units:+.2f}u", "up" if units >= 0 else "down"),
         ("ROI", roi, "up" if (stats["roi"] or 0) >= 0 else "down"),
         ("Record", stats["record"] or "0-0", ""),
+        ("Win %", win, ""),
         ("Streak", stats["streak"], ""),
         ("CLV", clv, "up" if (stats["clv"] or 0) >= 0 else "down"),
     ]
@@ -2103,6 +2180,37 @@ def tracker_html(stats):
         f'{_break_html("By market", stats["by_market"])}'
         f'{_break_html("By side", stats["by_side"])}'
     )
+
+
+def graded_list_html(bets, limit=16):
+    """The graded bets behind the summary, newest first as the book is stored."""
+    rows = [b for b in _graded(bets) if b.get("result") in ("win", "loss", "push", "void")]
+    if not rows:
+        return ""
+    mark = {"win": "W", "loss": "L", "push": "P", "void": "V"}
+    tone = {"win": "up", "loss": "down"}
+    body = []
+    for bet in rows[:limit]:
+        result = str(bet.get("result") or "")
+        who = esc(bet.get("selection") or bet.get("game") or "Bet")
+        league = esc(bet_league(bet) or "—")
+        desc = " ".join(
+            part for part in (
+                str(bet.get("side") or ""),
+                fmt_line(bet.get("point")),
+                str(bet.get("market") or ""),
+            ) if part
+        )
+        body.append(
+            f'<div class="br bet"><span>{who}</span>'
+            f'<span>{league} {esc(desc)}</span>'
+            f'<b class="{tone.get(result, "")}">{mark.get(result, "·")}</b>'
+            f'<span>{_money(bet_profit(bet))}</span></div>'
+        )
+    more = "" if len(rows) <= limit else (
+        f'<div class="pm-muted">Showing {limit} of {len(rows)} graded.</div>')
+    return (f'<section class="pm-block"><h3>Graded bets</h3>'
+            f'<div class="pm-break">{"".join(body)}</div>{more}</section>')
 
 
 def as_bet(row, stake=10):
@@ -2615,9 +2723,21 @@ CSS = """
 .pm-break {display: flex; flex-direction: column;}
 .br {display: grid; grid-template-columns: minmax(0, 1.4fr) auto auto auto; gap: 8px; align-items: center;
   padding: 7px 0; border-top: 1px solid rgba(148,163,184,.16); font-size: 13px;}
+.br.bet {grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.4fr) auto auto;}
 .br span:first-child {overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+@media (max-width: 420px) {
+  .br.bet {grid-template-columns: minmax(0, 1fr) auto auto;}
+  .br.bet span:nth-child(2) {grid-column: 1 / -1; white-space: normal;}
+}
 @media (min-width: 800px) {
-  .pm-kpis {grid-template-columns: repeat(5, minmax(0, 1fr));}
+  .pm-kpis {grid-template-columns: repeat(4, minmax(0, 1fr));}
+}
+.st-key-pm_trk_bar [data-testid="stButtonGroup"] > div,
+.st-key-pm_trk_league [data-testid="stButtonGroup"] > div,
+.st-key-graded_league_bar [data-testid="stButtonGroup"] > div,
+.st-key-pms_simstat [data-testid="stButtonGroup"] > div,
+[class*="sgl"][class*="simstat"] [data-testid="stButtonGroup"] > div {
+  flex-wrap: wrap !important; gap: 6px !important;
 }
 @media (max-width: 700px) {
   .st-key-pm_grid [data-testid="stHorizontalBlock"] {flex-direction: column !important;}

@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -130,6 +130,7 @@ execution = experience  # seen-vs-got helpers live in experience.py
 import appearance  # noqa: E402
 import demo_board  # noqa: E402
 import ui_propsmadness as pm_ui  # noqa: E402
+import prop_slider  # noqa: E402
 import polymarket_combos  # noqa: E402
 import prop_chat  # noqa: E402
 for _mod in (ui_auth, ui_panels, demo_board):
@@ -2439,9 +2440,9 @@ def check_accuracy(data):
                    f"Weakest: **{low['Check']}** ({low['Called it right']:.0f}% of {low['Picks']}).")
 
 
-def tickets_section():
+def tickets_section(league="All"):
     st.subheader("🎟️ My tickets")
-    tix = ui_guard.dict_rows(cached_tickets())
+    tix = pm_ui.filter_by_league(ui_guard.dict_rows(cached_tickets()), league)
     for t in tix:
         t["legs"] = [l for l in ui_guard.dict_rows(t.get("legs"))
                      if l.get("label") or l.get("market")]
@@ -2449,6 +2450,9 @@ def tickets_section():
             l.setdefault("label", l.get("selection") or "Leg")
             l.setdefault("market", "")
     if not tix:
+        if league not in (None, "All"):
+            st.caption(f"No {league} tickets.")
+            return
         if getattr(core, "TICKETS_ERROR", None):
             st.caption(core.TICKETS_ERROR)
         st.caption("Upload a slip photo in 🧾 Analyze a bet and it's saved here automatically, then graded "
@@ -2762,7 +2766,7 @@ def shadow_likeliest_section():
             st.caption("No test-model chances on the saved boards yet. They show after the next pull.")
 
 
-def kinds_section():
+def kinds_section(league="All"):
     """What has been working: the app's highlighted bets by kind (sport,
     market, side, verdict) with W-L, hit rate, what the app said, and ROI
     at the pick's price. Best ROI first; eight or more decided picks."""
@@ -2781,16 +2785,40 @@ def kinds_section():
                "chance the app gave them; a kind that hits under what it said is one to size down.")
     rows = []
     for (sp, mk, sk, v), x in rec.items():
+        if league not in (None, "All") and sp != league:
+            continue
         rows.append({"Kind": f"{sp} {mk} {({'Over': 'Overs', 'Under': 'Unders'}).get(sk, sk)}".strip(),
                      "Rated": v, "W-L": f"{x['w']}-{x['l']}", "Hit": round(x["hit"] * 100, 1),
                      "Said": round(x["said"] * 100, 1) if x.get("said") is not None else None,
                      "ROI": round(x["roi"] * 100, 1), "n": x["n"]})
     rows.sort(key=lambda r: (-r["ROI"], -r["n"]))
+    if not rows:
+        if league not in (None, "All"):
+            st.caption(f"No graded {league} kinds yet.")
+        return
     st.dataframe(rows[:ui_guard.MAX_TABLE_ROWS], hide_index=True, width="stretch",
                  column_config={"Hit": st.column_config.NumberColumn(format="%.0f%%"),
                                 "Said": st.column_config.NumberColumn(format="%.0f%%"),
                                 "ROI": st.column_config.NumberColumn(format="%+.0f%%"),
                                 "n": st.column_config.NumberColumn("Picks")})
+
+
+def _graded_league_bar(rows):
+    """All plus the leagues on these graded bets. Default All."""
+    opts = pm_ui.graded_league_options(rows)
+    if len(opts) < 2:
+        return "All"
+    ui_guard.repair_choice_state(st.session_state, "graded_league", opts, "All")
+    with st.container(key="graded_league_bar"):
+        picked = st.segmented_control(
+            "League", opts, key="graded_league",
+            label_visibility="collapsed", required=True)
+    if picked not in opts:
+        picked = "All"
+    if picked != "All":
+        st.caption(f"{picked} only — record, win %, profit, units, ROI, and the profit curve "
+                   "follow this league.")
+    return picked
 
 
 def track_record():
@@ -2810,13 +2838,23 @@ def track_record():
             st.toast(f"Graded {n_picks} picks, {grade_bets()} bets and {core.grade_tickets()} tickets, "
                      f"plus {n_:,} bets from {g_} finished game boards for learning")
             refresh_record()
-    bankroll_record_section()
-    kinds_section()
-    tickets_section()
-
     try:
-        _exec = execution.summary(ui_guard.dict_rows(cached_bets()),
-                                  ui_guard.dict_rows(cached_tickets()))
+        _bet_rows = ui_guard.dict_rows(cached_bets())
+    except Exception:
+        _bet_rows = []
+    try:
+        _pick_rows = ui_guard.dict_rows(record_picks())
+    except Exception:
+        _pick_rows = []
+    _rec_league = _graded_league_bar(_bet_rows + _pick_rows)
+    bankroll_record_section(_rec_league)
+    kinds_section(_rec_league)
+    tickets_section(_rec_league)
+
+    _league_bets = pm_ui.filter_by_league(_bet_rows, _rec_league)
+    _league_tix = pm_ui.filter_by_league(ui_guard.dict_rows(cached_tickets()), _rec_league)
+    try:
+        _exec = execution.summary(_league_bets, _league_tix)
     except Exception:
         _exec = {}
     if isinstance(_exec, dict) and _exec.get("n"):
@@ -2833,7 +2871,7 @@ def track_record():
                   help="Graded profit at the price you got, minus what "
                        "the app-seen price would have paid.")
         try:
-            _eclv = core.execution_clv(cached_bets())
+            _eclv = core.execution_clv(_league_bets)
         except Exception:
             _eclv = None
         if _eclv and _eclv.get("n"):
@@ -2843,9 +2881,12 @@ def track_record():
                        f"({_eclv['n']} bets). Model-pick CLV below is "
                        "vs the seen price — kept separate on purpose.")
     st.subheader("💵 My bets")
-    bets = _pd().DataFrame(ui_guard.dict_rows(cached_bets()))
+    bets = _pd().DataFrame(_league_bets)
     if bets.empty:
-        st.caption("Tap **💵 Placed it** on any card to log a bet you actually made.")
+        if _rec_league not in (None, "All"):
+            st.caption(f"No {_rec_league} bets logged.")
+        else:
+            st.caption("Tap **💵 Placed it** on any card to log a bet you actually made.")
     else:
         for col in ("stake", "price", "result"):
             if col not in bets:
@@ -2869,7 +2910,14 @@ def track_record():
         c3.metric("Profit", f"${pl:+,.2f}")
         staked_done = done_b["stake"].sum()
         c4.metric("ROI", f"{pl / staked_done:+.1%}" if staked_done else "—")
-        _cols = ["game", "market", "selection", "side", "point", "seen_price", "price", "book", "stake", "result"]
+        _ts = pm_ui.tracker_stats(done_b.to_dict("records"))
+        r1, r2, r3, r4 = st.columns(4)
+        r1.metric("Record", _ts["record"] or "0-0")
+        r2.metric("Win %", "—" if _ts["win_pct"] is None else f"{_ts['win_pct']:.1%}")
+        r3.metric("Units", f"{_ts['units']:+.2f}u", help="1 unit on every graded bet at the price you logged.")
+        r4.metric("Graded", f"{_ts['wins'] + _ts['losses'] + _ts['pushes']}")
+        st.markdown(pm_ui.profit_svg(_ts["curve"]), unsafe_allow_html=True)
+        _cols = ["sport", "game", "market", "selection", "side", "point", "seen_price", "price", "book", "stake", "result"]
         show_b = bets[[c for c in _cols if c in bets.columns]].copy()
         show_b = show_b.rename(columns={"seen_price": "app saw", "price": "you got"})
         if "result" not in show_b:
@@ -2881,7 +2929,7 @@ def track_record():
         st.dataframe(show_b.head(ui_guard.MAX_TABLE_ROWS),
                      hide_index=True, width="stretch")
     try:
-        tend = experience.tendencies(cached_bets(), cached_tickets())
+        tend = experience.tendencies(_league_bets, _league_tix)
         if tend["n"] or tend.get("n_legs"):
             st.subheader("🧭 Your tendencies")
             st.caption("From bets you actually placed — small samples are labeled, not judged.")
@@ -2918,9 +2966,14 @@ def track_record():
     # Stored prob is a 0-1 share; tolerate percent rows from older saves.
     df.loc[df["prob"] > 1, "prob"] = df.loc[df["prob"] > 1, "prob"] / 100
     df = df[df["prob"].between(0, 1)]
+    if _rec_league not in (None, "All") and "sport" in df.columns:
+        df = df[df["sport"].fillna("").astype(str) == _rec_league]
     if df.empty:
-        st.info("No usable picks logged yet — saved rows are missing "
-                "probabilities.")
+        if _rec_league not in (None, "All"):
+            st.info(f"No graded {_rec_league} picks in this record.")
+        else:
+            st.info("No usable picks logged yet — saved rows are missing "
+                    "probabilities.")
         return
     hist = df[df["verdict"] == "HIST"]
     if len(hist):
@@ -2943,6 +2996,9 @@ def track_record():
         c2.metric("Hit rate", f"{done['hit'].mean():.0%}", f"expected {done['prob'].mean():.0%}")
         c3.metric("ROI (1u flat)", f"{done['profit'].mean():+.1%}")
         c4.metric("Brier score", f"{brier:.3f}", help="Lower = more accurate. 0.25 = coin flip.")
+        _pts = pm_ui.tracker_stats(df[df["result"].isin(["win", "loss", "push"])].to_dict("records"))
+        _win = "—" if _pts["win_pct"] is None else f"{_pts['win_pct']:.1%}"
+        st.caption(f"Record {_pts['record'] or '0-0'} · win {_win} · {_pts['units']:+.2f}u flat")
         if "verdict" in done and done["verdict"].notna().any():
             byv = done[done["verdict"].notna()].groupby("verdict").agg(
                 picks=("hit", "size"), hit_rate=("hit", "mean"), roi=("profit", "mean"))
@@ -2959,12 +3015,14 @@ def track_record():
             _days, _series = ui_panels.profit_by_day(_hl.to_dict("records"), days=60)
             if _days and len(_days) >= 2:
                 st.subheader("📈 Profit over time")
+                _league_note = "" if _rec_league in (None, "All") else f", {_rec_league} only"
                 st.caption("1 unit on every graded PLAY and HIGH pick at the price the app saw, "
-                           "last 60 days, by sport.")
+                           f"last 60 days{_league_note}.")
                 _pf = _pd().DataFrame(_series, index=_pd().to_datetime(_days))
                 st.line_chart(_pf, y_label="Units", height=260)
                 _tot = sum(v[-1] for v in _series.values())
-                st.caption(f"All sports together: {_tot:+.1f} units in the last 60 days.")
+                _who = "All sports" if _rec_league in (None, "All") else _rec_league
+                st.caption(f"{_who} together: {_tot:+.1f} units in the last 60 days.")
         except Exception:
             pass
 
@@ -4219,7 +4277,7 @@ def bankroll_panel(compact=False):
             if rows:
                 st.caption(title + ": " + " · ".join(
                     f"{r['name']} ${r['dollars']:,.0f}" for r in rows[:6]))
-def bankroll_record_section():
+def bankroll_record_section(league="All"):
     """Bankroll curve + drawdown/ROI from graded tickets and bets."""
     if not SB_ON:
         return
@@ -4228,6 +4286,7 @@ def bankroll_record_section():
               if t.get("result")] + \
              [b for b in ui_guard.dict_rows(cached_bets())
               if b.get("result")]
+    graded = pm_ui.filter_by_league(graded, league)
     curve = bankroll.bankroll_curve(graded, cfg)
     st.subheader("💰 Bankroll")
     bankroll_panel()
@@ -4247,7 +4306,8 @@ def bankroll_record_section():
     st.markdown(profit_chart_html([(lab, val - curve["start"])
                                     for lab, val in curve["points"][1:]]),
                 unsafe_allow_html=True)
-    st.caption("Curve = starting bankroll (⚙️ Settings) + graded ticket/bet profit. "
+    scope = f"{league} only. " if league not in (None, "All") else ""
+    st.caption(f"{scope}Curve = starting bankroll (⚙️ Settings) + graded ticket/bet profit. "
                "Open stakes are exposure above, not subtracted until graded.")
 
 
@@ -7551,6 +7611,67 @@ def sim_totals(sport, D):
     st.caption("Keep any total Lean small and track it: in the backtest totals swung from 44% to 64% by season.")
 
 
+def _player_stat_bundles(played):
+    """Compact Points/Assists/Rebounds/Threes histograms from one sim result."""
+    out = {}
+    try:
+        people = bsim.engine.players(played)
+    except Exception:
+        return out
+    for item in people or []:
+        if not (isinstance(item, (list, tuple)) and len(item) >= 4 and isinstance(item[2], dict)):
+            continue
+        if item[2].get("goalie"):
+            continue
+        name = ui_guard.text(item[2].get("n"), 120)
+        stats = item[3] if isinstance(item[3], dict) else None
+        if not name or not isinstance(stats, dict):
+            continue
+        bag = prop_slider.bundle_from_stats(stats)
+        if bag:
+            out[bsim.common.norm(name)] = {"name": name, "stats": bag}
+    return out
+
+
+def _render_game_line_slider(bundles, rows, gid):
+    """Slider over the four stats, using the trials already in this game's sim."""
+    if not isinstance(bundles, dict) or not bundles:
+        return
+    names = [bundles[k]["name"] for k in sorted(bundles, key=lambda k: bundles[k]["name"].lower())]
+    if not names:
+        return
+    st.markdown("**Move the line**")
+    st.caption("Points, assists, rebounds, and threes. The hit rate is how often "
+               "the simulated games cleared that number.")
+    safe = re.sub(r"[^A-Za-z0-9_]+", "", str(gid))[:24] or "g"
+    who_key = f"sg_line_who_{safe}"
+    ui_guard.repair_choice_state(st.session_state, who_key, names, names[0])
+    who = st.selectbox("Player", names, key=who_key)
+    if who not in names:
+        who = names[0]
+    norm = bsim.common.norm(who)
+    stats = (bundles.get(norm) or {}).get("stats") or {}
+    books = {}
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        if bsim.common.norm(ui_guard.text(row.get("selection"))) != norm:
+            continue
+        sid = prop_slider.stat_id_for_market(row.get("market"))
+        point = ui_guard.finite(row.get("point"), None)
+        if sid and point is not None and sid not in books:
+            books[sid] = point
+
+    def dist_for(stat_id, stats=stats):
+        packed = stats.get(stat_id)
+        return packed if isinstance(packed, dict) else {"kind": "none"}
+
+    def book_for(stat_id, books=books):
+        return books.get(stat_id)
+
+    _prop_line_slider(dist_for, book_for, f"sgl{safe}", "Points")
+
+
 def sim_game(sport, D):
     from datetime import datetime as _dt, timezone as _tz
     D = D if isinstance(D, dict) else {}
@@ -7638,8 +7759,19 @@ def sim_game(sport, D):
                         index=goalie_ids.index(default_id),
                         format_func=_goalie_label)
                     goalie[t] = gid_
-    R_raw = bsim.engine.run_adaptive(sport, D, g, L, mkt=mkt, out=out, goalie=goalie)
-    R = R_raw if isinstance(R_raw, dict) else {}
+    def _play_game():
+        raw = bsim.engine.run_adaptive(sport, D, g, L, mkt=mkt, out=out, goalie=goalie)
+        played = raw if isinstance(raw, dict) else {}
+        return played, _player_stat_bundles(played)
+
+    _gk = tuple(sorted((str(k), str(v)) for k, v in goalie.items())) if isinstance(goalie, dict) else ()
+    _outs = tuple(sorted((str(k), bool(v)) for k, v in out.items()))
+    _played, stat_bundles = sim_memo(
+        f"sgplay_{sport}",
+        (sim_sig(sport, D), str(gid), round(float(mkt), 4), _outs, _gk),
+        _play_game)
+    R = _played if isinstance(_played, dict) else {}
+    stat_bundles = stat_bundles if isinstance(stat_bundles, dict) else {}
     sides = R.get("sides") if isinstance(R.get("sides"), (list, tuple)) else []
     def _score_mean(index):
         if len(sides) <= index or not isinstance(sides[index], dict):
@@ -7773,6 +7905,7 @@ def sim_game(sport, D):
             st.caption(f"Showing {len(shown)} of {len(df)} props, biggest sim-vs-books gaps first.")
     else:
         st.caption("Open this game on the Tonight tab to pull its props, and they'll be compared with the sim here.")
+    _render_game_line_slider(stat_bundles, rows, gid)
     with st.expander("Check any line"):
         names = sorted({ui_guard.text(p.get("n"), 100)
                         for _, _, p, _ in pl
@@ -8434,10 +8567,14 @@ def _pm_run_sim(row, line):
             away, home = [p.strip() for p in game.split(" @ ", 1)]
         home = trial.get("home_team") or home
         away = trial.get("away_team") or away
-        n = sim_mod.engine.prop_checks(sport, [trial], home, away, n=100000, deep=100000)
+        def _price():
+            return sim_mod.engine.prop_checks(sport, [trial], home, away, n=100000, deep=100000)
+        n, played = _capture_sim_run(sim_mod.engine, _price)
+        dists = _bundles_from_R(sim_mod, played, trial.get("selection") or trial.get("player/team"))
         if n and isinstance(trial.get("rsim"), dict):
-            return {"ok": True, "sim": trial["rsim"], "note": "100,000 full-roster runs for this line."}
-        return {"ok": False, "sim": None,
+            return {"ok": True, "sim": trial["rsim"], "dists": dists,
+                    "note": "100,000 full-roster runs for this line."}
+        return {"ok": False, "sim": None, "dists": dists,
                 "note": "No matching lineup in the sim for this line."}
     except Exception as exc:
         try:
@@ -8475,6 +8612,166 @@ def _pm_run_mlb(row, line):
         except Exception:
             pass
         return {"ok": False, "sim": None, "note": "The MLB sim didn't finish for this line."}
+
+
+def _capture_sim_run(engine_mod, fn):
+    """Run fn while remembering the last engine.run result. Always restores run.
+
+    prop_checks keeps the trial arrays inside the run and only stamps a
+    summary. Wrapping run (and putting it back) reads those trials without
+    editing the simulator. A busy lock skips the capture; the summary still prices.
+    """
+    import threading
+    lock = getattr(_capture_sim_run, "lock", None)
+    if lock is None:
+        lock = threading.Lock()
+        _capture_sim_run.lock = lock
+    captured = {}
+    if not lock.acquire(blocking=False):
+        return fn(), None
+    orig = engine_mod.run
+    def wrapped(*args, **kwargs):
+        result = orig(*args, **kwargs)
+        if isinstance(result, dict):
+            captured["R"] = result
+        return result
+    engine_mod.run = wrapped
+    try:
+        return fn(), captured.get("R")
+    finally:
+        engine_mod.run = orig
+        lock.release()
+
+
+def _bundles_from_R(sim_mod, played, name):
+    if not isinstance(played, dict) or not name:
+        return {}
+    try:
+        people = sim_mod.engine.players(played)
+    except Exception:
+        return {}
+    want = sim_mod.common.norm(name)
+    for item in people or []:
+        if not (isinstance(item, (list, tuple)) and len(item) >= 4 and isinstance(item[2], dict)):
+            continue
+        if sim_mod.common.norm(item[2].get("n")) != want:
+            continue
+        stats = item[3] if isinstance(item[3], dict) else None
+        return prop_slider.bundle_from_stats(stats) if isinstance(stats, dict) else {}
+    return {}
+
+
+def _trial_key(row):
+    row = row if isinstance(row, dict) else {}
+    return (
+        str(row.get("sport") or ""),
+        str(row.get("selection") or row.get("player/team") or "").strip().lower(),
+        str(row.get("event_id") or row.get("game") or ""),
+    )
+
+
+def _remember_trials(row, dists):
+    if not isinstance(dists, dict) or not dists:
+        return
+    bag = dict(st.session_state.get("pm_trial_cache") or {})
+    bag[_trial_key(row)] = dists
+    if len(bag) > 24:
+        for old in list(bag)[:-24]:
+            bag.pop(old, None)
+    st.session_state["pm_trial_cache"] = bag
+
+
+def _dist_for_stat(rows, row, stat_id, live_sim, live_line, posted):
+    """Trial histogram when this game was simulated, else the saved summary, else none."""
+    cache = st.session_state.get("pm_trial_cache") or {}
+    found = cache.get(_trial_key(row)) if isinstance(cache, dict) else None
+    packed = found.get(stat_id) if isinstance(found, dict) else None
+    if isinstance(packed, dict) and (packed.get("counts") or packed.get("trials") or packed.get("values")):
+        return dict(packed, kind="trials")
+    host = None
+    for candidate in pm_ui.siblings(rows, row) or [row]:
+        if prop_slider.stat_id_for_market(candidate.get("market")) == stat_id:
+            host = candidate
+            break
+    if host is None:
+        return {"kind": "none"}
+    sm = host.get("sim") if isinstance(host.get("sim"), dict) else {}
+    anchor = pm_ui._num(host.get("point"))
+    side = host.get("side") or "Over"
+    same = pm_ui.row_id(host) == pm_ui.row_id(row)
+    if same and isinstance(live_sim, dict) and live_sim:
+        sm = live_sim
+        if not posted and live_line is not None:
+            anchor = live_line
+    if isinstance(sm, dict) and (sm.get("counts") or sm.get("trials") or sm.get("values")):
+        if sm.get("counts"):
+            return dict(sm, kind="trials")
+        built = prop_slider.pack_counts(sm.get("trials") if sm.get("trials") is not None else sm.get("values"))
+        if built:
+            return built
+    if not isinstance(sm, dict) or (sm.get("prob") is None and sm.get("median") is None and sm.get("mean") is None):
+        return {"kind": "none"}
+    return {
+        "kind": "summary",
+        "median": sm.get("median"),
+        "mean": sm.get("mean"),
+        "p10": sm.get("p10"),
+        "p90": sm.get("p90"),
+        "prob": sm.get("prob"),
+        "side": side,
+        "anchor": anchor,
+        "runs": sm.get("runs"),
+    }
+
+
+def _book_line_for(rows, row, stat_id):
+    for candidate in pm_ui.siblings(rows, row) or [row]:
+        if prop_slider.stat_id_for_market(candidate.get("market")) != stat_id:
+            continue
+        line = pm_ui._num(candidate.get("point"))
+        if line is not None:
+            return line
+    return None
+
+
+def _prop_line_slider(dist_for, book_for, key_prefix, default_label="Points"):
+    """Stat chips plus a threshold slider. Hit % updates from dist_for, no new sim."""
+    labels = [spec["label"] for spec in prop_slider.STATS]
+    default_label = default_label if default_label in labels else labels[0]
+    stat_key = f"{key_prefix}_stat"
+    ui_guard.repair_choice_state(st.session_state, stat_key, labels, default_label)
+    with st.container(key=f"{key_prefix}_simstat"):
+        pick = st.segmented_control(
+            "Stat", labels, key=stat_key, label_visibility="collapsed", required=True)
+    if pick not in labels:
+        pick = default_label
+    spec = prop_slider.spec_by_label(pick) or prop_slider.STATS[0]
+    dist = dist_for(spec["id"]) or {"kind": "none"}
+    book = book_for(spec["id"])
+    lo, hi, step, default = prop_slider.slider_bounds(dist, book, spec["id"])
+    line_key = f"{key_prefix}_line_{spec['id']}"
+    # Streamlit drops a widget key on any run that does not draw that widget.
+    # Switching Points -> Threes -> Points would otherwise snap the thumb back
+    # to the book line while the card still priced the line from the last drag.
+    kept_key = f"{key_prefix}_kept_lines"
+    kept = st.session_state.get(kept_key)
+    if not isinstance(kept, dict):
+        kept = {}
+    remembered = kept.get(spec["id"], default)
+    if line_key not in st.session_state:
+        st.session_state[line_key] = remembered
+    ui_guard.repair_slider_state(st.session_state, line_key, lo, hi, default, step)
+    shown = st.session_state.get(line_key, default)
+    with st.container(key=f"{key_prefix}_simslide"):
+        chosen = st.slider(
+            f"{spec['label']} line", min_value=float(lo), max_value=float(hi),
+            value=float(shown), step=float(step), key=line_key,
+            label_visibility="collapsed")
+    kept[spec["id"]] = chosen
+    st.session_state[kept_key] = kept
+    st.markdown(prop_slider.quote_html(
+        prop_slider.quote(dist, chosen, book_line=book, stat=spec["label"])),
+        unsafe_allow_html=True)
 
 
 def _pm_research(rows, row, sample, back=None):
@@ -8574,6 +8871,16 @@ def _pm_research(rows, row, sample, back=None):
     prop_chat.render(
         row, line=line, window=window, summary=summary,
         sim=sim if compare else None, graded=graded, allow_live=not DEMO)
+    st.caption("Sim line for points, assists, rebounds, and threes. "
+               "Dragging it reprices the hit rate from this game's simulations. "
+               "The chart still follows the game-log line above.")
+    _prop_line_slider(
+        lambda stat_id: _dist_for_stat(
+            rows, row, stat_id, sim if compare else None, line, posted),
+        lambda stat_id: _book_line_for(rows, row, stat_id),
+        "pms",
+        prop_slider.label_for(prop_slider.stat_id_for_market(row.get("market"))) or "Points",
+    )
     with st.container(key="pm_split"):
         left, right = st.columns([1.25, 1])
         with left:
@@ -8589,6 +8896,7 @@ def _pm_research(rows, row, sample, back=None):
                          type="primary"):
                 with st.spinner("Playing the game 100,000 times…"):
                     out = _pm_run_sim(row, line)
+                _remember_trials(row, out.get("dists") if isinstance(out, dict) else None)
                 bag = dict(st.session_state.get("pm_sim_cache") or {})
                 bag[cache_key] = out
                 st.session_state["pm_sim_cache"] = bag
@@ -8661,8 +8969,23 @@ def _pm_tracker(sample):
                 clv_avg = clv.get("avg")
         except Exception:
             clv_avg = None
-    stats = pm_ui.tracker_stats(book, clv_avg=clv_avg)
-    st.markdown(pm_ui.tracker_html(stats), unsafe_allow_html=True)
+    opts = pm_ui.graded_league_options(book)
+    league = "All"
+    if len(opts) > 1:
+        with st.container(key="pm_trk_bar"):
+            league = _pm_choice("pm_trk_league", opts, "All") or "All"
+        if league != "All":
+            st.caption(f"{league} only. Record, win %, profit, units, ROI, and the curve "
+                       "follow this league.")
+    shown = pm_ui.filter_by_league(book, league)
+    if not shown:
+        st.markdown(pm_ui.empty_html(
+            "No bets in this league",
+            "Choose All to see every graded bet."), unsafe_allow_html=True)
+        return
+    stats = pm_ui.tracker_stats(shown, clv_avg=clv_avg if league == "All" else None)
+    st.markdown(pm_ui.tracker_html(stats) + pm_ui.graded_list_html(shown),
+                unsafe_allow_html=True)
 
 
 def _pm_page(which):
