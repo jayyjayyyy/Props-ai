@@ -713,10 +713,11 @@ def margin_options(sport, posted=None):
     posted = _num(posted)
     if posted is not None:
         reach = max(reach, int(abs(posted)) + 3)
-    # A half-point spread is the same bet as the moneyline, so it is left out.
+    # A half-point spread is nearly the moneyline (they differ only on a tie),
+    # so it is offered only when a book actually posts it.
     plus = [n + 0.5 for n in range(1, reach + 1)]
     out = set(plus) | {-n for n in plus} | {0.0}
-    if posted is not None and abs(posted) >= 1:
+    if posted is not None:
         out.add(posted)
     return sorted(out, reverse=True)
 
@@ -736,7 +737,17 @@ def margin_words(team, line):
                 else f"{team} win, or lose by less than {n}") + f" (exactly {n} is a push)"
     if line < 0:
         return f"{team} win by {math.ceil(-line)} or more"
+    if line < 1:
+        return f"{team} win or tie"
     return f"{team} win, or lose by {math.floor(line)} or less"
+
+
+def win_chances(home, away):
+    """(home, away) chance to win with ties left out, since a tie pushes a moneyline."""
+    home, away = _num(home), _num(away)
+    if home is None or away is None or home < 0 or away < 0 or home + away <= 0:
+        return 0.5, 0.5
+    return home / (home + away), away / (home + away)
 
 
 def margin_from_trials(margins, win=None):

@@ -205,6 +205,26 @@ def test_moneyline_slider_from_trials_matches_the_win_chance_on_screen():
     assert abs(ps.margin_rate(away, 3.5) + ps.margin_rate(shown, -3.5) - 1) < 1e-9
 
 
+def test_half_point_spread_is_offered_only_when_posted():
+    for posted in (0.5, -0.5):
+        opts = ps.margin_options("NFL", posted)
+        assert posted in opts and -posted not in opts and 0.0 in opts
+    assert 0.5 not in ps.margin_options("NFL", -3.5)
+    assert ps.margin_words("Chiefs", 0.5) == "Chiefs win or tie"
+    assert ps.margin_words("Chiefs", -0.5) == "Chiefs win by 1 or more"
+    # A tie wins +0.5, loses -0.5 and pushes the moneyline.
+    d = ps.margin_from_trials([-3] * 40 + [0] * 10 + [3] * 50)
+    assert [round(ps.margin_rate(d, x), 4) for x in (0.5, 0, -0.5)] == [0.6, 0.5556, 0.5]
+
+
+def test_sim_header_and_slider_treat_ties_the_same():
+    home, away = ps.win_chances(0.594, 0.400)
+    assert abs(home + away - 1) < 1e-9
+    d = ps.margin_from_trials([-3] * 400 + [0] * 6 + [3] * 594, win=home)
+    assert abs(ps.margin_rate(d, 0) - home) < 1e-9
+    assert ps.win_chances(None, 0.4) == ps.win_chances(0, 0) == (0.5, 0.5)
+
+
 def test_moneyline_card_says_what_has_to_happen():
     assert ps.margin_words("Chiefs", 0) == "Chiefs win"
     assert ps.margin_words("Chiefs", -3.5) == "Chiefs win by 4 or more"
