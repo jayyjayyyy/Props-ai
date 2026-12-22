@@ -1782,20 +1782,19 @@ def bet_league(bet):
     """League on the bet, or the single league shared by every leg."""
     if not isinstance(bet, dict):
         return ""
-    sport = str(bet.get("sport") or bet.get("league") or "").strip()
-    if sport:
-        return sport
+    # Legs first: a saved ticket carries its first leg's sport at the top, even
+    # when the other legs are from another league.
     legs = bet.get("legs")
-    if not isinstance(legs, list):
-        return ""
     sports = []
-    for leg in legs:
+    for leg in legs if isinstance(legs, list) else ():
         if not isinstance(leg, dict):
             continue
         name = str(leg.get("sport") or "").strip()
         if name and name not in sports:
             sports.append(name)
-    return sports[0] if len(sports) == 1 else ""
+    if sports:
+        return sports[0] if len(sports) == 1 else ""
+    return str(bet.get("sport") or bet.get("league") or "").strip()
 
 
 def graded_league_options(bets):

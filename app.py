@@ -2450,11 +2450,13 @@ def tickets_section(league="All"):
             l.setdefault("label", l.get("selection") or "Leg")
             l.setdefault("market", "")
     if not tix:
+        if getattr(core, "TICKETS_ERROR", None):
+            st.caption(core.TICKETS_ERROR)
+            if league not in (None, "All"):
+                return
         if league not in (None, "All"):
             st.caption(f"No {league} tickets.")
             return
-        if getattr(core, "TICKETS_ERROR", None):
-            st.caption(core.TICKETS_ERROR)
         st.caption("Upload a slip photo in 🧾 Analyze a bet and it's saved here automatically, then graded "
                    "after the games.")
         return
@@ -2981,6 +2983,11 @@ def track_record():
                    "learning only — not counted below.")
     df = df[df["verdict"] != "HIST"]
     done = df[df["result"].isin(["win", "loss"])].copy()
+    # Above the win/loss block so a league with only pushes still shows them.
+    _pts = pm_ui.tracker_stats(df[df["result"].isin(["win", "loss", "push"])].to_dict("records"))
+    if _pts["wins"] or _pts["losses"] or _pts["pushes"]:
+        _win = "—" if _pts["win_pct"] is None else f"{_pts['win_pct']:.1%}"
+        st.caption(f"Record {_pts['record'] or '0-0'} · win {_win} · {_pts['units']:+.2f}u flat")
 
     if len(done):
         done["hit"] = (done["result"] == "win").astype(int)
@@ -2996,9 +3003,6 @@ def track_record():
         c2.metric("Hit rate", f"{done['hit'].mean():.0%}", f"expected {done['prob'].mean():.0%}")
         c3.metric("ROI (1u flat)", f"{done['profit'].mean():+.1%}")
         c4.metric("Brier score", f"{brier:.3f}", help="Lower = more accurate. 0.25 = coin flip.")
-        _pts = pm_ui.tracker_stats(df[df["result"].isin(["win", "loss", "push"])].to_dict("records"))
-        _win = "—" if _pts["win_pct"] is None else f"{_pts['win_pct']:.1%}"
-        st.caption(f"Record {_pts['record'] or '0-0'} · win {_win} · {_pts['units']:+.2f}u flat")
         if "verdict" in done and done["verdict"].notna().any():
             byv = done[done["verdict"].notna()].groupby("verdict").agg(
                 picks=("hit", "size"), hit_rate=("hit", "mean"), roi=("profit", "mean"))
@@ -4303,8 +4307,11 @@ def bankroll_record_section(league="All"):
                    f"{curve['max_drawdown_pct']:.1f}% from peak")
     cols[3].metric("Open exposure",
                    f"${bankroll.exposure(open_exposure_items())['total']:,.0f}")
-    st.markdown(profit_chart_html([(lab, val - curve["start"])
-                                    for lab, val in curve["points"][1:]]),
+    # The chart adds up each bet's profit itself, so hand it the change per bet,
+    # not the running balance.
+    _pts = curve["points"]
+    st.markdown(profit_chart_html([(now[0], now[1] - was[1])
+                                    for was, now in zip(_pts, _pts[1:])]),
                 unsafe_allow_html=True)
     scope = f"{league} only. " if league not in (None, "All") else ""
     st.caption(f"{scope}Curve = starting bankroll (⚙️ Settings) + graded ticket/bet profit. "
@@ -7633,16 +7640,17 @@ def _player_stat_bundles(played):
     return out
 
 
-def _render_game_line_slider(bundles, rows, gid):
+def _render_game_line_slider(bundles, rows, gid, sport):
     """Slider over the four stats, using the trials already in this game's sim."""
-    if not isinstance(bundles, dict) or not bundles:
+    stats_here = prop_slider.stats_for(sport)
+    if not stats_here or not isinstance(bundles, dict) or not bundles:
         return
     names = [bundles[k]["name"] for k in sorted(bundles, key=lambda k: bundles[k]["name"].lower())]
     if not names:
         return
     st.markdown("**Move the line**")
-    st.caption("Points, assists, rebounds, and threes. The hit rate is how often "
-               "the simulated games cleared that number.")
+    st.caption(f"{', '.join(s['label'] for s in stats_here).capitalize()}. The hit rate is how often "
+               "the simulated games cleared that number, adjusted for past results.")
     safe = re.sub(r"[^A-Za-z0-9_]+", "", str(gid))[:24] or "g"
     who_key = f"sg_line_who_{safe}"
     ui_guard.repair_choice_state(st.session_state, who_key, names, names[0])
@@ -7669,7 +7677,7 @@ def _render_game_line_slider(bundles, rows, gid):
     def book_for(stat_id, books=books):
         return books.get(stat_id)
 
-    _prop_line_slider(dist_for, book_for, f"sgl{safe}", "Points")
+    _prop_line_slider(dist_for, book_for, f"sgl{safe}", "Points", sport=sport)
 
 
 def sim_game(sport, D):
@@ -7905,7 +7913,7 @@ def sim_game(sport, D):
             st.caption(f"Showing {len(shown)} of {len(df)} props, biggest sim-vs-books gaps first.")
     else:
         st.caption("Open this game on the Tonight tab to pull its props, and they'll be compared with the sim here.")
-    _render_game_line_slider(stat_bundles, rows, gid)
+    _render_game_line_slider(stat_bundles, rows, gid, sport)
     with st.expander("Check any line"):
         names = sorted({ui_guard.text(p.get("n"), 100)
                         for _, _, p, _ in pl
@@ -8622,17 +8630,19 @@ def _capture_sim_run(engine_mod, fn):
     editing the simulator. A busy lock skips the capture; the summary still prices.
     """
     import threading
-    lock = getattr(_capture_sim_run, "lock", None)
-    if lock is None:
-        lock = threading.Lock()
-        _capture_sim_run.lock = lock
+    # On the engine module, not this function: app.py is executed again on every
+    # rerun, so a lock kept here would be a new one each time and two sessions
+    # could both wrap run, leaving a stale wrapper behind.
+    lock = vars(engine_mod).setdefault("_capture_lock", threading.Lock())
+    owner = threading.get_ident()
     captured = {}
     if not lock.acquire(blocking=False):
         return fn(), None
     orig = engine_mod.run
     def wrapped(*args, **kwargs):
         result = orig(*args, **kwargs)
-        if isinstance(result, dict):
+        # Another session's game can go through this wrapper too. Not ours to keep.
+        if isinstance(result, dict) and threading.get_ident() == owner:
             captured["R"] = result
         return result
     engine_mod.run = wrapped
@@ -8671,10 +8681,12 @@ def _trial_key(row):
 
 
 def _remember_trials(row, dists):
-    if not isinstance(dists, dict) or not dists:
-        return
     bag = dict(st.session_state.get("pm_trial_cache") or {})
-    bag[_trial_key(row)] = dists
+    # A new run replaces the old one. If it brought no trials, the slider goes
+    # back to the saved summary instead of quoting the previous run.
+    bag.pop(_trial_key(row), None)
+    if isinstance(dists, dict) and dists:
+        bag[_trial_key(row)] = dists
     if len(bag) > 24:
         for old in list(bag)[:-24]:
             bag.pop(old, None)
@@ -8713,6 +8725,8 @@ def _dist_for_stat(rows, row, stat_id, live_sim, live_line, posted):
         return {"kind": "none"}
     return {
         "kind": "summary",
+        "stat": stat_id,
+        "sport": row.get("sport"),
         "median": sm.get("median"),
         "mean": sm.get("mean"),
         "p10": sm.get("p10"),
@@ -8734,9 +8748,16 @@ def _book_line_for(rows, row, stat_id):
     return None
 
 
-def _prop_line_slider(dist_for, book_for, key_prefix, default_label="Points"):
+def _sim_calibrate(share, key):
+    """Raw over share -> the calibrated chance the sim card shows for that stat."""
+    return _load_bsim().dfs.calibrate(share, key)
+
+
+def _prop_line_slider(dist_for, book_for, key_prefix, default_label="Points", sport=None):
     """Stat chips plus a threshold slider. Hit % updates from dist_for, no new sim."""
-    labels = [spec["label"] for spec in prop_slider.STATS]
+    labels = [spec["label"] for spec in prop_slider.stats_for(sport)]
+    if not labels:
+        return
     default_label = default_label if default_label in labels else labels[0]
     stat_key = f"{key_prefix}_stat"
     ui_guard.repair_choice_state(st.session_state, stat_key, labels, default_label)
@@ -8767,10 +8788,16 @@ def _prop_line_slider(dist_for, book_for, key_prefix, default_label="Points"):
             f"{spec['label']} line", min_value=float(lo), max_value=float(hi),
             value=float(shown), step=float(step), key=line_key,
             label_visibility="collapsed")
+    minus, plus = button_row(f"{key_prefix}_simstep")
+    minus.button(f"− {step:g}", key=f"{key_prefix}_sim_dn", width="stretch",
+                 disabled=chosen <= lo, on_click=_nudge_line, args=(line_key, -step, lo, hi, step))
+    plus.button(f"+ {step:g}", key=f"{key_prefix}_sim_up", width="stretch",
+                disabled=chosen >= hi, on_click=_nudge_line, args=(line_key, step, lo, hi, step))
     kept[spec["id"]] = chosen
     st.session_state[kept_key] = kept
     st.markdown(prop_slider.quote_html(
-        prop_slider.quote(dist, chosen, book_line=book, stat=spec["label"])),
+        prop_slider.quote(dist, chosen, book_line=book, stat=spec["label"],
+                          calibrate=_sim_calibrate)),
         unsafe_allow_html=True)
 
 
@@ -8871,15 +8898,18 @@ def _pm_research(rows, row, sample, back=None):
     prop_chat.render(
         row, line=line, window=window, summary=summary,
         sim=sim if compare else None, graded=graded, allow_live=not DEMO)
-    st.caption("Sim line for points, assists, rebounds, and threes. "
-               "Dragging it reprices the hit rate from this game's simulations. "
-               "The chart still follows the game-log line above.")
+    _sim_stats = prop_slider.stats_for(row.get("sport"))
+    if _sim_stats:
+        st.caption(f"Sim line for {', '.join(s['label'].lower() for s in _sim_stats)}. "
+                   "Dragging it reprices the hit rate from this game's simulations. "
+                   "The chart still follows the game-log line above.")
     _prop_line_slider(
         lambda stat_id: _dist_for_stat(
             rows, row, stat_id, sim if compare else None, line, posted),
         lambda stat_id: _book_line_for(rows, row, stat_id),
         "pms",
         prop_slider.label_for(prop_slider.stat_id_for_market(row.get("market"))) or "Points",
+        sport=row.get("sport"),
     )
     with st.container(key="pm_split"):
         left, right = st.columns([1.25, 1])

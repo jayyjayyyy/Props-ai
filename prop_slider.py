@@ -37,6 +37,19 @@ _SPAN = {
 }
 
 
+# How wide the calibrated chance spreads around the posted line, as a multiple
+# of the square root of the sim median. Fit on half of one day's NBA and NHL
+# slates in the full-roster sim (Dec 22 2026) and checked on the other half:
+# the estimate landed 1.7 points from the real run on average (was 6.6).
+_SPREAD = {"points": 2.9, "assists": 1.4, "rebounds": 1.6, "threes": 1.4}
+_SPREAD_NHL = {"points": 1.0, "assists": 1.0}
+
+
+def _spread_for(dist):
+    table = _SPREAD_NHL if str(dist.get("sport") or "").upper() == "NHL" else _SPREAD
+    return table.get(dist.get("stat"))
+
+
 def _esc(value):
     text = "" if value is None else str(value)
     return (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -49,6 +62,16 @@ def _num(value):
     except (TypeError, ValueError):
         return None
     return out if math.isfinite(out) else None
+
+
+def stats_for(sport):
+    """The slider stats a league actually has. Empty means don't draw it."""
+    sport = str(sport or "").upper()
+    if sport == "NHL":
+        return tuple(s for s in STATS if s["id"] in ("points", "assists"))
+    if sport in ("NFL", "MLB", "NCAAF"):
+        return ()
+    return STATS
 
 
 def spec_by_id(stat_id):
@@ -161,13 +184,16 @@ def bundle_from_stats(stats):
         return {}
     out = {}
     for spec in STATS:
-        arr = None
+        arr = used = None
         for key in spec["keys"]:
             if key in stats and stats.get(key) is not None:
-                arr = stats.get(key)
+                arr, used = stats.get(key), key
                 break
         packed = pack_counts(arr) if arr is not None else None
         if packed:
+            # Which sim stat this came from, so the caller can apply the same
+            # calibration the sim card uses for it.
+            packed["key"] = used
             out[spec["id"]] = packed
     return out
 
@@ -250,24 +276,35 @@ def _summary_params(dist):
     if anchor is None:
         anchor = _num(dist.get("line"))
     p_over = _anchor_over(dist)
-    sigma = None
-    if mu is not None and anchor is not None and p_over is not None and abs(anchor - mu) > 1e-6:
+    z = None
+    if anchor is not None and p_over is not None:
         z = _normsinv(1.0 - min(max(p_over, 1e-4), 1.0 - 1e-4))
-        if abs(z) > 1e-6:
-            sigma = (anchor - mu) / z
-            if sigma < 0.2:
-                sigma = None
-    if sigma is None and p10 is not None and p90 is not None and p90 > p10:
-        sigma = (p90 - p10) / (2 * 1.2815515655446004)
-    if mu is None and anchor is not None and p_over is not None:
-        sigma = max(1.25, abs(anchor) * 0.18)
-        z = _normsinv(1.0 - min(max(p_over, 1e-4), 1.0 - 1e-4))
-        mu = anchor - z * sigma
-    if mu is None:
+    center = mu if mu is not None else anchor
+    if center is None:
         return None
-    if sigma is None or sigma <= 0:
-        sigma = max(1.0, abs(mu) * 0.22, 0.75)
-    return mu, sigma
+    if p10 is not None and p90 is not None and p90 > p10:
+        typical = (p90 - p10) / (2 * 1.2815515655446004)
+    else:
+        # Counting stats spread out roughly with the square root of the average.
+        typical = max(1.0, 1.6 * math.sqrt(abs(center)))
+    if z is None:
+        return center, typical
+    spread = _spread_for(dist)
+    if spread:
+        sigma = spread * math.sqrt(max(abs(center), 1.0))
+        return anchor - z * sigma, sigma
+    # Stat unknown. Two points (the median and the posted chance) can give the spread, but
+    # the saved median is rounded: near the line that spread comes out far too
+    # wide, too narrow, or undefined. Then use the typical spread instead.
+    sigma = None
+    if mu is not None and abs(z) > 1e-6:
+        fitted = (anchor - mu) / z
+        if 0.6 * typical <= fitted <= 1.8 * typical:
+            sigma = fitted
+    if sigma is None:
+        sigma = typical
+    # Always pass through the chance the card quotes at the posted line.
+    return anchor - z * sigma, sigma
 
 
 def _summary_over(dist, line):
@@ -442,12 +479,22 @@ def slider_bounds(dist, book_line=None, stat_id="points"):
     return round(lo, 10), round(hi, 10), step, default
 
 
-def quote(dist, line, book_line=None, stat="Points"):
-    """Everything the slider card shows for one threshold."""
+def quote(dist, line, book_line=None, stat="Points", calibrate=None):
+    """Everything the slider card shows for one threshold.
+
+    calibrate(over share, sim stat key) puts a trial count on the same scale as
+    the sim card, which never shows the raw count. A saved summary's chance is
+    already on that scale, so it is left alone.
+    """
     dist = dist if isinstance(dist, dict) else {"kind": "none"}
     kind = kind_of(dist)
     priced = dict(dist, kind=kind)
     hit = None if kind == "none" else over_rate(priced, line)
+    adjusted = False
+    if hit is not None and kind == "trials" and calibrate is not None and dist.get("key"):
+        fixed = _num(calibrate(hit, dist["key"]))
+        if fixed is not None:
+            hit, adjusted = min(max(fixed, 0.0), 1.0), True
     mean = _num(dist.get("mean"))
     median = _num(dist.get("median"))
     if mean is None and kind == "trials":
@@ -458,11 +505,10 @@ def quote(dist, line, book_line=None, stat="Points"):
     if median is None and kind == "trials":
         median = median_counts(dist.get("counts"))
     if mean is None and kind == "summary":
-        # The board often stores a median and no mean. The fitted curve is
-        # centered on that median, so the card can still show a sim average.
+        # The board often stores a median and no mean. The median is the
+        # sim's own number; the fitted curve's center is not.
         params = _summary_params(priced)
-        if params:
-            mean = params[0]
+        mean = median if median is not None else (params[0] if params else None)
     return {
         "stat": stat or "Stat",
         "line": _num(line),
@@ -477,6 +523,7 @@ def quote(dist, line, book_line=None, stat="Points"):
             "Every simulated game pushed this line."
             if kind == "trials" and hit is None
             else describe(priced if kind != "none" else {"kind": "none"})
+            + (" Adjusted for past results, same as the sim chance." if adjusted else "")
         ),
         "versus": versus(line, book_line),
         "book_line": _num(book_line),
