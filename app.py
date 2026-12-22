@@ -3720,6 +3720,10 @@ def game_view(gv, min_prob):
     with st.expander("ℹ️ What the gates and numbers mean"):
         st.markdown(GATE_LEGEND + LEGEND)
 
+    # Above the player list: at the bottom with Game lines it sat dozens of blocks down.
+    _sides = (gv["game"].get("away_team", ""), gv["game"].get("home_team", ""))
+    _board_margin_slider(rows, _sides, "gl" + hashlib.sha1("|".join(_sides).encode()).hexdigest()[:8], sport)
+
     st.subheader("Every player")
     st.caption("Big % = the app's chance; books % = the books' no-vig chance. Dots = last 10 games. "
                "Tap a player, then a line, for the reasons.")
@@ -7628,8 +7632,6 @@ def _player_stat_bundles(played):
     for item in people or []:
         if not (isinstance(item, (list, tuple)) and len(item) >= 4 and isinstance(item[2], dict)):
             continue
-        if item[2].get("goalie"):
-            continue
         name = ui_guard.text(item[2].get("n"), 120)
         stats = item[3] if isinstance(item[3], dict) else None
         if not name or not isinstance(stats, dict):
@@ -7641,16 +7643,20 @@ def _player_stat_bundles(played):
 
 
 def _render_game_line_slider(bundles, rows, gid, sport):
-    """Slider over the four stats, using the trials already in this game's sim."""
+    """Slider over a player's props, using the trials already in this game's sim."""
     stats_here = prop_slider.stats_for(sport)
     if not stats_here or not isinstance(bundles, dict) or not bundles:
         return
-    names = [bundles[k]["name"] for k in sorted(bundles, key=lambda k: bundles[k]["name"].lower())]
+    props = [r for r in rows or [] if isinstance(r, dict) and not r.get("alt")
+             and prop_slider.stat_id_for_market(r.get("market"))]
+    booked = {bsim.common.norm(ui_guard.text(r.get("selection"))) for r in props}
+    names = [bundles[k]["name"] for k in sorted(bundles, key=lambda k: bundles[k]["name"].lower())
+             if k in booked or any(not prop_slider.is_extra(s) for s in bundles[k].get("stats") or {})]
     if not names:
         return
     st.markdown("**Move the line**")
-    st.caption(f"{', '.join(s['label'] for s in stats_here).capitalize()}. The hit rate is how often "
-               "the simulated games cleared that number, adjusted for past results.")
+    st.caption("Any player, any prop on tonight's board. The hit rate is how often the simulated "
+               "games cleared that number, adjusted for past results.")
     safe = re.sub(r"[^A-Za-z0-9_]+", "", str(gid))[:24] or "g"
     who_key = f"sg_line_who_{safe}"
     ui_guard.repair_choice_state(st.session_state, who_key, names, names[0])
@@ -7660,13 +7666,11 @@ def _render_game_line_slider(bundles, rows, gid, sport):
     norm = bsim.common.norm(who)
     stats = (bundles.get(norm) or {}).get("stats") or {}
     books = {}
-    for row in rows or []:
-        if not isinstance(row, dict):
-            continue
+    for row in props:
         if bsim.common.norm(ui_guard.text(row.get("selection"))) != norm:
             continue
         sid = prop_slider.stat_id_for_market(row.get("market"))
-        point = ui_guard.finite(row.get("point"), None)
+        point = _slider_point(row)
         if sid and point is not None and sid not in books:
             books[sid] = point
 
@@ -7913,6 +7917,17 @@ def sim_game(sport, D):
             st.caption(f"Showing {len(shown)} of {len(df)} props, biggest sim-vs-books gaps first.")
     else:
         st.caption("Open this game on the Tonight tab to pull its props, and they'll be compared with the sim here.")
+    if R.get("margin") is not None and len(R["margin"]):
+        _win = ui_guard.clamp(R.get("ph"), 0, 1, 0.5)
+        _lose = ui_guard.clamp(R.get("pa"), 0, 1, 0.5)
+        _win = _win / (_win + _lose) if _win + _lose else 0.5
+        _mgn = {g["home"]: (R["margin"], _win), g["away"]: (-R["margin"].astype(int), 1 - _win)}
+        _hs = ui_guard.finite(L.get("spread"), None)
+        _margin_slider(
+            [g["away"], g["home"]], lambda t: prop_slider.margin_from_trials(*_mgn[t]),
+            lambda t: None if _hs is None else (-_hs if t == g["home"] else _hs),
+            lambda t, line: ui_guard.finite(L.get("hml" if t == g["home"] else "aml"), None) if line == 0 else None,
+            "sgm" + re.sub(r"[^A-Za-z0-9_]+", "", str(gid))[:24], sport)
     _render_game_line_slider(stat_bundles, rows, gid, sport)
     with st.expander("Check any line"):
         names = sorted({ui_guard.text(p.get("n"), 100)
@@ -8693,6 +8708,12 @@ def _remember_trials(row, dists):
     st.session_state["pm_trial_cache"] = bag
 
 
+def _slider_point(row):
+    """A prop's line. Anytime TD posts none: it is over half a touchdown."""
+    point = pm_ui._num(row.get("point"))
+    return 0.5 if point is None and row.get("market") == "Anytime TD" else point
+
+
 def _dist_for_stat(rows, row, stat_id, live_sim, live_line, posted):
     """Trial histogram when this game was simulated, else the saved summary, else none."""
     cache = st.session_state.get("pm_trial_cache") or {}
@@ -8701,14 +8722,15 @@ def _dist_for_stat(rows, row, stat_id, live_sim, live_line, posted):
     if isinstance(packed, dict) and (packed.get("counts") or packed.get("trials") or packed.get("values")):
         return dict(packed, kind="trials")
     host = None
-    for candidate in pm_ui.siblings(rows, row) or [row]:
+    # The open bet first: its Under and Over were simulated separately.
+    for candidate in [row] + pm_ui.siblings(rows, row):
         if prop_slider.stat_id_for_market(candidate.get("market")) == stat_id:
             host = candidate
             break
     if host is None:
         return {"kind": "none"}
     sm = host.get("sim") if isinstance(host.get("sim"), dict) else {}
-    anchor = pm_ui._num(host.get("point"))
+    anchor = _slider_point(host)
     side = host.get("side") or "Over"
     same = pm_ui.row_id(host) == pm_ui.row_id(row)
     if same and isinstance(live_sim, dict) and live_sim:
@@ -8739,13 +8761,60 @@ def _dist_for_stat(rows, row, stat_id, live_sim, live_line, posted):
 
 
 def _book_line_for(rows, row, stat_id):
-    for candidate in pm_ui.siblings(rows, row) or [row]:
+    for candidate in [row] + pm_ui.siblings(rows, row):
         if prop_slider.stat_id_for_market(candidate.get("market")) != stat_id:
             continue
-        line = pm_ui._num(candidate.get("point"))
+        line = _slider_point(candidate)
         if line is not None:
             return line
     return None
+
+
+def _margin_slider(teams, dist_for, posted_for, price_for, key_prefix, sport):
+    """Moneyline and spread on one slider: pick a team, then how much it has to win by."""
+    teams = [t for t in teams if t]
+    if len(set(teams)) != 2 or not prop_slider.margin_options(sport) \
+            or all(dist_for(t).get("kind") == "none" for t in teams):
+        return
+    st.markdown("**Moneyline slider**")
+    st.caption("Start at the moneyline. Slide right for winning by more, left for getting points.")
+    team_key = f"{key_prefix}_mlteam"
+    ui_guard.repair_choice_state(st.session_state, team_key, teams, teams[0])
+    with st.container(key=f"{key_prefix}_ml_simstat"):
+        team = st.segmented_control("Team", teams, key=team_key, label_visibility="collapsed", required=True)
+    team = team if team in teams else teams[0]
+    opts = prop_slider.margin_options(sport, posted_for(team))
+    line_key = f"{key_prefix}_mlline_{teams.index(team)}"
+    ui_guard.repair_choice_state(st.session_state, line_key, opts, 0.0)
+    with st.container(key=f"{key_prefix}_ml_simslide"):
+        line = st.select_slider("Win margin", opts, key=line_key, label_visibility="collapsed",
+                                format_func=prop_slider.margin_label)
+    at = opts.index(line)
+    easier, harder = button_row(f"{key_prefix}_ml_step")
+    easier.button("← Easier", key=f"{key_prefix}_ml_dn", width="stretch", disabled=at == 0,
+                  on_click=_set_line, args=(line_key, opts[max(0, at - 1)]))
+    harder.button("Harder →", key=f"{key_prefix}_ml_up", width="stretch", disabled=at == len(opts) - 1,
+                  on_click=_set_line, args=(line_key, opts[min(len(opts) - 1, at + 1)]))
+    st.markdown(prop_slider.quote_html(prop_slider.margin_quote(
+        dist_for(team), team, line, price_for(team, line))), unsafe_allow_html=True)
+
+
+def _board_margin_slider(rows, teams, key_prefix, sport):
+    """The moneyline slider from a pulled board: no new sim, no odds pull."""
+    main = [r for r in rows or [] if isinstance(r, dict) and r.get("market") in ("Moneyline", "Spread")]
+
+    def posted_for(team):
+        return next((pm_ui._num(r.get("point")) for r in main
+                     if r["market"] == "Spread" and r.get("side") == team and not r.get("alt")), None)
+
+    def price_for(team, line):
+        for r in main:
+            at = 0.0 if r["market"] == "Moneyline" else pm_ui._num(r.get("point"))
+            if r.get("side") == team and at == line:
+                return pm_ui._num(r.get("price"))
+        return None
+    _margin_slider(teams, lambda team: prop_slider.margin_from_board(main, team, sport),
+                   posted_for, price_for, key_prefix, sport)
 
 
 def _sim_calibrate(share, key):
@@ -8754,12 +8823,10 @@ def _sim_calibrate(share, key):
 
 
 def _slider_specs(sport, dist_for, book_for):
-    """Stats worth a chip. An NFL player only has one to three of the four."""
-    specs = prop_slider.stats_for(sport)
-    if str(sport or "").upper() != "NFL":
-        return specs
-    return tuple(s for s in specs if book_for(s["id"]) is not None
-                 or prop_slider.kind_of(dist_for(s["id"])) != "none")
+    """Stats worth a chip: a posted line, or a main stat this game's sim has."""
+    return tuple(s for s in prop_slider.stats_for(sport) if book_for(s["id"]) is not None
+                 or (not prop_slider.is_extra(s["id"])
+                     and prop_slider.kind_of(dist_for(s["id"])) != "none"))
 
 
 def _prop_line_slider(dist_for, book_for, key_prefix, default_label="Points", sport=None, who=""):

@@ -137,11 +137,82 @@ def test_trials_use_the_sim_cards_calibration_and_summaries_do_not():
 
 
 def test_leagues_only_offer_stats_they_have():
-    ids = lambda sport: [s["id"] for s in ps.stats_for(sport)]
+    ids = lambda sport: [s["id"] for s in ps.stats_for(sport) if not ps.is_extra(s["id"])]
     assert ids("NBA") == ["points", "assists", "rebounds", "threes"]
-    assert ids("NHL") == ["points", "assists"]
+    assert ids("NHL") == ["points", "assists", "saves"]
     assert ids("NFL") == ["receptions", "rec_yds", "rush_yds", "pass_yds"]
     assert ids("MLB") == []
+
+
+def test_every_prop_the_sims_price_has_a_slider():
+    from bsim import dfs
+    for sport, markets in dfs.MARKET_KEY.items():
+        for market, key in markets.items():
+            sid = ps.stat_id_for_market(market)
+            assert sid in [s["id"] for s in ps.stats_for(sport)], (sport, market)
+            dist = {"kind": "summary", "median": 3, "prob": 55, "side": "Over", "anchor": 2.5,
+                    "stat": sid, "sport": sport}
+            assert ps._spread_for(dist), market
+            if market not in ("Points", "Assists"):
+                assert ps.spec_by_id(sid)["keys"][0] in (key, "reb", "fg3m"), market
+
+
+def test_combo_props_add_up_game_by_game():
+    import numpy as np
+    from bsim.common import over_prob
+    rng = np.random.default_rng(2)
+    st = {"pts": rng.poisson(25, 4000), "reb": rng.poisson(8, 4000), "ast": rng.poisson(6, 4000)}
+    packed = ps.bundle_from_stats(st)["pra"]
+    total = st["pts"] + st["reb"] + st["ast"]
+    assert packed["key"] == "pts+reb+ast"
+    for line in (30.5, 38.5, 39, 45.5):
+        assert ps.over_rate(packed, line) == over_prob(total, line)
+
+
+def _ml_rows():
+    row = lambda market, side, point, prob, alt=False: {
+        "market": market, "side": side, "point": point, "prob": prob, "alt": alt}
+    return [row("Moneyline", "Chiefs", None, 83.9), row("Moneyline", "Patriots", None, 16.1),
+            row("Spread", "Chiefs", -10.5, 50.7), row("Spread", "Patriots", 10.5, 49.3),
+            row("Spread", "Chiefs", -7.5, 60.0, True), row("Game Total", "Over", 37, 50)]
+
+
+def test_moneyline_slider_reads_the_board_at_every_posted_line():
+    dist = ps.margin_from_board(_ml_rows(), "Chiefs", "NFL")
+    for line, p in ((0, .839), (-7.5, .60), (-10.5, .507)):
+        assert abs(ps.margin_rate(dist, line) - p) < 1e-6
+    dog = ps.margin_from_board(_ml_rows(), "Patriots", "NFL")
+    assert abs(ps.margin_rate(dog, 0) - .161) < 1e-6
+    for d, posted in ((dist, -10.5), (dog, 10.5)):
+        opts = ps.margin_options("NFL", posted)
+        assert 0.0 in opts and posted in opts and 0.5 not in opts and -0.5 not in opts
+        hits = [ps.margin_rate(d, x) for x in opts]
+        assert all(a >= b for a, b in zip(hits, hits[1:]))
+        assert 0 < hits[-1] < hits[0] < 1
+    assert ps.margin_from_board([], "Chiefs", "NFL") == {"kind": "none"}
+    assert ps.margin_quote({"kind": "none"}, "Chiefs", 0)["hit"] is None
+
+
+def test_moneyline_slider_from_trials_matches_the_win_chance_on_screen():
+    margins = [-7, -3, -1, 0, 1, 3, 3, 7, 10, 14] * 50
+    dist = ps.margin_from_trials(margins)
+    assert ps.margin_rate(dist, 0) == 6 / 9          # the tie is a push
+    assert ps.margin_rate(dist, -3) == 3 / 8         # exactly 3 is a push
+    assert ps.margin_rate(dist, 3.5) == 9 / 10
+    shown = ps.margin_from_trials(margins, win=0.58)
+    assert abs(ps.margin_rate(shown, 0) - 0.58) < 1e-9
+    away = ps.margin_from_trials([-m for m in margins], win=0.42)
+    assert abs(ps.margin_rate(away, 3.5) + ps.margin_rate(shown, -3.5) - 1) < 1e-9
+
+
+def test_moneyline_card_says_what_has_to_happen():
+    assert ps.margin_words("Chiefs", 0) == "Chiefs win"
+    assert ps.margin_words("Chiefs", -3.5) == "Chiefs win by 4 or more"
+    assert ps.margin_words("Chiefs", 3.5) == "Chiefs win, or lose by 3 or less"
+    assert "exactly 3 is a push" in ps.margin_words("Chiefs", -3)
+    dist = ps.margin_from_board(_ml_rows(), "Chiefs", "NFL")
+    html = ps.quote_html(ps.margin_quote(dist, "Chiefs", 0.0, -625))
+    assert "83.9%" in html and "-625" in html and "Moneyline" in html and "Sim average" not in html
 
 
 def _yards(mu, n=5000, seed=0):
@@ -163,7 +234,8 @@ def test_yard_bins_read_every_whole_and_half_line_like_the_raw_trials():
 def test_nfl_chips_skip_stats_a_player_does_not_have():
     receiver = {"pyds": [0.0] * 50, "ryds": [0.0] * 45 + [6.0] * 5,
                 "rec": [3, 5, 6, 4, 5] * 10, "recyds": [40.2, 71.9, 55.0, 12.4, 88.8] * 10}
-    assert set(ps.bundle_from_stats(receiver)) == {"receptions", "rec_yds"}
+    main = {k for k in ps.bundle_from_stats(receiver) if not ps.is_extra(k)}
+    assert main == {"receptions", "rec_yds"}
 
 
 def test_yard_slider_moves_a_yard_at_a_time_and_lands_on_the_book_line():
@@ -245,6 +317,15 @@ def test_slider_bounds_include_the_book_and_sit_on_a_half_point():
     assert empty[0] < empty[1] and empty[2] == 0.5
 
 
+def test_slider_never_starts_at_over_zero():
+    quiet = ps.pack_counts([0] * 80 + [1] * 18 + [2] * 2)
+    lo, hi, _, default = ps.slider_bounds(quiet, None, "assists")
+    assert lo == default == 0.5 and hi > lo
+    assert ps.slider_bounds(ps.pack_counts(_counts(22, seed=7)), None, "points")[3] % 1 == 0.5
+    under = {"kind": "summary", "median": 32, "prob": 52.9, "side": "Under", "anchor": 33.5}
+    assert "52.9% Under at 33.5" in ps.describe(under)
+
+
 def test_stat_names_map_to_the_four_markets():
     assert ps.stat_id_for_market("Points") == "points"
     assert ps.stat_id_for_market("Assists") == "assists"
@@ -255,11 +336,13 @@ def test_stat_names_map_to_the_four_markets():
     assert ps.stat_id_for_market("Rec Yds") == "rec_yds"
     assert ps.stat_id_for_market("Rush Yds") == "rush_yds"
     assert ps.stat_id_for_market("Pass Yds") == "pass_yds"
-    assert ps.stat_id_for_market("Rush+Rec Yds") is None
+    assert ps.stat_id_for_market("Rush+Rec Yds") == "rush_rec_yds"
+    assert ps.stat_id_for_market("Power Play Points") is None
+    assert ps.stat_id_for_market("Moneyline") is None
     bundled = ps.bundle_from_stats({
         "pts": [10, 20, 30], "ast": [1, 2, 4], "reb": [5, 6], "fg3m": [0, 1, 3],
     })
-    assert set(bundled) == {"points", "assists", "rebounds", "threes"}
+    assert {k for k in bundled if not ps.is_extra(k)} == {"points", "assists", "rebounds", "threes"}
     assert bundled["points"]["runs"] == 3
 
 

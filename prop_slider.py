@@ -38,9 +38,31 @@ NFL_STATS = (
     {"id": "pass_yds", "label": "Pass yds",
      "markets": ("pass yds", "passing yards"), "keys": ("pyds",)},
 )
-ALL_STATS = STATS + NFL_STATS
+# Drawn only when the book posts them for the player.
+NBA_MORE = (
+    {"id": "pra", "label": "Pts+Reb+Ast", "markets": ("pts+reb+ast",), "keys": ("pts+reb+ast",)},
+    {"id": "pr", "label": "Pts+Reb", "markets": ("pts+reb",), "keys": ("pts+reb",)},
+    {"id": "pa", "label": "Pts+Ast", "markets": ("pts+ast",), "keys": ("pts+ast",)},
+    {"id": "ra", "label": "Reb+Ast", "markets": ("reb+ast",), "keys": ("reb+ast",)},
+    {"id": "steals", "label": "Steals", "markets": ("steals",), "keys": ("stl",)},
+    {"id": "blocks", "label": "Blocks", "markets": ("blocks",), "keys": ("blk",)},
+    {"id": "turnovers", "label": "Turnovers", "markets": ("turnovers",), "keys": ("tov",)},
+)
+NHL_MORE = (
+    {"id": "shots", "label": "Shots", "markets": ("shots on goal",), "keys": ("hsog",)},
+    {"id": "goals", "label": "Goals", "markets": ("goals",), "keys": ("hg",)},
+    {"id": "saves", "label": "Saves", "markets": ("saves",), "keys": ("hsv",)},
+    {"id": "blocked_shots", "label": "Blocked shots", "markets": ("blocked shots",), "keys": ("hblk",)},
+)
+NFL_MORE = (
+    {"id": "rush_rec_yds", "label": "Rush+rec yds", "markets": ("rush+rec yds",), "keys": ("ryds+recyds",)},
+    {"id": "touchdowns", "label": "TDs", "markets": ("anytime td",), "keys": ("td",)},
+    {"id": "pass_tds", "label": "Pass TDs", "markets": ("pass tds",), "keys": ("ptd",)},
+    {"id": "completions", "label": "Completions", "markets": ("completions",), "keys": ("cmp",)},
+)
+ALL_STATS = STATS + NFL_STATS + NBA_MORE + NHL_MORE + NFL_MORE
 # Yards move a full yard at a time and cover a wider range.
-_YARDS = ("rec_yds", "rush_yds", "pass_yds")
+_YARDS = ("rec_yds", "rush_yds", "pass_yds", "rush_rec_yds")
 # Below this average the stat is not part of the player's game (a receiver's
 # passing yards), so it gets no chip.
 _MIN_MEAN = {"receptions": 0.3, "rec_yds": 3.0, "rush_yds": 3.0, "pass_yds": 20.0}
@@ -64,13 +86,19 @@ _SPAN = {
 # the estimate landed 1.7 points from the real run on average (was 6.6).
 # The NFL four were fit the same way on 32 games: 0.9 to 1.5 points off.
 _SPREAD = {"points": 2.9, "assists": 1.4, "rebounds": 1.6, "threes": 1.4,
-           "receptions": 2.2, "rec_yds": 9.3, "rush_yds": 8.6, "pass_yds": 7.9}
+           "receptions": 2.2, "rec_yds": 9.3, "rush_yds": 8.6, "pass_yds": 7.9,
+           # These landed 0.2 to 2.3 points off.
+           "pra": 2.9, "pr": 2.7, "pa": 2.9, "ra": 1.6, "steals": 1.3, "blocks": 1.3,
+           "turnovers": 1.3, "shots": 1.05, "goals": 0.9, "saves": 0.9, "blocked_shots": 1.4,
+           "rush_rec_yds": 8.6, "touchdowns": 1.2, "pass_tds": 1.55, "completions": 2.1}
 _SPREAD_NHL = {"points": 1.0, "assists": 1.0}
 
 
 def _spread_for(dist):
-    table = _SPREAD_NHL if str(dist.get("sport") or "").upper() == "NHL" else _SPREAD
-    return table.get(dist.get("stat"))
+    stat = dist.get("stat")
+    if str(dist.get("sport") or "").upper() == "NHL" and stat in _SPREAD_NHL:
+        return _SPREAD_NHL[stat]
+    return _SPREAD.get(stat)
 
 
 def _esc(value):
@@ -91,12 +119,18 @@ def stats_for(sport):
     """The slider stats a league actually has. Empty means don't draw it."""
     sport = str(sport or "").upper()
     if sport == "NHL":
-        return tuple(s for s in STATS if s["id"] in ("points", "assists"))
+        return tuple(s for s in STATS if s["id"] in ("points", "assists")) + NHL_MORE
     if sport == "NFL":
-        return NFL_STATS
+        return NFL_STATS + NFL_MORE
     if sport in ("MLB", "NCAAF"):
         return ()
-    return STATS
+    return STATS + NBA_MORE
+
+
+def is_extra(stat_id):
+    """A stat that only gets a chip when the book posts it for the player."""
+    # Saves are a goalie's only stat, so they always show.
+    return stat_id != "saves" and any(s["id"] == stat_id for s in NBA_MORE + NHL_MORE + NFL_MORE)
 
 
 def spec_by_id(stat_id):
@@ -227,6 +261,16 @@ def _pack_yards(values):
     }
 
 
+def _trials_for(stats, key):
+    """Trials for a sim key. A combo such as pts+reb adds its parts game by game."""
+    if "+" not in key:
+        return stats.get(key)
+    parts = [stats.get(k) for k in key.split("+")]
+    if any(p is None for p in parts):
+        return None
+    return [sum(vals) for vals in zip(*parts)] if isinstance(parts[0], list) else sum(parts[1:], parts[0] + 0.0)
+
+
 def bundle_from_stats(stats):
     """{stat id: trial pack} for whichever slider stats this player has."""
     if not isinstance(stats, dict):
@@ -235,12 +279,15 @@ def bundle_from_stats(stats):
     for spec in ALL_STATS:
         arr = used = None
         for key in spec["keys"]:
-            if key in stats and stats.get(key) is not None:
-                arr, used = stats.get(key), key
+            arr = _trials_for(stats, key)
+            if arr is not None:
+                used = key
                 break
         if arr is None:
             continue
-        packed = _pack_yards(arr) if spec["id"] in _YARDS else pack_counts(arr)
+        # The same binning is exact for whole numbers, and far quicker on arrays.
+        fast = spec["id"] in _YARDS or hasattr(arr, "dtype")
+        packed = _pack_yards(arr) if fast else pack_counts(arr)
         if packed and packed["mean"] >= _MIN_MEAN.get(spec["id"], -1):
             # Which sim stat this came from, so the caller can apply the same
             # calibration the sim card uses for it.
@@ -462,7 +509,8 @@ def describe(dist):
         anchor = dist.get("anchor") if dist.get("anchor") is not None else dist.get("line")
         prob = _num(dist.get("prob"))
         if _num(anchor) is not None and prob is not None:
-            extra.append(f"{prob:.1f}% at {fmt_num(anchor)}")
+            under = "" if _side_over(dist.get("side")) else "Under "
+            extra.append(f"{prob:.1f}% {under}at {fmt_num(anchor)}")
         tail = f" ({', '.join(extra)})" if extra else ""
         return f"Estimated from the saved sim summary{tail}. Not the raw trial list."
     return "This game hasn't been simulated yet."
@@ -479,6 +527,12 @@ def kind_of(dist):
     if dist.get("median") is not None or dist.get("mean") is not None or dist.get("prob") is not None:
         return "summary"
     return "none"
+
+
+def _reach(dist, stat_id, center):
+    """How far the slider runs each side of the middle, from how much the stat moves."""
+    wide = _spread_for(dict(dist, stat=stat_id)) or 1.6
+    return max(20.0 if stat_id in _YARDS else 3.0, 1.3 * wide * math.sqrt(max(center, 1.0)))
 
 
 def slider_bounds(dist, book_line=None, stat_id="points"):
@@ -510,10 +564,11 @@ def slider_bounds(dist, book_line=None, stat_id="points"):
         if p10 is not None and p90 is not None and p90 > p10:
             lo_v, hi_v = p10, p90
         else:
-            reach = 8
-            if yards:
-                reach = max(20.0, 1.3 * _SPREAD[stat_id] * math.sqrt(max(median, 1.0)))
+            reach = _reach(dist, stat_id, median)
             lo_v, hi_v = median - reach, median + reach
+    elif book is not None:
+        reach = _reach(dist, stat_id, book)
+        lo_v, hi_v = book - reach, book + reach
     else:
         lo_v, hi_v = span[0], span[1]
     if book is not None:
@@ -527,7 +582,12 @@ def slider_bounds(dist, book_line=None, stat_id="points"):
         below = min(math.floor(default), max(0, math.ceil(default - max(lo_v, 0.0))), 120)
         above = min(max(1, math.ceil(hi_v - default)), 120)
         return float(default - below), float(default + above), step, float(default)
-    lo = max(0.0, math.floor(float(lo_v) * 2) / 2)
+    if book is None and median is not None:
+        median = math.floor(median) + 0.5  # start where a book would hang it
+        hi_v = max(hi_v, median)
+    # Over 0 only drops the zeros as pushes and reads 99.9%. Nobody posts it.
+    floor = 0.5 if book is None else min(0.5, max(book, 0.0))
+    lo = max(floor, math.floor(float(lo_v) * 2) / 2)
     hi = math.ceil(float(hi_v) * 2) / 2
     hi = max(hi, lo + step)
     if hi - lo > 80:
@@ -600,7 +660,7 @@ def quote_html(q):
     if q.get("hit") is None:
         body = f'<div class="note">{_esc(q.get("label") or "This game hasn\'t been simulated yet.")}</div>'
     else:
-        tiles = (
+        tiles = q.get("tiles") or (
             (f"Over {fmt_num(q.get('line'))}", f"{q['hit'] * 100:.1f}%"),
             ("Fair odds", q.get("fair_text") or "—"),
             ("Sim average", fmt_num(q.get("mean"))),
@@ -626,5 +686,144 @@ def quote_html(q):
         '.pm-simline .note{color:#9BAAC2;font-size:12px;margin-top:8px;line-height:1.4}'
         '@media(min-width:800px){.pm-simline .tiles{grid-template-columns:repeat(4,minmax(0,1fr))}}'
         '</style>'
-        f'<section class="pm-simline"><h3>Sim line · {stat}</h3>{body}</section>'
+        f'<section class="pm-simline"><h3>{_esc(q.get("title") or "Sim line")} · {stat}</h3>{body}</section>'
     )
+
+
+# ----- moneyline and spread ----------------------------------------------
+# One slider for both: a moneyline is winning by any margin, a spread moves
+# that bar. The line is written the way books write it (-3.5 = win by 4+).
+
+# Spread of the final margin in the full-roster sims (Dec 22 2026). Only used
+# past the lines the board prices; checked against held-out sims there.
+MARGIN_SD = {"NBA": 13.0, "NHL": 2.5, "NFL": 14.0}
+_MARGIN_REACH = {"NBA": 15, "NHL": 3, "NFL": 14}
+
+
+def _logit(p):
+    p = min(max(float(p), 1e-6), 1 - 1e-6)
+    return math.log(p / (1 - p))
+
+
+def margin_options(sport, posted=None):
+    """Lines from easiest to hardest: +15.5 ... 0 (the moneyline) ... -15.5."""
+    reach = _MARGIN_REACH.get(str(sport or "").upper())
+    if not reach:
+        return []
+    posted = _num(posted)
+    if posted is not None:
+        reach = max(reach, int(abs(posted)) + 3)
+    # A half-point spread is the same bet as the moneyline, so it is left out.
+    plus = [n + 0.5 for n in range(1, reach + 1)]
+    out = set(plus) | {-n for n in plus} | {0.0}
+    if posted is not None and abs(posted) >= 1:
+        out.add(posted)
+    return sorted(out, reverse=True)
+
+
+def margin_label(line):
+    line = _num(line) or 0.0
+    return "Moneyline" if line == 0 else f"{line:+g}"
+
+
+def margin_words(team, line):
+    line = _num(line) or 0.0
+    if line == 0:
+        return f"{team} win"
+    if abs(line - round(line)) < 1e-9:
+        n = int(abs(line))
+        return (f"{team} win by more than {n}" if line < 0
+                else f"{team} win, or lose by less than {n}") + f" (exactly {n} is a push)"
+    if line < 0:
+        return f"{team} win by {math.ceil(-line)} or more"
+    return f"{team} win, or lose by {math.floor(line)} or less"
+
+
+def margin_from_trials(margins, win=None):
+    """Sim margins for one team. win is the chance shown on screen for it."""
+    import numpy as np
+    arr = np.asarray(margins)
+    if not arr.size:
+        return {"kind": "none"}
+    slots, n = np.unique(arr, return_counts=True)
+    out = {"kind": "trials", "counts": {int(v): int(c) for v, c in zip(slots, n)},
+           "runs": int(arr.size), "mean": float(arr.mean()), "median": float(np.median(arr))}
+    win = _num(win)
+    raw = _over_counts(out["counts"], 0)
+    if win is not None and raw is not None and 0 < win < 1:
+        out["shift"] = _logit(win) - _logit(raw)
+    return out
+
+
+def margin_from_board(rows, team, sport):
+    """The board's own chances for one team: moneyline plus every posted spread."""
+    found = {}
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("side") != team:
+            continue
+        line = 0.0 if r.get("market") == "Moneyline" else _num(r.get("point"))
+        p = _num(r.get("prob"))
+        if r.get("market") not in ("Moneyline", "Spread") or line is None or p is None or not 0 < p < 100:
+            continue
+        # The main line wins over an alternate at the same number.
+        if line not in found or not r.get("alt"):
+            found[line] = p / 100.0
+    points, best = [], 0.0
+    for line in sorted(found):
+        best = max(best, found[line])  # more points can never hurt
+        points.append((line, best))
+    if not points or str(sport or "").upper() not in MARGIN_SD:
+        return {"kind": "none"}
+    return {"kind": "board", "points": points, "sport": str(sport).upper()}
+
+
+def margin_rate(dist, line):
+    """Chance the team covers this line, pushes left out."""
+    dist = dist if isinstance(dist, dict) else {}
+    line = _num(line)
+    if line is None:
+        return None
+    if dist.get("kind") == "trials":
+        p = _over_counts(dist.get("counts"), -line)
+        if p is None:
+            return None
+        if not dist.get("shift"):
+            return p
+        return 1 / (1 + math.exp(-(_logit(p) + dist["shift"])))
+    pts = dist.get("points")
+    if dist.get("kind") != "board" or not pts:
+        return None
+    at = [(x, _normsinv(p)) for x, p in pts]
+    sd = MARGIN_SD[dist["sport"]]
+    if line <= at[0][0]:
+        z = at[0][1] + (line - at[0][0]) / sd
+    elif line >= at[-1][0]:
+        z = at[-1][1] + (line - at[-1][0]) / sd
+    else:
+        for (a, za), (b, zb) in zip(at, at[1:]):
+            if a <= line <= b:
+                z = za + (zb - za) * (line - a) / (b - a)
+                break
+    return _norm_sf(-z)
+
+
+def margin_quote(dist, team, line, price=None):
+    """Card for quote_html: the chance, fair odds, and the book's price if it posts this line."""
+    hit = margin_rate(dist, line)
+    title = "Moneyline" if not _num(line) else "Spread"
+    if hit is None:
+        return {"hit": None, "stat": team, "title": title,
+                "label": "No moneyline or spread is priced for this game yet."}
+    price = _num(price)
+    if dist.get("kind") == "trials":
+        label = f"From {dist['runs']:,} simulated games, matched to the win chance shown above."
+    elif any(abs(x - line) < 1e-9 for x, _ in dist["points"]):
+        label = "The app's chance for this posted line."
+    else:
+        label = "Estimated from the app's chances at the posted moneyline and spread."
+    return {
+        "hit": hit, "stat": team, "title": title, "line": _num(line), "label": label,
+        "versus": margin_words(team, line),
+        "tiles": (("Line", "To win" if not _num(line) else margin_label(line)), ("Chance", f"{hit * 100:.1f}%"), ("Fair odds", format_american(hit)),
+                  ("Best price", "—" if price is None else f"{price:+.0f}")),
+    }
