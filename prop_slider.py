@@ -28,12 +28,33 @@ STATS = (
      "keys": ("fg3m", "threes", "three_point_field_goals_made")},
 )
 
+NFL_STATS = (
+    {"id": "receptions", "label": "Receptions",
+     "markets": ("receptions",), "keys": ("rec",)},
+    {"id": "rec_yds", "label": "Rec yds",
+     "markets": ("rec yds", "receiving yards"), "keys": ("recyds",)},
+    {"id": "rush_yds", "label": "Rush yds",
+     "markets": ("rush yds", "rushing yards"), "keys": ("ryds",)},
+    {"id": "pass_yds", "label": "Pass yds",
+     "markets": ("pass yds", "passing yards"), "keys": ("pyds",)},
+)
+ALL_STATS = STATS + NFL_STATS
+# Yards move a full yard at a time and cover a wider range.
+_YARDS = ("rec_yds", "rush_yds", "pass_yds")
+# Below this average the stat is not part of the player's game (a receiver's
+# passing yards), so it gets no chip.
+_MIN_MEAN = {"receptions": 0.3, "rec_yds": 3.0, "rush_yds": 3.0, "pass_yds": 20.0}
+
 # A usable slider when nothing has been simulated yet.
 _SPAN = {
     "points": (0.5, 45.5, 24.5),
     "assists": (0.5, 15.5, 5.5),
     "rebounds": (0.5, 18.5, 7.5),
     "threes": (0.5, 8.5, 2.5),
+    "receptions": (0.5, 12.5, 4.5),
+    "rec_yds": (0.5, 120.5, 45.5),
+    "rush_yds": (0.5, 120.5, 45.5),
+    "pass_yds": (100.5, 350.5, 225.5),
 }
 
 
@@ -41,7 +62,9 @@ _SPAN = {
 # of the square root of the sim median. Fit on half of one day's NBA and NHL
 # slates in the full-roster sim (Dec 22 2026) and checked on the other half:
 # the estimate landed 1.7 points from the real run on average (was 6.6).
-_SPREAD = {"points": 2.9, "assists": 1.4, "rebounds": 1.6, "threes": 1.4}
+# The NFL four were fit the same way on 32 games: 0.9 to 1.5 points off.
+_SPREAD = {"points": 2.9, "assists": 1.4, "rebounds": 1.6, "threes": 1.4,
+           "receptions": 2.2, "rec_yds": 9.3, "rush_yds": 8.6, "pass_yds": 7.9}
 _SPREAD_NHL = {"points": 1.0, "assists": 1.0}
 
 
@@ -69,13 +92,15 @@ def stats_for(sport):
     sport = str(sport or "").upper()
     if sport == "NHL":
         return tuple(s for s in STATS if s["id"] in ("points", "assists"))
-    if sport in ("NFL", "MLB", "NCAAF"):
+    if sport == "NFL":
+        return NFL_STATS
+    if sport in ("MLB", "NCAAF"):
         return ()
     return STATS
 
 
 def spec_by_id(stat_id):
-    for spec in STATS:
+    for spec in ALL_STATS:
         if spec["id"] == stat_id:
             return spec
     return None
@@ -83,7 +108,7 @@ def spec_by_id(stat_id):
 
 def spec_by_label(label):
     text = str(label or "").strip().lower()
-    for spec in STATS:
+    for spec in ALL_STATS:
         if spec["label"].lower() == text or text in spec["markets"]:
             return spec
     return None
@@ -178,19 +203,45 @@ def pack_counts(values):
     }
 
 
+def _pack_yards(values):
+    """Trial pack for a decimal stat, in half-yard bins.
+
+    A value sitting on a whole or half yard keeps its own bin; anything between
+    goes to the middle of its half-yard. Every whole and half line then reads
+    exactly what the raw trials would, without storing thousands of decimals.
+    """
+    import numpy as np
+    arr = np.asarray(values, dtype=float)
+    arr = arr[np.isfinite(arr)]
+    if not arr.size:
+        return None
+    twice = arr * 2
+    down = np.floor(twice)
+    slots, n = np.unique(np.where(twice == down, down / 2, down / 2 + 0.25), return_counts=True)
+    return {
+        "kind": "trials",
+        "counts": {float(v): int(c) for v, c in zip(slots, n)},
+        "mean": float(arr.mean()),
+        "median": float(np.median(arr)),
+        "runs": int(arr.size),
+    }
+
+
 def bundle_from_stats(stats):
-    """{stat id: trial pack} for whichever of the four stats this player has."""
+    """{stat id: trial pack} for whichever slider stats this player has."""
     if not isinstance(stats, dict):
         return {}
     out = {}
-    for spec in STATS:
+    for spec in ALL_STATS:
         arr = used = None
         for key in spec["keys"]:
             if key in stats and stats.get(key) is not None:
                 arr, used = stats.get(key), key
                 break
-        packed = pack_counts(arr) if arr is not None else None
-        if packed:
+        if arr is None:
+            continue
+        packed = _pack_yards(arr) if spec["id"] in _YARDS else pack_counts(arr)
+        if packed and packed["mean"] >= _MIN_MEAN.get(spec["id"], -1):
             # Which sim stat this came from, so the caller can apply the same
             # calibration the sim card uses for it.
             packed["key"] = used
@@ -431,7 +482,8 @@ def kind_of(dist):
 
 
 def slider_bounds(dist, book_line=None, stat_id="points"):
-    """(lo, hi, step, default) on a 0.5 grid, covering the book line."""
+    """(lo, hi, step, default) covering the book line. Half steps, or whole yards."""
+    yards = stat_id in _YARDS
     step = 0.5
     dist = dist if isinstance(dist, dict) else {}
     span = _SPAN.get(stat_id) or _SPAN["points"]
@@ -458,12 +510,23 @@ def slider_bounds(dist, book_line=None, stat_id="points"):
         if p10 is not None and p90 is not None and p90 > p10:
             lo_v, hi_v = p10, p90
         else:
-            lo_v, hi_v = median - 8, median + 8
+            reach = 8
+            if yards:
+                reach = max(20.0, 1.3 * _SPREAD[stat_id] * math.sqrt(max(median, 1.0)))
+            lo_v, hi_v = median - reach, median + reach
     else:
         lo_v, hi_v = span[0], span[1]
     if book is not None:
         lo_v = min(lo_v, book)
         hi_v = max(hi_v, book)
+    if yards:
+        # Whole-yard steps that land on the book line, or on half yards without one.
+        step = 1.0
+        default = book if book is not None else math.floor(median if median is not None else span[2]) + 0.5
+        default = max(0.0, round(default * 2) / 2)
+        below = min(math.floor(default), max(0, math.ceil(default - max(lo_v, 0.0))), 120)
+        above = min(max(1, math.ceil(hi_v - default)), 120)
+        return float(default - below), float(default + above), step, float(default)
     lo = max(0.0, math.floor(float(lo_v) * 2) / 2)
     hi = math.ceil(float(hi_v) * 2) / 2
     hi = max(hi, lo + step)
