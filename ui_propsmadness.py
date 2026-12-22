@@ -2735,7 +2735,7 @@ CSS = """
 .st-key-pm_trk_league [data-testid="stButtonGroup"] > div,
 .st-key-graded_league_bar [data-testid="stButtonGroup"] > div,
 .st-key-pms_simstat [data-testid="stButtonGroup"] > div,
-[class*="sgl"][class*="simstat"] [data-testid="stButtonGroup"] > div {
+[class*="_simstat"] [data-testid="stButtonGroup"] > div {
   flex-wrap: wrap !important; gap: 6px !important;
 }
 @media (max-width: 700px) {
