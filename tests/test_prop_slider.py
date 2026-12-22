@@ -140,7 +140,45 @@ def test_leagues_only_offer_stats_they_have():
     ids = lambda sport: [s["id"] for s in ps.stats_for(sport)]
     assert ids("NBA") == ["points", "assists", "rebounds", "threes"]
     assert ids("NHL") == ["points", "assists"]
-    assert ids("NFL") == ids("MLB") == []
+    assert ids("NFL") == ["receptions", "rec_yds", "rush_yds", "pass_yds"]
+    assert ids("MLB") == []
+
+
+def _yards(mu, n=5000, seed=0):
+    rng = random.Random(seed)
+    return [0.0 if rng.random() < 0.05 else rng.gammavariate(2.2, mu / 2.2) - 3 for _ in range(n)]
+
+
+def test_yard_bins_read_every_whole_and_half_line_like_the_raw_trials():
+    from bsim.common import over_prob
+    values = _yards(60, seed=9) + [45.0, 45.5, 45.49, 45.51]
+    packed = ps.bundle_from_stats({"recyds": values})["rec_yds"]
+    assert packed["key"] == "recyds" and packed["runs"] == len(values)
+    assert len(packed["counts"]) < 900
+    for half in range(0, 300):
+        assert ps.over_rate(packed, half / 2) == over_prob(values, half / 2)
+    assert abs(packed["mean"] - sum(values) / len(values)) < 1e-9
+
+
+def test_nfl_chips_skip_stats_a_player_does_not_have():
+    receiver = {"pyds": [0.0] * 50, "ryds": [0.0] * 45 + [6.0] * 5,
+                "rec": [3, 5, 6, 4, 5] * 10, "recyds": [40.2, 71.9, 55.0, 12.4, 88.8] * 10}
+    assert set(ps.bundle_from_stats(receiver)) == {"receptions", "rec_yds"}
+
+
+def test_yard_slider_moves_a_yard_at_a_time_and_lands_on_the_book_line():
+    packed = ps.bundle_from_stats({"pyds": _yards(230, seed=3)})["pass_yds"]
+    saved = {"kind": "summary", "median": 236.4, "prob": 52, "side": "Over",
+             "anchor": 231.5, "stat": "pass_yds", "sport": "NFL"}
+    for dist in (packed, saved, {"kind": "none"}):
+        for book in (231.5, 250, None, 0.5):
+            lo, hi, step, default = ps.slider_bounds(dist, book, "pass_yds")
+            assert step == 1.0 and 0 <= lo <= default <= hi and lo < hi
+            assert (default - lo) % 1 == 0 and (hi - lo) % 1 == 0 and hi - lo <= 240
+            if book is not None:
+                assert default == book
+    assert abs(ps.over_rate(saved, 231.5) - 0.52) < 1e-6
+    _assert_monotone(saved, 100, 350, step=1)
 
 
 def _app_function(name, **env):
@@ -213,7 +251,11 @@ def test_stat_names_map_to_the_four_markets():
     assert ps.stat_id_for_market("Rebounds") == "rebounds"
     assert ps.stat_id_for_market("3PM") == "threes"
     assert ps.stat_id_for_market("Threes") == "threes"
-    assert ps.stat_id_for_market("Receptions") is None
+    assert ps.stat_id_for_market("Receptions") == "receptions"
+    assert ps.stat_id_for_market("Rec Yds") == "rec_yds"
+    assert ps.stat_id_for_market("Rush Yds") == "rush_yds"
+    assert ps.stat_id_for_market("Pass Yds") == "pass_yds"
+    assert ps.stat_id_for_market("Rush+Rec Yds") is None
     bundled = ps.bundle_from_stats({
         "pts": [10, 20, 30], "ast": [1, 2, 4], "reb": [5, 6], "fg3m": [0, 1, 3],
     })
@@ -228,7 +270,7 @@ def test_research_slider_is_wired_without_touching_the_simulator():
     assert research.index("research_head") < research.index("prop_chat.render")
     assert research.index("prop_chat.render") < research.index("chart_html")
     assert "_prop_line_slider" in research
-    assert "prop_slider.stats_for(row.get(\"sport\"))" in research
+    assert "_slider_specs(row.get(\"sport\")" in research
     sim = app[app.index("def _pm_run_sim"):app.index("def _pm_research")]
     assert 'sport == "MLB"' in sim and "mlb_props" in sim and '"sim": None' in sim
     assert "_capture_sim_run" in sim

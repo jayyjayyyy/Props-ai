@@ -7619,7 +7619,7 @@ def sim_totals(sport, D):
 
 
 def _player_stat_bundles(played):
-    """Compact Points/Assists/Rebounds/Threes histograms from one sim result."""
+    """Compact histograms of the slider stats from one sim result."""
     out = {}
     try:
         people = bsim.engine.players(played)
@@ -7677,7 +7677,7 @@ def _render_game_line_slider(bundles, rows, gid, sport):
     def book_for(stat_id, books=books):
         return books.get(stat_id)
 
-    _prop_line_slider(dist_for, book_for, f"sgl{safe}", "Points", sport=sport)
+    _prop_line_slider(dist_for, book_for, f"sgl{safe}", sport=sport, who=norm)
 
 
 def sim_game(sport, D):
@@ -8753,9 +8753,20 @@ def _sim_calibrate(share, key):
     return _load_bsim().dfs.calibrate(share, key)
 
 
-def _prop_line_slider(dist_for, book_for, key_prefix, default_label="Points", sport=None):
-    """Stat chips plus a threshold slider. Hit % updates from dist_for, no new sim."""
-    labels = [spec["label"] for spec in prop_slider.stats_for(sport)]
+def _slider_specs(sport, dist_for, book_for):
+    """Stats worth a chip. An NFL player only has one to three of the four."""
+    specs = prop_slider.stats_for(sport)
+    if str(sport or "").upper() != "NFL":
+        return specs
+    return tuple(s for s in specs if book_for(s["id"]) is not None
+                 or prop_slider.kind_of(dist_for(s["id"])) != "none")
+
+
+def _prop_line_slider(dist_for, book_for, key_prefix, default_label="Points", sport=None, who=""):
+    """Stat chips plus a threshold slider. Hit % updates from dist_for, no new sim.
+
+    who keeps each player's dragged line to that player."""
+    labels = [spec["label"] for spec in _slider_specs(sport, dist_for, book_for)]
     if not labels:
         return
     default_label = default_label if default_label in labels else labels[0]
@@ -8770,7 +8781,8 @@ def _prop_line_slider(dist_for, book_for, key_prefix, default_label="Points", sp
     dist = dist_for(spec["id"]) or {"kind": "none"}
     book = book_for(spec["id"])
     lo, hi, step, default = prop_slider.slider_bounds(dist, book, spec["id"])
-    line_key = f"{key_prefix}_line_{spec['id']}"
+    tag = hashlib.sha1(str(who).encode()).hexdigest()[:8]
+    line_key = f"{key_prefix}_line_{spec['id']}_{tag}"
     # Streamlit drops a widget key on any run that does not draw that widget.
     # Switching Points -> Threes -> Points would otherwise snap the thumb back
     # to the book line while the card still priced the line from the last drag.
@@ -8778,7 +8790,8 @@ def _prop_line_slider(dist_for, book_for, key_prefix, default_label="Points", sp
     kept = st.session_state.get(kept_key)
     if not isinstance(kept, dict):
         kept = {}
-    remembered = kept.get(spec["id"], default)
+    kept_id = f"{tag}:{spec['id']}"
+    remembered = kept.get(kept_id, default)
     if line_key not in st.session_state:
         st.session_state[line_key] = remembered
     ui_guard.repair_slider_state(st.session_state, line_key, lo, hi, default, step)
@@ -8793,7 +8806,10 @@ def _prop_line_slider(dist_for, book_for, key_prefix, default_label="Points", sp
                  disabled=chosen <= lo, on_click=_nudge_line, args=(line_key, -step, lo, hi, step))
     plus.button(f"+ {step:g}", key=f"{key_prefix}_sim_up", width="stretch",
                 disabled=chosen >= hi, on_click=_nudge_line, args=(line_key, step, lo, hi, step))
-    kept[spec["id"]] = chosen
+    kept.pop(kept_id, None)
+    kept[kept_id] = chosen
+    for old in list(kept)[:-60]:
+        kept.pop(old, None)
     st.session_state[kept_key] = kept
     st.markdown(prop_slider.quote_html(
         prop_slider.quote(dist, chosen, book_line=book, stat=spec["label"],
@@ -8898,18 +8914,21 @@ def _pm_research(rows, row, sample, back=None):
     prop_chat.render(
         row, line=line, window=window, summary=summary,
         sim=sim if compare else None, graded=graded, allow_live=not DEMO)
-    _sim_stats = prop_slider.stats_for(row.get("sport"))
+    def _dist(stat_id):
+        return _dist_for_stat(rows, row, stat_id, sim if compare else None, line, posted)
+
+    def _book(stat_id):
+        return _book_line_for(rows, row, stat_id)
+    _sim_stats = _slider_specs(row.get("sport"), _dist, _book)
     if _sim_stats:
         st.caption(f"Sim line for {', '.join(s['label'].lower() for s in _sim_stats)}. "
                    "Dragging it reprices the hit rate from this game's simulations. "
                    "The chart still follows the game-log line above.")
     _prop_line_slider(
-        lambda stat_id: _dist_for_stat(
-            rows, row, stat_id, sim if compare else None, line, posted),
-        lambda stat_id: _book_line_for(rows, row, stat_id),
-        "pms",
+        _dist, _book, "pms",
         prop_slider.label_for(prop_slider.stat_id_for_market(row.get("market"))) or "Points",
         sport=row.get("sport"),
+        who="|".join(_trial_key(row)),
     )
     with st.container(key="pm_split"):
         left, right = st.columns([1.25, 1])
