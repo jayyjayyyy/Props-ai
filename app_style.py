@@ -1384,5 +1384,151 @@ BASE_CSS = """
   .g5-pick-situation:checked ~ .g5-panel-situation,
   .g5-pick-risk:checked ~ .g5-panel-risk {display: block;}
   .g5-foot {margin-top: 8px; font-size: .8rem; color: var(--fog); line-height: 1.35;}
+
+  /* ================= Better Bets visual refresh =================
+     A calmer sportsbook look: slate surfaces, emerald signal, warm amber
+     actions. Keep all stateful widgets and the five-gate semantics intact. */
+  :root {
+    --night: #0A101B;
+    --rink: #111B2A;
+    --rink2: #19263A;
+    --line: rgba(164,184,208,.18);
+    --chalk: #F5F8FC;
+    --fog: #9AA9BC;
+    --hit: #32D39A;
+    --miss: #F27782;
+    --heat: #F2B965;
+    --gold: #F2B965;
+    --wait: #B8A7F5;
+  }
+  [data-testid="stAppViewContainer"] {
+    background:
+      radial-gradient(65% 28% at 50% 0%, rgba(50,211,154,.075), transparent 75%),
+      var(--night) !important;
+  }
+  .block-container {max-width: 820px !important; padding-top: 1.25rem !important;}
+  .mast {border-bottom: 1px solid var(--line) !important; padding: 8px 2px 13px !important;}
+  .mast .wm {font-size: clamp(2rem, 7vw, 2.65rem) !important; letter-spacing: -.035em !important;}
+  .mast .wm i {
+    background: linear-gradient(110deg, #32D39A, #F2B965) !important;
+    -webkit-background-clip: text !important; background-clip: text !important;
+    -webkit-text-fill-color: transparent !important;
+  }
+  /* Sport and page navigation: selected states read as active, not neon. */
+  .st-key-sport_nav [data-testid="stButtonGroup"] button,
+  .st-key-nav_views [data-testid="stButtonGroup"] button {
+    border: 1px solid var(--line) !important; border-radius: 999px !important;
+    background: rgba(255,255,255,.035) !important; min-height: 42px !important;
+  }
+  .st-key-sport_nav [data-testid="stButtonGroup"] button[aria-checked="true"],
+  .st-key-sport_nav [data-testid="stButtonGroup"] button[data-selected="true"],
+  .st-key-nav_views [data-testid="stButtonGroup"] button[aria-checked="true"],
+  .st-key-nav_views [data-testid="stButtonGroup"] button[data-selected="true"] {
+    background: rgba(50,211,154,.14) !important;
+    border-color: rgba(50,211,154,.52) !important;
+  }
+  .st-key-sport_nav button p, .st-key-nav_views button p {
+    font-weight: 700 !important; letter-spacing: .005em;
+  }
+  .st-key-nav_pages {
+    background: rgba(13,21,34,.96) !important;
+    border-top: 1px solid var(--line) !important;
+    backdrop-filter: blur(18px);
+  }
+  .st-key-nav_pages button {min-height: 56px !important;}
+  .st-key-nav_pages button[aria-checked="true"] p,
+  .st-key-nav_pages button[data-selected="true"] p {color: var(--hit) !important;}
+  /* Game header and board summary. */
+  .gh {
+    border: 1px solid var(--line) !important; border-radius: 18px !important;
+    background-color: #131F30 !important; padding: 16px !important;
+    box-shadow: 0 12px 28px rgba(0,0,0,.16);
+  }
+  .ghm .tm {font-size: 1.15rem !important;}
+  .ghm .at {color: var(--fog) !important;}
+  .tiles {gap: 8px !important; margin: 10px 0 14px !important;}
+  .tiles .tile {
+    background: linear-gradient(180deg, rgba(255,255,255,.055), rgba(255,255,255,.018)) !important;
+    border: 1px solid var(--line) !important; border-radius: 14px !important;
+    padding: 10px 8px !important;
+  }
+  .tiles .tl {color: var(--fog) !important; font-weight: 700 !important; letter-spacing: .025em;}
+  .tiles .tv {font-size: 1.55rem !important; font-weight: 800 !important;}
+  /* Player accordions are the main discovery surface. */
+  details.pl {
+    background: linear-gradient(180deg, #142135, #111B2A) !important;
+    border: 1px solid var(--line) !important; border-radius: 16px !important;
+    margin: 0 0 10px !important; box-shadow: 0 8px 22px rgba(0,0,0,.12);
+  }
+  details.pl[open] {
+    border-color: rgba(50,211,154,.42) !important;
+    box-shadow: 0 10px 26px rgba(0,0,0,.2);
+  }
+  .pl > summary {min-height: 68px; padding: 12px 14px !important; gap: 12px !important;}
+  .pl > summary::after {
+    content: "⌄"; color: var(--fog); font-size: 1.2rem; font-weight: 800;
+    margin-left: 2px; transition: transform .15s ease;
+  }
+  details.pl[open] > summary::after {transform: rotate(180deg); color: var(--hit);}
+  .pn b {font-family: var(--display) !important; font-size: 1.28rem !important; letter-spacing: .005em;}
+  .pn div {font-size: .82rem !important; margin-top: 3px;}
+  .chs {flex-wrap: wrap; justify-content: flex-end;}
+  .ch {border-radius: 999px !important; padding: 3px 8px !important; font-size: .8rem !important;}
+  .plb {padding: 0 14px 12px !important;}
+  .pm {border-top: 1px solid var(--line) !important;}
+  .pm summary {padding: 10px 4px !important;}
+  .sd {background: #17253A !important; border-radius: 12px !important;}
+  .sd.play {border-color: rgba(50,211,154,.6) !important; background: rgba(50,211,154,.09) !important;}
+  .sd.hi {border-color: rgba(242,185,101,.55) !important; background: rgba(242,185,101,.08) !important;}
+  /* Best-bet cards use the same surface and spacing as player cards. */
+  div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {
+    border: 1px solid var(--line) !important; border-radius: 16px !important;
+    background: linear-gradient(180deg, #142135, #111B2A) !important;
+    box-shadow: 0 8px 22px rgba(0,0,0,.14) !important;
+    padding: 12px !important; margin-bottom: 12px !important;
+  }
+  .tk {background: transparent !important; border-radius: 12px !important;}
+  .tk .tk-pick {letter-spacing: -.015em;}
+  /* Prominent per-card line adjustment controls, including Best Bets. */
+  [class*="st-key-gvprop_action_"] {
+    background: rgba(255,255,255,.025) !important;
+    border-color: rgba(50,211,154,.2) !important;
+    border-radius: 0 0 14px 14px !important;
+  }
+  [class*="st-key-gvprop_action_"] [data-testid="stPopover"] > button,
+  [data-testid="stVerticalBlockBorderWrapper"]:has(.tk) [data-testid="stPopover"] > button {
+    width: 100% !important; min-height: 46px !important;
+    border-radius: 12px !important; font-weight: 800 !important;
+    color: #F5F8FC !important;
+    background: linear-gradient(100deg, rgba(50,211,154,.16), rgba(242,185,101,.12)) !important;
+    border: 1px solid rgba(50,211,154,.38) !important;
+  }
+  [data-testid="stPopoverBody"] {
+    background: #142135 !important; border: 1px solid var(--line) !important;
+    border-radius: 16px !important; box-shadow: 0 18px 45px rgba(0,0,0,.42) !important;
+  }
+  [data-testid="stPopoverBody"] [data-testid="stSlider"] {padding: 18px 12px 12px !important;}
+  [data-testid="stPopoverBody"] [data-testid="stButton"] button {
+    min-height: 44px !important; border-radius: 11px !important;
+  }
+  [data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button {
+    min-height: 42px !important; border-radius: 10px !important;
+  }
+  /* Better tap spacing on narrow phones. */
+  @media (max-width: 640px) {
+    .block-container {padding-left: .72rem !important; padding-right: .72rem !important;}
+    .pl > summary {min-height: 72px; padding: 11px 10px !important; gap: 8px !important;}
+    .pn b {font-size: 1.12rem !important;}
+    .pn div {font-size: .73rem !important;}
+    .chs {max-width: 94px;}
+    .ch {font-size: .72rem !important; padding: 3px 6px !important;}
+    .tiles .tile {padding: 8px 3px !important;}
+    .tiles .tl {font-size: .62rem !important;}
+    .tiles .tv {font-size: 1.28rem !important;}
+    .gh {padding: 12px 10px !important;}
+    .tlogo {width: 46px !important; height: 46px !important;}
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {padding: 9px !important;}
+  }
+
 </style>
 """
