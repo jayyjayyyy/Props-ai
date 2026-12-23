@@ -97,6 +97,27 @@ def test_memo_caps_in_core_model_appearance():
                     line.split("(")[1].split(")")[0]) >= 0, line
 
 
+def test_memory_guard_clears_auxiliary_engine_memos():
+    # The no-copy memos are intentionally outside core.cache(); they
+    # must still be shed when RSS crosses the eviction threshold.
+    core._ESPN_DAY_MEMO[("basketball/nba", "2026-12-23")] = (time.time(), [{"id": "1"}])
+    core._SNAP_MEMO[("fair", ("event-1",))] = (time.time(), [{"event_id": "event-1"}])
+    _warn, evict = core.memory_thresholds()
+    status = core.memory_guard_check(force=True, rss=evict + 10)
+    assert status["action"] == "evict"
+    assert not core._ESPN_DAY_MEMO
+    assert not core._SNAP_MEMO
+
+
+def test_app_eviction_clears_non_core_caches():
+    src = open(os.path.join(ROOT, "app.py")).read()
+    guard = src[src.index('_mem = core.memory_guard_check()'):]
+    for needle in ("st.cache_data.clear()", '_memo.clear()',
+                   'pop("board_fallback", None)', '"_DVP_ROWS"',
+                   '"warehouse_store"', '"avgs"', "core.trim_memory()"):
+        assert needle in guard, needle
+
+
 def test_board_fallback_cap_functional():
     import appearance
     fb = appearance.BoardFallback()
