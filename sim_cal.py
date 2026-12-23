@@ -744,23 +744,46 @@ def report_lines(report):
              f"({report.get('raw_samples', 0)} with true pre-CAL raw for the "
              f"direct over-space fit); "
              f"adopted buckets: {', '.join(report.get('adopted_buckets') or []) or 'none'} "
-             f"(holdout-gated, min {MIN_TRAIN_EFF:.0f} eff. train / "
-             f"{MIN_HOLDOUT_EFF:.0f} holdout per bucket)."]
+             f"(holdout-gated; min {MIN_TRAIN_GAMES} train / {MIN_HOLDOUT_GAMES} "
+             f"holdout games plus {MIN_TRAIN_EFF:.0f}/{MIN_HOLDOUT_EFF:.0f} "
+             f"effective rows per bucket)."]
     buckets = report.get("buckets") if isinstance(report.get("buckets"), dict) else {}
     for b, info in sorted(buckets.items(), key=lambda kv: str(kv[0])):
         info = info if isinstance(info, dict) else {}
-        # Readiness in plain terms: how many more effective rows until
-        # the gate can even judge (train is the oldest 70%, holdout the
-        # newest 30%, so total needed is roughly max(250/0.7, 100/0.3)).
         tr = max(0.0, learn_mod._finite(info.get("train_eff")) or 0.0)
         ho = max(0.0, learn_mod._finite(info.get("holdout_eff")) or 0.0)
+        train_games = learn_mod._finite(info.get("train_games"))
+        hold_games = learn_mod._finite(info.get("holdout_games"))
+        row_ready = tr >= MIN_TRAIN_EFF and ho >= MIN_HOLDOUT_EFF
+        game_ready = (train_games is not None and hold_games is not None
+                      and train_games >= MIN_TRAIN_GAMES
+                      and hold_games >= MIN_HOLDOUT_GAMES)
         need = max(MIN_TRAIN_EFF / 0.7, MIN_HOLDOUT_EFF / 0.3)
         have = tr + ho
-        ready_bit = ("gate can judge now" if tr >= MIN_TRAIN_EFF and ho >= MIN_HOLDOUT_EFF
-                     else f"~{max(need - have, 0):.0f} more eff. rows to judge")
-        lines.append(f"  {b}: n_eff {info.get('n_eff')} ({ready_bit}) — {info.get('reason') or ''}"
+        if train_games is None or hold_games is None:
+            game_bit = "game counts pending next refit"
+        else:
+            game_bit = (f"games {int(train_games)}/{MIN_TRAIN_GAMES} train, "
+                        f"{int(hold_games)}/{MIN_HOLDOUT_GAMES} holdout")
+        if row_ready and game_ready:
+            ready_bit = "gate can judge now"
+        else:
+            gaps = []
+            if not row_ready:
+                gaps.append(f"~{max(need - have, 0):.0f} more eff. rows")
+            if not game_ready:
+                gaps.append("game minimum not met")
+            ready_bit = "; ".join(gaps)
+        lines.append(f"  {b}: n_eff {info.get('n_eff')} ({ready_bit}; {game_bit}) — "
+                     f"{info.get('reason') or ''}"
                      + (f" via {info['source']}" if info.get("source") else ""))
         dinfo = info.get("direct") if isinstance(info.get("direct"), dict) else {}
         if dinfo and info.get("source") != "direct":
-            lines.append(f"    direct: {dinfo.get('reason') or ''}")
+            dtr = learn_mod._finite(dinfo.get("train_games"))
+            dho = learn_mod._finite(dinfo.get("holdout_games"))
+            dgame = (f"direct games {int(dtr)}/{MIN_TRAIN_GAMES} train, "
+                     f"{int(dho)}/{MIN_HOLDOUT_GAMES} holdout"
+                     if dtr is not None and dho is not None else
+                     "direct game counts pending next refit")
+            lines.append(f"    direct: {dgame} — {dinfo.get('reason') or ''}")
     return lines
