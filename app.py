@@ -3908,18 +3908,24 @@ def game_view(gv, min_prob):
             if player_props:
                 _tag = hashlib.sha1(
                     f"{gv.get('id')}|{n}".encode()).hexdigest()[:10]
-                with st.expander("🎚️ Adjust this player's prop line", expanded=False):
-                    def _player_dist(_stat_id, _props=player_props):
-                        _host = _props.get(_stat_id)
-                        return (_dist_for_stat(rows, _host, _stat_id, None, None, True)
-                                if _host else {"kind": "none"})
-                    def _player_book(_stat_id, _props=player_props):
-                        _host = _props.get(_stat_id)
-                        return _book_line_for(rows, _host, _stat_id) if _host else None
-                    _prop_line_slider(
-                        _player_dist, _player_book, f"gvprop_{_tag}",
-                        default_label=prop_slider.label_for(next(iter(player_props))) or "Points",
-                        sport=gv.get("sport"), who=n)
+                # Put the adjuster in a real popover attached to this player,
+                # rather than a second collapsed expander below the player.
+                # The unique label and stable key prefix keep every player's
+                # selected stat and dragged line independent across reruns.
+                with st.container(key=f"gvprop_action_{_tag}"):
+                    with st.popover(f"🎚️ Adjust {n}'s lines", width="stretch"):
+                        st.caption("Choose a stat, then move the line. The hit chance and fair odds update from this player's saved simulation.")
+                        def _player_dist(_stat_id, _props=player_props):
+                            _host = _props.get(_stat_id)
+                            return (_dist_for_stat(rows, _host, _stat_id, None, None, True)
+                                    if _host else {"kind": "none"})
+                        def _player_book(_stat_id, _props=player_props):
+                            _host = _props.get(_stat_id)
+                            return _book_line_for(rows, _host, _stat_id) if _host else None
+                        _prop_line_slider(
+                            _player_dist, _player_book, f"gvprop_{_tag}",
+                            default_label=prop_slider.label_for(next(iter(player_props))) or "Points",
+                            sport=gv.get("sport"), who=n)
     else:
         st.caption("No players match." if (search or picked or view != "All") else "No player props posted yet.")
 
