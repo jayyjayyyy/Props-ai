@@ -9096,7 +9096,8 @@ def _pm_nudge_line(step):
 
 
 def _pm_run_sim(row, line):
-    """On-demand 100k sim at this line. A failed run does not reuse the posted-line sim."""
+    """On-demand 50k prop sim, selectively deepened to 100k for close calls.
+    A failed run does not reuse the posted-line sim."""
     saved = row.get("sim") if isinstance(row.get("sim"), dict) else {}
     if DEMO:
         if pm_ui.same_line(line, row.get("point")):
