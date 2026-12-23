@@ -216,20 +216,17 @@ def bucket_of(row):
 
 
 def samples(rows):
-    """[(bucket, sport, p_post_cal_OVER, y_over, commence_time, group_weight,
-    event_id)] oldest first. OVER-space, like CAL itself: an Under row's
-    probability and result are flipped. The residual fit used to take each
-    row's own side (Over rows p_over, Under rows p_under); since both sides
-    of every prop are graded, an Over bias and its Under mirror cancelled
-    and alpha was pinned at 0 -- the fit could only ever learn a slope,
-    never the one-directional lean (NBA sim Overs 45% said, 49% hit on
-    5,000 rows). Rows with no Over/Under side are skipped. Only rows whose
-    board was pulled before tip count -- post-tip rows would leak the
-    result."""
-    rows = [r for r in rows or [] if isinstance(r, dict)
-            and r.get("result") in ("win", "loss", "hit")]
-    out = []
-    for r, gw in zip(rows, learn_mod.group_weights(rows)):
+    """Eligible current-sim rows in Over space, oldest first.
+
+    Group weights are calculated only after filtering to rows that can
+    actually train this curve. Ineligible rows (missing raw sim, bucket,
+    side, or pre-tip timestamp) must not dilute the effective sample weight
+    of otherwise usable rows from the same player/market/game.
+    """
+    candidates = []
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("result") not in ("win", "loss", "hit"):
+            continue
         bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
         side = r.get("side")
         if side in ("Over", "Yes"):
@@ -244,33 +241,32 @@ def samples(rows):
         if p is None:
             p = _prob(r.get("sim_prob"))
         b = bucket_of(r)
-        if p is None or not b:
-            continue
         start = r.get("commence_time")
-        if post_tip(r.get("board_pulled_at"), start):
-            continue  # leakage guard
+        if p is None or not b or post_tip(r.get("board_pulled_at"), start):
+            continue
         y = 1.0 if r["result"] in ("win", "hit") else 0.0
-        out.append((b, str(r.get("sport") or ""), p if over_side else 1.0 - p,
-                    y if over_side else 1.0 - y,
-                    str(start or ""), gw, str(r.get("event_id") or "")))
+        candidates.append((r, b, over_side, p, start, y))
+    weights = learn_mod.group_weights([x[0] for x in candidates])
+    out = [(b, str(r.get("sport") or ""), p if over_side else 1.0 - p,
+            y if over_side else 1.0 - y, str(start or ""), gw,
+            str(r.get("event_id") or ""))
+           for (r, b, over_side, p, start, y), gw in zip(candidates, weights)]
     out.sort(key=lambda s: time_key(s[4]))
     return out
 
 
 def over_samples(rows):
-    """[(bucket, sport, raw_over, y_over, commence_time, group_weight,
-    event_id)] oldest first, from rows carrying the true pre-CAL raw.
-    raw_over comes from _meta_sim_raw_over, or is reconstructed from the
-    side raw (_meta_sim_raw_true) + side for rows saved between the two
-    stamps. Same leakage guard as samples()."""
-    rows = [r for r in rows or [] if isinstance(r, dict)
-            and r.get("result") in ("win", "loss", "hit")]
-    out = []
-    for r, gw in zip(rows, learn_mod.group_weights(rows)):
+    """Eligible rows carrying true pre-CAL raw Over probabilities, oldest first.
+
+    As in samples(), group weights are assigned only among rows that really
+    contain a usable raw probability, bucket, side, and pre-tip timestamp.
+    """
+    candidates = []
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("result") not in ("win", "loss", "hit"):
+            continue
         bp = r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}
         b = bucket_of(r)
-        if not b:
-            continue
         side = r.get("side")
         if side in ("Over", "Yes"):
             over_side = True
@@ -283,18 +279,18 @@ def over_samples(rows):
             raw_side = _prob(bp.get("_meta_sim_raw_true"))
             if raw_side is not None:
                 raw_over = raw_side if over_side else 1.0 - raw_side
-        if raw_over is None:
-            continue
         start = r.get("commence_time")
-        if post_tip(r.get("board_pulled_at"), start):
+        if raw_over is None or not b or post_tip(r.get("board_pulled_at"), start):
             continue
         y_side = 1.0 if r["result"] in ("win", "hit") else 0.0
-        out.append((b, str(r.get("sport") or ""), raw_over,
-                    y_side if over_side else 1.0 - y_side,
-                    str(start or ""), gw, str(r.get("event_id") or "")))
+        candidates.append((r, b, over_side, raw_over, start, y_side))
+    weights = learn_mod.group_weights([x[0] for x in candidates])
+    out = [(b, str(r.get("sport") or ""), raw_over,
+            y_side if over_side else 1.0 - y_side, str(start or ""), gw,
+            str(r.get("event_id") or ""))
+           for (r, b, over_side, raw_over, start, y_side), gw in zip(candidates, weights)]
     out.sort(key=lambda s: time_key(s[4]))
     return out
-
 
 def _cal_z(cal, x):
     return cal[0] + (cal[1] if x >= 0 else cal[2]) * x
