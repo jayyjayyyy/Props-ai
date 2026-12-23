@@ -784,8 +784,17 @@ def nightly_accuracy(rows, tz=None, changes=ACCURACY_CHANGES, last=10):
         res = r.get("result")
         if res not in ("win", "loss", "hit"):
             continue
-        p = _share(r.get("prob_db", r.get("prob")))
+        # Prefer the saved DB probability, but fall through when the key
+        # exists with SQL NULL/NaN. The validation report uses the same
+        # alternate market fields, so the nightly comparison should too.
+        p = _share(r.get("prob_db"))
+        if p is None:
+            p = _share(r.get("prob"))
         m = _share(r.get("market_prob"))
+        if m is None:
+            m = _share(r.get("prob_market"))
+        if m is None and isinstance(r.get("book_probs"), dict):
+            m = _share(r["book_probs"].get("_meta_consensus_prob"))
         if p is None or m is None:
             continue
         try:
@@ -799,8 +808,9 @@ def nightly_accuracy(rows, tz=None, changes=ACCURACY_CHANGES, last=10):
         b["n"] += 1
         b["app"] += (p - y) ** 2
         b["books"] += (m - y) ** 2
-        if r.get("event_id"):
-            b["games"].add(str(r["event_id"]))
+        event_key = r.get("event_id") or r.get("commence_time")
+        if event_key:
+            b["games"].add(str(event_key))
 
     def line(night, b):
         app, books = b["app"] / b["n"], b["books"] / b["n"]
