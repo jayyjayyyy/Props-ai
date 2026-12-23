@@ -52,7 +52,7 @@ BOARD_WINDOWS = ("L5", "L10", "L15", "L30", "Season", "H2H")
 LEAGUES = ("All", "NBA", "NHL", "NFL", "MLB")
 ODDS_CHIPS = ("Any", "Favored", "Near even", "Plus money")
 GRADE_FILTERS = ("Any", "A+", "A or better", "B or better", "C or better")
-SORTS = ("Hit rate", "Matchup grade", "Sim edge", "Line")
+SORTS = ("Hit rate", "Matchup grade", "Sim edge", "Best EV", "Line")
 VENUES = ("All", "Home", "Away")
 RESTS = ("All", "0D", "1D", "2D", "3D+")
 # One-tap Explore chips. Keys are filter_board flags; labels are the chips.
@@ -763,6 +763,9 @@ def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
             return (card["score"], card["hit"]["rate"] or -1)
         if sort == "Sim edge":
             return (card["edge"] if card["edge"] is not None else -999, card["score"])
+        if sort == "Best EV":
+            ev = _num(card["row"].get("ev"))
+            return (ev if ev is not None else -999, card["score"])
         if sort == "Line":
             return (card["line"] if card["line"] is not None else -1, card["score"])
         return (card["hit"]["rate"] if card["hit"]["rate"] is not None else -1, card["score"])
