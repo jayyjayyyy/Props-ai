@@ -557,3 +557,14 @@ def test_venue_and_rest_filters_require_known_context():
 def test_venue_and_rest_filters_count_as_active_filters():
     assert pm.active_filter_count() == 0
     assert pm.active_filter_count(venue="Away", rest="3D+") == 2
+
+
+def test_best_ev_sort_orders_highest_positive_ev_first():
+    rows = [
+        {"selection": "Low EV", "sport": "NBA", "market": "Points", "side": "Over",
+         "point": 10, "price": -110, "ev": 1.2, "prob": 60, "l10_marks": ["hit"] * 7 + ["miss"] * 3},
+        {"selection": "High EV", "sport": "NBA", "market": "Points", "side": "Over",
+         "point": 10, "price": -110, "ev": 8.5, "prob": 60, "l10_marks": ["hit"] * 7 + ["miss"] * 3},
+    ]
+    cards = pm.filter_board(rows, sort="Best EV")
+    assert [c["row"]["selection"] for c in cards] == ["High EV", "Low EV"]
