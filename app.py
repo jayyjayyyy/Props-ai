@@ -2863,6 +2863,8 @@ def system_builder_tab():
     if not usable:
         st.info("No eligible graded picks yet. The system builder needs saved outcomes, "
                 "a pre-game board timestamp and the price you recorded.")
+        skipped = sum(excluded.values())
+        st.caption(f"{skipped:,} saved rows were excluded because timestamps, prices, or graded outcomes were missing, or the pick was recorded after tip.")
         return
 
     sports = ["All"] + sorted({str(r.get("sport") or "").upper()
@@ -2892,9 +2894,10 @@ def system_builder_tab():
                f"{picked_side} · probability ≥ {min_prob:.0%}")
     n = report["n"]
     if n:
-        c1, c2, c3, c4 = st.columns(4)
+        c1, c2 = st.columns(2)
         c1.metric("Graded picks", f"{n:,}", f"{report['wins']}-{report['losses']}")
         c2.metric("Hit rate", f"{report['hit_rate']:.1%}")
+        c3, c4 = st.columns(2)
         c3.metric("Flat 1u ROI", f"{report['roi']:+.1%}")
         c4.metric("Profit", f"{report['profit_units']:+.2f}u")
         avg_prob = report.get("avg_prob")
@@ -2913,16 +2916,15 @@ def system_builder_tab():
             display.append({
                 "Date": str(r.get("commence_time") or "")[:10],
                 "Player / team": r.get("selection") or r.get("team") or "—",
-                "Market": r.get("market") or "—",
-                "Side": r.get("side") or "—",
-                "Line": r.get("point"),
+                "Prop": f"{r.get('side') or '—'} {r.get('point') if r.get('point') is not None else '—'} {r.get('market') or ''}".strip(),
                 "Odds": r.get("price"),
                 "Chance": (f"{system_builder._prob(r.get('p_canonical') or r.get('p_cal') or r.get('prob') or r.get('market_prob')):.1%}"
                            if system_builder._prob(r.get('p_canonical') or r.get('p_cal') or r.get('prob') or r.get('market_prob')) is not None
                            else "—"),
                 "Result": "Win" if r.get("_system_win") else "Loss",
             })
-        st.dataframe(_pd().DataFrame(display), hide_index=True, width="stretch")
+        with st.expander("Recent graded picks", expanded=False):
+            st.dataframe(_pd().DataFrame(display), hide_index=True, width="stretch")
     else:
         st.info("No graded picks match these rules. Widen the filters or use a longer history window.")
     skipped = sum(excluded.values())
