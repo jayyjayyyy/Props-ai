@@ -8967,9 +8967,15 @@ def _pm_board(rows, sample, fav_only=False, back="board"):
     _pm_parlay_bar()
     st.caption(f"{len(cards)} prop{'s' if len(cards) != 1 else ''}")
     if not cards:
-        st.markdown(pm_ui.empty_html(
-            "Nothing matches",
-            "Loosen a filter, or star a player from Explore."), unsafe_allow_html=True)
+        if not rows:
+            title = "No prop data loaded"
+            body = ("The game schedule is available, but player-prop boards haven't loaded yet. "
+                    "Open Games to pull the slate or try again after the next scheduled odds refresh.")
+        else:
+            title = "No props match these filters"
+            body = ("Clear the hit-rate, matchup, venue, rest, or odds filters to see more props. "
+                    "A blank result means no rows match this view—not that every bet is a bad bet.")
+        st.markdown(pm_ui.empty_html(title, body), unsafe_allow_html=True)
         return
     shown = cards[:24]
     if len(cards) > len(shown):
