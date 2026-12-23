@@ -7,5 +7,7 @@ def test_compact_card_details_include_rating_factor_bars():
     start = app.index("def card(r, highlight, compact=False, score=None):")
     end = app.index("\ndef show(", start)
     card = app[start:end]
-    compact = card[card.index("if compact:"):card.index("return H(f\"\"\"<div class=\\\"tk tk-compact")]
-    assert "bars_html(r)" in compact
+    compact_start = card.index("if compact:")
+    detail_start = card.index("detail_bits = ", compact_start)
+    detail_end = card.index("return H(", detail_start)
+    assert "bars_html(r)" in card[detail_start:detail_end]
