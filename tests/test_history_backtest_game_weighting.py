@@ -26,3 +26,30 @@ def test_blend_weight_is_not_dominated_by_one_game_with_many_props():
 def test_repeated_props_from_too_few_games_cannot_meet_fit_minimum():
     rows = [_row("same-game", 0.8, 0.5, 1) for _ in range(100)]
     assert hb.fit_blend_weight(rows) == 0.5
+
+
+def test_missing_event_ids_still_group_rows_by_start_and_matchup():
+    start = "2026-12-01T19:00:00Z"
+    a1 = {"sport": "NBA", "commence_time": start, "game": "BOS @ NYK"}
+    a2 = {"sport": "NBA", "commence_time": start, "game": "BOS @ NYK"}
+    b = {"sport": "NBA", "commence_time": start, "game": "MIA @ ORL"}
+    assert hb._event_key(a1) == hb._event_key(a2)
+    assert hb._event_key(a1) != hb._event_key(b)
+
+
+def test_walk_forward_game_minimum_does_not_count_props_as_distinct_games():
+    rows = []
+    for game in range(6):
+        for prop in range(10):
+            y = (game + prop) % 2
+            rows.append({
+                "sport": "NBA", "game": f"TEAM{game} @ TEAM{game + 10}",
+                "commence_time": f"2026-12-{game + 1:02d}T19:00:00Z",
+                "current_prob": 0.55, "market_prob": 0.52,
+                "challenger_prob": 0.58, "outcome": y,
+                "pick_key": f"{game}-{prop}",
+            })
+    report = hb.walk_forward(rows, folds=2)
+    assert report["test_rows"] > 0
+    assert report["test_games"] == 4
+    assert report["promotion_gate"]["passed"] is False
