@@ -38,7 +38,7 @@ def test_each_player_card_has_its_own_sim_slider_anchored_to_main_lines():
 
 def test_nightly_best_bet_cards_can_adjust_player_prop_lines():
     app = _src("app.py")
-    show = app[app.index("def show("):app.index("\\ndef _has_leg_links(")]
+    show = app[app.index("def show("):app.index("\ndef _has_leg_links(")]
     assert "adjust_lines=False, adjust_rows=None" in show
     assert 'prop_slider.stat_id_for_market(r.get("market")) if adjust_lines else None' in show
     assert "Adjust {r.get('market') or 'prop'} line" in show
