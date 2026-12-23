@@ -3755,6 +3755,10 @@ def game_view(gv, min_prob):
                 i < 2 and best_verdict(rs) <= 1), unsafe_allow_html=True)
             player_props = {}
             for _r in rs:
+                # Use the primary sportsbook line as the slider anchor; alternate
+                # lines remain available in the player's detail view.
+                if _r.get("alt"):
+                    continue
                 _sid = prop_slider.stat_id_for_market(_r.get("market"))
                 if _sid:
                     player_props.setdefault(_sid, dict(_r, sport=gv.get("sport")))
