@@ -1514,6 +1514,28 @@ BASE_CSS = """
   [data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button {
     min-height: 42px !important; border-radius: 10px !important;
   }
+  /* Stat selector inside an Adjust Lines popover: keep every supported market
+     reachable without shrinking the labels to unreadable pills. */
+  [data-testid="stPopoverBody"] [class*="_simstat"] [data-testid="stButtonGroup"] > div {
+    display: flex !important; flex-wrap: wrap !important; gap: 6px !important;
+    overflow: visible !important; mask-image: none !important;
+  }
+  [data-testid="stPopoverBody"] [class*="_simstat"] [data-testid="stButtonGroup"] button {
+    flex: 1 1 auto !important; min-width: max-content !important;
+    min-height: 40px !important; border-radius: 10px !important;
+    background: rgba(255,255,255,.045) !important; border: 1px solid var(--line) !important;
+  }
+  [data-testid="stPopoverBody"] [class*="_simstat"] [data-testid="stButtonGroup"] button[aria-checked="true"],
+  [data-testid="stPopoverBody"] [class*="_simstat"] [data-testid="stButtonGroup"] button[data-selected="true"] {
+    background: rgba(50,211,154,.16) !important;
+    border-color: rgba(50,211,154,.55) !important;
+  }
+  [data-testid="stPopoverBody"] [class*="_simslide"] [data-testid="stSlider"] {
+    padding: 22px 18px 14px !important;
+  }
+  [data-testid="stPopoverBody"] .line-now {margin: 8px 0 0;}
+  [data-testid="stPopoverBody"] .line-now b {color: var(--hit) !important;}
+
   /* Better tap spacing on narrow phones. */
   @media (max-width: 640px) {
     .block-container {padding-left: .72rem !important; padding-right: .72rem !important;}
