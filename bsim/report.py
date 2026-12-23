@@ -205,5 +205,5 @@ def game_report(sport, D, g, L=None, rows=None, ctx=None, home_name=None, away_n
                           "side": "Over" if d > 0 else "Under", "sim": p_, "books": bk, "diff": d,
                           "why": ", ".join(dict.fromkeys(tags.get(norm(r["selection"]), [])))})
     props.sort(key=lambda x: (not x["why"], -abs(x["diff"])))
-    return {"g": g, "proj": (a0, h0), "ph": R0["ph"], "tl": tl, "inj": inj, "q": qs,
+    return {"g": g, "proj": (a0, h0), "ph": R0["ph"], "pa": R0["pa"], "tl": tl, "inj": inj, "q": qs,
             "match": _matchups(sport, D, g, R0), "props": props[:8], "has_board": bool(rows)}

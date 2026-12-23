@@ -7377,7 +7377,7 @@ def sim_report(sport, D):
         when = label_parts[1] if len(label_parts) > 1 else ""
         st.markdown(H(f'<div class="gh"><div style="font-size:1rem;color:#F2EFE6"><b>{ui_guard.text(g.get("away"))} {a_:.1f} @ {ui_guard.text(g.get("home"))} '
                       f'{h_:.1f}</b> <span style="color:#8A9BB0">{when} · {ui_guard.text(g.get("home"))} '
-                      f'{pc_(r.get("ph"))} to win</span></div>{"".join(parts)}</div>'), unsafe_allow_html=True)
+                      f'{pc_(prop_slider.win_chances(r.get("ph"), r.get("pa"))[0] if r.get("pa") is not None else r.get("ph"))} to win</span></div>{"".join(parts)}</div>'), unsafe_allow_html=True)
 
 
 def sim_flex(sport, D):
@@ -7611,8 +7611,7 @@ def sim_totals(sport, D):
             as_ = _mean(sides[1].get("score")) if len(sides) > 1 and isinstance(sides[1], dict) else 0
             tl = bsim.engine.total_lean(R)
             res.append({"g": g, "L": L if isinstance(L, dict) else {},
-                        "ph": ui_guard.clamp(R.get("ph"), 0, 1, 0),
-                        "pa": ui_guard.clamp(R.get("pa"), 0, 1, 0),
+                        **dict(zip(("ph", "pa"), prop_slider.win_chances(R.get("ph"), R.get("pa")))),
                         "tl": tl if isinstance(tl, dict) else None,
                         "proj": _mean(R.get("total")), "hs": hs, "as": as_})
         return res
@@ -7851,9 +7850,9 @@ def sim_game(sport, D):
     wx = ui_guard.text(wx_obj.get("note"), 300) if sport == "NFL" else ""
     runs = int(ui_guard.clamp(R.get("runs"), 0, 1000000, 0))
     st.markdown(H(f'<div class="gh"><div class="ghm"><div class="tm">{ui_guard.text(g.get("away"))}<span style="font-size:2rem">{as_:.1f}'
-                  f'</span><span style="font-size:.9rem;color:#8A9BB0">{pc_(R.get("pa"))} to win</span></div><div class="at">@</div>'
+                  f'</span><span style="font-size:.9rem;color:#8A9BB0">{pc_(prop_slider.win_chances(R.get("ph"), R.get("pa"))[1])} to win</span></div><div class="at">@</div>'
                   f'<div class="tm">{ui_guard.text(g.get("home"))}<span style="font-size:2rem">{hs:.1f}</span><span style="font-size:.9rem;'
-                  f'color:#8A9BB0">{pc_(R.get("ph"))} to win</span></div></div><div>{tot_txt} · {runs:,} simulated games'
+                  f'color:#8A9BB0">{pc_(prop_slider.win_chances(R.get("ph"), R.get("pa"))[0])} to win</span></div></div><div>{tot_txt} · {runs:,} simulated games'
                   f'{" · " + wx if wx else ""}</div></div>'), unsafe_allow_html=True)
     mu = R.get("matchup") if isinstance(R.get("matchup"), dict) else {}
     notes_raw = mu.get("notes")
@@ -7966,10 +7965,8 @@ def sim_game(sport, D):
     else:
         st.caption("Open this game on the Tonight tab to pull its props, and they'll be compared with the sim here.")
     if R.get("margin") is not None and len(R["margin"]):
-        _win = ui_guard.clamp(R.get("ph"), 0, 1, 0.5)
-        _lose = ui_guard.clamp(R.get("pa"), 0, 1, 0.5)
-        _win = _win / (_win + _lose) if _win + _lose else 0.5
-        _mgn = {g["home"]: (R["margin"], _win), g["away"]: (-R["margin"].astype(int), 1 - _win)}
+        _win, _lose = prop_slider.win_chances(R.get("ph"), R.get("pa"))
+        _mgn = {g["home"]: (R["margin"], _win), g["away"]: (-R["margin"].astype(int), _lose)}
         _hs = ui_guard.finite(L.get("spread"), None)
         _margin_slider(
             [g["away"], g["home"]], lambda t: prop_slider.margin_from_trials(*_mgn[t]),
