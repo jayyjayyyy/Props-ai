@@ -3678,6 +3678,16 @@ def best_verdict(rs):
                 for r in ui_guard.dict_rows(rs)), default=3)
 
 
+def player_summary(rs):
+    """Pick the most useful status-first row for a player's collapsed summary."""
+    order = {"PLAY": 0, "HIGH": 1, "PENDING": 2, "NO": 3, "OUT": 4}
+    top = min(rs, key=lambda r: (
+        order.get(str(r.get("verdict") or "").strip().upper(), 3),
+        -(ui_guard.finite(r.get("prob"), 0) or 0)))
+    label = "top rated" if top.get("verdict") in ("PLAY", "HIGH") else "highest estimate"
+    return top, label
+
+
 def player_html(name, rs, open_):
     rs = ui_guard.render_rows(rs)
     if not rs:
@@ -3688,7 +3698,7 @@ def player_html(name, rs, open_):
     plays = sum(r.get("verdict") == "PLAY" for r in _cards)
     pend_n = sum(r.get("verdict") == "PENDING" for r in _cards)
     pend = bool(pend_n)
-    top = max(rs, key=lambda r: (r.get("verdict") in ("PLAY", "HIGH"), r["prob"]))
+    top, top_label = player_summary(rs)
     chips = ('<span class="sample-badge">SAMPLE</span>' if r0.get("sample") else "") + \
             (f'<span class="ch c-play">✅ {plays}</span>' if plays else "") + \
             (f'<span class="ch c-hi">🔥 {flags - plays}</span>' if flags - plays else "") + \
@@ -3696,7 +3706,7 @@ def player_html(name, rs, open_):
     body = "".join(market_block(mk, line, sides, alts) for mk, line, sides, alts in market_rows(rs))
     return H(f"""<details class="pl"{" open" if open_ else ""}><summary>
       {img(r0.get('head'), 'hs', r0.get('selection') or name) if r0.get('market') not in TEAM_MARKETS else img(r0.get('head'), 'hs')}<div class="pn"><b class="{fit(name, 16, 21)}">{name}</b><div>{img(r0.get('logo'), 'lg')}{r0.get('team', '')}
-      · best: {top['market']} {top['side']} <span style="color:{level_color(top['prob'])}">{top['prob']:.0f}%</span></div></div>
+      · {top_label}: {top['market']} {top['side']} <span style="color:{level_color(top['prob'])}">{top['prob']:.0f}%</span></div></div>
       <div class="chs">{chips}</div></summary><div class="plb">{body}</div></details>""")
 
 
