@@ -14,9 +14,9 @@ FONTS = "".join(
 
 BASE_CSS = """
   :root {
-    --night: #0B0D11; --rink: #151920; --rink2: #1E232C; --line: rgba(210,255,60,.16);
-    --chalk: #F3F5F8; --fog: #8B94A5; --hit: #2FD17C; --miss: #FF5C61; --heat: #D2FF3C;
-    --gold: #D2FF3C; --wait: #C4B5FD; --display: 'Big Shoulders Display', 'Arial Narrow', sans-serif;
+    --night: #0A0F1A; --rink: #111A29; --rink2: #182437; --line: rgba(148,163,184,.16);
+    --chalk: #F8FAFC; --fog: #94A3B8; --hit: #22C58B; --miss: #F87171; --heat: #F4B860;
+    --gold: #F4B860; --wait: #A78BFA; --display: 'Big Shoulders Display', 'Arial Narrow', sans-serif;
     --body: 'Barlow', system-ui, sans-serif;
   }
   [data-testid="stAppViewContainer"] {
@@ -369,8 +369,8 @@ BASE_CSS = """
   [class*="st-key-gvprop_action_"] [data-testid="stPopover"] {width: 100%;}
   [class*="st-key-gvprop_action_"] [data-testid="stPopover"] > button {
       width: 100%; min-height: 44px; justify-content: center;
-      color: var(--heat); background: rgba(210,255,60,.08);
-      border: 1px solid rgba(210,255,60,.32); font-weight: 800;}
+      color: var(--heat); background: rgba(244,184,96,.10);
+      border: 1px solid rgba(244,184,96,.36); font-weight: 800;}
   [data-testid="stPopoverBody"] {border: 1px solid var(--line); border-radius: 14px;}
   .pm {border-top: 1px solid var(--line);}
   .pm summary {display: grid; grid-template-columns: 1.05fr 1fr 1fr; gap: 6px; padding: 8px 2px;
