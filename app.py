@@ -1842,8 +1842,9 @@ def show(picks, highlight, tab, limit=8, compact=False, rest_note=None, note=Non
                             _dist_for_stat(_rows, _row, _stat_id, None, None, True),
                         lambda _stat_id, _rows=_adjust_rows, _row=_host:
                             _book_line_for(_rows, _row, _stat_id),
-                        f"bestprop_{_adj_tag}", sport=r.get("sport"),
-                        who=r.get("selection") or "")
+                        f"bestprop_{_adj_tag}",
+                        default_label=prop_slider.label_for(_sid) or "Points",
+                        sport=r.get("sport"), who=r.get("selection") or "")
             if note:
                 try:
                     _nh = note(r)
@@ -3795,6 +3796,7 @@ def game_view(gv, min_prob):
                         return _book_line_for(rows, _host, _stat_id) if _host else None
                     _prop_line_slider(
                         _player_dist, _player_book, f"gvprop_{_tag}",
+                        default_label=prop_slider.label_for(next(iter(player_props))) or "Points",
                         sport=gv.get("sport"), who=n)
     else:
         st.caption("No players match." if (search or picked or view != "All") else "No player props posted yet.")
