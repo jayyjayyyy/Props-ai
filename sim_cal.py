@@ -607,6 +607,7 @@ def refit(rows, current_cal=None):
                            "raw_samples": len(raw_all), "buckets": {},
                            "sport": {s: i for s, (_a, _b, i) in sport_fit.items()},
                            "global": global_fit[2]}
+    report["reliability"] = reliability_report(xs_all)
     for b in sorted(set(by_bucket) | set(raw_by_bucket)):
         xs = by_bucket.get(b, [])
         # Direct over-space fit first: when raw rows suffice and its
@@ -737,6 +738,50 @@ def refit_from_core(core):
         return None
 
 
+
+def reliability_report(xs, width=0.10):
+    """Observed calibration by sport, market bucket and probability band."""
+    groups = defaultdict(list)
+    for item in xs or []:
+        if not isinstance(item, (tuple, list)) or len(item) < 7:
+            continue
+        bucket, sport, p, y, _when, weight, event = item[:7]
+        p, y, weight = _prob(p), learn_mod._outcome(y), learn_mod._weight(weight)
+        if p is None or y is None or weight is None:
+            continue
+        groups[(str(sport or "UNK"), str(bucket or "unknown"))].append(
+            (p, y, weight, str(event or "")))
+    result = {}
+    for (sport, bucket), rows in sorted(groups.items()):
+        bins = []
+        for lower_i in range(10):
+            lower = lower_i * width
+            upper = 1.0 if lower_i == 9 else (lower_i + 1) * width
+            selected = [r for r in rows
+                        if lower <= r[0] < upper or (lower_i == 9 and r[0] == 1.0)]
+            if not selected:
+                continue
+            den = sum(r[2] for r in selected)
+            avg_p = sum(r[0] * r[2] for r in selected) / den
+            observed = sum(r[1] * r[2] for r in selected) / den
+            brier = sum((r[0] - r[1]) ** 2 * r[2] for r in selected) / den
+            loss = sum(_row_logloss(r[0], r[1]) * r[2] for r in selected) / den
+            _mean, residual_se, games = learn_mod.game_se(
+                [r[1] - r[0] for r in selected],
+                [r[2] for r in selected],
+                [r[3] or None for r in selected])
+            bins.append({
+                "range": f"{int(lower * 100)}-{int(upper * 100)}%",
+                "n": len(selected), "n_eff": round(learn_mod.n_eff([r[2] for r in selected]), 1),
+                "games": games, "predicted": round(avg_p, 4),
+                "observed": round(observed, 4), "gap": round(observed - avg_p, 4),
+                "brier": round(brier, 5), "log_loss": round(loss, 5),
+                "residual_se": round(residual_se, 5) if math.isfinite(residual_se) else None,
+                "thin": games < 5,
+            })
+        result[f"{sport}:{bucket}"] = bins
+    return result
+
 def report_lines(report):
     if not report:
         return ["Sim CAL refit: not run yet."]
@@ -747,6 +792,21 @@ def report_lines(report):
              f"(holdout-gated; min {MIN_TRAIN_GAMES} train / {MIN_HOLDOUT_GAMES} "
              f"holdout games plus {MIN_TRAIN_EFF:.0f}/{MIN_HOLDOUT_EFF:.0f} "
              f"effective rows per bucket)."]
+    reliability = report.get("reliability") if isinstance(report.get("reliability"), dict) else {}
+    for key, bins in sorted(reliability.items()):
+        if not isinstance(bins, list):
+            continue
+        lines.append(f"  reliability {key}: predicted vs observed Over hit rate")
+        for item in bins:
+            if not isinstance(item, dict):
+                continue
+            thin = " · thin (<5 games)" if item.get("thin") else ""
+            lines.append(
+                f"    {item.get('range')}: {item.get('predicted', 0):.1%} predicted / "
+                f"{item.get('observed', 0):.1%} observed "
+                f"(gap {item.get('gap', 0):+.1%}); {item.get('games', 0)} games, "
+                f"n_eff {item.get('n_eff', 0)}; Brier {item.get('brier')}, "
+                f"log-loss {item.get('log_loss')}, residual SE {item.get('residual_se')}{thin}")
     buckets = report.get("buckets") if isinstance(report.get("buckets"), dict) else {}
     for b, info in sorted(buckets.items(), key=lambda kv: str(kv[0])):
         info = info if isinstance(info, dict) else {}
