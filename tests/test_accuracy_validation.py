@@ -55,10 +55,9 @@ def test_paired_market_comparison_reports_uncertainty_and_evidence():
     assert result["delta_log_loss_ci95"][1] < 0
     assert result["delta_brier_ci95"][1] < 0
     assert result["evidence"].startswith("app better")
-    assert "descriptive" in " ".join(validation.report_lines({
-        "n": 120, "overall": validation.metrics([(0.5, 1)]),
-        "frozen": validation.metrics([]), "market_comparison": result, "by_market": {}, "signals": {}
-    }))
+    assert result["games"] == 120
+    assert result["ci_unit"] == "game"
+    assert "game-clustered" in result["evidence"]
 
 def test_metrics_reliability():
     m = validation.metrics([(0.9, 1), (0.9, 1), (0.1, 0), (0.1, 0)])
@@ -93,3 +92,18 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn(); print("ok", name)
     print("accuracy validation tests passed")
+
+
+def test_market_comparison_confidence_intervals_cluster_correlated_props_by_game():
+    rows = []
+    # Three identical player/alternate-line results from each game are not
+    # six independent observations for the confidence interval.
+    for event, y in (("game-a", 1.0), ("game-b", 0.0)):
+        for _ in range(3):
+            rows.append({"event_id": event, "_p": 0.8, "_y": y, "market_prob": 0.6})
+    result = validation.market_comparison(rows)
+    assert result["n"] == 6
+    assert result["games"] == 2
+    assert result["delta_brier"] > 0  # row-weighted point estimate favors market
+    assert result["delta_brier_ci95"][0] < 0 < result["delta_brier_ci95"][1]
+    assert result["ci_unit"] == "game"
