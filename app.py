@@ -9126,12 +9126,19 @@ def _pm_run_sim(row, line):
         home = trial.get("home_team") or home
         away = trial.get("away_team") or away
         def _price():
-            return sim_mod.engine.prop_checks(sport, [trial], home, away, n=100000, deep=100000)
+            # Standard on-demand pricing starts at 50k. The engine selectively
+            # deepens close calls to 100k when the estimated edge is near the
+            # decision boundary, avoiding 100k arrays for every slider move.
+            return sim_mod.engine.prop_checks(sport, [trial], home, away,
+                                              n=50000, deep=100000)
         n, played = _capture_sim_run(sim_mod.engine, _price)
         dists = _bundles_from_R(sim_mod, played, trial.get("selection") or trial.get("player/team"))
         if n and isinstance(trial.get("rsim"), dict):
+            actual_runs = int(trial["rsim"].get("runs") or 0)
+            run_label = f"{actual_runs:,} full-roster runs"
             return {"ok": True, "sim": trial["rsim"], "dists": dists,
-                    "note": "100,000 full-roster runs for this line."}
+                    "note": f"{run_label} for this line"
+                            + (" (deepened for a close call)." if actual_runs > 50000 else ".")}
         return {"ok": False, "sim": None, "dists": dists,
                 "note": "No matching lineup in the sim for this line."}
     except Exception as exc:
