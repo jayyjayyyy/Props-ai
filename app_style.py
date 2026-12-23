@@ -1411,7 +1411,7 @@ BASE_CSS = """
   .mast {border-bottom: 1px solid var(--line) !important; padding: 8px 2px 13px !important;}
   .mast .wm {font-size: clamp(2rem, 7vw, 2.65rem) !important; letter-spacing: -.035em !important;}
   .mast .wm i {
-    background: linear-gradient(110deg, #32D39A, #F2B965) !important;
+    background: linear-gradient(100deg, #10E8A0 10%, #FFD166 95%) !important;
     -webkit-background-clip: text !important; background-clip: text !important;
     -webkit-text-fill-color: transparent !important;
   }
