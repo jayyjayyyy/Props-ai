@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "system_builder", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -115,6 +115,7 @@ import bankroll  # noqa: E402
 import feeds  # noqa: E402
 import signals  # noqa: E402
 import watchlist  # noqa: E402
+import system_builder  # noqa: E402
 import ui_auth  # noqa: E402
 import ui_guard  # noqa: E402
 import ui_panels  # noqa: E402
@@ -2843,6 +2844,91 @@ def _graded_league_bar(rows):
                    "follow this league.")
     return picked
 
+
+
+def system_builder_tab():
+    """Competitor-inspired rule builder over the app's own graded picks."""
+    st.subheader("🧪 Prop system builder")
+    st.caption("Build a repeatable filter and see how the app's recorded picks performed. "
+               "Only graded picks with a pre-game board timestamp and valid odds count.")
+    if not SB_ON:
+        st.info("Connect Supabase in Settings to load your graded pick history.")
+        return
+    try:
+        rows = ui_guard.dict_rows(record_picks())
+    except Exception as e:
+        st.error(f"Couldn't load pick history: {plain_db_error(e, 'pick history')}")
+        return
+    usable, excluded = system_builder.point_in_time(rows)
+    if not usable:
+        st.info("No eligible graded picks yet. The system builder needs saved outcomes, "
+                "a pre-game board timestamp and the price you recorded.")
+        return
+
+    sports = ["All"] + sorted({str(r.get("sport") or "").upper()
+                               for r in usable if r.get("sport")})
+    markets = ["All"] + sorted({str(r.get("market") or "")
+                                for r in usable if r.get("market")})
+    verdicts = ["All"] + sorted({str(r.get("verdict") or "").upper()
+                                 for r in usable if r.get("verdict")})
+    a, b = st.columns(2)
+    picked_sport = a.selectbox("League", sports, key="sys_sport")
+    picked_market = b.selectbox("Market", markets, key="sys_market")
+    c, d = st.columns(2)
+    picked_verdict = c.selectbox("Rating", verdicts, key="sys_verdict")
+    picked_side = d.selectbox("Side", ["All", "Over", "Under"], key="sys_side")
+    e, f = st.columns(2)
+    min_prob = e.slider("Minimum recorded probability", 0, 95, 50, 5,
+                        key="sys_min_prob") / 100.0
+    days = f.selectbox("History window", [0, 30, 90, 180, 365],
+                       format_func=lambda x: "All available" if x == 0 else f"Last {x} days",
+                       key="sys_days")
+    report = system_builder.evaluate(
+        rows, sport=picked_sport, market=picked_market,
+        verdict=picked_verdict, side=picked_side,
+        min_prob=min_prob, days=days)
+    st.divider()
+    st.caption(f"System: {picked_sport} · {picked_market} · {picked_verdict} · "
+               f"{picked_side} · probability ≥ {min_prob:.0%}")
+    n = report["n"]
+    if n:
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Graded picks", f"{n:,}", f"{report['wins']}-{report['losses']}")
+        c2.metric("Hit rate", f"{report['hit_rate']:.1%}")
+        c3.metric("Flat 1u ROI", f"{report['roi']:+.1%}")
+        c4.metric("Profit", f"{report['profit_units']:+.2f}u")
+        avg_prob = report.get("avg_prob")
+        brier = report.get("brier")
+        st.caption(f"Sample: {report['sample_strength']} · "
+                   f"Average recorded chance: {avg_prob:.1%} · "
+                   f"Brier score: {brier:.4f} (lower is better)")
+        if n < 30:
+            st.warning("Fewer than 30 picks: this is a very small sample, not evidence of an edge.")
+        elif n < 100:
+            st.info("Developing sample. Keep collecting results before trusting the ROI.")
+        else:
+            st.caption("Historical results are descriptive, not a guarantee of future performance.")
+        display = []
+        for r in report["rows"][-30:][::-1]:
+            display.append({
+                "Date": str(r.get("commence_time") or "")[:10],
+                "Player / team": r.get("selection") or r.get("team") or "—",
+                "Market": r.get("market") or "—",
+                "Side": r.get("side") or "—",
+                "Line": r.get("point"),
+                "Odds": r.get("price"),
+                "Chance": (f"{system_builder._prob(r.get('p_canonical') or r.get('p_cal') or r.get('prob') or r.get('market_prob')):.1%}"
+                           if system_builder._prob(r.get('p_canonical') or r.get('p_cal') or r.get('prob') or r.get('market_prob')) is not None
+                           else "—"),
+                "Result": "Win" if r.get("_system_win") else "Loss",
+            })
+        st.dataframe(_pd().DataFrame(display), hide_index=True, width="stretch")
+    else:
+        st.info("No graded picks match these rules. Widen the filters or use a longer history window.")
+    skipped = sum(excluded.values())
+    st.caption(f"Data quality: {len(usable):,} eligible historical picks · "
+               f"{skipped:,} excluded (missing timestamps/outcomes/prices or recorded after tip). "
+               "This first version tests your saved picks, not every possible player prop in past seasons.")
 
 def track_record():
     # Rarely used: folded so the record itself is the first thing on the page.
@@ -10135,14 +10221,14 @@ def show_sport_nav(section):
 PAGES = {
     "🏟️ Games": ["🧭 Explore", "🏟️ Tonight", "📺 Live", "🎯 Close shots"],
     "🎟️ My bets": ["⭐ Favorites", "📊 Tracker", "🎰 Parlay", "📡 Live bets", "🏁 Recap", "📈 Record"],
-    "🧰 Tools": ["🔍 Scan", "🧮 Check a prop", "🧾 Analyze a bet", "🎲 Sim"],
+    "🧰 Tools": ["🔍 Scan", "🧮 Check a prop", "🧾 Analyze a bet", "🧪 Systems", "🎲 Sim"],
     "⚙️": ["⚙️ Settings"],
 }
 VIEW_LABEL = {"🧭 Explore": "Explore", "🏟️ Tonight": "Upcoming", "📺 Live": "Live & final",
               "🎯 Close shots": "Close calls", "⭐ Favorites": "Favorites", "📊 Tracker": "Tracker",
               "🎰 Parlay": "Slip & parlay", "📡 Live bets": "Live bets", "🏁 Recap": "Recap",
               "📈 Record": "Record", "🔍 Scan": "Scan", "🧮 Check a prop": "Check a prop",
-              "🧾 Analyze a bet": "Analyze a bet", "🎲 Sim": "Sim", "⚙️ Settings": "Settings"}
+              "🧾 Analyze a bet": "Analyze a bet", "🧪 Systems": "Systems", "🎲 Sim": "Sim", "⚙️ Settings": "Settings"}
 PAGE_LABEL = {"🏟️ Games": "Games", "🎟️ My bets": "My bets", "🧰 Tools": "Tools", "⚙️": "Settings"}
 SECTIONS = [v for vs in PAGES.values() for v in vs]
 PAGE_OF = {v: p for p, vs in PAGES.items() for v in vs}
@@ -10271,6 +10357,8 @@ elif section == "🔍 Scan":
     pools[(sport, "scan")] = ui_guard.render_rows(
         scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges,
                  stale_min, hide_flagged))[:300]
+elif section == "🧪 Systems":
+    system_builder_tab()
 elif section == "🎰 Parlay":
     pool_rows = (pools.get((sport, "tonight"), [])
                  + pools.get((sport, "scan"), []))
