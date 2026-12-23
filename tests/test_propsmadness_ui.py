@@ -533,3 +533,27 @@ def test_live_board_context_renders_goalie_and_starter_badges():
     head = pm.research_head(nba, nba["point"], {"hits": 6, "n": 10, "rate": 0.6})
     assert "Starter lift" in html and "pm-pill go" in html
     assert "Starter lift" in head
+
+
+def test_venue_and_rest_filters_require_known_context():
+    rows = [
+        {"selection": "Home player", "sport": "NBA", "home": True, "rest_days": 2,
+         "market": "Points", "side": "Over", "point": 10, "prob": 60,
+         "l10_marks": ["hit"] * 8 + ["miss"] * 2},
+        {"selection": "Away player", "sport": "NBA", "home": False, "rest_days": 0,
+         "market": "Points", "side": "Over", "point": 10, "prob": 60,
+         "l10_marks": ["hit"] * 8 + ["miss"] * 2},
+        {"selection": "Unknown player", "sport": "NBA", "market": "Points", "side": "Over",
+         "point": 10, "prob": 60, "l10_marks": ["hit"] * 8 + ["miss"] * 2},
+    ]
+    home = pm.filter_board(rows, venue="Home")
+    assert [c["row"]["selection"] for c in home] == ["Home player"]
+    b2b = pm.filter_board(rows, rest="0D")
+    assert [c["row"]["selection"] for c in b2b] == ["Away player"]
+    rested = pm.filter_board(rows, rest="2D")
+    assert [c["row"]["selection"] for c in rested] == ["Home player"]
+
+
+def test_venue_and_rest_filters_count_as_active_filters():
+    assert pm.active_filter_count() == 0
+    assert pm.active_filter_count(venue="Away", rest="3D+") == 2
