@@ -3864,8 +3864,6 @@ def game_view(gv, min_prob):
         with st.container(key="nav_markets"):  # market chips: one swipeable row on phones
             picked = st.pills("Markets", present, selection_mode="multi", key=pills_key,
                               label_visibility="collapsed") or []
-        search = st.text_input("Find a player", placeholder="🔎 Find a player",
-                               label_visibility="collapsed", key=search_key)
     keep = lambda r: (not picked or r["market"] in picked) and \
         (view != "🔥 + ✅" or r.get("verdict") in ("PLAY", "HIGH")) and (view != "✅ only" or r.get("verdict") == "PLAY")
 
@@ -3920,6 +3918,12 @@ def game_view(gv, min_prob):
     _board_margin_slider(rows, _sides, "gl" + hashlib.sha1("|".join(_sides).encode()).hexdigest()[:8], sport)
 
     st.subheader("Every player")
+    search = st.text_input(
+        "Find a player",
+        placeholder="Search players…",
+        key=search_key,
+        help="Search the player list by name. Market filters above still apply.",
+    )
     st.caption("Expand a player to see posted markets and details. Use that player's Adjust lines control to switch stats and move the line; probabilities use the available simulation data.")
     # One pass for both lists: highlighted players keep every line in
     # Every player, without rescanning the whole board per player.
