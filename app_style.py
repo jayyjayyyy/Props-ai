@@ -1616,6 +1616,8 @@ BASE_CSS = """
   @media (max-width: 640px) {
     [data-testid="stAlert"] {padding: 10px 12px !important;}
     [data-testid="stDataFrame"], [data-testid="stTable"] {font-size: .86rem;}
+    /* Keep compact player cards compact in the final phone override block. */
+    .tk.tk-compact .sb.rg, .tk.tk-compact .sb.rg .ring {width: 72px !important; height: 72px !important;}
     .stTextInput input, .stNumberInput input, .stTextArea textarea,
     [data-baseweb="select"] > div {min-height: 44px !important;}
   }
