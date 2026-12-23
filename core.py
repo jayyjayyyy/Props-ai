@@ -2937,17 +2937,31 @@ def trim_graded_boards(max_boards=200, now=None):
 # 5 Risk    - devil's-advocate list + 0.25x Kelly sizing, capped at 2 units
 EV_MIN, KELLY_FRAC, MAX_UNITS = 2.5, 0.25, 2.0
 GATES = ["Lineup", "Price", "Matchup", "Situation", "Risk"]
-OUT_WORDS = ("out", "doubtful", "suspen", "injured reserve", "ir")
-PENDING_WORDS = ("questionable", "day-to-day", "game-time", "gtd")
+OUT_WORDS = ("out", "doubtful", "suspend", "injured reserve", "injury reserve",
+             "inactive", "physically unable", "non-football injury", "pup", "nfi", "ir")
+PENDING_WORDS = ("questionable", "day-to-day", "day to day", "game-time", "game time",
+                 "gtd", "probable", "pending", "doubtful")
 
 
 def status_kind(s):
-    s = (s or "").lower()
-    if any(w == s or s.startswith(w) for w in OUT_WORDS):
+    """Normalize an injury-feed status conservatively.
+
+    Known healthy/available labels are clear. Ruled-out labels block. Explicit
+    uncertainty and unfamiliar non-empty labels remain pending instead of
+    silently passing the lineup gate.
+    """
+    s = " ".join(str(s or "").strip().lower().replace("_", " ").replace("-", " ").split())
+    if not s:
+        return "ok"
+    if any(w == s or s.startswith(w + " ") for w in OUT_WORDS):
         return "out"
     if any(w in s for w in PENDING_WORDS):
         return "pending"
-    return "ok"
+    if s in ("active", "available", "healthy", "cleared", "full participation",
+             "no injury", "not listed", "probable to play"):
+        return "ok"
+    # New or provider-specific status labels should require a human/news check.
+    return "pending"
 
 
 def kalshi_max_cents(p, ev_min=None):
@@ -3379,8 +3393,9 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 gates["Lineup"] = ("fail", f"Listed {s_['status']}")
             elif kind == "pending":
                 gates["Lineup"] = ("pending", f"{s_['status']}: {s_['detail'] or 'waiting on news'}")
-            elif (c.get("lineup") or {}).get(pkey(r["selection"]), {}).get("active") is False:
-                gates["Lineup"] = ("fail", "Inactive in confirmed lineup")
+            elif ((c.get("lineup") or {}).get(pkey(r["selection"]), {}).get("active") is False
+                  or (c.get("lineup") or {}).get(pkey(r["selection"]), {}).get("did_not_play") is True):
+                gates["Lineup"] = ("fail", "Inactive / did not play in confirmed lineup")
             elif r["market"] == "Saves" and not any(
                     pkey(x) == pkey(r["selection"]) and
                     (c.get("probable_status") or {}).get(tk) == "confirmed"
