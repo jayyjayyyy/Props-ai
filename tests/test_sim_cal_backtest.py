@@ -120,3 +120,20 @@ if __name__ == "__main__":
             fn()
             print("ok", name)
     print("all sim_cal/backtest tests pass")
+
+
+def test_sim_cal_group_weights_ignore_ineligible_rows():
+    rows = _rows(n=1)
+    valid = dict(rows[0])
+    valid_bp = dict(valid["book_probs"])
+    valid_bp["_meta_sim_raw_over"] = valid_bp["_meta_raw_sim_prob"]
+    valid["book_probs"] = valid_bp
+    # Same game/market/player, but no usable raw sim estimate. It must not
+    # halve the effective weight of the valid row in either calibration path.
+    invalid = dict(valid)
+    invalid["book_probs"] = {"_meta_cal_bucket": "pts"}
+    samples = sim_cal.samples([valid, invalid])
+    over = sim_cal.over_samples([valid, invalid])
+    assert len(samples) == len(over) == 1
+    assert samples[0][5] == 1.0
+    assert over[0][5] == 1.0
