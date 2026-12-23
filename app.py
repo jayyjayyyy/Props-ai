@@ -2905,6 +2905,25 @@ def system_builder_tab():
         st.caption(f"Sample: {report['sample_strength']} · "
                    f"Average recorded chance: {avg_prob:.1%} · "
                    f"Brier score: {brier:.4f} (lower is better)")
+        holdout = report.get("holdout") or {}
+        st.subheader("🧪 Out-of-sample check")
+        if holdout.get("available"):
+            train, test = holdout["train"], holdout["test"]
+            st.caption(f"{holdout['split']} · test window: "
+                       f"{str(holdout['test_start'])[:10]} to "
+                       f"{str(holdout['test_end'])[:10]}")
+            h1, h2, h3 = st.columns(3)
+            h1.metric("Earlier sample", f"{train['wins']}-{train['losses']}",
+                      f"{train['hit_rate']:.1%} hit rate")
+            h2.metric("Later holdout", f"{test['wins']}-{test['losses']}",
+                      f"{test['hit_rate']:.1%} hit rate")
+            h3.metric("Holdout ROI", f"{test['roi']:+.1%}",
+                      f"Brier {test['brier']:.3f}")
+            st.caption("The later sample is held out chronologically by game start. "
+                       "It is a reality check, not proof of future performance; "
+                       "small holdouts remain noisy.")
+        else:
+            st.info(f"Out-of-sample check unavailable: {holdout.get('reason', 'Not enough data.')}")
         if report.get("calibration"):
             calibration_rows = [{
                 "Probability band": bucket["Probability band"],
