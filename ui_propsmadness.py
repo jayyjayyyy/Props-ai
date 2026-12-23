@@ -1737,6 +1737,37 @@ def sportsbook_price_rows(row, limit=6):
     return quotes[:cap]
 
 
+def line_movement_html(row):
+    """Explain saved market movement for this exact selection and line.
+
+    Movement is measured in fair-probability percentage points, not points
+    on the player's stat line. Missing snapshots stay explicitly unavailable.
+    """
+    row = row if isinstance(row, dict) else {}
+    move = _num(row.get("move_pp"))
+    recent = _num(row.get("recent_move_pp"))
+    velocity = _num(row.get("move_velocity_pp_hr"))
+    try:
+        count = max(0, int(row.get("snapshots_n") or 0))
+    except (TypeError, ValueError):
+        count = 0
+    if move is None and recent is None and count == 0:
+        return '<div class="pm-muted">Line movement: waiting for saved market snapshots.</div>'
+    parts = []
+    if move is not None:
+        direction = "toward this side" if move > 0 else "against this side" if move < 0 else "unchanged"
+        parts.append(f'<div><small>Since first seen</small><b>{move:+.1f} pp</b><span>{direction}</span></div>')
+    if recent is not None:
+        parts.append(f'<div><small>Recent move</small><b>{recent:+.1f} pp</b><span>Since last saved quote</span></div>')
+    if velocity is not None:
+        parts.append(f'<div><small>Move speed</small><b>{velocity:+.1f} pp/hr</b><span>Recent market pace</span></div>')
+    detail = esc(row.get("move") or "")
+    count_txt = f'{count} saved snapshots' if count else 'Snapshot count unavailable'
+    return (f'<div class="pm-line-move"><div class="pm-line-move-grid">{"".join(parts)}</div>'
+            f'<small>{detail or esc(count_txt)} · {esc(count_txt)}</small>'
+            '<p>pp = percentage points in the market’s fair chance for this side; it is not a change in the player’s stat line.</p></div>')
+
+
 def prices_html(row, sim_prob=None, compare=True):
     """Kalshi ask, Underdog line, and the best sportsbook price with edge.
 
@@ -1786,8 +1817,9 @@ def prices_html(row, sim_prob=None, compare=True):
     note = "" if compare else (
         '<div class="pm-muted">Prices are for the posted line. '
         'Edge shows after a sim at the adjusted line.</div>')
+    movement = line_movement_html(row)
     return (f'<section class="pm-block"><h3>Price vs sim</h3>'
-            f'{lead}<div class="pm-prices">{"".join(blocks)}</div>{shopping}{note}</section>')
+            f'{lead}<div class="pm-prices">{"".join(blocks)}</div>{shopping}{note}{movement}</section>')
 
 
 def grade_html(graded):
@@ -2828,6 +2860,13 @@ CSS = """
 .pm-book-shop li span {overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #D6E0EF;}
 .pm-book-shop li b {font-size: 12px; color: #F4F8FF;}
 .pm-book-shop li em {font-style: normal; font-size: 9px; font-weight: 800; color: #2FD17C;}
+.pm-line-move {margin-top: 10px; padding: 9px 10px; border-radius: 10px; background: rgba(7,11,20,.34);}
+.pm-line-move-grid {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;}
+.pm-line-move-grid div {min-width: 0;}
+.pm-line-move-grid small, .pm-line-move > small {display: block; color: #9BAAC2; font-size: 10px;}
+.pm-line-move-grid b {display: block; color: #F4F8FF; font-size: 14px; overflow-wrap: anywhere;}
+.pm-line-move-grid span {display: block; color: #9BAAC2; font-size: 10px;}
+.pm-line-move p {margin: 5px 0 0; color: #8292AA; font-size: 10px;}
 .pm-band {position: relative; height: 10px; margin: 12px 8px 22px; background: #161f30; border-radius: 99px;}
 .pm-band i {position: absolute; top: -3px; width: 2px; height: 16px; background: #f5b942;}
 .pm-band b {position: absolute; top: -2px; width: 8px; height: 14px; margin-left: -4px; border-radius: 2px; background: #e8eef7;}
