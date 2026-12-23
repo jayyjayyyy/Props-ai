@@ -1715,6 +1715,28 @@ def sim_html(sim, line, note=""):
     return f'<section class="pm-block"><h3>100k sim</h3>{body}{note_html}</section>'
 
 
+def sportsbook_price_rows(row, limit=6):
+    """Validated sportsbook quotes at this exact prop line, best payout first.
+
+    The prices map is populated by the Odds API board builder for the same
+    event, selection, market, side, and point. Invalid quotes are ignored.
+    """
+    row = row if isinstance(row, dict) else {}
+    raw = row.get("prices") if isinstance(row.get("prices"), dict) else {}
+    quotes = []
+    for book, price in raw.items():
+        odds = _num(price)
+        if odds is None or abs(odds) < 100:
+            continue
+        quotes.append({"book": str(book), "price": int(round(odds))})
+    quotes.sort(key=lambda q: q["price"], reverse=True)
+    try:
+        cap = max(1, min(12, int(limit)))
+    except (TypeError, ValueError):
+        cap = 6
+    return quotes[:cap]
+
+
 def prices_html(row, sim_prob=None, compare=True):
     """Kalshi ask, Underdog line, and the best sportsbook price with edge.
 
@@ -1745,11 +1767,27 @@ def prices_html(row, sim_prob=None, compare=True):
         edge = sim_prob - implied * 100.0
     edge_txt = "" if edge is None else f'<span class="pm-edge-pill">{edge:+.1f} pts</span>'
     blocks.append(f'<div><small>{esc(book)}</small><b>{esc(odds)}</b>{edge_txt}{ev_txt}</div>')
+    # Show every available quote for this exact line; never mix alternate lines.
+    quotes = sportsbook_price_rows(row)
+    shopping = ""
+    if len(quotes) > 1:
+        items = []
+        best_price = quotes[0]["price"]
+        for q in quotes:
+            best_mark = '<em>BEST</em>' if q["price"] == best_price else ''
+            items.append(
+                f'<li><span>{esc(q["book"])}</span>'
+                f'<b>{esc(fmt_odds(q["price"]))}</b>{best_mark}</li>'
+            )
+        shopping = (
+            '<div class="pm-book-shop"><small>Compare books · same line</small>'
+            f'<ul>{"".join(items)}</ul></div>'
+        )
     note = "" if compare else (
         '<div class="pm-muted">Prices are for the posted line. '
         'Edge shows after a sim at the adjusted line.</div>')
     return (f'<section class="pm-block"><h3>Price vs sim</h3>'
-            f'{lead}<div class="pm-prices">{"".join(blocks)}</div>{note}</section>')
+            f'{lead}<div class="pm-prices">{"".join(blocks)}</div>{shopping}{note}</section>')
 
 
 def grade_html(graded):
