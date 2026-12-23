@@ -2821,6 +2821,13 @@ CSS = """
 .pm-metrics small, .pm-prices small {display: block; color: #9BAAC2; font-size: 11px;}
 .pm-metrics b, .pm-prices b {font-size: 16px; display: block; overflow-wrap: anywhere; color: #F4F8FF;}
 .pm-prices span {display: block; font-size: 12px;}
+.pm-book-shop {margin-top: 9px; padding: 9px 10px; border-radius: 10px; background: rgba(7,11,20,.34);}
+.pm-book-shop > small {display: block; color: #9BAAC2; font-size: 11px; margin-bottom: 5px;}
+.pm-book-shop ul {list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px;}
+.pm-book-shop li {display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; font-size: 12px; padding: 3px 0;}
+.pm-book-shop li span {overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #D6E0EF;}
+.pm-book-shop li b {font-size: 12px; color: #F4F8FF;}
+.pm-book-shop li em {font-style: normal; font-size: 9px; font-weight: 800; color: #2FD17C;}
 .pm-band {position: relative; height: 10px; margin: 12px 8px 22px; background: #161f30; border-radius: 99px;}
 .pm-band i {position: absolute; top: -3px; width: 2px; height: 16px; background: #f5b942;}
 .pm-band b {position: absolute; top: -2px; width: 8px; height: 14px; margin-left: -4px; border-radius: 2px; background: #e8eef7;}
