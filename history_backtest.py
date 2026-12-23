@@ -131,17 +131,39 @@ def blend_prob(challenger, market, weight):
 
 
 def fit_blend_weight(train_rows):
-    """Grid-search the challenger weight on TRAIN rows only."""
-    pairs = [(r["_probs"]["challenger"], r["_probs"]["market"], r["_y"])
-             for r in train_rows
-             if r["_probs"]["challenger"] is not None
-             and r["_probs"]["market"] is not None]
-    if len(pairs) < 30:
+    """Grid-search challenger weight on TRAIN rows, giving each game equal weight.
+
+    A game with 40 player props must not count as 40 independent examples
+    against a game with one prop. Require 30 distinct game groups before
+    learning a weight; repeated rows from one event cannot satisfy that
+    minimum or dominate the objective.
+    """
+    groups = defaultdict(list)
+    for i, r in enumerate(train_rows or []):
+        probs = r.get("_probs") if isinstance(r, dict) else None
+        if not isinstance(probs, dict):
+            continue
+        c, m, y = probs.get("challenger"), probs.get("market"), r.get("_y")
+        if c is None or m is None or y not in (0, 1, 0.0, 1.0):
+            continue
+        event = r.get("event_id") or r.get("commence_time") or ("__row__", i)
+        key = (str(r.get("sport") or ""), str(event))
+        groups[key].append((c, m, float(y)))
+    if len(groups) < 30:
         return 0.5
     best_w, best_ll = 0.5, None
     for i in range(21):
         w = i / 20
-        ll = metrics([(blend_prob(c, m, w), y) for c, m, y in pairs])["log_loss"]
+        # Average within each game first, then across games. This avoids
+        # treating a dense board as dozens of independent game outcomes.
+        game_losses = []
+        for pairs in groups.values():
+            losses = []
+            for c, m, y in pairs:
+                p = min(0.995, max(0.005, blend_prob(c, m, w)))
+                losses.append(-(y * math.log(p) + (1 - y) * math.log(1 - p)))
+            game_losses.append(sum(losses) / len(losses))
+        ll = sum(game_losses) / len(game_losses)
         if best_ll is None or ll < best_ll:
             best_w, best_ll = w, ll
     return best_w
