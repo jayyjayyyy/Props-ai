@@ -1,9 +1,9 @@
 """NBA slate-pull speed: sim first pass, selective cache eviction,
 shared injuries fetch, parallel board reads/pulls.
 
-The wait: prop_checks defaulted to GAME_RUNS (100k) for both the first
-pass and the deep re-run, so every board pull played every game 100k
-times and close-call deepening never triggered; refresh cleared the
+The wait: board pulls use a 10k first pass and selectively deepen close
+calls to 100k; the interactive full-game Sim tab now defaults to 50k.
+Refresh cleared the
 whole get() cache before every game, re-downloading the league injury
 report per game; games and board chunks pulled strictly sequentially.
 """
@@ -23,8 +23,9 @@ def test_prop_checks_first_pass_then_deep_only_close():
     sig = inspect.signature(engine.prop_checks)
     assert sig.parameters["n"].default == FIRST_RUNS == 10000
     assert sig.parameters["deep"].default == DEEP_RUNS == 100000
-    # Sim tab keeps the full 100k.
-    assert GAME_RUNS == 100000
+    # Full-game Sim tab uses 50k by default; deep props still get 100k.
+    assert GAME_RUNS == 50000
+    assert GAME_RUNS < DEEP_RUNS
     src = inspect.getsource(engine.prop_checks)
     assert "deep > n" in src and "close_call" in src
 
