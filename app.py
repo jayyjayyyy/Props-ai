@@ -3277,6 +3277,31 @@ def track_record():
                         [{"bucket": k, **{kk: vv for kk, vv in v.items() if kk != "reliability"}}
                          for k, v in vrep["by_price_bucket"].items()]),
                         hide_index=True, width="stretch")
+                # Same-pick app-vs-market breakdowns: show sample size and
+                # uncertainty so thin segments cannot masquerade as edges.
+                for title, key in (("App vs market by sport", "market_by_sport"),
+                                   ("App vs market by prop market", "market_by_market")):
+                    groups = vrep.get(key) or {}
+                    rows = []
+                    for group, item in groups.items():
+                        if not isinstance(item, dict) or not item.get("n"):
+                            continue
+                        ll_ci = item.get("delta_log_loss_ci95")
+                        br_ci = item.get("delta_brier_ci95")
+                        rows.append({
+                            "Group": group, "Paired n": item.get("n"),
+                            "Δ log-loss": item.get("delta_log_loss"),
+                            "Δ Brier": item.get("delta_brier"),
+                            "Log-loss 95% CI": (f"{ll_ci[0]:+.3f} to {ll_ci[1]:+.3f}"
+                                                if isinstance(ll_ci, (list, tuple)) and len(ll_ci) == 2 else "—"),
+                            "Brier 95% CI": (f"{br_ci[0]:+.3f} to {br_ci[1]:+.3f}"
+                                             if isinstance(br_ci, (list, tuple)) and len(br_ci) == 2 else "—"),
+                            "Evidence": item.get("evidence", "inconclusive"),
+                            "Sample": "Low" if item.get("n", 0) < 50 else "—"
+                        })
+                    if rows:
+                        st.caption(title + " · negative deltas favor the app")
+                        st.dataframe(_pd().DataFrame(rows), hide_index=True, width="stretch")
             except Exception as e:
                 st.caption(f"Validation unavailable: {redact(e)}")
             try:
