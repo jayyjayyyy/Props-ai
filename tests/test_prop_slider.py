@@ -409,3 +409,16 @@ def test_summary_quotes_do_not_claim_a_monte_carlo_interval():
                   "side": "Over", "anchor": 19.5}, 19.5)
     assert q["sampling_interval"] is None
     assert "Raw sim 95% sampling interval" not in ps.quote_html(q)
+
+
+def test_quote_card_keeps_the_selected_threshold_in_its_heading():
+    q = ps.quote({"kind": "summary", "median": 20, "prob": 55,
+                  "side": "Over", "anchor": 19.5}, 19.5,
+                 book_line=20.5, stat="Points")
+    html = ps.quote_html(q)
+    assert "Sim line · Points · 19.5" in html
+    assert "1 below the book line of 20.5" in html
+
+    # Missing estimates still retain the selected line for context.
+    missing = ps.quote({"kind": "none"}, 24.5, stat="Points")
+    assert "Sim line · Points · 24.5" in ps.quote_html(missing)
