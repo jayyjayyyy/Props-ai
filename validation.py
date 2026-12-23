@@ -176,7 +176,7 @@ def edge_realization(rows, min_n=100):
 
 
 def _mean_ci(values):
-    """Normal 95% CI for paired row differences; descriptive, not cluster-adjusted."""
+    """Normal 95% CI for independent paired differences."""
     values = [float(v) for v in values if isinstance(v, (int, float)) and math.isfinite(v)]
     n = len(values)
     if n < 2:
@@ -187,10 +187,22 @@ def _mean_ci(values):
     return [round(mean - half, 4), round(mean + half, 4)]
 
 
+def _cluster_mean_ci(values, groups):
+    """95% CI over event-level mean differences, not correlated prop rows."""
+    buckets = defaultdict(list)
+    for i, (value, group) in enumerate(zip(values or [], groups or [])):
+        if not isinstance(value, (int, float)) or not math.isfinite(value):
+            continue
+        key = group if group not in (None, "") else ("__row__", i)
+        buckets[key].append(float(value))
+    means = [sum(xs) / len(xs) for xs in buckets.values() if xs]
+    return _mean_ci(means), len(means)
+
+
 def market_comparison(rows):
     """Paired app vs no-vig market scoring on identical rows.
-    Negative deltas favor the app. Repeated picks from one event can make
-    the descriptive confidence intervals too narrow.
+    Point estimates remain row-weighted; confidence intervals treat each
+    event as one independent cluster so alternate lines do not inflate n.
     """
     pairs = []
     for r in rows or []:
@@ -210,28 +222,30 @@ def market_comparison(rows):
         market_loss = -(y * math.log(market_p) + (1 - y) * math.log(1 - market_p))
         app_brier = (app_p - y) ** 2
         market_brier = (market_p - y) ** 2
-        pairs.append((app_p, market_p, y, app_loss - market_loss, app_brier - market_brier))
+        group = r.get("event_id") or r.get("commence_time") or ("__row__", len(pairs))
+        pairs.append((app_p, market_p, y, app_loss - market_loss, app_brier - market_brier, group))
     if not pairs:
-        return {"n": 0, "app": metrics([]), "market": metrics([]),
+        return {"n": 0, "games": 0, "app": metrics([]), "market": metrics([]),
                 "delta_log_loss": None, "delta_brier": None,
                 "delta_log_loss_ci95": None, "delta_brier_ci95": None,
-                "evidence": "no paired market prices"}
-    app = metrics([(p, y) for p, _, y, _, _ in pairs])
-    market = metrics([(m, y) for _, m, y, _, _ in pairs])
+                "ci_unit": "game", "evidence": "no paired market prices"}
+    app = metrics([(x[0], x[2]) for x in pairs])
+    market = metrics([(x[1], x[2]) for x in pairs])
     delta_ll = sum(x[3] for x in pairs) / len(pairs)
     delta_br = sum(x[4] for x in pairs) / len(pairs)
-    ll_ci = _mean_ci([x[3] for x in pairs])
-    br_ci = _mean_ci([x[4] for x in pairs])
+    groups = [x[5] for x in pairs]
+    ll_ci, games = _cluster_mean_ci([x[3] for x in pairs], groups)
+    br_ci, _ = _cluster_mean_ci([x[4] for x in pairs], groups)
     evidence = "inconclusive"
     if ll_ci and ll_ci[1] < 0 and br_ci and br_ci[1] < 0:
-        evidence = "app better on both metrics (descriptive CI)"
+        evidence = "app better on both metrics (game-clustered CI)"
     elif ll_ci and ll_ci[0] > 0 and br_ci and br_ci[0] > 0:
-        evidence = "market better on both metrics (descriptive CI)"
-    return {"n": len(pairs), "app": app, "market": market,
+        evidence = "market better on both metrics (game-clustered CI)"
+    return {"n": len(pairs), "games": games, "app": app, "market": market,
             "delta_log_loss": round(delta_ll, 4),
             "delta_brier": round(delta_br, 4),
             "delta_log_loss_ci95": ll_ci, "delta_brier_ci95": br_ci,
-            "evidence": evidence,
+            "ci_unit": "game", "evidence": evidence,
             "interpretation": "negative favors app; positive favors market"}
 def _group_metrics(rows, key_fn):
     groups = defaultdict(list)
@@ -417,10 +431,10 @@ def report_lines(report):
                    f"Brier {br_ci[0]:+.4f} to {br_ci[1]:+.4f}"
                    if ll_ci and br_ci else "")
         lines.append(
-            f"Same-pick market benchmark (n={market['n']}): app minus market "
+            f"Same-pick market benchmark (n={market['n']} rows / {market.get('games', 0)} games): app minus market "
             f"log-loss {market['delta_log_loss']:+.4f}, Brier {market['delta_brier']:+.4f}"
             f"{ci_text} · {market.get('evidence', 'inconclusive')}")
-        lines.append("Paired CIs are descriptive; multiple props from one game can make them too narrow.")
+        lines.append("Point estimates are row-weighted; 95% intervals are clustered by game.")
     frozen_market = report.get("frozen_market_comparison") or {}
     if frozen_market.get("n"):
         lines.append("Frozen newest-slice market check (n={}): app minus market log-loss {:+.4f}, Brier {:+.4f} · {}".format(
