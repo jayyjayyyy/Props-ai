@@ -376,6 +376,7 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
                               for r in frozen}),
         "frozen_split": "event-blocked",
         "frozen": metrics([(r["_p"], r["_y"]) for r in frozen]),
+        "frozen_market_comparison": market_comparison(frozen),
         "overall": metrics([(r["_p"], r["_y"]) for r in scored]),
         "folds": fold_reports,
         "by_sport": _group_metrics(scored, lambda r: r.get("sport") or "?"),
@@ -420,6 +421,11 @@ def report_lines(report):
             f"log-loss {market['delta_log_loss']:+.4f}, Brier {market['delta_brier']:+.4f}"
             f"{ci_text} · {market.get('evidence', 'inconclusive')}")
         lines.append("Paired CIs are descriptive; multiple props from one game can make them too narrow.")
+    frozen_market = report.get("frozen_market_comparison") or {}
+    if frozen_market.get("n"):
+        lines.append("Frozen newest-slice market check (n={}): app minus market log-loss {:+.4f}, Brier {:+.4f} · {}".format(
+            frozen_market["n"], frozen_market["delta_log_loss"], frozen_market["delta_brier"],
+            frozen_market.get("evidence", "inconclusive")))
     if report.get("selection_note"):
         lines.append(report["selection_note"])
     for v in ("PLAY", "HIGH", "BOARD"):
