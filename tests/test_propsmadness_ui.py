@@ -200,6 +200,21 @@ def test_adjusted_line_does_not_borrow_the_posted_quote():
     assert "pts" in loud and "EV" in loud
 
 
+def test_line_movement_panel_labels_probability_points_and_missing_history():
+    html = pm.line_movement_html({
+        "move_pp": 2.5, "recent_move_pp": -0.5,
+        "move_velocity_pp_hr": 1.2, "snapshots_n": 4,
+        "move": "Opened 52% → now 55%",
+    })
+    assert "Since first seen" in html and "+2.5 pp" in html
+    assert "Recent move" in html and "-0.5 pp" in html
+    assert "Move speed" in html and "+1.2 pp/hr" in html
+    assert "not a change in the player’s stat line" in html
+    missing = pm.line_movement_html({})
+    assert "waiting for saved market snapshots" in missing
+    assert "0 pp" not in missing
+
+
 def test_sportsbook_price_shopping_uses_valid_same_line_quotes():
     row = {
         "price": -110, "book": "FanDuel", "ev": 4.2,
