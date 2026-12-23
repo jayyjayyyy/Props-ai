@@ -28,7 +28,8 @@ def test_each_player_card_has_its_own_sim_slider_anchored_to_main_lines():
     app = _src("app.py")
     game = app[app.index("def game_view("):app.index("def _boards_fetch(")]
     assert 'for i, (n, rs) in enumerate(shown):' in game
-    assert 'st.expander("🎚️ Adjust this player\'s prop line"' in game
+    assert 'st.popover(f"🎚️ Adjust {n}\\'s lines", width="stretch")' in game
+    assert 'key=f"gvprop_action_{_tag}"' in game
     assert 'f"{gv.get(\'id\')}|{n}"' in game
     assert 'if _r.get("alt"):' in game
     assert 'continue' in game[game.index('if _r.get("alt"):'):game.index('_sid = prop_slider.stat_id_for_market')]
