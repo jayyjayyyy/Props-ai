@@ -3868,8 +3868,7 @@ def game_view(gv, min_prob):
     _board_margin_slider(rows, _sides, "gl" + hashlib.sha1("|".join(_sides).encode()).hexdigest()[:8], sport)
 
     st.subheader("Every player")
-    st.caption("Big % = the app's chance; books % = the books' no-vig chance. Dots = last 10 games. "
-               "Tap a player, then a line, for the reasons.")
+    st.caption("Expand a player to see posted markets and details. Use that player's Adjust lines control to switch stats and move the line; probabilities use the available simulation data.")
     # One pass for both lists: highlighted players keep every line in
     # Every player, without rescanning the whole board per player.
     filtered = ui_guard.group_players(rows, TEAM_MARKETS, keep)
