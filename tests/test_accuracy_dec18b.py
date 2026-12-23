@@ -372,7 +372,7 @@ def test_sim_cal_report_explains_game_and_effective_row_readiness():
 def test_sim_cal_reliability_report_uses_weighted_over_space_metrics_and_game_counts():
     xs = [("pts", "NBA", 0.65, 1.0 if i < 4 else 0.0,
            f"2026-11-{i+1:02d}", 1.0, f"game-{i}") for i in range(6)]
-    band = sim_cal.reliability_report(xs)["NBA:pts"][6]
+    band = next(x for x in sim_cal.reliability_report(xs)["NBA:pts"] if x["range"] == "60-70%")
     assert band["range"] == "60-70%"
     assert band["n"] == 6 and band["games"] == 6 and band["n_eff"] == 6.0
     assert band["predicted"] == 0.65
@@ -383,7 +383,7 @@ def test_sim_cal_reliability_report_uses_weighted_over_space_metrics_and_game_co
 
 def test_sim_cal_reliability_marks_small_game_samples_as_thin():
     xs = [("pts", "NBA", 0.55, 1.0, "", 1.0, f"game-{i % 3}") for i in range(12)]
-    band = sim_cal.reliability_report(xs)["NBA:pts"][5]
+    band = next(x for x in sim_cal.reliability_report(xs)["NBA:pts"] if x["range"] == "50-60%")
     assert band["games"] == 3 and band["thin"] is True
 
 
