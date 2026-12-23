@@ -182,8 +182,8 @@ _OUT_WORDS = ("out", "doubtful", "suspen", "suspended", "suspension", "injured r
 
 def status_out(status):
     """True when ESPN's status should sit the player, including IR and suspensions."""
-    s = (status or "").lower().strip()
-    return any(w == s or s.startswith(w) for w in _OUT_WORDS)
+    s = " ".join(str(status or "").lower().replace("-", " ").replace("_", " ").split())
+    return any(w == s or s.startswith(w + " ") for w in _OUT_WORDS)
 
 
 def _play_prob(status, is_out):
