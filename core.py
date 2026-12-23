@@ -2958,7 +2958,7 @@ def status_kind(s):
     if any(w in s for w in PENDING_WORDS):
         return "pending"
     if s in ("active", "available", "healthy", "cleared", "full participation",
-             "no injury", "not listed", "probable to play"):
+             "no injury", "not listed", "probable", "probable to play"):
         return "ok"
     # New or provider-specific status labels should require a human/news check.
     return "pending"
