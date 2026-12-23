@@ -3737,6 +3737,12 @@ VIEW_OPTS = ["All", "🔥 + ✅", "✅ only"]
 VIEW_LABEL = {"All": "All bets", "🔥 + ✅": "🔥 60%+ and ✅", "✅ only": "✅ Plays"}   # what the chips say
 
 
+def filter_player_items(items, search):
+    """Filter player tuples by a trimmed, case-insensitive name query."""
+    query = str(search or "").strip().casefold()
+    return [item for item in items if not query or query in str(item[0]).casefold()]
+
+
 def _clear_board_filters(pills_key, search_key):
     """Reset only the current game-board filters; keep sport and other settings."""
     st.session_state["view"] = "All"
@@ -3950,8 +3956,19 @@ def game_view(gv, min_prob):
         not quickadd.is_favorite({"selection": kv[0]}, _favs),
         best_verdict(kv[1]),
         -max((r["prob"] for r in kv[1]), default=0)))
-    items = [kv for kv in items if not search or search.lower() in kv[0].lower()]
+    items = filter_player_items(items, search)
     st.caption(f"{len(items)} players · {sum(len(v) for _, v in items)} props match the current filters.")
+    if not items:
+        if str(search or "").strip():
+            st.markdown(ui_panels.empty_html(
+                "No players found",
+                "Try another name or clear the player search above."),
+                unsafe_allow_html=True)
+        else:
+            st.markdown(ui_panels.empty_html(
+                "No props match these filters",
+                "Change the market or Show filters, or use Clear filters to reset the board."),
+                unsafe_allow_html=True)
     if items:
         shown, total = ui_guard.cap_rows(items, ui_guard.MAX_PLAYER_BLOCKS)
         if total > len(shown):
