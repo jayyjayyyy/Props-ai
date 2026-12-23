@@ -1838,7 +1838,8 @@ def show(picks, highlight, tab, limit=8, compact=False, rest_note=None, note=Non
                           and prop_slider.stat_id_for_market(x.get("market")) == _sid), r) if _sid else None
             if _sid and _host:
                 _adj_tag = hashlib.sha1(f"{tab}|{k}".encode()).hexdigest()[:10]
-                with st.expander(f"🎚️ Adjust {r.get('market') or 'prop'} line", expanded=False):
+                with st.popover(f"🎚️ Adjust {r.get('market') or 'prop'}", width="stretch"):
+                    st.caption(f"Adjust {r.get('selection') or 'this player'}'s {r.get('market') or 'prop'} line. Change the stat or move the slider to recalculate the simulated hit chance.")
                     _prop_line_slider(
                         lambda _stat_id, _rows=_adjust_rows, _row=_host:
                             _dist_for_stat(_rows, _row, _stat_id, None, None, True),
