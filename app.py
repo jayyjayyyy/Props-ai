@@ -8432,13 +8432,15 @@ def _pm_hit_min(hit_pick):
 
 
 def _pm_filter_fields(fav_only):
-    """League, window, hit rate, grade, odds, sort, and the starred toggle."""
+    """League, form, matchup context, price, and starred-player filters."""
     league = _pm_choice("pm_league", pm_ui.LEAGUES, "All")
     window = _pm_choice("pm_window", pm_ui.BOARD_WINDOWS, "L10")
     hit_pick = _pm_choice("pm_minhit", list(_PM_HIT_MIN), "Any")
     grade = _pm_choice("pm_grade", pm_ui.GRADE_FILTERS, "Any")
     odds = _pm_choice("pm_odds", pm_ui.ODDS_CHIPS, "Any")
     sort = _pm_choice("pm_sort", pm_ui.SORTS, "Hit rate")
+    venue = _pm_choice("pm_venue_filter", pm_ui.VENUES, "All")
+    rest = _pm_choice("pm_rest_filter", pm_ui.RESTS, "All")
     star_only = fav_only
     if not fav_only:
         ui_guard.repair_bool_state(st.session_state, "pm_star_only", False)
@@ -8451,6 +8453,8 @@ def _pm_filter_fields(fav_only):
         "odds": odds or "Any",
         "favorites_only": bool(star_only),
         "sort": sort or "Hit rate",
+        "venue": venue or "All",
+        "rest": rest or "All",
     }
 
 
@@ -8465,6 +8469,8 @@ def _pm_filters(fav_only=False):
         odds=st.session_state.get("pm_odds") or "Any",
         sort=st.session_state.get("pm_sort") or "Hit rate",
         favorites_only=False if fav_only else bool(st.session_state.get("pm_star_only")),
+        venue=st.session_state.get("pm_venue_filter") or "All",
+        rest=st.session_state.get("pm_rest_filter") or "All",
     )
     ui_guard.repair_text_state(st.session_state, "pm_q", "", 80)
     with st.container(key="pm_filters"):
