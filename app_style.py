@@ -1616,6 +1616,15 @@ BASE_CSS = """
   @media (max-width: 640px) {
     [data-testid="stAlert"] {padding: 10px 12px !important;}
     [data-testid="stDataFrame"], [data-testid="stTable"] {font-size: .86rem;}
+    /* Let the best-prop context use two readable lines instead of truncating
+       almost all of it on narrow phones. Keep status chips from shrinking. */
+    .pn div {
+      white-space: normal !important; display: -webkit-box !important;
+      -webkit-box-orient: vertical !important; -webkit-line-clamp: 2 !important;
+      overflow: hidden !important; text-overflow: clip !important;
+      line-height: 1.25 !important;
+    }
+    .chs {flex: 0 0 auto; align-content: center;}
     /* Keep compact player cards compact in the final phone override block. */
     .tk.tk-compact .sb.rg, .tk.tk-compact .sb.rg .ring {width: 72px !important; height: 72px !important;}
     .stTextInput input, .stNumberInput input, .stTextArea textarea,
