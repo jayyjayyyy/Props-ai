@@ -198,7 +198,7 @@ DEFAULTS = {"othT": 0.13, "othC": 0.085, "othTd": 0.135, "othRtd": 0.05, "tgtRat
             "recentW": 0.2, "tgtPowPos": {"WR": 1.15, "TE": 1.1, "RB": 0.85}, "othYpr": 0.70, "recScale": 1.02,
             "qbExit": 0.055, "catchSd": 0.6, "anchorPrice": True, "shareFix": True, "idleVoid": True}
 OTH_YPR = 0.92          # an unlisted receiver's yards per catch next to the listed ones' (pre-Dec 20; DEFAULTS["othYpr"])
-VERSION = 7             # bumped when the level changes enough that old graded results no longer describe it (7: Dec 20 2026, unlisted yards)
+VERSION = 8             # bumped when the level changes enough that old graded results no longer describe it (7: Dec 20 2026, unlisted yards; 8: Dec 23 2026, anchors to the books' price)
 
 def _mean_keeping(share, noise, rounds=3):
     """Weights that keep each player's average share where it was set.

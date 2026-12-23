@@ -240,7 +240,7 @@ def test_void_days_are_left_out_of_a_players_own_line():
 
 
 def test_nfl_generation_and_leans():
-    assert nfl.VERSION == 7 == engine.SIM_VERSION["NFL"] == sim_cal.MIN_SIM_V["NFL"]
+    assert nfl.VERSION == 8 == engine.SIM_VERSION["NFL"] == sim_cal.MIN_SIM_V["NFL"]
     assert nfl.DEFAULTS["shareFix"] and nfl.DEFAULTS["idleVoid"]
     assert not nfl.OLD_SHAPE["shareFix"] and not nfl.OLD_SHAPE["idleVoid"]
     # Players who played beat the fixed sim's median a little more than half the time on catches,

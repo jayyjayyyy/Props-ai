@@ -632,7 +632,10 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
                          **{**kw, "mw": 0, "_pilot": True})
         tot = pilot["total"].astype(float)
         mean_sim, sd_sim = float(tot.mean()), float(tot.std()) or 1.0
-        p_sim = min(max(float(np.mean(tot > g["total"])), 0.02), 0.98)
+        # fairO is the books' no-push chance; count a push as half (as the
+        # NFL sim does) so a whole-number total isn't read as an Under lean
+        p_sim = float(np.mean(tot > g["total"])) + 0.5 * float(np.mean(tot == g["total"]))
+        p_sim = min(max(p_sim, 0.02), 0.98)
         fair = min(max(float(g.get("fairO") if g.get("fairO") is not None else 0.5), 0.02), 0.98)
         from statistics import NormalDist
         nd = NormalDist()

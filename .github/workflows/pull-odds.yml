@@ -40,6 +40,9 @@ jobs:
           PULL_ALTS: ${{ vars.PULL_ALTS }}
           PULL_WATCH_ONLY: ${{ vars.PULL_WATCH_ONLY }}
           HISTORY_WAREHOUSE: ${{ vars.HISTORY_WAREHOUSE }}
+          # read by jobs/pull.py's credit pacing; unset means the defaults
+          PACE_CREDITS: ${{ vars.PACE_CREDITS }}
+          CREDIT_RESET_DAY: ${{ vars.CREDIT_RESET_DAY }}
       - name: Alert if the pull failed
         if: failure()
         run: python -c "import core; core.notify('Scheduled pull failed', 'The GitHub Action did not finish. Check the run log.', tags='warning')"

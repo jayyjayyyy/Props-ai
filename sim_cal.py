@@ -149,7 +149,7 @@ def _full_raw_row(row, bp):
 # the new sim is stamped (_meta_sim_v); the old one never stamped, and its rows all
 # fall in OLD_SIM_WINDOW (first saved raw numbers to the last pulls before the stamp).
 # Mirrors the bsim VERSIONs (sim_cal stays import-light).
-MIN_SIM_V = {"NBA": 3, "NHL": 6, "NFL": 7}
+MIN_SIM_V = {"NBA": 3, "NHL": 6, "NFL": 8}
 OLD_SIM_WINDOW = ("2026-12-12T00:00:00+00:00", "2027-01-05T00:00:00+00:00")
 
 

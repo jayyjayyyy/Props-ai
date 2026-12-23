@@ -304,7 +304,7 @@ def _row(sport="NBA", market="Points", pulled="2026-12-16T18:00:00+00:00", v=Non
 
 def test_generation_stamp_and_filter():
     assert nba.VERSION == 3 and nhl.VERSION >= 3
-    assert engine.SIM_VERSION == {"NBA": 3, "NHL": 6, "NFL": 7}
+    assert engine.SIM_VERSION == {"NBA": 3, "NHL": 6, "NFL": 8}
     assert sim_cal.MIN_SIM_V == engine.SIM_VERSION
     with open(os.path.join(ROOT, "core.py"), encoding="utf-8") as fh:
         assert '"_meta_sim_v": sim.get("v")' in fh.read()
@@ -491,7 +491,7 @@ def test_nfl_unlisted_players_take_their_share():
 
 def test_nfl_defaults_and_generation():
     from bsim import nfl
-    assert nfl.VERSION == 7 and engine.SIM_VERSION["NFL"] == 7
+    assert nfl.VERSION == 8 and engine.SIM_VERSION["NFL"] == 8
     assert nfl.OLD_SHAPE["othT"] == 0.0 and nfl.OLD_SHAPE["prW"] == 1.0 and nfl.OLD_SHAPE["catchScale"] == 1.0
     assert (nfl.DEFAULTS["othT"], nfl.DEFAULTS["othC"], nfl.DEFAULTS["defTd"]) == (0.13, 0.085, 0.10)
     assert (nfl.DEFAULTS["catchScale"], nfl.DEFAULTS["cmpScale"]) == (1.0, 0.965)

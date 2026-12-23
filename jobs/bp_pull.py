@@ -177,4 +177,9 @@ def run(now=None, fetch=bp.fetch, sb=None, setting=None, save_setting=None, disc
 
 
 if __name__ == "__main__":
-    run()
+    import sys
+    _res = run() or {}
+    # Spent requests and saved nothing: show red instead of a green run
+    # that quietly did nothing (a missing table, a bad key).
+    if _res.get("requests") and not _res.get("saved") and _res.get("errors"):
+        sys.exit(1)

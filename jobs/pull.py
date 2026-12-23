@@ -781,10 +781,12 @@ def main():
     # is recorded and retried next pull, never silently stale.
     try:
         since = (now - timedelta(days=14)).isoformat()
-        graded = core.sb("GET", "props_picks", params={
+        # Paged: one read stops at 1000 rows, so "14 days" quietly meant
+        # the newest 1000 graded picks (clv eligible read exactly 1000).
+        graded = core._paged("props_picks", {
             "select": "event_id,market,selection,side,point,price,commence_time",
             "result": "in.(win,loss)", "commence_time": f"gte.{since}",
-            "order": "commence_time.desc", "limit": "2000"}) or []
+            "order": "commence_time.desc"}, cap=20000) or []
         clv = core.closing_line_value(graded) if graded else None
         if clv is not None:
             core.save_setting("clv_status", {
