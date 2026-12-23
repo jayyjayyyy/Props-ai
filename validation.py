@@ -229,8 +229,8 @@ def market_comparison(rows):
                 "delta_log_loss": None, "delta_brier": None,
                 "delta_log_loss_ci95": None, "delta_brier_ci95": None,
                 "ci_unit": "game", "evidence": "no paired market prices"}
-    app = metrics([(p, y) for p, _, y, _, _ in pairs])
-    market = metrics([(m, y) for _, m, y, _, _ in pairs])
+    app = metrics([(x[0], x[2]) for x in pairs])
+    market = metrics([(x[1], x[2]) for x in pairs])
     delta_ll = sum(x[3] for x in pairs) / len(pairs)
     delta_br = sum(x[4] for x in pairs) / len(pairs)
     groups = [x[5] for x in pairs]
