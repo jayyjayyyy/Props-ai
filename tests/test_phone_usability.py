@@ -227,6 +227,17 @@ def test_touch_targets_and_line_slider_are_full_width():
     assert 'button_row("line_step")' in app
 
 
+def test_research_cards_keep_deep_analysis_readable_on_mobile():
+    css = _src("ui_propsmadness.py")
+    assert "Better Bets research-card refinement" in css
+    assert ".pm-card:focus-within, .pm-card:hover" in css
+    assert ".pm-kpis .kpi" in css and "font-variant-numeric: tabular-nums" in css
+    assert ".pm-metrics small, .pm-prices small" in css
+    assert ".pm-card :focus-visible" in css
+    assert "@media (max-width: 560px)" in css
+    assert ".pm-metrics, .pm-prices {grid-template-columns: repeat(2, minmax(0, 1fr));" in css
+
+
 if __name__ == "__main__":
     for name, fn in sorted(list(globals().items())):
         if name.startswith("test_"):
