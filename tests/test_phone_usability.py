@@ -64,15 +64,23 @@ def test_positive_ev_filter_is_separate_from_five_gate_verdict():
 
 def test_same_game_peer_comparisons_only_include_matching_market_and_side():
     import ui_propsmadness as pm
-    slate = pm.sample_slate()
-    row = slate[0]
-    peers = pm.same_game_peers(slate, row, window="L10", limit=4)
-    assert all(p["prepared"]["row"]["event_id"] == row["event_id"] for p in peers)
-    assert all(p["prepared"]["row"]["market"] == row["market"] for p in peers)
-    assert all(p["prepared"]["row"]["side"] == row["side"] for p in peers)
-    assert all(p["name"].lower() != row["selection"].lower() for p in peers)
+    base = dict(pm.sample_slate()[0])
+    base.update({"event_id": "peer-test-game", "selection": "Current Player",
+                 "player/team": "Current Player", "market": "Points", "side": "Over"})
+    peer = dict(base)
+    peer.update({"selection": "Comparable Player", "player/team": "Comparable Player",
+                 "point": (pm._num(base.get("point")) or 10) + 2})
+    wrong_market = dict(peer, market="Rebounds")
+    wrong_side = dict(peer, side="Under")
+    peers = pm.same_game_peers(
+        [base, peer, wrong_market, wrong_side], base, window="L10", limit=4)
+    assert [p["name"] for p in peers] == ["Comparable Player"]
+    item = peers[0]["prepared"]
+    assert item["row"]["event_id"] == base["event_id"]
+    assert item["row"]["market"] == base["market"]
+    assert item["row"]["side"] == base["side"]
     html = pm.peer_compare_html(peers)
-    assert "Other players" in html if peers else html == ""
+    assert "Other players" in html and "Comparable Player" in html
     assert "<script" not in html
 
 
