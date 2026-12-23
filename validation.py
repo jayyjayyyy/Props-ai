@@ -175,6 +175,32 @@ def edge_realization(rows, min_n=100):
     return {"app": slope(xs, ys), "model": slope(mx, ys)}
 
 
+def market_comparison(rows):
+    """Paired app vs no-vig market scoring on identical rows.
+    Negative deltas favor the app; positive deltas favor the market.
+    """
+    pairs = []
+    for r in rows or []:
+        app_p = _finite_prob(r.get("_p"))
+        market_p = _finite_prob(r.get("market_prob"))
+        if market_p is None:
+            market_p = _finite_prob(r.get("prob_market"))
+        if market_p is None and isinstance(r.get("book_probs"), dict):
+            market_p = _finite_prob(r["book_probs"].get("_meta_consensus_prob"))
+        y = r.get("_y")
+        if app_p is None or market_p is None or not _finite_prob_y(y):
+            continue
+        pairs.append((app_p, market_p, float(y)))
+    if not pairs:
+        return {"n": 0, "app": metrics([]), "market": metrics([]),
+                "delta_log_loss": None, "delta_brier": None}
+    app = metrics([(p, y) for p, _, y in pairs])
+    market = metrics([(m, y) for _, m, y in pairs])
+    return {"n": len(pairs), "app": app, "market": market,
+            "delta_log_loss": round(app["log_loss"] - market["log_loss"], 4),
+            "delta_brier": round(app["brier"] - market["brier"], 4),
+            "interpretation": "negative favors app; positive favors market"}
+
 def _group_metrics(rows, key_fn):
     groups = defaultdict(list)
     for r in rows:
@@ -325,6 +351,9 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
         "by_price_bucket": _group_metrics(scored, lambda r: price_bucket(r["_p"])),
         "recalibrated_rows": recalibrated,
         "edge": edge_realization(scored),
+        "market_comparison": market_comparison(scored),
+        "market_by_sport": {k: market_comparison(v) for k, v in _by(scored, lambda r: r.get("sport") or "?").items()},
+        "market_by_market": {k: market_comparison(v) for k, v in _by(scored, lambda r: r.get("market") or "?").items()},
         "edge_by_sport": {k: edge_realization(v) for k, v in _by(scored, lambda r: r.get("sport") or "?").items()},
         # Steam/stale slices on the whole graded record (display only;
         # signals.signal_slices never feeds a verdict or probability).
