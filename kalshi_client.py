@@ -86,6 +86,21 @@ def _dollars(v):
     return x if x <= 1 else None
 
 
+def _cents(v):
+    """A cents field (yes_ask = 37) as dollars. _dollars only rescales values
+    above 1.5, so a 1-cent ask read as $1.00."""
+    if v is None or v == "" or isinstance(v, bool):
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(x) or x < 0:
+        return None
+    x = x / 100.0
+    return x if x <= 1 else None
+
+
 def _size(v):
     try:
         x = float(v)
@@ -154,10 +169,10 @@ def parse_market(m, sport, market, kind):
     title = str(m.get("title") or "")
     yes_ask = _dollars(m.get("yes_ask_dollars"))
     if yes_ask is None:
-        yes_ask = _dollars(m.get("yes_ask"))
+        yes_ask = _cents(m.get("yes_ask"))
     no_ask = _dollars(m.get("no_ask_dollars"))
     if no_ask is None:
-        no_ask = _dollars(m.get("no_ask"))
+        no_ask = _cents(m.get("no_ask"))
     yes_depth = _size(m.get("yes_ask_size_fp"))
     if yes_depth is None:
         yes_depth = _size(m.get("yes_ask_size"))

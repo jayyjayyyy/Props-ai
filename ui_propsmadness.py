@@ -718,6 +718,19 @@ def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
             home = row.get("home") if isinstance(row.get("home"), bool) else row.get("is_home")
             raw_venue = str(row.get("venue") or "").strip().lower()
             is_home = home if isinstance(home, bool) else (raw_venue == "home" if raw_venue in ("home", "away") else None)
+            if is_home is None:
+                # Live board rows carry neither: `home` is the home team's name.
+                # Players: the form's venue label; team bets: the side's team.
+                form = row.get("form") if isinstance(row.get("form"), dict) else {}
+                lbl = str(form.get("venue_lbl") or "").strip().lower()
+                if lbl in ("home", "away"):
+                    is_home = lbl == "home"
+                elif isinstance(row.get("home"), str) and row.get("home"):
+                    import core as _core
+                    mk = str(row.get("market") or "")
+                    if mk in _core.TEAM_MARKETS and not mk.endswith("Game Total"):
+                        team = row.get("selection") if mk.endswith("Team Total") else row.get("side")
+                        is_home = _core.is_home_side(team, row.get("home"), row.get("away"))
             if is_home is None or (venue == "Home") != is_home:
                 continue
         if rest != "All":
@@ -2002,6 +2015,18 @@ def note_html(text):
 
 # ----- bet tracker -------------------------------------------------------
 
+def _roi_stake(bet):
+    """The stake that counts toward ROI: settled losses and priced wins.
+    Pushes and voids risk nothing that counts (bankroll.py's rule too), and a
+    win with no price has no known profit, so neither goes in the base."""
+    bet = bet if isinstance(bet, dict) else {}
+    result = str(bet.get("result") or "")
+    stake = _num(bet.get("stake")) or 0.0
+    if result == "loss" or (result == "win" and decimal_odds(bet.get("price")) is not None):
+        return stake
+    return 0.0
+
+
 def bet_profit(bet):
     bet = bet if isinstance(bet, dict) else {}
     result = str(bet.get("result") or "")
@@ -2122,10 +2147,9 @@ def _group(bets, key):
         name = str(bet.get(key) or "—") or "—"
         bucket = groups.setdefault(name, {"name": name, "w": 0, "l": 0, "p": 0, "profit": 0.0, "staked": 0.0})
         result = bet.get("result")
-        stake = _num(bet.get("stake")) or 0.0
         bucket[{"win": "w", "loss": "l", "push": "p"}[result]] += 1
         bucket["profit"] += bet_profit(bet)
-        bucket["staked"] += stake
+        bucket["staked"] += _roi_stake(bet)
     rows = list(groups.values())
     for row in rows:
         row["roi"] = (row["profit"] / row["staked"]) if row["staked"] else None
@@ -2142,7 +2166,7 @@ def tracker_stats(bets, clv_avg=None):
     losses = sum(1 for b in done if b.get("result") == "loss")
     pushes = sum(1 for b in done if b.get("result") == "push")
     profit = sum(bet_profit(b) for b in done)
-    staked = sum(_num(b.get("stake")) or 0.0 for b in done)
+    staked = sum(_roi_stake(b) for b in done)
     clv_vals = [_num(b.get("clv")) for b in done]
     clv_vals = [v for v in clv_vals if v is not None]
     if clv_avg is None and clv_vals:

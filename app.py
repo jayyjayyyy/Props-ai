@@ -1172,9 +1172,12 @@ def _bp_index(sport):
         if not mmap.get(sport):
             return {}
         since = (datetime.now(timezone.utc) - timedelta(hours=30)).isoformat()
-        rows = core.sb("GET", bettingpros.TABLE, params={
+        # Newest first and paged: one read stops at 1000 rows in no set order,
+        # so cards could miss their note or show an older run's pick.
+        rows = core._paged(bettingpros.TABLE, {
             "select": "sport,market_id,pkey,line,rec_side,prob,bet_rating,fetched_at",
-            "sport": f"eq.{sport}", "fetched_at": f"gte.{since}", "limit": "5000"}) or []
+            "sport": f"eq.{sport}", "fetched_at": f"gte.{since}",
+            "order": "fetched_at.desc,market_id.asc,pkey.asc,line.asc"}, cap=10000) or []
         return bettingpros.lookup_index(rows, mmap)
     except Exception as exc:
         core.log_fail("app.bp_index", exc)
@@ -1343,11 +1346,18 @@ def placed_it(r, key):
         st.markdown(f"**{_esc(_pick if _pick.startswith(_who) else (_who + ' ' + _pick).strip())}** · "
                     f"{_esc(r.get('market') or '')}")
         cfg = bankroll_cfg()
+        _pc = bankroll.parse_config(cfg)
+        _ku = ui_guard.finite(r.get("units"), None)
+        # r["units"] is quarter-Kelly as a PERCENT of bankroll (core), so it
+        # becomes dollars through the bankroll, not the 1u size: at a $5,000
+        # bankroll and $10 units, 1.5% showed $15 instead of $75.
+        _as_units = (_ku * _pc["bankroll"] / 100.0 / _pc["unit_dollars"]
+                     if _ku and _pc.get("unit_dollars") else None)
         sugg, capped = bankroll.stake_for_units(
-            r.get("units") or r.get("tier_units") or 1.0, cfg,
+            _as_units or r.get("tier_units") or 1.0, cfg,
             bankroll.exposure(open_exposure_items())["total"])
-        if r.get("units"):
-            st.caption(f"Kelly {r['units']:g}u = ${sugg:,.0f} at 1u = ${cfg['unit_dollars']:g}"
+        if _as_units:
+            st.caption(f"Kelly {_ku:g}% of your ${_pc['bankroll']:,.0f} bankroll = ${sugg:,.0f}"
                        + (f" (clipped by your {capped} cap)" if capped else ""))
         stake = st.number_input(
             "Stake ($)", min_value=1.0,
@@ -2546,10 +2556,11 @@ def tickets_section(league="All"):
         if not (t.get("graded_at") or t.get("created_at")):
             continue
         try:
+            if t["result"] == "win" and not t.get("price"):
+                continue  # no price: profit unknown (the Profit total counts it as $0, not a loss)
             pts.append((str(t.get("graded_at") or t.get("created_at")),
                         float(t["stake"]) * (decimal(t["price"]) - 1)
-                        if t["result"] == "win" and t.get("price")
-                        else -float(t["stake"])))
+                        if t["result"] == "win" else -float(t["stake"])))
         except Exception:
             continue
     pts.sort(key=lambda x: x[0])
@@ -3063,12 +3074,18 @@ def track_record():
             except Exception:
                 return 0.0
         done_b["profit"] = done_b.apply(_bet_profit, axis=1)
+        # ROI's base: settled stakes only (a push or void risked nothing that
+        # counts), and a win with no price isn't known profit either.
+        done_b["roi_stake"] = done_b.apply(
+            lambda b: b["stake"] if b["result"] == "loss"
+            or (b["result"] == "win" and pm_ui.decimal_odds(b.get("price")) is not None) else 0.0,
+            axis=1)
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Bets", len(bets), f"{len(bets) - len(done_b)} open")
         c2.metric("Staked", f"${bets['stake'].sum():,.0f}")
         pl = done_b["profit"].sum() if len(done_b) else 0.0
         c3.metric("Profit", f"${pl:+,.2f}")
-        staked_done = done_b["stake"].sum()
+        staked_done = done_b["roi_stake"].sum() if len(done_b) else 0.0
         c4.metric("ROI", f"{pl / staked_done:+.1%}" if staked_done else "—")
         _ts = pm_ui.tracker_stats(done_b.to_dict("records"))
         r1, r2, r3, r4 = st.columns(4)
@@ -3150,10 +3167,15 @@ def track_record():
     if len(done):
         done["hit"] = (done["result"] == "win").astype(int)
         def _pick_profit(r):
+            # No usable price: left out on both sides (a no-price loss used to
+            # count -1 while a no-price win was dropped, dragging ROI down).
             try:
-                return decimal(r["price"]) - 1 if r["hit"] and r.get("price") else -1
+                d = decimal(r["price"]) if r.get("price") is not None else None
             except Exception:
-                return -1
+                d = None
+            if d is None or not ui_guard.finite(d, None) or d <= 1:
+                return float("nan")
+            return d - 1 if r["hit"] else -1.0
         done["profit"] = done.apply(_pick_profit, axis=1)
         brier = ((done["prob"] - done["hit"]) ** 2).mean()
         c1, c2, c3, c4 = st.container(key="metricrow_picks").columns(4)

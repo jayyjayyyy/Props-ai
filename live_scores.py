@@ -226,8 +226,14 @@ def game_fraction(sport, period, clock):
     if per > periods:
         return 1.0
     try:
-        mm, _, ss = str(clock or "0:00").partition(":")
-        left = float(mm) + (float(ss) / 60 if ss else 0)
+        raw = str(clock or "0:00").strip()
+        if ":" in raw:
+            mm, _, ss = raw.partition(":")
+            left = float(mm) + (float(ss) / 60 if ss else 0)
+        else:
+            # ESPN writes the last minute as bare seconds ("34.5"); read as
+            # minutes it clamped to a full quarter left (Dec 23 2026 review).
+            left = float(raw) / 60
     except ValueError:
         left = mins / 2
     left = min(max(left, 0.0), mins)
@@ -266,7 +272,12 @@ def new_hits(props, seen):
     return fresh
 
 
-def prop_status(side, line, now, state, frac=None):
+# Stats that can go DOWN mid-game (a sack, a loss on a carry or catch), so
+# being past the line before the final settles nothing.
+CAN_DROP = frozenset({"Pass Yds", "Rush Yds", "Rec Yds", "Rush+Rec Yds"})
+
+
+def prop_status(side, line, now, state, frac=None, market=None):
     """{need, pace, status, tone} for one prop given the player's live number.
     need: how many more an Over needs (Under: room left before it loses).
     tone: hit / dead / on / off / wait (for colouring and sorting)."""
@@ -281,6 +292,11 @@ def prop_status(side, line, now, state, frac=None):
             return out
         win = now < line if under else now > line
         out.update(status="✅ Won" if win else "❌ Lost", tone="hit" if win else "dead")
+        return out
+    if market in CAN_DROP and now > line:
+        # Yards can still fall: never lock or bust before the final (the
+        # monitor pushed a one-time lock/bust and never the real result).
+        out.update(status="Over the line (can still change)", tone="off" if under else "on")
         return out
     if under and now > line:
         out.update(status="❌ Over the line", tone="dead")
@@ -367,7 +383,7 @@ def live_props(rows, box, state, frac=None):
         now = core.stat_value(d, mk) if d else None
         if now is None and d:
             now = grading.football_zero(d, mk)   # on the sheet, nothing in this group yet
-        stt = prop_status(r.get("side"), line, now, state, frac)
+        stt = prop_status(r.get("side"), line, now, state, frac, market=mk)
         if dnp and now in (None, 0, 0.0):
             stt = {"need": None, "pace": None, "status": "Not playing", "tone": "dead"}
         prob = _prob(r)
