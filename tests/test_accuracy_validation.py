@@ -31,8 +31,34 @@ def test_walk_forward_frozen_and_groups():
     assert rep["overall"]["log_loss"] is not None
     assert set(rep["by_sport"]) == {"NBA", "NFL"}
     assert rep["by_market"] and rep["by_price_bucket"]
+    # App and market are scored on the same held-out rows, not separate samples.
+    comparison = rep["market_comparison"]
+    assert comparison["n"] > 0
+    assert comparison["app"]["n"] == comparison["market"]["n"] == comparison["n"]
+    assert comparison["delta_log_loss"] is not None
+    assert rep["frozen_market_comparison"]["n"] > 0
+    assert any("Frozen newest-slice market check" in line for line in validation.report_lines(rep))
+    assert set(rep["market_by_sport"]) == {"NBA", "NFL"}
+    assert rep["market_by_market"]
     assert validation.report_lines(rep)
 
+
+def test_paired_market_comparison_reports_uncertainty_and_evidence():
+    rows = []
+    for i in range(120):
+        y = 1.0 if i % 2 else 0.0
+        rows.append({"_p": 0.9 if y else 0.1, "_y": y, "market_prob": 0.5})
+    result = validation.market_comparison(rows)
+    assert result["n"] == 120
+    assert result["delta_log_loss"] < 0
+    assert result["delta_brier"] < 0
+    assert result["delta_log_loss_ci95"][1] < 0
+    assert result["delta_brier_ci95"][1] < 0
+    assert result["evidence"].startswith("app better")
+    assert "descriptive" in " ".join(validation.report_lines({
+        "n": 120, "overall": validation.metrics([(0.5, 1)]),
+        "frozen": validation.metrics([]), "market_comparison": result, "by_market": {}, "signals": {}
+    }))
 
 def test_metrics_reliability():
     m = validation.metrics([(0.9, 1), (0.9, 1), (0.1, 0), (0.1, 0)])

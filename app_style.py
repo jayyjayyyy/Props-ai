@@ -14,9 +14,9 @@ FONTS = "".join(
 
 BASE_CSS = """
   :root {
-    --night: #0B0D11; --rink: #151920; --rink2: #1E232C; --line: rgba(210,255,60,.16);
-    --chalk: #F3F5F8; --fog: #8B94A5; --hit: #2FD17C; --miss: #FF5C61; --heat: #D2FF3C;
-    --gold: #D2FF3C; --wait: #C4B5FD; --display: 'Big Shoulders Display', 'Arial Narrow', sans-serif;
+    --night: #0A0F1A; --rink: #111A29; --rink2: #182437; --line: rgba(148,163,184,.16);
+    --chalk: #F8FAFC; --fog: #94A3B8; --hit: #22C58B; --miss: #F87171; --heat: #F4B860;
+    --gold: #F4B860; --wait: #A78BFA; --display: 'Big Shoulders Display', 'Arial Narrow', sans-serif;
     --body: 'Barlow', system-ui, sans-serif;
   }
   [data-testid="stAppViewContainer"] {
@@ -177,7 +177,7 @@ BASE_CSS = """
       overflow: hidden; text-overflow: ellipsis;}
   .lv-live {background: rgba(255,92,108,.16); color: #FFB3BA; border: 1px solid rgba(255,92,108,.45);}
   .lv-final {background: rgba(154,171,188,.14); color: var(--chalk); border: 1px solid var(--line);}
-  .lv-postponed {background: rgba(210,255,60,.14); color: var(--heat); border: 1px solid rgba(210,255,60,.4);}
+  .lv-postponed {background: rgba(255,184,48,.14); color: var(--heat); border: 1px solid rgba(255,184,48,.4);}
   .mu .mid .sc {font-family: var(--display); font-weight: 900; font-size: 1.45rem; color: var(--chalk);
       font-variant-numeric: tabular-nums; line-height: 1.05;}
   .mu .mid .lvp {font-size: .72rem; font-weight: 700; color: #FFB3BA; white-space: nowrap;}
@@ -258,7 +258,7 @@ BASE_CSS = """
   .tk-more {margin-top: 10px; border-top: 1px solid var(--line); padding-top: 4px;}
   .tk-more > summary {list-style: none; justify-content: center; gap: 6px; border: 1px solid var(--line);
     border-radius: 999px; padding: 6px 14px; margin: 6px auto 0; width: fit-content;
-    background: rgba(210,255,60,.06); letter-spacing: .02em;}
+    background: rgba(255,184,48,.06); letter-spacing: .02em;}
   .tk-more > summary::-webkit-details-marker {display: none;}
   .tk-more > summary::after {content: "▾"; transition: transform .2s ease;}
   .tk-more[open] > summary::after {transform: rotate(180deg);}
@@ -303,7 +303,7 @@ BASE_CSS = """
       color: var(--chalk); white-space: nowrap;}
   .rcap-live {background: rgba(255,92,108,.16); color: #FFB3BA; border-color: rgba(255,92,108,.45);}
   .rcap-final {background: rgba(47,209,124,.14); color: var(--hit); border-color: rgba(47,209,124,.4);}
-  .rcap-off {background: rgba(210,255,60,.14); color: var(--heat); border-color: rgba(210,255,60,.4);}
+  .rcap-off {background: rgba(255,184,48,.14); color: var(--heat); border-color: rgba(255,184,48,.4);}
   .rcap-row {display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
       padding: 3px 0; color: var(--fog);}
   .rcap-row .rcap-team {font-family: var(--display); font-weight: 700; font-size: 1.15rem;
@@ -359,6 +359,19 @@ BASE_CSS = """
   .c-hi {background: var(--heat); color: var(--night);}
   .c-pend {background: rgba(185,166,255,.2);}
   .plb {padding: 0 10px 8px;}
+  /* The per-player line control is visually joined to its player card. */
+  details.pl:has(+ [class*="st-key-gvprop_action_"]) {
+      margin-bottom: 0; border-radius: 14px 14px 0 0;}
+  [class*="st-key-gvprop_action_"] {
+      margin: 0 0 10px; padding: 0 10px 10px;
+      background: var(--rink); border: 1px solid var(--line);
+      border-top: 0; border-radius: 0 0 14px 14px;}
+  [class*="st-key-gvprop_action_"] [data-testid="stPopover"] {width: 100%;}
+  [class*="st-key-gvprop_action_"] [data-testid="stPopover"] > button {
+      width: 100%; min-height: 44px; justify-content: center;
+      color: var(--heat); background: rgba(244,184,96,.10);
+      border: 1px solid rgba(244,184,96,.36); font-weight: 800;}
+  [data-testid="stPopoverBody"] {border: 1px solid var(--line); border-radius: 14px;}
   .pm {border-top: 1px solid var(--line);}
   .pm summary {display: grid; grid-template-columns: 1.05fr 1fr 1fr; gap: 6px; padding: 8px 2px;
       cursor: pointer; list-style: none; align-items: center;}
@@ -480,7 +493,7 @@ BASE_CSS = """
 
   /* record strip */
   .ten {border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin: 2px 0 12px;
-      background: linear-gradient(135deg, rgba(210,255,60,.10), rgba(47,209,124,.06));}
+      background: linear-gradient(135deg, rgba(255,184,48,.10), rgba(47,209,124,.06));}
   .ten-g {display: grid; grid-template-columns: 1fr 1fr; gap: 8px;}
   .ten-c {background: rgba(255,255,255,.04); border-radius: 10px; padding: 8px 10px; min-width: 0;}
   .ten-c small {display: block; color: var(--fog); font-size: .72rem; text-transform: uppercase; letter-spacing: .04em;}
@@ -670,15 +683,15 @@ BASE_CSS = """
 
   /* ================= sportsbook board ================= */
   :root {
-    --night: #0B0D11; --rink: #151920; --rink2: #1E232C; --line: rgba(210,255,60,.18);
-    --chalk: #F3F5F8; --fog: #8B94A5; --hit: #2FD17C; --miss: #FF5C61; --heat: #D2FF3C;
-    --gold: #D2FF3C; --wait: #C4B5FD; --fuchsia: #D2FF3C; --violet: #2FD17C;
-    --edge: rgba(210,255,60,.22);
+    --night: #0B0D11; --rink: #151920; --rink2: #1E232C; --line: rgba(255,184,48,.18);
+    --chalk: #F3F5F8; --fog: #8B94A5; --hit: #2FD17C; --miss: #FF5C61; --heat: #FFB830;
+    --gold: #FFB830; --wait: #C4B5FD; --fuchsia: #FFB830; --violet: #2FD17C;
+    --edge: rgba(255,184,48,.22);
     --gloss: linear-gradient(180deg, rgba(255,255,255,.05) 0%, rgba(255,255,255,0) 40%);
   }
   [data-testid="stAppViewContainer"] {
     background:
-      radial-gradient(70% 40% at 100% 0%, rgba(210,255,60,.16), transparent 68%),
+      radial-gradient(70% 40% at 100% 0%, rgba(255,184,48,.16), transparent 68%),
       radial-gradient(55% 40% at 0% 20%, rgba(47,209,124,.10), transparent 70%),
       linear-gradient(180deg, #0B0D11 0%, #0C1622 60%, #151920 100%) !important;
     background-attachment: fixed !important;
@@ -696,46 +709,46 @@ BASE_CSS = """
                    rgba(21,25,32,.92) !important;
        box-shadow: 0 10px 26px rgba(8,0,20,.45) !important;}
   .sb, .sd {background: rgba(11,13,17,.72) !important; border-color: var(--edge) !important;}
-  details.pl[open] {border-color: rgba(210,255,60,.55) !important;}
+  details.pl[open] {border-color: rgba(255,184,48,.55) !important;}
   div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk) {
       background: var(--gloss), linear-gradient(160deg, rgba(23,40,58,.96), rgba(12,22,34,.98) 60%, rgba(11,13,17,.99)) !important;
       box-shadow: inset 0 0 0 1px var(--edge), 0 12px 30px rgba(8,0,20,.5) !important;}
   div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-play) {
       background: var(--gloss) padding-box, linear-gradient(160deg, rgba(40,16,66,.97), rgba(24,9,42,.98)) padding-box,
-                  conic-gradient(from var(--spin), #2FD17C, #D2FF3C, #2FD17C) border-box !important;}
+                  conic-gradient(from var(--spin), #2FD17C, #FFB830, #2FD17C) border-box !important;}
   div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-high) {
       background: var(--gloss) padding-box, linear-gradient(160deg, rgba(23,40,58,.97), rgba(12,22,34,.98)) padding-box,
-                  linear-gradient(120deg, #D2FF3C, #2FD17C) border-box !important;}
+                  linear-gradient(120deg, #FFB830, #2FD17C) border-box !important;}
 
   /* pill buttons, outlined dropdowns */
   .stButton button, [data-testid="stPopover"] button, .stDownloadButton button {
-      background: rgba(21,25,32,.9) !important; border: 1.5px solid rgba(210,255,60,.7) !important;
+      background: rgba(21,25,32,.9) !important; border: 1.5px solid rgba(255,184,48,.7) !important;
       border-radius: 999px !important; color: var(--chalk) !important; box-shadow: none !important;
       min-height: 44px;}
   .stButton button:hover, [data-testid="stPopover"] button:hover {border-color: var(--gold) !important;}
-  .stButton button[kind="primary"] {background: linear-gradient(90deg, #D2FF3C, #B8E62A) !important;
+  .stButton button[kind="primary"] {background: linear-gradient(90deg, #FFB830, #B8E62A) !important;
       border-color: transparent !important; color: #0B0D11 !important;
-      box-shadow: 0 0 18px rgba(210,255,60,.35) !important;}
+      box-shadow: 0 0 18px rgba(255,184,48,.35) !important;}
   [data-baseweb="select"] > div, [data-baseweb="input"], .stTextInput input, .stNumberInput input {
-      background: rgba(11,13,17,.85) !important; border: 1.5px solid rgba(210,255,60,.45) !important;
+      background: rgba(11,13,17,.85) !important; border: 1.5px solid rgba(255,184,48,.45) !important;
       border-radius: 12px !important; min-height: 44px;}
   [data-testid="stButtonGroup"] button:not(:where([data-testid="stTooltipIcon"] button)) {background: rgba(21,25,32,.85) !important;
-      border: 1.5px solid rgba(210,255,60,.4) !important; border-radius: 999px !important; min-height: 44px;}
+      border: 1.5px solid rgba(255,184,48,.4) !important; border-radius: 999px !important; min-height: 44px;}
   [data-testid="stButtonGroup"] button[kind*="Active"], [data-testid="stButtonGroup"] button[aria-checked="true"],
   [data-testid="stButtonGroup"] button[aria-pressed="true"] {
-      background: linear-gradient(90deg, #D2FF3C, #B8E62A) !important; border-color: transparent !important;
-      color: #0B0D11 !important; box-shadow: 0 0 14px rgba(210,255,60,.4) !important;}
-  [data-baseweb="tab-highlight"] {background: var(--gold) !important; box-shadow: 0 0 12px rgba(210,255,60,.7);}
-  [data-baseweb="tab"][aria-selected="true"] p {text-shadow: 0 0 12px rgba(210,255,60,.45);}
+      background: linear-gradient(90deg, #FFB830, #B8E62A) !important; border-color: transparent !important;
+      color: #0B0D11 !important; box-shadow: 0 0 14px rgba(255,184,48,.4) !important;}
+  [data-baseweb="tab-highlight"] {background: var(--gold) !important; box-shadow: 0 0 12px rgba(255,184,48,.7);}
+  [data-baseweb="tab"][aria-selected="true"] p {text-shadow: 0 0 12px rgba(255,184,48,.45);}
   .mast::after {background: linear-gradient(90deg, transparent, var(--gold) 20%, var(--hit) 70%, transparent);
-      box-shadow: 0 0 14px rgba(210,255,60,.4);}
-  .mast .wm i {background: linear-gradient(90deg, #D2FF3C, #F0FFC2, #2FD17C, #D2FF3C); background-size: 300% 100%;
-      -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 0 10px rgba(210,255,60,.45));}
-  [data-testid="stHeading"] h3::after {background: linear-gradient(90deg, #D2FF3C, #2FD17C);
-      box-shadow: 0 0 12px rgba(210,255,60,.45);}
-  .hs {box-shadow: 0 0 0 2px rgba(210,255,60,.4), 0 0 12px rgba(210,255,60,.2);}
-  .slip {box-shadow: 0 0 0 1px rgba(210,255,60,.65), 0 0 22px rgba(210,255,60,.22), 0 12px 30px rgba(0,0,0,.5);}
-  .gt {background: rgba(210,255,60,.12);}
+      box-shadow: 0 0 14px rgba(255,184,48,.4);}
+  .mast .wm i {background: linear-gradient(90deg, #FFB830, #F0FFC2, #2FD17C, #FFB830); background-size: 300% 100%;
+      -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 0 10px rgba(255,184,48,.45));}
+  [data-testid="stHeading"] h3::after {background: linear-gradient(90deg, #FFB830, #2FD17C);
+      box-shadow: 0 0 12px rgba(255,184,48,.45);}
+  .hs {box-shadow: 0 0 0 2px rgba(255,184,48,.4), 0 0 12px rgba(255,184,48,.2);}
+  .slip {box-shadow: 0 0 0 1px rgba(255,184,48,.65), 0 0 22px rgba(255,184,48,.22), 0 12px 30px rgba(0,0,0,.5);}
+  .gt {background: rgba(255,184,48,.12);}
 
   /* stat tiles + hit-rate chips */
   .ps {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 12px 0 6px;}
@@ -758,7 +771,7 @@ BASE_CSS = """
   /* board: hero, kalshi ticket, checks, tags */
   .hero {margin: 4px 0 14px; padding: 16px 16px 14px; border-radius: 16px;
       background: linear-gradient(145deg, #1A2C22 0%, #151920 55%, #1A2433 100%);
-      border: 1px solid rgba(210,255,60,.35);
+      border: 1px solid rgba(255,184,48,.35);
       box-shadow: 0 0 0 1px rgba(47,209,124,.08), 0 16px 40px rgba(0,0,0,.35);}
   .hero-k {font-family: var(--display); font-weight: 800; letter-spacing: .14em;
       font-size: .78rem; color: var(--gold); text-transform: uppercase;}
@@ -770,7 +783,7 @@ BASE_CSS = """
       color: var(--hit); line-height: 1;}
   .hero-stats span {font-size: .68rem; color: var(--fog); letter-spacing: .02em;}
   .kx {display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding: 10px 12px;
-      border-radius: 12px; background: #0B0D11; border: 1px solid rgba(210,255,60,.4);}
+      border-radius: 12px; background: #0B0D11; border: 1px solid rgba(255,184,48,.4);}
   .kx-top {display: flex; align-items: center; gap: 10px; width: 100%;}
   .kx-badge {flex: 0 0 auto; font-family: var(--display); font-weight: 900; font-size: 1.05rem;
       letter-spacing: .06em; padding: 6px 10px; border-radius: 8px; color: #0B0D11;}
@@ -792,7 +805,7 @@ BASE_CSS = """
   .tag {display: inline-block; margin: 6px 6px 0 0; padding: 3px 8px; border-radius: 999px;
       font-size: .7rem; font-weight: 800; letter-spacing: .03em;}
   .tag.thin {background: rgba(255,92,108,.18); color: #FFB3BA;}
-  .tag.corr {background: rgba(210,255,60,.16); color: var(--gold);}
+  .tag.corr {background: rgba(255,184,48,.16); color: var(--gold);}
   .tag.goalie {background: rgba(196,181,253,.2); color: var(--wait);}
   .spark {display: inline-flex; align-items: flex-end; gap: 2px; height: 18px; margin-right: 6px; vertical-align: middle;}
   .spark i {width: 4px; border-radius: 1px; display: block;}
@@ -819,12 +832,12 @@ BASE_CSS = """
   .lean-row .nm {white-space: normal; line-height: 1.25;}
   .lean-row .roi-track {margin-top: 6px;}
   .lean-n {display: block; color: var(--fog); font-size: .72rem;}
-  .cal-panel {background: #151920; border: 1px solid rgba(210,255,60,.35); border-radius: 14px;
+  .cal-panel {background: #151920; border: 1px solid rgba(255,184,48,.35); border-radius: 14px;
       padding: 8px 10px 4px; max-width: 520px;}
   .cal-svg {width: 100%; height: auto; max-height: 240px; display: block;}
   .empty {margin: 8px 0 16px; padding: 22px 16px 18px; border-radius: 16px; text-align: center;
-      background: linear-gradient(160deg, rgba(210,255,60,.12), #151920 42%);
-      border: 1px solid rgba(210,255,60,.4);}
+      background: linear-gradient(160deg, rgba(255,184,48,.12), #151920 42%);
+      border: 1px solid rgba(255,184,48,.4);}
   .empty b {display: block; font-family: var(--display); font-weight: 800; font-size: 1.45rem;
       color: var(--chalk); letter-spacing: .02em;}
   .empty span {display: block; margin-top: 6px; color: #C5D0DC; font-size: .92rem; line-height: 1.35;}
@@ -836,7 +849,7 @@ BASE_CSS = """
   .sb.rg {width: 112px; max-width: 100%; height: 112px; margin: 0 auto; overflow: hidden;
       display: flex; align-items: center; justify-content: center;}
   .sb.rg .ring {width: 104px !important; height: 104px !important; max-width: 100%;}
-  .pt {background: #11151B !important; color: #F3F5F8 !important; border: 1px solid rgba(210,255,60,.28);
+  .pt {background: #11151B !important; color: #F3F5F8 !important; border: 1px solid rgba(255,184,48,.28);
       box-shadow: none !important;}
   .pt span {color: #C5D0DC !important;}
   .pt b {color: #F3F5F8 !important;}
@@ -847,7 +860,7 @@ BASE_CSS = """
       color: #F3F5F8;
   }
   .tk.v-play {box-shadow: none;}
-  .kx {box-shadow: 0 0 18px rgba(210,255,60,.18);}
+  .kx {box-shadow: 0 0 18px rgba(255,184,48,.18);}
   .kx-badge {box-shadow: 0 0 12px rgba(47,209,124,.35);}
   .hero {animation: heroIn .45s ease both;}
   @keyframes heroIn {from {opacity: 0; transform: translateY(6px);} to {opacity: 1; transform: none;}}
@@ -858,7 +871,7 @@ BASE_CSS = """
   .tk.tc .lg {filter: drop-shadow(0 0 6px var(--tc));}
 
   /* PLAY badge: gold-green shimmer with a glow; HIGH %: fire orange that flickers */
-  .tk.v-play .vd {background-image: linear-gradient(100deg, #D2FF3C, #B6F7CF 35%, #2FD17C 55%, #D2FF3C 80%) !important;
+  .tk.v-play .vd {background-image: linear-gradient(100deg, #FFB830, #B6F7CF 35%, #2FD17C 55%, #FFB830 80%) !important;
       background-size: 260% 100% !important; color: #061209 !important;
       animation: pulse 2.2s ease-in-out infinite, shimmer 3.4s linear infinite !important;}
   .tk.v-high .vd {background-image: linear-gradient(100deg, #FF4E1F, #FFB020 38%, #FFE08A 52%, #FF6A3D 75%, #FF4E1F) !important;
@@ -893,7 +906,7 @@ BASE_CSS = """
   @keyframes spark {from {transform: rotate(var(--a)) translateX(0) scale(1.3); opacity: 1;}
                     to {transform: rotate(var(--a)) translateX(calc(var(--d) * 2.4)) scale(.4); opacity: 0;}}
   .bw {font-family: var(--display); font-weight: 900; font-size: 2.6rem; letter-spacing: .08em; text-align: center;
-      color: #D2FF3C; text-shadow: 0 0 24px rgba(210,255,60,.85), 0 0 4px #fff; animation: pop .6s both;}
+      color: #FFB830; text-shadow: 0 0 24px rgba(255,184,48,.85), 0 0 4px #fff; animation: pop .6s both;}
   .bw span {display: block; font-size: 1.4rem; color: #2FD17C; text-shadow: 0 0 18px rgba(47,209,124,.9);}
   @keyframes bfade {0%, 70% {opacity: 1;} 100% {opacity: 0; visibility: hidden;}}
 
@@ -938,7 +951,7 @@ BASE_CSS = """
       border-color: rgba(47,209,124,.8) !important;}
   div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-high),
   div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk.v-high) {
-      border-color: rgba(210,255,60,.85) !important;}
+      border-color: rgba(255,184,48,.85) !important;}
   div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-play)::after,
   div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .tk.v-high)::after {
       content: none !important; animation: none !important;}
@@ -973,12 +986,12 @@ BASE_CSS = """
   .tk .vd-pick {background: #0ea5e9 !important; color: #06111c !important;}
   .tk-kind {color: var(--fog); font-size: .8rem;}
   .st-key-js_center_pills {display: none !important;}
-  .kx-mean {font-size: .82rem; color: #D2FF3C; font-weight: 600; margin: 4px 0 2px;}
+  .kx-mean {font-size: .82rem; color: #FFB830; font-weight: 600; margin: 4px 0 2px;}
   /* the card's bottom line: what to do, in one sentence */
   .tk-bl {font-weight: 600; padding: 7px 10px; border-radius: 9px; margin: 8px 0 2px; line-height: 1.35;
           border-left: 3px solid var(--fog); background: rgba(255,255,255,.04);}
   .tk-bl.bl-play {border-left-color: var(--hit); color: #CFF7E3; background: rgba(47,209,124,.09);}
-  .tk-bl.bl-high {border-left-color: var(--heat); color: #FBE7B4; background: rgba(210,255,60,.08);}
+  .tk-bl.bl-high {border-left-color: var(--heat); color: #FBE7B4; background: rgba(255,184,48,.08);}
   .tk-bl.bl-wait {border-left-color: var(--wait); color: #E2DBFF; background: rgba(196,181,253,.08);}
   .tk-bl.bl-skip {border-left-color: var(--miss); color: #F3C9CE; background: rgba(255,92,108,.06);}
   /* best 5-leg parlay of the night */
@@ -1009,7 +1022,7 @@ BASE_CSS = """
      shimmering and flickering forever (and escaping reduced-motion) */
   .tk.v-play .vd, .tk.v-high .vd {animation: none !important; background-position: 50% 0 !important;}
   .tk.v-play .vd {box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 0 18px rgba(47,209,124,.55);}
-  .tk.v-high .vd {box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 0 18px rgba(210,255,60,.55);}
+  .tk.v-high .vd {box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 0 18px rgba(255,184,48,.55);}
   .ring .ga {animation: sweep .45s cubic-bezier(.2, .85, .25, 1) both;}
   .ring .rv {animation: none;}
   .ring .gk {animation: pop .3s .35s both;}
@@ -1048,7 +1061,7 @@ BASE_CSS = """
   .status-strip .ss-best {color: var(--gold); font-weight: 700;}
   .status-strip .ss-best b {color: var(--gold);}
   .stButton button, [data-testid="stPopover"] button, .stDownloadButton button {
-      border-color: rgba(210,255,60,.35) !important;
+      border-color: rgba(255,184,48,.35) !important;
       transition: border-color .15s, background .15s;}
 
   /* 11. spinner in gold to match the board */
@@ -1371,5 +1384,193 @@ BASE_CSS = """
   .g5-pick-situation:checked ~ .g5-panel-situation,
   .g5-pick-risk:checked ~ .g5-panel-risk {display: block;}
   .g5-foot {margin-top: 8px; font-size: .8rem; color: var(--fog); line-height: 1.35;}
+
+  /* ================= Better Bets visual refresh =================
+     A calmer sportsbook look: slate surfaces, emerald signal, warm amber
+     actions. Keep all stateful widgets and the five-gate semantics intact. */
+  :root {
+    --night: #070B14;
+    --rink: #0C1425;
+    --rink2: #142135;
+    --brand: #10E8A0;
+    --line: rgba(164,184,208,.18);
+    --chalk: #F5F8FC;
+    --fog: #9AA9BC;
+    --hit: #10E8A0;
+    --miss: #F27782;
+    --heat: #FFB830;
+    --gold: #FFB830;
+    --wait: #B8A7F5;
+  }
+  [data-testid="stAppViewContainer"] {
+    background:
+      radial-gradient(65% 28% at 50% 0%, rgba(50,211,154,.075), transparent 75%),
+      var(--night) !important;
+  }
+  .block-container {max-width: 820px !important; padding-top: 1.25rem !important;}
+  .mast {border-bottom: 1px solid var(--line) !important; padding: 8px 2px 13px !important;}
+  .mast .wm {font-size: clamp(2rem, 7vw, 2.65rem) !important; letter-spacing: -.035em !important;}
+  .mast .wm i {
+    background: linear-gradient(100deg, #10E8A0 10%, #FFD166 95%) !important;
+    -webkit-background-clip: text !important; background-clip: text !important;
+    -webkit-text-fill-color: transparent !important;
+  }
+  /* Sport and page navigation: selected states read as active, not neon. */
+  .st-key-sport_nav [data-testid="stButtonGroup"] button,
+  .st-key-nav_views [data-testid="stButtonGroup"] button {
+    border: 1px solid var(--line) !important; border-radius: 999px !important;
+    background: rgba(255,255,255,.035) !important; min-height: 42px !important;
+  }
+  .st-key-sport_nav [data-testid="stButtonGroup"] button[aria-checked="true"],
+  .st-key-sport_nav [data-testid="stButtonGroup"] button[data-selected="true"],
+  .st-key-nav_views [data-testid="stButtonGroup"] button[aria-checked="true"],
+  .st-key-nav_views [data-testid="stButtonGroup"] button[data-selected="true"] {
+    background: rgba(50,211,154,.14) !important;
+    border-color: rgba(50,211,154,.52) !important;
+  }
+  .st-key-sport_nav button p, .st-key-nav_views button p {
+    font-weight: 700 !important; letter-spacing: .005em;
+  }
+  .st-key-nav_pages {
+    background: rgba(13,21,34,.96) !important;
+    border-top: 1px solid var(--line) !important;
+    backdrop-filter: blur(18px);
+  }
+  .st-key-nav_pages button {min-height: 56px !important;}
+  .st-key-nav_pages button[aria-checked="true"] p,
+  .st-key-nav_pages button[data-selected="true"] p {color: var(--hit) !important;}
+  /* Game header and board summary. */
+  .gh {
+    border: 1px solid var(--line) !important; border-radius: 18px !important;
+    background-color: #131F30 !important; padding: 16px !important;
+    box-shadow: 0 12px 28px rgba(0,0,0,.16);
+  }
+  .ghm .tm {font-size: 1.15rem !important;}
+  .ghm .at {color: var(--fog) !important;}
+  .tiles {gap: 8px !important; margin: 10px 0 14px !important;}
+  .tiles .tile {
+    background: linear-gradient(180deg, rgba(255,255,255,.055), rgba(255,255,255,.018)) !important;
+    border: 1px solid var(--line) !important; border-radius: 14px !important;
+    padding: 10px 8px !important;
+  }
+  .tiles .tl {color: var(--fog) !important; font-weight: 700 !important; letter-spacing: .025em;}
+  .tiles .tv {font-size: 1.55rem !important; font-weight: 800 !important;}
+  /* Player accordions are the main discovery surface. */
+  details.pl {
+    background: linear-gradient(180deg, #142135, #111B2A) !important;
+    border: 1px solid var(--line) !important; border-radius: 16px !important;
+    margin: 0 0 10px !important; box-shadow: 0 8px 22px rgba(0,0,0,.12);
+  }
+  details.pl[open] {
+    border-color: rgba(50,211,154,.42) !important;
+    box-shadow: 0 10px 26px rgba(0,0,0,.2);
+  }
+  .pl > summary {min-height: 68px; padding: 12px 14px !important; gap: 12px !important;}
+  .pl > summary::after {
+    content: "⌄"; color: var(--fog); font-size: 1.2rem; font-weight: 800;
+    margin-left: 2px; transition: transform .15s ease;
+  }
+  details.pl[open] > summary::after {transform: rotate(180deg); color: var(--hit);}
+  .pn b {font-family: var(--display) !important; font-size: 1.28rem !important; letter-spacing: .005em;}
+  .pn div {font-size: .82rem !important; margin-top: 3px;}
+  .chs {flex-wrap: wrap; justify-content: flex-end;}
+  .ch {border-radius: 999px !important; padding: 3px 8px !important; font-size: .8rem !important;}
+  .plb {padding: 0 14px 12px !important;}
+  .pm {border-top: 1px solid var(--line) !important;}
+  .pm summary {padding: 10px 4px !important;}
+  .sd {background: #17253A !important; border-radius: 12px !important;}
+  .sd.play {border-color: rgba(50,211,154,.6) !important; background: rgba(50,211,154,.09) !important;}
+  .sd.hi {border-color: rgba(242,185,101,.55) !important; background: rgba(242,185,101,.08) !important;}
+  /* Best-bet cards use the same surface and spacing as player cards. */
+  div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {
+    border: 1px solid var(--line) !important; border-radius: 16px !important;
+    background: linear-gradient(180deg, #142135, #111B2A) !important;
+    box-shadow: 0 8px 22px rgba(0,0,0,.14) !important;
+    padding: 12px !important; margin-bottom: 12px !important;
+  }
+  .tk {background: transparent !important; border-radius: 12px !important;}
+  .tk .tk-pick {letter-spacing: -.015em;}
+  /* Prominent per-card line adjustment controls, including Best Bets. */
+  [class*="st-key-gvprop_action_"] {
+    background: rgba(255,255,255,.025) !important;
+    border-color: rgba(50,211,154,.2) !important;
+    border-radius: 0 0 14px 14px !important;
+  }
+  [class*="st-key-gvprop_action_"] [data-testid="stPopover"] > button,
+  [data-testid="stVerticalBlockBorderWrapper"]:has(.tk) [data-testid="stPopover"] > button {
+    width: 100% !important; min-height: 46px !important;
+    border-radius: 12px !important; font-weight: 800 !important;
+    color: #F5F8FC !important;
+    background: linear-gradient(100deg, rgba(50,211,154,.16), rgba(242,185,101,.12)) !important;
+    border: 1px solid rgba(50,211,154,.38) !important;
+  }
+  [data-testid="stPopoverBody"] {
+    background: #142135 !important; border: 1px solid var(--line) !important;
+    border-radius: 16px !important; box-shadow: 0 18px 45px rgba(0,0,0,.42) !important;
+  }
+  [data-testid="stPopoverBody"] [data-testid="stSlider"] {padding: 18px 12px 12px !important;}
+  [data-testid="stPopoverBody"] [data-testid="stButton"] button {
+    min-height: 44px !important; border-radius: 11px !important;
+  }
+  [data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button {
+    min-height: 42px !important; border-radius: 10px !important;
+  }
+  /* Stat selector inside an Adjust Lines popover: keep every supported market
+     reachable without shrinking the labels to unreadable pills. */
+  [data-testid="stPopoverBody"] [class*="_simstat"] [data-testid="stButtonGroup"] > div {
+    display: flex !important; flex-wrap: wrap !important; gap: 6px !important;
+    overflow: visible !important; mask-image: none !important;
+  }
+  [data-testid="stPopoverBody"] [class*="_simstat"] [data-testid="stButtonGroup"] button {
+    flex: 1 1 auto !important; min-width: max-content !important;
+    min-height: 40px !important; border-radius: 10px !important;
+    background: rgba(255,255,255,.045) !important; border: 1px solid var(--line) !important;
+  }
+  [data-testid="stPopoverBody"] [class*="_simstat"] [data-testid="stButtonGroup"] button[aria-checked="true"],
+  [data-testid="stPopoverBody"] [class*="_simstat"] [data-testid="stButtonGroup"] button[data-selected="true"] {
+    background: rgba(50,211,154,.16) !important;
+    border-color: rgba(50,211,154,.55) !important;
+  }
+  [data-testid="stPopoverBody"] [class*="_simslide"] [data-testid="stSlider"] {
+    padding: 22px 18px 14px !important;
+  }
+  [data-testid="stPopoverBody"] .line-now {margin: 8px 0 0;}
+  [data-testid="stPopoverBody"] .line-now b {color: var(--hit) !important;}
+
+  /* Better tap spacing on narrow phones. */
+  @media (max-width: 640px) {
+    .block-container {padding-left: .72rem !important; padding-right: .72rem !important;}
+    .pl > summary {min-height: 72px; padding: 11px 10px !important; gap: 8px !important;}
+    .pn b {font-size: 1.12rem !important;}
+    .pn div {font-size: .73rem !important;}
+    .chs {max-width: 94px;}
+    .ch {font-size: .72rem !important; padding: 3px 6px !important;}
+    .tiles .tile {padding: 8px 3px !important;}
+    .tiles .tl {font-size: .62rem !important;}
+    .tiles .tv {font-size: 1.28rem !important;}
+    .gh {padding: 12px 10px !important;}
+    .tlogo {width: 46px !important; height: 46px !important;}
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {padding: 9px !important;}
+    .tk.tk-compact .sb.rg, .tk.tk-compact .sb.rg .ring {
+      width: 72px !important; height: 72px !important;
+    }
+  }
+
+
+  /* Desktop deserves a real dashboard canvas. The previous 820px cap
+     made the wide layout feel like a phone column with empty gutters.
+     Keep the compact single-column reading flow on tablets and phones. */
+  @media (min-width: 1100px) {
+    .block-container {
+      max-width: 1180px !important;
+      padding-left: 2rem !important;
+      padding-right: 2rem !important;
+    }
+    .mast {margin-bottom: 16px !important;}
+    .st-key-nav_top, .st-key-sport_nav {max-width: 1180px; margin-left: auto; margin-right: auto;}
+  }
+  @media (min-width: 1500px) {
+    .block-container {max-width: 1260px !important;}
+  }
 </style>
 """

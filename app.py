@@ -1838,7 +1838,8 @@ def show(picks, highlight, tab, limit=8, compact=False, rest_note=None, note=Non
                           and prop_slider.stat_id_for_market(x.get("market")) == _sid), r) if _sid else None
             if _sid and _host:
                 _adj_tag = hashlib.sha1(f"{tab}|{k}".encode()).hexdigest()[:10]
-                with st.expander(f"🎚️ Adjust {r.get('market') or 'prop'} line", expanded=False):
+                with st.popover(f"🎚️ Adjust {r.get('market') or 'prop'}", width="stretch"):
+                    st.caption(f"Adjust {r.get('selection') or 'this player'}'s {r.get('market') or 'prop'} line. Change the stat or move the slider to recalculate the simulated hit chance.")
                     _prop_line_slider(
                         lambda _stat_id, _rows=_adjust_rows, _row=_host:
                             _dist_for_stat(_rows, _row, _stat_id, None, None, True),
@@ -3276,6 +3277,31 @@ def track_record():
                         [{"bucket": k, **{kk: vv for kk, vv in v.items() if kk != "reliability"}}
                          for k, v in vrep["by_price_bucket"].items()]),
                         hide_index=True, width="stretch")
+                # Same-pick app-vs-market breakdowns: show sample size and
+                # uncertainty so thin segments cannot masquerade as edges.
+                for title, key in (("App vs market by sport", "market_by_sport"),
+                                   ("App vs market by prop market", "market_by_market")):
+                    groups = vrep.get(key) or {}
+                    rows = []
+                    for group, item in groups.items():
+                        if not isinstance(item, dict) or not item.get("n"):
+                            continue
+                        ll_ci = item.get("delta_log_loss_ci95")
+                        br_ci = item.get("delta_brier_ci95")
+                        rows.append({
+                            "Group": group, "Paired n": item.get("n"),
+                            "Δ log-loss": item.get("delta_log_loss"),
+                            "Δ Brier": item.get("delta_brier"),
+                            "Log-loss 95% CI": (f"{ll_ci[0]:+.3f} to {ll_ci[1]:+.3f}"
+                                                if isinstance(ll_ci, (list, tuple)) and len(ll_ci) == 2 else "—"),
+                            "Brier 95% CI": (f"{br_ci[0]:+.3f} to {br_ci[1]:+.3f}"
+                                             if isinstance(br_ci, (list, tuple)) and len(br_ci) == 2 else "—"),
+                            "Evidence": item.get("evidence", "inconclusive"),
+                            "Sample": "Low" if item.get("n", 0) < 50 else "—"
+                        })
+                    if rows:
+                        st.caption(title + " · negative deltas favor the app")
+                        st.dataframe(_pd().DataFrame(rows), hide_index=True, width="stretch")
             except Exception as e:
                 st.caption(f"Validation unavailable: {redact(e)}")
             try:
@@ -3868,8 +3894,7 @@ def game_view(gv, min_prob):
     _board_margin_slider(rows, _sides, "gl" + hashlib.sha1("|".join(_sides).encode()).hexdigest()[:8], sport)
 
     st.subheader("Every player")
-    st.caption("Big % = the app's chance; books % = the books' no-vig chance. Dots = last 10 games. "
-               "Tap a player, then a line, for the reasons.")
+    st.caption("Expand a player to see posted markets and details. Use that player's Adjust lines control to switch stats and move the line; probabilities use the available simulation data.")
     # One pass for both lists: highlighted players keep every line in
     # Every player, without rescanning the whole board per player.
     filtered = ui_guard.group_players(rows, TEAM_MARKETS, keep)
@@ -3908,18 +3933,24 @@ def game_view(gv, min_prob):
             if player_props:
                 _tag = hashlib.sha1(
                     f"{gv.get('id')}|{n}".encode()).hexdigest()[:10]
-                with st.expander("🎚️ Adjust this player's prop line", expanded=False):
-                    def _player_dist(_stat_id, _props=player_props):
-                        _host = _props.get(_stat_id)
-                        return (_dist_for_stat(rows, _host, _stat_id, None, None, True)
-                                if _host else {"kind": "none"})
-                    def _player_book(_stat_id, _props=player_props):
-                        _host = _props.get(_stat_id)
-                        return _book_line_for(rows, _host, _stat_id) if _host else None
-                    _prop_line_slider(
-                        _player_dist, _player_book, f"gvprop_{_tag}",
-                        default_label=prop_slider.label_for(next(iter(player_props))) or "Points",
-                        sport=gv.get("sport"), who=n)
+                # Put the adjuster in a real popover attached to this player,
+                # rather than a second collapsed expander below the player.
+                # The unique label and stable key prefix keep every player's
+                # selected stat and dragged line independent across reruns.
+                with st.container(key=f"gvprop_action_{_tag}"):
+                    with st.popover(f"🎚️ Adjust {n}'s lines", width="stretch"):
+                        st.caption("Choose a stat, then move the line. The hit chance and fair odds update from this player's saved simulation.")
+                        def _player_dist(_stat_id, _props=player_props):
+                            _host = _props.get(_stat_id)
+                            return (_dist_for_stat(rows, _host, _stat_id, None, None, True)
+                                    if _host else {"kind": "none"})
+                        def _player_book(_stat_id, _props=player_props):
+                            _host = _props.get(_stat_id)
+                            return _book_line_for(rows, _host, _stat_id) if _host else None
+                        _prop_line_slider(
+                            _player_dist, _player_book, f"gvprop_{_tag}",
+                            default_label=prop_slider.label_for(next(iter(player_props))) or "Points",
+                            sport=gv.get("sport"), who=n)
     else:
         st.caption("No players match." if (search or picked or view != "All") else "No player props posted yet.")
 
@@ -4673,6 +4704,13 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         age = board_age_min(gv)
         st.caption(f"💾 Odds pulled {age_words(age)} ago and saved — reopening costs no credits. "
                    "Tap 🔄 for fresh prices (lines move, especially near game time).")
+        # A saved board can still be useful for research, but old prices should
+        # never look current when someone is deciding whether to place a bet.
+        if age is not None and age > 60:
+            st.warning(
+                f"⏳ These saved odds are {age_words(age)} old. Treat prices and "
+                "edge estimates as potentially outdated; pull fresh odds before acting."
+            )
         game_view(gv, min_prob)
         watchlist_panel(gv)
         if gv.get("credits"):

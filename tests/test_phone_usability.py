@@ -28,7 +28,8 @@ def test_each_player_card_has_its_own_sim_slider_anchored_to_main_lines():
     app = _src("app.py")
     game = app[app.index("def game_view("):app.index("def _boards_fetch(")]
     assert 'for i, (n, rs) in enumerate(shown):' in game
-    assert 'st.expander("🎚️ Adjust this player\'s prop line"' in game
+    assert "st.popover(f\"🎚️ Adjust {n}'s lines\", width=\"stretch\")" in game
+    assert 'key=f"gvprop_action_{_tag}"' in game
     assert 'f"{gv.get(\'id\')}|{n}"' in game
     assert 'if _r.get("alt"):' in game
     assert 'continue' in game[game.index('if _r.get("alt"):'):game.index('_sid = prop_slider.stat_id_for_market')]
@@ -41,13 +42,23 @@ def test_nightly_best_bet_cards_can_adjust_player_prop_lines():
     show = app[app.index("def show("):app.index("\ndef _has_leg_links(")]
     assert "adjust_lines=False, adjust_rows=None" in show
     assert 'prop_slider.stat_id_for_market(r.get("market")) if adjust_lines else None' in show
-    assert "Adjust {r.get('market') or 'prop'} line" in show
+    assert 'st.popover(f"🎚️ Adjust {r.get(\'market\') or \'prop\'}", width="stretch")' in show
     assert "_dist_for_stat(_rows, _row, _stat_id, None, None, True)" in show
     assert 'adjust_lines=True, adjust_rows=pool' in app
     assert 'default_label=prop_slider.label_for(_sid) or "Points"' in show
+    assert 'st.caption(f"Adjust {r.get(\'selection\') or \'this player\'}' in show
     game = app[app.index("def game_view("):app.index("def _boards_fetch(")]
     assert 'default_label=prop_slider.label_for(next(iter(player_props))) or "Points"' in game
 
+
+
+def test_open_game_warns_when_saved_odds_are_old():
+    app = _src("app.py")
+    game = app[app.index("def tonight_tab("):app.index("\ndef live_tab(")]
+    assert "age = board_age_min(gv)" in game
+    assert "if age is not None and age > 60:" in game
+    assert "Treat prices and" in game
+    assert "pull fresh odds before acting" in game
 
 
 def test_positive_ev_filter_is_separate_from_five_gate_verdict():
@@ -223,6 +234,17 @@ def test_touch_targets_and_line_slider_are_full_width():
     assert 'st.columns([1, 1, 1])' not in check
     assert 'key="line_slider"' in app
     assert 'button_row("line_step")' in app
+
+
+def test_research_cards_keep_deep_analysis_readable_on_mobile():
+    css = _src("ui_propsmadness.py")
+    assert "Better Bets research-card refinement" in css
+    assert ".pm-card:focus-within, .pm-card:hover" in css
+    assert ".pm-kpis .kpi" in css and "font-variant-numeric: tabular-nums" in css
+    assert ".pm-metrics small, .pm-prices small" in css
+    assert ".pm-card :focus-visible" in css
+    assert "@media (max-width: 560px)" in css
+    assert ".pm-metrics, .pm-prices {grid-template-columns: repeat(2, minmax(0, 1fr));" in css
 
 
 if __name__ == "__main__":

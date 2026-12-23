@@ -125,8 +125,13 @@ public class MainActivity extends Activity {
                 Uri u = req.getUrl();
                 String host = u.getHost() == null ? "" : u.getHost();
                 // Keep the app and Streamlit's own sign-in pages inside; open news links etc. in the browser
-                if (host.equals(Uri.parse(appUrl).getHost()) || host.endsWith("streamlit.app")
-                        || host.endsWith("streamlit.io") || host.endsWith("github.com")) {
+                // Match a domain boundary, not just a suffix: "notstreamlit.app"
+                // and "fakegithub.com" are external sites, not trusted app/auth hosts.
+                boolean trustedHost = host.equals(Uri.parse(appUrl).getHost())
+                        || host.equals("streamlit.app") || host.endsWith(".streamlit.app")
+                        || host.equals("streamlit.io") || host.endsWith(".streamlit.io")
+                        || host.equals("github.com") || host.endsWith(".github.com");
+                if ("https".equalsIgnoreCase(u.getScheme()) && trustedHost) {
                     return false;
                 }
                 startActivity(new Intent(Intent.ACTION_VIEW, u));
