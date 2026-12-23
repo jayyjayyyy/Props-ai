@@ -2940,7 +2940,7 @@ GATES = ["Lineup", "Price", "Matchup", "Situation", "Risk"]
 OUT_WORDS = ("out", "doubtful", "suspend", "injured reserve", "injury reserve",
              "inactive", "physically unable", "non-football injury", "pup", "nfi", "ir")
 PENDING_WORDS = ("questionable", "day-to-day", "day to day", "game-time", "game time",
-                 "gtd", "probable", "pending", "doubtful")
+                 "gtd", "pending", "doubtful")
 
 
 def status_kind(s):
@@ -2962,6 +2962,15 @@ def status_kind(s):
         return "ok"
     # New or provider-specific status labels should require a human/news check.
     return "pending"
+
+
+def lineup_player_unavailable(lineup, player_key):
+    """True only when the confirmed lineup explicitly marks a player inactive/DNP."""
+    lineup = lineup if isinstance(lineup, dict) else {}
+    entry = lineup.get(player_key)
+    if not isinstance(entry, dict):
+        return False
+    return entry.get("active") is False or entry.get("did_not_play") is True
 
 
 def kalshi_max_cents(p, ev_min=None):
@@ -3393,8 +3402,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 gates["Lineup"] = ("fail", f"Listed {s_['status']}")
             elif kind == "pending":
                 gates["Lineup"] = ("pending", f"{s_['status']}: {s_['detail'] or 'waiting on news'}")
-            elif ((c.get("lineup") or {}).get(pkey(r["selection"]), {}).get("active") is False
-                  or (c.get("lineup") or {}).get(pkey(r["selection"]), {}).get("did_not_play") is True):
+            elif lineup_player_unavailable(c.get("lineup"), pkey(r["selection"])):
                 gates["Lineup"] = ("fail", "Inactive / did not play in confirmed lineup")
             elif r["market"] == "Saves" and not any(
                     pkey(x) == pkey(r["selection"]) and
