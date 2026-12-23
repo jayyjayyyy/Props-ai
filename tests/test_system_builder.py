@@ -75,3 +75,16 @@ def test_calibration_buckets_compare_expected_and_actual_rates():
         {"Probability band": "70–75%", "Picks": 1,
          "Average chance": 0.72, "Actual hit rate": 1.0},
     ]
+
+
+def test_pushes_and_voids_are_not_losses_or_missing_outcomes():
+    rows = [row(1, "win"), row(2, "loss"), row(3, "push"),
+            row(4, "void"), row(5, "tie"), row(6, "refunded")]
+    out = sb.evaluate(rows, now=NOW)
+    assert out["n"] == 2
+    assert out["wins"] == 1 and out["losses"] == 1
+    assert out["excluded"]["push"] == 2
+    assert out["excluded"]["void"] == 2
+    assert out["excluded"]["missing_outcome"] == 0
+    assert abs(out["roi"] - (((100 / 110) - 1) / 2)) < 1e-9
+    assert len(out["calibration"]) == 1
