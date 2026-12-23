@@ -60,6 +60,7 @@ QUICK_FILTERS = (
     ("five_gate", "5-Gate plays"),
     ("confirmed", "Confirmed goalies / lineups"),
     ("kalshi_ev", "+EV Kalshi"),
+    ("positive_ev", "Positive EV"),
 )
 _FIVE_GATES = ("Lineup", "Price", "Matchup", "Situation", "Risk")
 
@@ -687,7 +688,7 @@ def peer_compare_html(peers):
 
 def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
                  odds="Any", query="", favorites_only=False, names=None, sort="Hit rate",
-                 five_gate=False, confirmed=False, kalshi_ev=False):
+                 five_gate=False, confirmed=False, kalshi_ev=False, positive_ev=False):
     """Return prepared cards that pass the board filters, best match first.
 
     five_gate, confirmed, and kalshi_ev are the one-tap chips: all five gates
@@ -721,6 +722,10 @@ def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
         if confirmed and not confirmed_listing(row):
             continue
         if kalshi_ev and not kalshi_plus(row, card.get("sim")):
+            continue
+        # Generic sportsbook EV is expressed in percentage points by core.
+        # This filter is a price screen, not a replacement for the 5 gates.
+        if positive_ev and (_num(row.get("ev")) is None or _num(row.get("ev")) <= 0):
             continue
         card["starred"] = who.strip().lower() in names
         out.append(card)
