@@ -3747,10 +3747,31 @@ def game_view(gv, min_prob):
         if total > len(shown):
             st.caption(f"Showing {len(shown)} of {total} players — "
                        "search or filter markets to narrow it.")
-        st.markdown("".join(player_html(("📌 " if quickadd.is_favorite(
-            {"selection": n}, _favs) else "") + n, rs,
-            i < 2 and best_verdict(rs) <= 1) for i, (n, rs) in enumerate(shown)),
-            unsafe_allow_html=True)
+        # Render each player card separately so its own line controls stay attached
+        # to that player instead of making users choose a name from one global dropdown.
+        for i, (n, rs) in enumerate(shown):
+            st.markdown(player_html(("📌 " if quickadd.is_favorite(
+                {"selection": n}, _favs) else "") + n, rs,
+                i < 2 and best_verdict(rs) <= 1), unsafe_allow_html=True)
+            player_props = {}
+            for _r in rs:
+                _sid = prop_slider.stat_id_for_market(_r.get("market"))
+                if _sid:
+                    player_props.setdefault(_sid, dict(_r, sport=gv.get("sport")))
+            if player_props:
+                _tag = hashlib.sha1(
+                    f"{gv.get('id')}|{n}".encode()).hexdigest()[:10]
+                with st.expander("🎚️ Adjust this player's prop line", expanded=False):
+                    def _player_dist(_stat_id, _props=player_props):
+                        _host = _props.get(_stat_id)
+                        return (_dist_for_stat(rows, _host, _stat_id, None, None, True)
+                                if _host else {"kind": "none"})
+                    def _player_book(_stat_id, _props=player_props):
+                        _host = _props.get(_stat_id)
+                        return _book_line_for(rows, _host, _stat_id) if _host else None
+                    _prop_line_slider(
+                        _player_dist, _player_book, f"gvprop_{_tag}",
+                        sport=gv.get("sport"), who=n)
     else:
         st.caption("No players match." if (search or picked or view != "All") else "No player props posted yet.")
 
