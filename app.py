@@ -9045,6 +9045,11 @@ def _pm_research(rows, row, sample, back=None):
         sport=row.get("sport"),
         who="|".join(_trial_key(row)),
     )
+    _peers = pm_ui.same_game_peers(rows, row, window=window, limit=4)
+    if _peers:
+        with st.expander("👥 Compare other players in this game", expanded=False):
+            st.caption("Same game, market, and side. Each player is shown against their own posted line; these are historical comparisons, not shared-line predictions.")
+            st.markdown(pm_ui.peer_compare_html(_peers), unsafe_allow_html=True)
     with st.container(key="pm_split"):
         left, right = st.columns([1.25, 1])
         with left:
