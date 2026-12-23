@@ -44,7 +44,7 @@ import numpy as np
 import core
 from bsim import periods
 import sim_dist
-from core import N, pkey, split_market, tkey
+from core import N, is_home_side, pkey, split_market, tkey
 from bsim.common import DEEP_RUNS, close_call
 
 RUNS = 10000
@@ -363,16 +363,17 @@ def market_anchor(sport, rows, sd, tsd):
     lines: line + spread-of-results x z(market chance). Returns a dict with
     whichever of margin/total the board has, plus where each came from."""
     out = {}
-    home_k = tkey((rows[0] if rows else {}).get("home", "") or "")
+    r0_ = rows[0] if rows else {}
+    _home = lambda r: is_home_side(r.get("side"), r0_.get("home"), r0_.get("away"))
     sp = next((r for r in rows if r.get("market") == "Spread" and not r.get("alt")
-               and _fin(r.get("point")) is not None and tkey(r.get("side") or "") == home_k), None)
+               and _fin(r.get("point")) is not None and _home(r)), None)
     if sp is not None and _row_prob(sp) is not None and sd:
         z = N.inv_cdf(min(max(_row_prob(sp), 0.02), 0.98))
         out["margin"] = -_fin(sp["point"]) + sd * z
         out["margin_src"] = "sharp" if _fin(sp.get("prob_sharp")) is not None and sp.get("sharp_books") else "consensus"
     else:
         ml = next((r for r in rows if r.get("market") == "Moneyline" and not r.get("alt")
-                   and tkey(r.get("side") or "") == home_k and _row_prob(r) is not None), None)
+                   and _home(r) and _row_prob(r) is not None), None)
         if ml is not None and sd:
             z = N.inv_cdf(min(max(_row_prob(ml), 0.02), 0.98))
             out["margin"] = sd * z
@@ -426,7 +427,7 @@ def game_params(sport, rows):
                 and _fin(r.get("point")) is not None and _fin(r.get("point")) > 0), None)
     sp = next((r for r in rows if isinstance(r, dict) and r.get("market") == "Spread"
                and not r.get("alt") and _fin(r.get("point")) is not None
-               and tkey(r.get("side") or "") == tkey(r.get("home", ""))), None)
+               and is_home_side(r.get("side"), r.get("home"), r.get("away"))), None)
     if tot is None:
         return None
     r0 = rows[0] if rows else {}
@@ -492,7 +493,8 @@ def leg_params(r, gp, team_key=None):
             return None
         if bm in ("Spread", "Moneyline") and tkey(who or "") not in (home_k, away_k):
             return None
-        return {"kind": "team", "base": bm, "period": period, "home": tkey(who or "") == home_k,
+        return {"kind": "team", "base": bm, "period": period,
+                "home": is_home_side(who, r.get("home"), r.get("away")),
                 "side": r.get("side"), "point": pt}
     m = r.get("model")
     if not m or m.get("kind") == "team" or r.get("point") is None or "dist" not in m:

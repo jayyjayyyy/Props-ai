@@ -14,11 +14,14 @@ import time
 # and the ntfy failure push. redact() is the single scrubber every
 # error-text sink goes through; it must never mangle ordinary messages.
 _SECRET_PATTERNS = (
-    (re.compile(r"(?i)\bBearer\s+[^\s,'\")\]}]+"), "Bearer ***"),
+    (re.compile(r"(?i)\b(Bearer|Basic)\s+[^\s,'\")\]}]+"), r"\1 ***"),
+    # GitHub tokens
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}"), "***"),
         # apiKey=..., access_token: ..., "password": "...", pin=...
-    (re.compile(r"(?i)\b(api[_-]?key|apikey|access[_-]?token|auth[_-]?token|"
-                r"refresh[_-]?token|token|secret|password|passwd|pin|"
-                r"authorization|session[_-]?secret)([\"']?\s*[:=]\s*[\"']?)"
+    # (?<![A-Za-z0-9]) not \b, so ODDS_API_KEY=... and GEMINI_API_KEY: ... match too
+    (re.compile(r"(?i)(?<![A-Za-z0-9])(api[_-]?key|apikey|access[_-]?token|auth[_-]?token|"
+                r"refresh[_-]?token|token|secret|password|passwd|passcode|pin|"
+                r"authorization|session[_-]?secret|access[_-]?key)([\"']?\s*[:=]\s*[\"']?)"
                 r"[^\s&;,'\")\]}]+"), r"\1\2***"),
     # bare ?key=... / &key=... (Google-style), but not PostgREST key=eq.x
     (re.compile(r"(?i)([?&]key=)(?!eq\.)[^\s&;,'\")\]}]+"), r"\1***"),

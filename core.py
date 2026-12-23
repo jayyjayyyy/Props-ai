@@ -900,6 +900,32 @@ def same_team(espn_name, odds_name):
     return team_full(espn_name) == team_full(odds_name) or tkey(espn_name) == tkey(odds_name)
 
 
+def nickname_clash(home, away):
+    """True when a game's two teams share a nickname (Kentucky Wildcats @
+    Arizona Wildcats, LSU Tigers @ Auburn Tigers): tkey can't tell them apart."""
+    h, a = tkey(home or ""), tkey(away or "")
+    return bool(h) and h == a and team_full(home or "") != team_full(away or "")
+
+
+def is_home_side(who, home, away):
+    """Whether a side/selection name is the home team. Nickname match (feeds spell
+    full names differently), except in a same-nickname game, where only the full
+    name can tell the teams apart (Dec 23 2026 review: both teams were priced as
+    the home team there)."""
+    if nickname_clash(home, away):
+        return team_full(who or "") == team_full(home or "")
+    return tkey(who or "") == tkey(home or "")
+
+
+def same_side_team(x, y, home=None, away=None):
+    """Two side/selection names name the same team of one game."""
+    if team_full(x or "") == team_full(y or ""):
+        return True
+    if tkey(x or "") != tkey(y or ""):
+        return False
+    return not nickname_clash(home, away) if (home or away) else True
+
+
 def pkey(name):
     """Player match key (names.player_key): accent-folded, hyphen-split,
     initials merged, suffix stripped, nicknames unified. Book/ESPN/Kalshi
@@ -1511,7 +1537,10 @@ def analyze(event, sport, stale_min):
             second_gap_pp = (round((implied(_second["price"]) - implied(best["price"])) * 100, 2)
                              if _second else None)
             # Judge the best price against the OTHER books, so an outlier can't vouch for itself.
-            others = {b: v for b, v in per_book.items() if b != best["book"]}
+            # Justin: Kalshi stays out of the EV reference too, as it does out
+            # of the anchor; else EV and the shipped chance disagreed.
+            others = {b: v for b, v in (no_kalshi if justin and len(no_kalshi) >= 2
+                                        else per_book).items() if b != best["book"]}
             fair_ex = wavg(others) if len(others) >= 2 else fair
             raw = [v[0] for v in per_book.values()]
             spread = max(raw) - min(raw)
@@ -3208,14 +3237,18 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         tk = hit[1]
         opp_tk = next((t for t in (c.get("abbr") or {}) if t != tk), None)
         tm = c.get("team_map") or {}
-        out_ = lambda team: [i for i in by_team.get(team, []) if status_kind(i["status"]) == "out"]
+        clash = nickname_clash(r.get("home"), r.get("away"))
+        out_ = lambda team: [] if clash else \
+            [i for i in by_team.get(team, []) if status_kind(i["status"]) == "out"]
+        # Same-nickname game: both rosters and injury lists share one key, so
+        # an opponent's absence read as a teammate's. Leave them out instead.
         mates = [i for i in out_(tk) if pkey(i["player"]) != pkey(r["selection"])]
         key_def = []
         for i in out_(opp_tk):
             o = ix.get(pkey(i["player"]))
             if o:
                 key_def.append({"name": i["player"], "pos": o[2], "min": avg_usage(o[0])})
-        total, sp = totals.get(r["event_id"]), spreads[r["event_id"]].get(tk)
+        total, sp = totals.get(r["event_id"]), (None if clash else spreads[r["event_id"]].get(tk))
         team_total = (total - sp) / 2 if total is not None and sp is not None else None
         if r["event_id"] not in pace_memo:
             pace_memo[r["event_id"]] = pace_ratio(espn, c, totals.get(r["event_id"]))
@@ -3262,8 +3295,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         c = ctx.get(r["event_id"], {})
         tm = c.get("team_map") or {}
         hk, ak = tkey(r.get("home", "")), tkey(r.get("away", ""))
-        if not tm.get(hk) or not tm.get(ak):
-            continue
+        if hk == ak or not tm.get(hk) or not tm.get(ak):
+            continue  # same-nickname game: the per-game maps hold one team only
         if (r["event_id"], "out") not in team_memo:
             ix = idx[r["event_id"]]
             def outs(team_k):
@@ -7343,6 +7376,21 @@ def _dir(r):
     return -1 if r["side"] in ("Under", "No") else 1
 
 
+def _player_on_team(pl, team_row, team_name):
+    """Whether a player leg belongs to the team a team leg names. A player
+    row's `team` is the ESPN abbreviation ("BOS"), so comparing its nickname
+    key with the team's name ("celtics") never matched: a Team Total and its
+    own scorer were priced as near-independent and a side with its own
+    player as negatively linked (Dec 23 2026 review)."""
+    pt = str(pl.get("team") or "").strip()
+    if not pt:
+        return False
+    tt = str(team_row.get("team") or "").strip()   # the board stamps the leg team's abbreviation
+    if tt:
+        return tt.upper() == pt.upper()
+    return tkey(team_name or "") == tkey(pt) or team_full(team_name or "") == team_full(pt)
+
+
 def leg_corr_kind(a, b):
     """(starting correlation, kind) for two legs winning. Positive = they tend to win together.
     Built from how the stats are related. learn() can rescale a kind from graded results."""
@@ -7358,29 +7406,30 @@ def leg_corr_kind(a, b):
         (pa, ba), (pb, bb) = split_market(a["market"]), split_market(b["market"])
         same_p = 1.0 if pa == pb else 0.6
         if {ba, bb} <= {"Moneyline", "Spread"}:
-            same = tkey(a["side"]) == tkey(b["side"])
+            same = same_side_team(a["side"], b["side"], a.get("home"), a.get("away"))
             return (0.8 if same else -0.8) * same_p, "team_sides"
         if ba in ("Game Total", "Team Total") and bb in ("Game Total", "Team Total"):
-            if ba == bb == "Team Total" and tkey(a["selection"]) != tkey(b["selection"]):
+            if ba == bb == "Team Total" and not same_side_team(
+                    a["selection"], b["selection"], a.get("home"), a.get("away")):
                 rho = 0.35  # two different teams' totals share pace, not identity
             else:
                 rho = 0.75 if ba == bb else 0.6
             return rho * same_p * _dir(a) * _dir(b), "team_totals"
         if {ba, bb} & {"Team Total"} and {ba, bb} & {"Moneyline", "Spread"}:
             tt, sd_ = (a, b) if ba == "Team Total" else (b, a)
-            mine = tkey(tt["selection"]) == tkey(sd_["side"])
+            mine = same_side_team(tt["selection"], sd_["side"], tt.get("home"), tt.get("away"))
             return (0.35 if mine else -0.35) * same_p * _dir(tt), "total_and_side"
         return 0.0, None
     if ta or tb:
         team, pl = (a, b) if ta else (b, a)
         if base_market(team["market"]) == "Team Total":
-            mine = pl.get("team") and tkey(team["selection"]) == tkey(pl.get("team", ""))
+            mine = _player_on_team(pl, team, team["selection"])
             rho = (0.35 if mine else 0.05) if pl["market"] in SCORING else 0.05
             return rho * _dir(team) * _dir(pl), "team_total_player"
         if base_market(team["market"]) == "Game Total":
             rho = 0.3 if pl["market"] in SCORING else 0.1
             return rho * _dir(team) * _dir(pl), "game_total_player"
-        mine = pl.get("team") and tkey(team["side"]) == tkey(pl.get("team", ""))
+        mine = _player_on_team(pl, team, team["side"])
         rho = 0.15 if pl["market"] in SCORING else 0.05
         return (rho if mine else -rho / 2) * _dir(pl), "side_player"
     if pkey(a["selection"]) == pkey(b["selection"]) and a["selection"]:

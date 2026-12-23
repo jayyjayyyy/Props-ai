@@ -141,7 +141,10 @@ def scratch_watch(by_sport, now, ledger, notify=core.notify, injuries=None):
             eid, ctx, was_out = board_for(sport, g)
             if not eid:
                 continue
-            outs = [i for i in injuries(path, (g["home"]["name"], g["away"]["name"]))
+            got = injuries(path, (g["home"]["name"], g["away"]["name"]))
+            if not isinstance(got, list):
+                continue  # injury feed down for this game: skip it, not the whole run
+            outs = [i for i in got
                     if core.status_kind(i.get("status")) == "out"
                     and core.pkey(i.get("player", "")) not in was_out]
             outs = [i for i in outs if f"scratch|{eid}|{core.pkey(i['player'])}" not in ledger]

@@ -38,11 +38,25 @@ def _our_lines(sports, now, sb):
                     out.append({"sport": sport, "pkey": player_key(r["selection"]),
                                 "market": r.get("market"), "line": r["point"]})
         since = (now - timedelta(days=14)).isoformat()
-        got = sb("GET", "props_outcomes", params={
+        got = _all(sb, "props_outcomes", {
             "select": "selection,market,point", "sport": f"eq.{sport}", "side": "eq.Over",
-            "commence_time": f"gte.{since}", "limit": "20000"}) or []
+            "commence_time": f"gte.{since}", "order": "commence_time.desc,pick_key.asc"})
         out += [{"sport": sport, "pkey": player_key(g["selection"]), "market": g["market"],
                  "line": g["point"]} for g in got if g.get("point") is not None and g.get("selection")]
+    return out
+
+
+def _all(sb, table, params, cap=40000):
+    """Every row of a read. Supabase returns at most 1000 per request, so a
+    20,000 limit quietly meant an arbitrary 1,000 (Dec 23 2026 review)."""
+    out = []
+    while len(out) < cap:
+        page = sb("GET", table, params={**params, "limit": "1000", "offset": str(len(out))}) or []
+        if not isinstance(page, list):
+            break
+        out.extend(page)
+        if len(page) < 1000:
+            break
     return out
 
 
@@ -52,9 +66,9 @@ def _update_map(sports, now, sb, setting, save_setting):
     ours = _our_lines(sports, now, sb)
     saved = bp.as_obj(setting(bp.SETTING_MAP))
     for sport in sports:
-        theirs = sb("GET", bp.TABLE, params={
+        theirs = _all(sb, bp.TABLE, {
             "select": "sport,market_id,pkey,line", "sport": f"eq.{sport}",
-            "fetched_at": f"gte.{since}", "limit": "20000"}) or []
+            "fetched_at": f"gte.{since}", "order": "fetched_at.desc,market_id.asc,pkey.asc,line.asc"})
         found = bp.infer_market_map([{**t, "line": float(t["line"])} for t in theirs],
                                     [o for o in ours if o["sport"] == sport])
         if found:

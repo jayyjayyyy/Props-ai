@@ -319,7 +319,11 @@ def leg_label(leg):
 # ---------- favorites (pin players / teams) ----------
 
 def _name_key(name):
-    return " ".join(re.sub(r"[^a-z0-9 ]", "", str(name or "").lower()).split())
+    # Fold accents first: "Luka Dončić" keyed "luka doni" and never matched
+    # a board's "Luka Doncic" (Dec 23 2026 review).
+    import unicodedata
+    s = unicodedata.normalize("NFKD", str(name or "")).encode("ascii", "ignore").decode()
+    return " ".join(re.sub(r"[^a-z0-9 ]", "", s.lower()).split())
 
 
 def parse_favorites(raw):

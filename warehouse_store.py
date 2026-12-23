@@ -328,6 +328,12 @@ def season_averages(league, player_key, get=None):
     got = idx.get(player_key)
     if got:
         return got
+    # Initial fallback only for an initial-style query ("c mcdavid"): a full
+    # name that misses (a rookie, "ace bailey") matched another player with
+    # that initial and surname ("amari bailey") and showed his seasons.
+    first = str(player_key or "").split()[:1]
+    if not first or len(first[0]) != 1:
+        return []
     return idx.get("\x00" + (_initial_key(player_key) or ""), [])
 
 

@@ -475,10 +475,13 @@ def stamp_rows(rows, ctx, *, runs=0):
                 copied["alerts"] = alert
             detail = "Inactive in confirmed lineup" if bucket == "scratched" else (label or "Out")
             gates["Lineup"] = ("fail", detail)
+            # A player who doesn't play voids the bet either way. An Over at 0%
+            # sinks it, which is safe; an Under at 100% read as a sure win and
+            # topped the edge sorts, so it gets no chance at all.
             side = str(copied.get("side") or "Over")
             over = side in ("Over", "Yes")
             copied["sim"] = {
-                "prob": 0.0 if over else 100.0, "median": 0.0,
+                "prob": 0.0 if over else None, "median": 0.0, "void": True,
                 "runs": int(runs or 0), "src": "lineup check", "sat": True,
             }
             copied["rsim"] = dict(copied["sim"])
@@ -716,7 +719,7 @@ def reprice(sport, rows, home, away, ctx, runs=DEFAULT_RUNS, D=None):
             priced = {
                 "prob": round(p * 100, 1), "median": round(median(arr), 1),
                 "runs": int(len(arr)), "src": "lineup check",
-                "raw_prob": round((p if over_side else 1 - raw_over) * 100, 2),
+                "raw_prob": round((raw_over if over_side else 1 - raw_over) * 100, 2),
             }
             if p10 is not None:
                 priced["p10"], priced["p90"] = round(p10, 1), round(p90, 1)

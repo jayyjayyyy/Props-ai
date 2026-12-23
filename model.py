@@ -168,6 +168,8 @@ VOLUME = {  # market: (attempts stat, makes stat, prior rate, prior attempts)
 }
 NFL_COVER = {"QB": {"DE", "DT", "LB", "OLB", "ILB", "CB", "S", "FS", "SS"}, "WR": {"CB", "S", "FS", "SS"},
              "TE": {"LB", "OLB", "ILB", "S", "SS"}, "RB": {"DE", "DT", "LB", "OLB", "ILB", "NT"}}
+_FOOTBALL_ZERO_KEYS = ("passingYards", "passingTouchdowns", "completions", "rushingYards",
+                       "rushingTouchdowns", "receivingYards", "receptions", "receivingTouchdowns")
 USAGE_STAT = {"nba": ("minutes", "min"), "nhl": ("timeOnIcePerGame", "TOI"), "mlb": ("atBats", "AB")}
 
 
@@ -224,6 +226,16 @@ def _stored_log(espn_path, pid):
     games = []
     for r in rows:
         raw = dict(r.get("stats") or {})
+        if league == "NHL" and raw.get("timeOnIcePerGame") is None and raw.get("timeOnIce") is not None:
+            # Box scores say timeOnIce; the ESPN game log (and USAGE_STAT) say
+            # timeOnIcePerGame, so every ice-time feature went quiet on stored lines.
+            raw["timeOnIcePerGame"] = raw["timeOnIce"]
+        if league in ("NFL", "NCAAF") and raw:
+            # A box score lists a player only in the groups he recorded something in;
+            # he played (played=true), so a missing group is a zero, not a missing game
+            # (else a back's catch-less games dropped and his Rec Yds average inflated).
+            for _k in _FOOTBALL_ZERO_KEYS:
+                raw.setdefault(_k, "0")
         nums = {k: to_num(v) for k, v in raw.items()}
         if not any(v for k, v in nums.items()
                    if v and "pct" not in k.lower() and "rating" not in k.lower()) \
@@ -1777,6 +1789,12 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         if len(pairs) >= 3:
             mp_kw["trials"] = sum(w_ * a for w_, a in pairs) / (sum(w_ for w_, _ in pairs) or 1)
     checks, blend, notes = [], [], []
+    # Ratio of the projection in use to the raw log mean. model_prob rebuilds
+    # the mean from the raw log, so once the thin-log prior moves the mean,
+    # every later context scale has to carry this too, or each check priced
+    # off the raw log (stack/defense/role sat near 9% while the projection
+    # said 66%; Dec 23 2026 review).
+    _pf = [1.0]
     _cw = check_w(sport, market)
     W = lambda key, w: w * _cw.get(key, 1.0) * core.USER_W.get(key, 1.0)
 
@@ -1796,7 +1814,8 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         else:
             m_sub = sum(sub) / n
             shr = (n * m_sub + SUB_PRIOR * mu) / (n + SUB_PRIOR)
-            p, _ = model_prob(vals[:20], line, side, market, shr / mu if mu else 1.0, sport=sport, **mp_kw)
+            p, _ = model_prob(vals[:20], line, side, market, (shr / mu if mu else 1.0) * _pf[0],
+                              sport=sport, **mp_kw)
         w = W(key, base_w) * n / (n + shrink)
         blend.append((p, w))
         checks.append({"key": key, "label": label, "prob": p, "n": n, "detail": f"{detail} · hit {raw:.0%}",
@@ -1810,7 +1829,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         off = key in _off
         if key in STACK_KEYS and not off:
             stack.append((label, scale))
-        p_x, _ = model_prob(vals[:20], line, side, market, scale, sport=sport, **mp_kw)
+        p_x, _ = model_prob(vals[:20], line, side, market, scale * _pf[0], sport=sport, **mp_kw)
         blend.append((p_x, 0.0 if off else W(key, weight)))
         checks.append({"key": key, "label": label, "prob": p_x, "n": n,
                        "detail": detail + (" · shown only: graded bets say this nudge does not help" if off else ""),
@@ -1821,7 +1840,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     def trial(key, label, scale, detail, n=0):
         """A new check that only counts once graded results back it (TRIAL_ON). Until then its
         number is saved with the pick, under key_trial, so learning can score it."""
-        p_x, _ = model_prob(vals[:20], line, side, market, scale, sport=sport, **mp_kw)
+        p_x, _ = model_prob(vals[:20], line, side, market, scale * _pf[0], sport=sport, **mp_kw)
         on = trial_on(key, sport, market)
         if on:
             trial_mix.append(p_x)
@@ -1850,6 +1869,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         if _prior_detail:
             p_model, _ = model_prob(vals[:20], line, side, market, _mu_new / mu,
                                     sport=sport, **mp_kw)
+            _pf[0] = _mu_new / mu
             mu = _mu_new
             checks.append({"key": f"{sport.lower()}_prior", "label": f"{PRIOR_LABEL.get(sport, 'Prior')} (thin log)",
                            "prob": p_model, "n": _cur, "detail": _prior_detail})
@@ -1875,7 +1895,8 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     if skew_market(market, sport):
         # The other curve's chance, saved so learning can tell which shape fits this market.
         skew_on = skew_in_use(market, sport)
-        p_alt, _ = model_prob(vals[:20], line, side, market, sport=sport, shape="normal" if skew_on else "skew", **mp_kw)
+        p_alt, _ = model_prob(vals[:20], line, side, market, _pf[0], sport=sport,
+                              shape="normal" if skew_on else "skew", **mp_kw)
         checks.append({"key": "bell" if skew_on else "skew_trial", "trial": True, "prob": p_alt,
                        "n": min(len(vals), 20),
                        "label": "Bell curve (comparison)" if skew_on else "Lopsided curve (trial)",
@@ -2189,9 +2210,11 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                    and math.isfinite(dfn["baseline"]) and dfn["baseline"] else 1.0,
                    "games": dfn.get("games") or 0}
             scale = 1 + defense_slope(sport, market, dfn.get("source")) * (dfn["factor"] - 1)
-            stack.append((f"{opp_abbr or 'Opponent'} defense", scale))
-            p_def, _ = model_prob(vals[:20], line, side, market, scale, sport=sport, **mp_kw)
-            blend.append((p_def, W("defense", 0.18)))
+            _doff = "defense" in _off   # learned off (fit_stack_members): shown, not counted
+            if not _doff:
+                stack.append((f"{opp_abbr or 'Opponent'} defense", scale))
+            p_def, _ = model_prob(vals[:20], line, side, market, scale * _pf[0], sport=sport, **mp_kw)
+            blend.append((p_def, 0.0 if _doff else W("defense", 0.18)))
             pct = (dfn["factor"] - 1) * 100
             rank_bit = f" · rank {dfn['rank']} of {dfn['of']} defending this stat" if dfn.get("rank") else ""
             checks.append({"key": "defense", "label": f"{opp_abbr or 'Opponent'} defense", "prob": p_def,
@@ -2201,7 +2224,9 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                            "detail": f"Allows {abs(pct):.0f}% {'more' if pct >= 0 else 'less'} "
                            f"than league average to this position ({dfn['allowed']:.1f} vs {dfn['baseline']:.1f}/gm)"
                            + (f" · {dfn['games']} stored games" if dfn.get("source") == "logs" else "")
-                           + rank_bit})
+                           + rank_bit
+                           + (" · shown only: graded bets say this nudge does not help" if _doff else ""),
+                           **({"off": True} if _doff else {})})
     # Per-minute: his scoring rate per minute times the minutes he is likely to play. Games cut
     # short (foul trouble, an injury exit, a blowout) count at their real rate instead of as a bad game.
     if kind in ("nba", "nhl") and not minutes and market not in ("Saves",):
@@ -2313,7 +2338,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
             off = key in _off
             if key in STACK_KEYS and not off:
                 stack.append((x["label"], x["scale"]))
-            p_x, _ = model_prob(vals[:20], line, side, market, x["scale"], sport=sport, **mp_kw)
+            p_x, _ = model_prob(vals[:20], line, side, market, x["scale"] * _pf[0], sport=sport, **mp_kw)
             blend.append((p_x, 0.0 if off else W(key, x["weight"])))
             checks.append({"key": key, "label": x["label"], "prob": p_x, "n": x.get("n", 0),
                            "detail": x["detail"] + (" · shown only" if off else ""),
@@ -2335,7 +2360,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     tot_sc = max(0.7, min(1.35, tot_sc)) if moved else 1.0
     mu_adj = mu * tot_sc
     if moved:
-        p_adj, _ = model_prob(vals[:20], line, side, market, tot_sc, sport=sport, **mp_kw)
+        p_adj, _ = model_prob(vals[:20], line, side, market, tot_sc * _pf[0], sport=sport, **mp_kw)
         checks.append({"key": "stack", "label": "Adjustments together (single mu)", "prob": p_adj,
                        "n": len(moved),
                        "detail": ", ".join(f"{lab} {(sc - 1) * 100:+.0f}%" for lab, sc in moved[:4])
@@ -2365,8 +2390,9 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         # If he sits, the prop is voided, so this is his chance if he plays: a bit less time on
         # the floor. That lowers the Over and raises the Under, where a flat cut lowered both.
         # Delta at the context-adjusted mu, not the raw projection.
-        p_base_adj, _ = model_prob(vals[:20], line, side, market, tot_sc, sport=sport, **mp_kw)
-        p_tag, _ = model_prob(vals[:20], line, side, market, tot_sc * TAG_SCALE[tag], sport=sport, **mp_kw)
+        p_base_adj, _ = model_prob(vals[:20], line, side, market, tot_sc * _pf[0], sport=sport, **mp_kw)
+        p_tag, _ = model_prob(vals[:20], line, side, market, tot_sc * TAG_SCALE[tag] * _pf[0],
+                              sport=sport, **mp_kw)
         prob += p_tag - p_base_adj
         cut = (1 - TAG_SCALE[tag]) * 100
         checks.append({"key": "tag", "label": "Injury tag", "prob": None, "n": 0,

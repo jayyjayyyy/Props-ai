@@ -320,7 +320,20 @@ def _line_ok(market, leg, kind):
         return False
     if posted is None:
         return False
-    return abs(abs(want) - abs(posted)) < 0.011
+    if abs(abs(want) - abs(posted)) >= 0.011:
+        return False
+    if kind == "spread" and abs(want) > 0.011:
+        # The posted line is the long side's. A "Celtics -1.5" leg is the
+        # long side of a Celtics -1.5 market or the short side of Knicks
+        # +1.5, never the short side of Knicks -1.5 (that sells Celtics
+        # +1.5, the opposite bet; Dec 23 2026 review).
+        sides = [x for x in (market.get("marketSides") or []) if isinstance(x, dict)]
+        long = next((x for x in sides if x.get("long") is True), None)
+        team = leg.get("side") or leg.get("selection") or leg.get("team") or ""
+        if long is not None and team:
+            is_long = _named(team, _side_text(long))
+            return abs(want - (posted if is_long else -posted)) < 0.011
+    return True
 
 
 def _side_text(side):

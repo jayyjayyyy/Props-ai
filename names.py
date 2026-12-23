@@ -53,7 +53,12 @@ def _player_key_str(name):
 
 
 def _player_key_uncached(name):
-    s = _fold(name).replace("-", " ").replace("'", "").replace(".", "")
+    folded = _fold(name)
+    for q in ("\u2018", "\u2019", "\u02bb", "`"):   # curly quotes / okina: Ja’Marr = Ja'Marr
+        folded = folded.replace(q, "'")
+    # D'/De' prefix written with an apostrophe vs a lone initial ("D. Mitchell")
+    _pref = re.match(r"\s*(de?)(['.]?)\s*([a-z])?", folded)
+    s = folded.replace("-", " ").replace("'", "").replace(".", "")
     words = re.sub(r"[^a-z ]", " ", s).split()
     while words and words[-1] in _SUFFIXES:
         words.pop()
@@ -80,8 +85,13 @@ def _player_key_uncached(name):
     # joining it ("jwilliams") broke surname+initial fuzzy matching
     # (Kalshi "J. Williams") and every stored player_key written as
     # "a star" style, so those joins silently missed.
+    # "D. Mitchell" is an initial, not a prefix: joining made it "dmitchell",
+    # so Kalshi's initial-style names never matched a Donovan, Devin or DeMar
+    # (Dec 23 2026 review). Join on an apostrophe, or a vowel with no period.
     if len(merged) > 1 and merged[0] in ("d", "de"):
-        merged = [merged[0] + merged[1]] + merged[2:]
+        mark = _pref.group(2) if _pref else ""
+        if mark == "'" or (mark != "." and merged[1][:1] in "aeiou"):
+            merged = [merged[0] + merged[1]] + merged[2:]
     if merged and merged[0] in _FIRST_ALIAS:
         merged[0] = _FIRST_ALIAS[merged[0]]
     # Surname-specific nickname: "Mo" alone is ambiguous (Mo Wagner is
