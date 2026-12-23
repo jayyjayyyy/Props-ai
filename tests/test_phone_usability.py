@@ -24,6 +24,66 @@ def test_line_bounds_leave_room_for_a_thumb():
     assert snapped in (27.0, 27.5)
 
 
+def test_each_player_card_has_its_own_sim_slider_anchored_to_main_lines():
+    app = _src("app.py")
+    game = app[app.index("def game_view("):app.index("def _boards_fetch(")]
+    assert 'for i, (n, rs) in enumerate(shown):' in game
+    assert 'st.expander("🎚️ Adjust this player\'s prop line"' in game
+    assert 'f"{gv.get(\'id\')}|{n}"' in game
+    assert 'if _r.get("alt"):' in game
+    assert 'continue' in game[game.index('if _r.get("alt"):'):game.index('_sid = prop_slider.stat_id_for_market')]
+    assert "_dist_for_stat(rows, _host, _stat_id, None, None, True)" in game
+    assert "_prop_line_slider(" in game and 'sport=gv.get("sport"), who=n' in game
+
+
+def test_nightly_best_bet_cards_can_adjust_player_prop_lines():
+    app = _src("app.py")
+    show = app[app.index("def show("):app.index("\ndef _has_leg_links(")]
+    assert "adjust_lines=False, adjust_rows=None" in show
+    assert 'prop_slider.stat_id_for_market(r.get("market")) if adjust_lines else None' in show
+    assert "Adjust {r.get('market') or 'prop'} line" in show
+    assert "_dist_for_stat(_rows, _row, _stat_id, None, None, True)" in show
+    assert 'adjust_lines=True, adjust_rows=pool' in app
+    assert 'default_label=prop_slider.label_for(_sid) or "Points"' in show
+    game = app[app.index("def game_view("):app.index("def _boards_fetch(")]
+    assert 'default_label=prop_slider.label_for(next(iter(player_props))) or "Points"' in game
+
+
+
+def test_positive_ev_filter_is_separate_from_five_gate_verdict():
+    import ui_propsmadness as pm
+    rows = [dict(r) for r in pm.sample_slate()[:6]]
+    for i, row in enumerate(rows):
+        row["ev"] = 2.5 if i % 2 == 0 else -1.0
+    picked = pm.filter_board(rows, positive_ev=True)
+    assert picked
+    assert all(p["row"]["ev"] > 0 for p in picked)
+    assert len(picked) < len(rows)
+    assert ("positive_ev", "Positive EV") in pm.QUICK_FILTERS
+
+
+def test_same_game_peer_comparisons_only_include_matching_market_and_side():
+    import ui_propsmadness as pm
+    base = dict(pm.sample_slate()[0])
+    base.update({"event_id": "peer-test-game", "selection": "Current Player",
+                 "player/team": "Current Player", "market": "Points", "side": "Over"})
+    peer = dict(base)
+    peer.update({"selection": "Comparable Player", "player/team": "Comparable Player",
+                 "point": (pm._num(base.get("point")) or 10) + 2})
+    wrong_market = dict(peer, market="Rebounds")
+    wrong_side = dict(peer, side="Under")
+    peers = pm.same_game_peers(
+        [base, peer, wrong_market, wrong_side], base, window="L10", limit=4)
+    assert [p["name"] for p in peers] == ["Comparable Player"]
+    item = peers[0]["prepared"]
+    assert item["row"]["event_id"] == base["event_id"]
+    assert item["row"]["market"] == base["market"]
+    assert item["row"]["side"] == base["side"]
+    html = pm.peer_compare_html(peers)
+    assert "Other players" in html and "Comparable Player" in html
+    assert "<script" not in html
+
+
 def test_sample_rows_stay_marked_and_live_mode_stays_off():
     import core
     import demo_board

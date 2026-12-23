@@ -1777,7 +1777,8 @@ def pick_of_the_night_section(rows, tab, when_play=False):
     return top
 
 
-def show(picks, highlight, tab, limit=8, compact=False, rest_note=None, note=None):
+def show(picks, highlight, tab, limit=8, compact=False, rest_note=None, note=None,
+         adjust_lines=False, adjust_rows=None):
     """note: optional fn(row) -> HTML shown inside each card, under it (Close shots: what it missed)."""
     # Auto = compact: Justin is phone-only, so the default card is the
     # small-ring one with why/stats folded; Full is the explicit opt-in
@@ -1818,12 +1819,32 @@ def show(picks, highlight, tab, limit=8, compact=False, rest_note=None, note=Non
             _tier.get(signals.effective_verdict(r), 2),
             not quickadd.is_favorite(r, _favs)))
     scores = scores_for_rows(picks[:limit])
+    _line_rows = ui_guard.render_rows(adjust_rows) if adjust_lines else []
     for r in picks[:limit]:
         k = r.get("_ui_key") or str(pk(r))
         with st.container(border=True):
             st.markdown(card(r, highlight, compact,
                              score=scores.get((r.get("sport"), r.get("event_id")))),
                         unsafe_allow_html=True)
+            # The nightly shortlist is the fastest route to a prop. Put its
+            # line control on the same card, using the full board for the sim.
+            _sid = prop_slider.stat_id_for_market(r.get("market")) if adjust_lines else None
+            _adjust_rows = _line_rows if _sid else []
+            _host = next((x for x in _adjust_rows
+                          if x.get("event_id") == r.get("event_id")
+                          and x.get("selection") == r.get("selection")
+                          and prop_slider.stat_id_for_market(x.get("market")) == _sid), r) if _sid else None
+            if _sid and _host:
+                _adj_tag = hashlib.sha1(f"{tab}|{k}".encode()).hexdigest()[:10]
+                with st.expander(f"🎚️ Adjust {r.get('market') or 'prop'} line", expanded=False):
+                    _prop_line_slider(
+                        lambda _stat_id, _rows=_adjust_rows, _row=_host:
+                            _dist_for_stat(_rows, _row, _stat_id, None, None, True),
+                        lambda _stat_id, _rows=_adjust_rows, _row=_host:
+                            _book_line_for(_rows, _row, _stat_id),
+                        f"bestprop_{_adj_tag}",
+                        default_label=prop_slider.label_for(_sid) or "Points",
+                        sport=r.get("sport"), who=r.get("selection") or "")
             if note:
                 try:
                     _nh = note(r)
@@ -3747,10 +3768,36 @@ def game_view(gv, min_prob):
         if total > len(shown):
             st.caption(f"Showing {len(shown)} of {total} players — "
                        "search or filter markets to narrow it.")
-        st.markdown("".join(player_html(("📌 " if quickadd.is_favorite(
-            {"selection": n}, _favs) else "") + n, rs,
-            i < 2 and best_verdict(rs) <= 1) for i, (n, rs) in enumerate(shown)),
-            unsafe_allow_html=True)
+        # Render each player card separately so its own line controls stay attached
+        # to that player instead of making users choose a name from one global dropdown.
+        for i, (n, rs) in enumerate(shown):
+            st.markdown(player_html(("📌 " if quickadd.is_favorite(
+                {"selection": n}, _favs) else "") + n, rs,
+                i < 2 and best_verdict(rs) <= 1), unsafe_allow_html=True)
+            player_props = {}
+            for _r in rs:
+                # Use the primary sportsbook line as the slider anchor; alternate
+                # lines remain available in the player's detail view.
+                if _r.get("alt"):
+                    continue
+                _sid = prop_slider.stat_id_for_market(_r.get("market"))
+                if _sid:
+                    player_props.setdefault(_sid, dict(_r, sport=gv.get("sport")))
+            if player_props:
+                _tag = hashlib.sha1(
+                    f"{gv.get('id')}|{n}".encode()).hexdigest()[:10]
+                with st.expander("🎚️ Adjust this player's prop line", expanded=False):
+                    def _player_dist(_stat_id, _props=player_props):
+                        _host = _props.get(_stat_id)
+                        return (_dist_for_stat(rows, _host, _stat_id, None, None, True)
+                                if _host else {"kind": "none"})
+                    def _player_book(_stat_id, _props=player_props):
+                        _host = _props.get(_stat_id)
+                        return _book_line_for(rows, _host, _stat_id) if _host else None
+                    _prop_line_slider(
+                        _player_dist, _player_book, f"gvprop_{_tag}",
+                        default_label=prop_slider.label_for(next(iter(player_props))) or "Points",
+                        sport=gv.get("sport"), who=n)
     else:
         st.caption("No players match." if (search or picked or view != "All") else "No player props posted yet.")
 
@@ -4124,7 +4171,8 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                      if due else
                      "🔄 Refresh tonight's board (already fresh — reload saved boards)")
     if best:
-        show(best, "gate", "b", limit=6, compact=True)
+        show(best, "gate", "b", limit=6, compact=True,
+             adjust_lines=True, adjust_rows=pool)
         st.caption("Open the game for the full breakdown: charts, every book's price, every line.")
         n_legs = ui_guard.int_slider(ui_prefs().get("parlay_legs"), 2, 6, 4)
         c1, c2, c3 = button_row("best_parlay", spec=[3, 3, 2])
@@ -8533,7 +8581,7 @@ def _pm_board(rows, sample, fav_only=False, back="board"):
     quick = _pm_quick()
     cards = pm_ui.filter_board(
         rows, five_gate=quick["five_gate"], confirmed=quick["confirmed"],
-        kalshi_ev=quick["kalshi_ev"], **filt)
+        kalshi_ev=quick["kalshi_ev"], positive_ev=quick["positive_ev"], **filt)
     _pm_parlay_bar()
     st.caption(f"{len(cards)} prop{'s' if len(cards) != 1 else ''}")
     if not cards:
@@ -8997,6 +9045,11 @@ def _pm_research(rows, row, sample, back=None):
         sport=row.get("sport"),
         who="|".join(_trial_key(row)),
     )
+    _peers = pm_ui.same_game_peers(rows, row, window=window, limit=4)
+    if _peers:
+        with st.expander("👥 Compare other players in this game", expanded=False):
+            st.caption("Same game, market, and side. Each player is shown against their own posted line; these are historical comparisons, not shared-line predictions.")
+            st.markdown(pm_ui.peer_compare_html(_peers), unsafe_allow_html=True)
     with st.container(key="pm_split"):
         left, right = st.columns([1.25, 1])
         with left:
