@@ -9151,7 +9151,7 @@ def _prop_line_slider(dist_for, book_for, key_prefix, default_label="Points", sp
         st.session_state[line_key] = remembered
     ui_guard.repair_slider_state(st.session_state, line_key, lo, hi, default, step)
     shown = st.session_state.get(line_key, default)
-    st.caption("Move the threshold to see how the simulated hit rate and fair odds change. This does not change the sportsbook's posted line.")
+    st.caption("Move the threshold to see how the estimated Over chance and model fair odds change. This does not change the sportsbook's posted line.")
     with st.container(key=f"{key_prefix}_simslide"):
         chosen = st.slider(
             f"{spec['label']} line", min_value=float(lo), max_value=float(hi),
