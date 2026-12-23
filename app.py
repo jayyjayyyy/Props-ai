@@ -8348,6 +8348,27 @@ if isinstance(_mem, dict) and _mem.get("action") == "evict":
         st.cache_data.clear()
     except Exception:
         pass
+    # The full-roster simulator keeps parsed season data in a module-level
+    # memo as well as Streamlit's resource cache. Clear both: otherwise a
+    # 100k-run simulation can leave three large league datasets resident
+    # even after the visible board caches have been evicted.
+    try:
+        st.cache_resource.clear()
+    except Exception:
+        pass
+    _bsim_data_mod = __import__("sys").modules.get("bsim.data")
+    if _bsim_data_mod is not None:
+        try:
+            _sim_lock = getattr(_bsim_data_mod, "_MEM_LOCK", None)
+            _sim_mem = getattr(_bsim_data_mod, "_MEM", None)
+            if isinstance(_sim_mem, dict):
+                if _sim_lock is not None:
+                    with _sim_lock:
+                        _sim_mem.clear()
+                else:
+                    _sim_mem.clear()
+        except Exception:
+            pass
     _memo = st.session_state.get("_memo")
     if isinstance(_memo, dict):
         _memo.clear()
