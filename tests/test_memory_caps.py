@@ -119,6 +119,17 @@ def test_app_eviction_clears_non_core_caches():
         assert needle in guard, needle
 
 
+def test_sim_memo_is_bounded_and_replaces_old_full_game_results():
+    src = open(os.path.join(ROOT, "app.py")).read()
+    start = src.index("def sim_memo(")
+    end = src.index("\ndef _fmt_moves", start)
+    block = src[start:end]
+    assert "while len(cache) > 4" in block
+    assert 'k.startswith("sgplay_")' in block
+    assert 'old_key.startswith("sgplay_")' in block
+    assert 'st.session_state["_sim_memo_cache"] = cache' in block
+
+
 def test_board_fallback_cap_functional():
     import appearance
     fb = appearance.BoardFallback()
