@@ -44,6 +44,9 @@ def test_nightly_best_bet_cards_can_adjust_player_prop_lines():
     assert "Adjust {r.get('market') or 'prop'} line" in show
     assert "_dist_for_stat(_rows, _row, _stat_id, None, None, True)" in show
     assert 'adjust_lines=True, adjust_rows=pool' in app
+    assert 'default_label=prop_slider.label_for(_sid) or "Points"' in show
+    assert 'default_label=prop_slider.label_for(next(iter(player_props))) or "Points"' in game
+
 
 
 def test_sample_rows_stay_marked_and_live_mode_stays_off():
