@@ -108,6 +108,6 @@ def test_calibration_readiness_line():
                                       "reason": "need more", "direct": {}}}}
     lines = sim_cal.report_lines(report)
     assert any("more eff. rows to judge" in l for l in lines)
-    report["buckets"]["nba_pts"].update(train_eff=300.0, holdout_eff=150.0)
+    report["buckets"]["nba_pts"].update(train_eff=300.0, holdout_eff=150.0, train_games=35, holdout_games=15)
     lines = sim_cal.report_lines(report)
     assert any("gate can judge now" in l for l in lines)
