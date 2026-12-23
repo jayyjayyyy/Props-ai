@@ -16,7 +16,6 @@ _SPORT_NAV = {
     "🔍 Scan",
     "🧮 Check a prop",
     "🧾 Analyze a bet",
-    "🧪 Systems",
     "🎲 Sim",
     "⚙️ Settings",
 }
@@ -28,6 +27,7 @@ _NO_SPORT_NAV = {
     "📡 Live bets",
     "🏁 Recap",
     "📈 Record",
+    "🧪 Systems",
 }
 
 
