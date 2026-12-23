@@ -45,3 +45,14 @@ def test_bench_status_alone_is_not_inactive():
     assert not core.lineup_player_unavailable(
         {"player": {"starter": False, "active": True}}, "player")
     assert not core.lineup_player_unavailable({}, "player")
+
+
+def test_missing_injury_payload_is_not_treated_as_clean_report():
+    original = core._injuries_raw
+    try:
+        core._injuries_raw = lambda _path: {}
+        assert core.injuries("basketball/nba", ()) is None
+        core._injuries_raw = lambda _path: {"injuries": []}
+        assert core.injuries("basketball/nba", ()) == []
+    finally:
+        core._injuries_raw = original
