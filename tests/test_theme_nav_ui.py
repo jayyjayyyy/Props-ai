@@ -27,6 +27,7 @@ _NO_SPORT_NAV = {
     "📡 Live bets",
     "🏁 Recap",
     "📈 Record",
+    "🧪 Systems",
 }
 
 
