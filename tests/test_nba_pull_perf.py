@@ -28,6 +28,10 @@ def test_prop_checks_first_pass_then_deep_only_close():
     assert GAME_RUNS < DEEP_RUNS
     src = inspect.getsource(engine.prop_checks)
     assert "deep > n" in src and "close_call" in src
+    app = open(os.path.join(ROOT, "app.py")).read()
+    slider_sim = app.split("def _pm_run_sim(")[1].split("def _pm_run_mlb(")[0]
+    assert "n=50000, deep=100000" in slider_sim
+    assert "actual_runs" in slider_sim and "deepened for a close call" in slider_sim
 
 
 def test_evict_cached_odds_is_selective():
