@@ -404,35 +404,31 @@ def fit_team_model(league, games, ref_date=None):
               for g in rows)
     home_edge = min(1.25, max(0.85, (hw_ / max(aw_, 1e-9)) ** 0.5))
     for _ in range(30):
-        for side in ("home", "away"):
-            num, den = defaultdict(float), defaultdict(float)
-            for g in rows:
-                w = _weight(league, g["game_date"], ref)
-                if side == "home":
-                    t, o, scored = g["home_team"], g["away_team"], g["home_score"]
-                    base = league_avg * home_edge
-                else:
-                    t, o, scored = g["away_team"], g["home_team"], g["away_score"]
-                    base = league_avg / home_edge
+        # Both venues in one pass: looping home then away rebuilt num/den per
+        # side, so the away pass overwrote the home one and each rating used
+        # half the games (Dec 23 2026 review).
+        num, den = defaultdict(float), defaultdict(float)
+        for g in rows:
+            w = _weight(league, g["game_date"], ref)
+            for t, o, scored, base in (
+                    (g["home_team"], g["away_team"], g["home_score"], league_avg * home_edge),
+                    (g["away_team"], g["home_team"], g["away_score"], league_avg / home_edge)):
                 num[t] += w * scored
                 den[t] += w * base * dfn[o]
-            for t in teams:
-                if den[t] > 0:
-                    att[t] = min(2.5, max(0.3, num[t] / den[t]))
-            num, den = defaultdict(float), defaultdict(float)
-            for g in rows:
-                w = _weight(league, g["game_date"], ref)
-                if side == "home":
-                    t, o, allowed = g["away_team"], g["home_team"], g["home_score"]
-                    base = league_avg * home_edge
-                else:
-                    t, o, allowed = g["home_team"], g["away_team"], g["away_score"]
-                    base = league_avg / home_edge
+        for t in teams:
+            if den[t] > 0:
+                att[t] = min(2.5, max(0.3, num[t] / den[t]))
+        num, den = defaultdict(float), defaultdict(float)
+        for g in rows:
+            w = _weight(league, g["game_date"], ref)
+            for t, o, allowed, base in (
+                    (g["away_team"], g["home_team"], g["home_score"], league_avg * home_edge),
+                    (g["home_team"], g["away_team"], g["away_score"], league_avg / home_edge)):
                 num[t] += w * allowed
                 den[t] += w * base * att[o]
-            for t in teams:
-                if den[t] > 0:
-                    dfn[t] = min(2.5, max(0.3, num[t] / den[t]))
+        for t in teams:
+            if den[t] > 0:
+                dfn[t] = min(2.5, max(0.3, num[t] / den[t]))
         # Normalize so ratings stay identified (mean attack = 1).
         mean_att = sum(att.values()) / len(att)
         for t in teams:
