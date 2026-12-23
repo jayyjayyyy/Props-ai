@@ -44,9 +44,24 @@ def test_nightly_best_bet_cards_can_adjust_player_prop_lines():
     assert "Adjust {r.get('market') or 'prop'} line" in show
     assert "_dist_for_stat(_rows, _row, _stat_id, None, None, True)" in show
     assert 'adjust_lines=True, adjust_rows=pool' in app
+    game = app[app.index("def game_view("):app.index("def _boards_fetch(")]
     assert 'default_label=prop_slider.label_for(_sid) or "Points"' in show
     assert 'default_label=prop_slider.label_for(next(iter(player_props))) or "Points"' in game
 
+
+
+def test_same_game_peer_comparisons_only_include_matching_market_and_side():
+    import ui_propsmadness as pm
+    slate = pm.sample_slate()
+    row = slate[0]
+    peers = pm.same_game_peers(slate, row, window="L10", limit=4)
+    assert all(p["prepared"]["row"]["event_id"] == row["event_id"] for p in peers)
+    assert all(p["prepared"]["row"]["market"] == row["market"] for p in peers)
+    assert all(p["prepared"]["row"]["side"] == row["side"] for p in peers)
+    assert all(p["name"].lower() != row["selection"].lower() for p in peers)
+    html = pm.peer_compare_html(peers)
+    assert "Other players" in html if peers else html == ""
+    assert "<script" not in html
 
 
 def test_sample_rows_stay_marked_and_live_mode_stays_off():
