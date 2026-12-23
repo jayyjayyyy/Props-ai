@@ -3416,8 +3416,6 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 gates["Lineup"] = ("pending", "Injury report unavailable — verify player status before playing")
             elif kind == "pending":
                 gates["Lineup"] = ("pending", f"{s_['status']}: {s_['detail'] or 'waiting on news'}")
-            elif lineup_player_unavailable(c.get("lineup"), pkey(r["selection"])):
-                gates["Lineup"] = ("fail", "Inactive / did not play in confirmed lineup")
             elif r["market"] == "Saves" and not any(
                     pkey(x) == pkey(r["selection"]) and
                     (c.get("probable_status") or {}).get(tk) == "confirmed"
