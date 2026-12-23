@@ -25,6 +25,14 @@ assert snap["next_game"]["home_team"] == "B" and snap["exposure_pct"] == 5.0
 w = ex.why_pick(row(alerts="Questionable (ankle)", recent_n=10, recent_rate=0.8, move_pp=4))
 assert len(w["reasons"]) == 3 and "Questionable" in w["risk"]
 
+# Sparse rows must not receive fabricated matchup/form/price explanations.
+sparse = ex.why_pick(row())
+assert len(sparse["reasons"]) == 2
+assert all("matchup" not in reason.lower() and "recent form" not in reason.lower()
+           for reason in sparse["reasons"])
+empty = ex.why_pick(row(prob=None, edge_pp=None, ev=None))
+assert empty["reasons"] == []
+
 # slip text
 txt = ex.slip_text([row(), row(selection="B", **{"player/team": "B"})], dec=3.0, book="FanDuel", stake=10, prob=0.4, indep=0.5)
 assert "2-leg parlay" in txt and "+200" in txt and "$30.00" in txt and "linked" in txt
