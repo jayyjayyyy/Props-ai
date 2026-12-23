@@ -2916,6 +2916,10 @@ CSS = """
   padding: 7px 0; border-top: 1px solid rgba(148,163,184,.16); font-size: 13px;}
 .br.bet {grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.4fr) auto auto;}
 .br span:first-child {overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+@media (max-width: 520px) {
+  .pm-line-move-grid {grid-template-columns: repeat(2, minmax(0, 1fr));}
+  .pm-book-shop ul {grid-template-columns: minmax(0, 1fr);}
+}
 @media (max-width: 420px) {
   .br.bet {grid-template-columns: minmax(0, 1fr) auto auto;}
   .br.bet span:nth-child(2) {grid-column: 1 / -1; white-space: normal;}
