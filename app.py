@@ -2,7 +2,6 @@ import hashlib
 import json
 import os
 import re
-import sys
 import requests
 import zlib
 import streamlit as st
@@ -8353,7 +8352,7 @@ if isinstance(_mem, dict) and _mem.get("action") == "evict":
     if isinstance(_memo, dict):
         _memo.clear()
     st.session_state.pop("board_fallback", None)
-    _model_mod = sys.modules.get("model")
+    _model_mod = __import__("sys").modules.get("model")
     if _model_mod is not None:
         try:
             _lock = getattr(_model_mod, "_DVP_ROWS_LOCK", None)
@@ -8366,7 +8365,7 @@ if isinstance(_mem, dict) and _mem.get("action") == "evict":
                     _rows.clear()
         except Exception:
             pass
-    _warehouse_mod = sys.modules.get("warehouse_store")
+    _warehouse_mod = __import__("sys").modules.get("warehouse_store")
     if _warehouse_mod is not None:
         try:
             _state = getattr(_warehouse_mod, "_STATE", {})
