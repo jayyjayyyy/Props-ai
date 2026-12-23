@@ -88,3 +88,22 @@ def test_pushes_and_voids_are_not_losses_or_missing_outcomes():
     assert out["excluded"]["missing_outcome"] == 0
     assert abs(out["roi"] - (((100 / 110) - 1) / 2)) < 1e-9
     assert len(out["calibration"]) == 1
+
+
+def test_chronological_holdout_keeps_game_starts_separate():
+    rows = [row(i, "win" if i % 2 else "loss") for i in range(1, 21)]
+    out = sb.evaluate(rows, now=NOW)
+    holdout = out["holdout"]
+    assert holdout["available"] is True
+    assert holdout["split"].startswith("Chronological 70/30")
+    assert holdout["train"]["n"] == 14
+    assert holdout["test"]["n"] == 6
+    assert holdout["train"]["wins"] + holdout["train"]["losses"] == 14
+    assert holdout["test"]["wins"] + holdout["test"]["losses"] == 6
+    assert holdout["test"]["brier"] >= 0
+
+
+def test_chronological_holdout_requires_enough_distinct_games():
+    out = sb.evaluate([row(i) for i in range(1, 7)], now=NOW)
+    assert out["holdout"]["available"] is False
+    assert "10 distinct game start times" in out["holdout"]["reason"]
