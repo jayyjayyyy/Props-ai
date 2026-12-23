@@ -545,6 +545,20 @@ def why_html(r, nested=True):
         return ""
     items = "".join(f"<li>{_esc(x)}</li>" for x in w["reasons"])
     body = f'<ul>{items}</ul><div class="gw"><b>⚠️ Risk:</b> {_esc(w["risk"])}</div>'
+    try:
+        evidence = experience.evidence_snapshot(r)
+        evidence_rows = "".join(
+            f'<div class="gw"><b>{_esc(x["label"])}:</b> {_esc(x["detail"])}</div>'
+            for x in evidence["items"])
+        evidence_limits = "".join(
+            f'<div class="gw">ⓘ {_esc(x)}</div>' for x in evidence["limitations"])
+        if evidence_rows or evidence_limits:
+            body += (f'<div class="more-sec"><div class="more-h">Evidence behind this estimate</div>'
+                     f'{evidence_rows}{evidence_limits}'
+                     '<div class="hist-n">Evidence coverage is not a confidence score. '
+                     'Recent results are descriptive, and books may not be independent.</div></div>')
+    except Exception:
+        pass
     if not nested:
         return f'<div class="more-sec"><div class="more-h">Why this pick</div>{body}</div>'
     return f'<details class="bks why"><summary>Why this pick</summary>{body}</details>'

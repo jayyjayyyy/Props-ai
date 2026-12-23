@@ -38,6 +38,64 @@ def _edge(r):
     return e
 
 
+def evidence_snapshot(r):
+    """Summarize evidence actually present on a pick without inventing a confidence score.
+
+    Counts and ranges are descriptive only: book count is not independence,
+    recent results are not a forecast, and gate coverage is not a probability.
+    """
+    r = r if isinstance(r, dict) else {}
+    items, limits = [], []
+
+    books = _num(r.get("books"))
+    spread = _num(r.get("spread_pp"))
+    if books is not None and books > 0:
+        count = max(0, int(round(books)))
+        detail = f"{count} sportsbook price{'s' if count != 1 else ''} included"
+        if spread is not None and spread >= 0:
+            detail += f" · {spread:.1f}-point range"
+        items.append({"label": "Market coverage", "detail": detail})
+        if count < 3:
+            limits.append("Limited book coverage; the market comparison may be noisy.")
+
+    n = _num(r.get("recent_n"))
+    rate = _num(r.get("recent_rate"))
+    if n is not None and n > 0 and rate is not None and 0 <= rate <= 1:
+        n = int(n)
+        hits = max(0, min(n, int(round(rate * n))))
+        items.append({"label": "Recent results", "detail": f"{hits} of {n} games hit this line"})
+        if n < 5:
+            limits.append("Small recent sample; this describes past results, not a forecast.")
+
+    sim_share = _num(r.get("sim_share_w"))
+    sim = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+    sim_prob = _num(sim.get("prob"))
+    if sim_share is not None and sim_share > 0 and sim_prob is not None:
+        items.append({"label": "Full-roster simulation",
+                      "detail": f"{sim_prob:.0f}% estimate · {sim_share:.0%} weight in the blended number"})
+
+    gates = r.get("gates") if isinstance(r.get("gates"), dict) else None
+    statuses = []
+    if gates:
+        for value in gates.values():
+            status = value[0] if isinstance(value, (list, tuple)) and value else value
+            status = str(status or "").lower()
+            if status in ("pass", "fail", "pending", "caution"):
+                statuses.append(status)
+    else:
+        checks = r.get("profile_checks") if isinstance(r.get("profile_checks"), (list, tuple)) else []
+        statuses = [str(c.get("status") or "").lower() for c in checks
+                    if isinstance(c, dict) and not c.get("demoted")
+                    and str(c.get("status") or "").lower() in ("pass", "fail", "pending", "caution")]
+    if statuses:
+        passed = sum(status == "pass" for status in statuses)
+        items.append({"label": "Checks", "detail": f"{passed} of {len(statuses)} available checks passing"})
+        if any(status == "pending" for status in statuses):
+            limits.append("At least one check is still pending.")
+
+    return {"items": items, "limitations": limits}
+
+
 def pick_label(r):
     r = r or {}
     who = r.get("player/team") or r.get("selection") or ""

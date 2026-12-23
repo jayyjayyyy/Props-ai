@@ -33,6 +33,19 @@ assert all("matchup" not in reason.lower() and "recent form" not in reason.lower
 empty = ex.why_pick(row(prob=None, edge_pp=None, ev=None))
 assert empty["reasons"] == []
 
+# Evidence snapshot: describe only fields present; never manufacture a confidence score.
+ev = ex.evidence_snapshot(row(books=5, spread_pp=2.4, recent_n=10, recent_rate=0.7,
+                              sim_share_w=0.6, sim={"prob": 68},
+                              gates={"Lineup": ("pass", ""), "Price": ("pending", "")}))
+assert [x["label"] for x in ev["items"]] == [
+    "Market coverage", "Recent results", "Full-roster simulation", "Checks"]
+assert "7 of 10" in ev["items"][1]["detail"]
+assert "60% weight" in ev["items"][2]["detail"]
+assert any("pending" in x for x in ev["limitations"])
+thin = ex.evidence_snapshot(row(books=2, recent_n=3, recent_rate=1.0))
+assert len(thin["limitations"]) == 2
+assert ex.evidence_snapshot({}) == {"items": [], "limitations": []}
+
 # slip text
 txt = ex.slip_text([row(), row(selection="B", **{"player/team": "B"})], dec=3.0, book="FanDuel", stake=10, prob=0.4, indep=0.5)
 assert "2-leg parlay" in txt and "+200" in txt and "$30.00" in txt and "linked" in txt
