@@ -112,7 +112,8 @@ def test_memory_guard_clears_auxiliary_engine_memos():
 def test_app_eviction_clears_non_core_caches():
     src = open(os.path.join(ROOT, "app.py")).read()
     guard = src[src.index('_mem = core.memory_guard_check()'):]
-    for needle in ("st.cache_data.clear()", '_memo.clear()',
+    for needle in ("st.cache_data.clear()", "st.cache_resource.clear()",
+                   '"bsim.data"', '"_MEM"', '_memo.clear()',
                    'pop("board_fallback", None)', '"_DVP_ROWS"',
                    '"warehouse_store"', '"avgs"', "core.trim_memory()"):
         assert needle in guard, needle
