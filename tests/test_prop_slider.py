@@ -94,7 +94,7 @@ def test_summary_curve_is_monotone_and_labeled_for_every_stat():
         assert "Not the raw trial list" in card["label"]
         assert "below the book line" in card["versus"]
         html = ps.quote_html(card)
-        assert label in html and "Fair odds" in html and "Sim average" in html
+        assert label in html and "Model fair odds" in html and "Sim average" in html
         hits_at_anchor.append(round(at, 4))
     assert len(set(hits_at_anchor)) == 4
 
@@ -312,7 +312,7 @@ def test_missing_sim_is_labeled_and_does_not_invent_a_percentage():
         assert "hasn't been simulated" in card["label"]
         html = ps.quote_html(card)
         assert label in html and "hasn't been simulated" in html
-        assert "Fair odds" not in html
+        assert "Model fair odds" not in html
 
 
 def test_fair_odds_and_book_gap():
