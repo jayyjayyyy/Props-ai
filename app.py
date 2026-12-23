@@ -9151,16 +9151,25 @@ def _prop_line_slider(dist_for, book_for, key_prefix, default_label="Points", sp
         st.session_state[line_key] = remembered
     ui_guard.repair_slider_state(st.session_state, line_key, lo, hi, default, step)
     shown = st.session_state.get(line_key, default)
+    st.caption("Move the threshold to see how the simulated hit rate and fair odds change. This does not change the sportsbook's posted line.")
     with st.container(key=f"{key_prefix}_simslide"):
         chosen = st.slider(
             f"{spec['label']} line", min_value=float(lo), max_value=float(hi),
             value=float(shown), step=float(step), key=line_key,
             label_visibility="collapsed")
+    if book is not None:
+        st.caption(f"Testing {spec['label']} at {prop_slider.fmt_num(chosen)} · "
+                   f"{prop_slider.versus(chosen, book)}")
+    else:
+        st.caption(f"Testing {spec['label']} at {prop_slider.fmt_num(chosen)} · "
+                   "No posted line is available for comparison.")
     minus, plus = button_row(f"{key_prefix}_simstep")
     minus.button(f"− {step:g}", key=f"{key_prefix}_sim_dn", width="stretch",
-                 disabled=chosen <= lo, on_click=_nudge_line, args=(line_key, -step, lo, hi, step))
+                 disabled=chosen <= lo, on_click=_nudge_line, args=(line_key, -step, lo, hi, step),
+                 help="Lower the selected threshold by one step.")
     plus.button(f"+ {step:g}", key=f"{key_prefix}_sim_up", width="stretch",
-                disabled=chosen >= hi, on_click=_nudge_line, args=(line_key, step, lo, hi, step))
+                disabled=chosen >= hi, on_click=_nudge_line, args=(line_key, step, lo, hi, step),
+                help="Raise the selected threshold by one step.")
     kept.pop(kept_id, None)
     kept[kept_id] = chosen
     for old in list(kept)[:-60]:
