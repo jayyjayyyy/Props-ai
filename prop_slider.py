@@ -709,8 +709,8 @@ def quote_html(q):
         body = f'<div class="note">{_esc(q.get("label") or "This game hasn\'t been simulated yet.")}</div>'
     else:
         tiles = q.get("tiles") or (
-            (f"Over {fmt_num(q.get('line'))}", f"{q['hit'] * 100:.1f}%"),
-            ("Fair odds", q.get("fair_text") or "—"),
+            ("Estimated Over chance", f"{q['hit'] * 100:.1f}%"),
+            ("Model fair odds", q.get("fair_text") or "—"),
             ("Sim average", fmt_num(q.get("mean"))),
             ("Median", fmt_num(q.get("median"))),
         )
