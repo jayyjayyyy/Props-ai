@@ -30,3 +30,18 @@ def test_status_input_is_normalized_safely():
     assert core.status_kind(None) == "ok"
     assert core.status_kind("  QUESTIONABLE  ") == "pending"
     assert core.status_kind({"unexpected": "shape"}) == "pending"
+
+
+def test_confirmed_inactive_and_dnp_are_unavailable():
+    assert core.lineup_player_unavailable(
+        {"player": {"active": False, "did_not_play": False}}, "player")
+    assert core.lineup_player_unavailable(
+        {"player": {"active": True, "did_not_play": True}}, "player")
+    assert not core.lineup_player_unavailable(
+        {"player": {"active": True, "did_not_play": False}}, "player")
+
+
+def test_bench_status_alone_is_not_inactive():
+    assert not core.lineup_player_unavailable(
+        {"player": {"starter": False, "active": True}}, "player")
+    assert not core.lineup_player_unavailable({}, "player")
