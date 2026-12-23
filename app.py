@@ -2905,6 +2905,18 @@ def system_builder_tab():
         st.caption(f"Sample: {report['sample_strength']} · "
                    f"Average recorded chance: {avg_prob:.1%} · "
                    f"Brier score: {brier:.4f} (lower is better)")
+        if report.get("calibration"):
+            calibration_rows = [{
+                "Probability band": bucket["Probability band"],
+                "Picks": bucket["Picks"],
+                "Average chance": f"{bucket['Average chance']:.1%}",
+                "Actual hit rate": f"{bucket['Actual hit rate']:.1%}",
+            } for bucket in report["calibration"]]
+            with st.expander("Probability calibration", expanded=False):
+                st.caption("Compare the app's recorded confidence with outcomes. "
+                           "Treat small buckets as descriptive only.")
+                st.dataframe(_pd().DataFrame(calibration_rows), hide_index=True,
+                             width="stretch")
         if n < 30:
             st.warning("Fewer than 30 picks: this is a very small sample, not evidence of an edge.")
         elif n < 100:
