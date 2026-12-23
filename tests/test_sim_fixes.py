@@ -104,7 +104,7 @@ def test_espn_ir_and_suspension_are_out():
     import core
     from bsim import data
     assert data._OUT_WORDS == core.OUT_WORDS
-    for status in ("Out", "Injured Reserve", "IR", "Suspension", "Out For Season", "Doubtful"):
+    for status in ("Out", "Injured Reserve", "Injury Reserve", "IR", "Suspension", "Suspended", "Inactive", "Out For Season", "Doubtful", "Physically Unable to Perform", "Non-Football Injury", "PUP", "NFI"):
         assert data.status_out(status) and core.status_kind(status) == "out", status
     for status in ("Questionable", "Day-To-Day", "Probable"):
         assert not data.status_out(status) and core.status_kind(status) != "out", status
