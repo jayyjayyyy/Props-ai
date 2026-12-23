@@ -52,6 +52,15 @@ def test_nightly_best_bet_cards_can_adjust_player_prop_lines():
 
 
 
+def test_open_game_warns_when_saved_odds_are_old():
+    app = _src("app.py")
+    game = app[app.index("def tonight_tab("):app.index("\ndef live_tab(")]
+    assert "age = board_age_min(gv)" in game
+    assert "if age is not None and age > 60:" in game
+    assert "Treat prices and" in game
+    assert "pull fresh odds before acting" in game
+
+
 def test_positive_ev_filter_is_separate_from_five_gate_verdict():
     import ui_propsmadness as pm
     rows = [dict(r) for r in pm.sample_slate()[:6]]
