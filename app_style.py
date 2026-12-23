@@ -1572,5 +1572,63 @@ BASE_CSS = """
   @media (min-width: 1500px) {
     .block-container {max-width: 1260px !important;}
   }
+
+  /* Final UI polish: consistent focus, feedback, and dense-data readability. */
+  :where(button, a, input, textarea, select, [role="button"], [tabindex]):focus-visible {
+    outline: 2px solid var(--heat, #F4B860) !important;
+    outline-offset: 3px !important;
+    box-shadow: 0 0 0 4px rgba(244,184,96,.12) !important;
+  }
+  :where(button, [role="button"]):disabled,
+  :where(button, [aria-disabled="true"], [data-disabled="true"]) {
+    cursor: not-allowed !important;
+    opacity: .48 !important;
+    filter: saturate(.55);
+  }
+  :where(input, textarea, [data-baseweb="select"] > div):focus-within {
+    border-color: rgba(34,197,139,.72) !important;
+  }
+  /* Streamlit tables and wide research outputs scroll inside their own frame. */
+  [data-testid="stDataFrame"], [data-testid="stTable"] {
+    max-width: 100%;
+    border: 1px solid var(--line, rgba(148,163,184,.16));
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  [data-testid="stDataFrame"] > div {max-width: 100%;}
+  [data-testid="stAlert"] {
+    border-radius: 12px !important;
+    border-width: 1px !important;
+    line-height: 1.45;
+  }
+  [data-testid="stCaptionContainer"] {line-height: 1.4;}
+  /* Avoid hover-only affordances and preserve readable tap targets on touch. */
+  @media (hover: hover) and (pointer: fine) {
+    .stButton button:not(:disabled), [data-testid="stPopover"] button:not(:disabled) {
+      transition: border-color .15s ease, background-color .15s ease,
+                  transform .15s ease, box-shadow .15s ease;
+    }
+    .stButton button:not(:disabled):hover,
+    [data-testid="stPopover"] button:not(:disabled):hover {
+      transform: translateY(-1px);
+    }
+  }
+  @media (max-width: 640px) {
+    [data-testid="stAlert"] {padding: 10px 12px !important;}
+    [data-testid="stDataFrame"], [data-testid="stTable"] {font-size: .86rem;}
+    /* Keep compact player cards compact in the final phone override block. */
+    .tk.tk-compact .sb.rg, .tk.tk-compact .sb.rg .ring {width: 72px !important; height: 72px !important;}
+    .stTextInput input, .stNumberInput input, .stTextArea textarea,
+    [data-baseweb="select"] > div {min-height: 44px !important;}
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      scroll-behavior: auto !important;
+      animation-duration: .01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: .01ms !important;
+    }
+  }
+
 </style>
 """
