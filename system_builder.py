@@ -107,12 +107,29 @@ def evaluate(rows, sport="All", market="All", verdict="All", side="All",
     avg_prob = sum(p for _r, p in matched) / n if n else None
     brier = (sum((p - (1.0 if r["_system_win"] else 0.0)) ** 2
                  for r, p in matched) / n) if n else None
+    # Reliability buckets compare recorded confidence with actual outcomes.
+    # Small buckets remain visible with their sample counts; they are not
+    # presented as reliable estimates when only a handful of picks exist.
+    bins = {}
+    for row, probability in matched:
+        lower = min(95, max(0, int(probability * 100 // 5) * 5))
+        bucket = bins.setdefault(lower, {"n": 0, "wins": 0, "prob_sum": 0.0})
+        bucket["n"] += 1
+        bucket["wins"] += int(row["_system_win"])
+        bucket["prob_sum"] += probability
+    calibration = [{
+        "Probability band": f"{lower}–{lower + 5}%",
+        "Picks": bucket["n"],
+        "Average chance": bucket["prob_sum"] / bucket["n"],
+        "Actual hit rate": bucket["wins"] / bucket["n"],
+    } for lower, bucket in sorted(bins.items())]
     return {
         "n": n, "wins": wins, "losses": losses,
         "hit_rate": wins / n if n else None,
         "profit_units": profit,
         "roi": profit / n if n else None,
         "avg_prob": avg_prob, "brier": brier,
+        "calibration": calibration,
         "excluded": excluded,
         "sample_strength": ("not meaningful" if n < 30 else
                             "developing" if n < 100 else
