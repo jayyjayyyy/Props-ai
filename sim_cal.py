@@ -770,7 +770,7 @@ def report_lines(report):
         else:
             gaps = []
             if not row_ready:
-                gaps.append(f"~{max(need - have, 0):.0f} more eff. rows")
+                gaps.append(f"~{max(need - have, 0):.0f} more eff. rows to judge")
             if not game_ready:
                 gaps.append("game minimum not met")
             ready_bit = "; ".join(gaps)
