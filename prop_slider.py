@@ -702,6 +702,9 @@ def quote_html(q):
     """Midnight Pop card. Self-contained so the sim tab and research both match."""
     q = q if isinstance(q, dict) else {}
     stat = _esc(q.get("stat") or "Stat")
+    # Keep the exact threshold in the result card when users scroll or compare cards.
+    line = _num(q.get("line"))
+    line_label = f" · {fmt_num(line)}" if line is not None else ""
     if q.get("hit") is None:
         body = f'<div class="note">{_esc(q.get("label") or "This game hasn\'t been simulated yet.")}</div>'
     else:
@@ -738,7 +741,7 @@ def quote_html(q):
         '.pm-simline .note{color:#9BAAC2;font-size:12px;margin-top:8px;line-height:1.4}'
         '@media(min-width:800px){.pm-simline .tiles{grid-template-columns:repeat(4,minmax(0,1fr))}}'
         '</style>'
-        f'<section class="pm-simline"><h3>{_esc(q.get("title") or "Sim line")} · {stat}</h3>{body}</section>'
+        f'<section class="pm-simline"><h3>{_esc(q.get("title") or "Sim line")} · {stat}{line_label}</h3>{body}</section>'
     )
 
 
