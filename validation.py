@@ -175,9 +175,22 @@ def edge_realization(rows, min_n=100):
     return {"app": slope(xs, ys), "model": slope(mx, ys)}
 
 
+def _mean_ci(values):
+    """Normal 95% CI for paired row differences; descriptive, not cluster-adjusted."""
+    values = [float(v) for v in values if isinstance(v, (int, float)) and math.isfinite(v)]
+    n = len(values)
+    if n < 2:
+        return None
+    mean = sum(values) / n
+    variance = sum((v - mean) ** 2 for v in values) / (n - 1)
+    half = 1.96 * math.sqrt(variance / n)
+    return [round(mean - half, 4), round(mean + half, 4)]
+
+
 def market_comparison(rows):
     """Paired app vs no-vig market scoring on identical rows.
-    Negative deltas favor the app; positive deltas favor the market.
+    Negative deltas favor the app. Repeated picks from one event can make
+    the descriptive confidence intervals too narrow.
     """
     pairs = []
     for r in rows or []:
@@ -190,17 +203,36 @@ def market_comparison(rows):
         y = r.get("_y")
         if app_p is None or market_p is None or not _finite_prob_y(y):
             continue
-        pairs.append((app_p, market_p, float(y)))
+        y = float(y)
+        app_p = min(0.995, max(0.005, app_p))
+        market_p = min(0.995, max(0.005, market_p))
+        app_loss = -(y * math.log(app_p) + (1 - y) * math.log(1 - app_p))
+        market_loss = -(y * math.log(market_p) + (1 - y) * math.log(1 - market_p))
+        app_brier = (app_p - y) ** 2
+        market_brier = (market_p - y) ** 2
+        pairs.append((app_p, market_p, y, app_loss - market_loss, app_brier - market_brier))
     if not pairs:
         return {"n": 0, "app": metrics([]), "market": metrics([]),
-                "delta_log_loss": None, "delta_brier": None}
-    app = metrics([(p, y) for p, _, y in pairs])
-    market = metrics([(m, y) for _, m, y in pairs])
+                "delta_log_loss": None, "delta_brier": None,
+                "delta_log_loss_ci95": None, "delta_brier_ci95": None,
+                "evidence": "no paired market prices"}
+    app = metrics([(p, y) for p, _, y, _, _ in pairs])
+    market = metrics([(m, y) for _, m, y, _, _ in pairs])
+    delta_ll = sum(x[3] for x in pairs) / len(pairs)
+    delta_br = sum(x[4] for x in pairs) / len(pairs)
+    ll_ci = _mean_ci([x[3] for x in pairs])
+    br_ci = _mean_ci([x[4] for x in pairs])
+    evidence = "inconclusive"
+    if ll_ci and ll_ci[1] < 0 and br_ci and br_ci[1] < 0:
+        evidence = "app better on both metrics (descriptive CI)"
+    elif ll_ci and ll_ci[0] > 0 and br_ci and br_ci[0] > 0:
+        evidence = "market better on both metrics (descriptive CI)"
     return {"n": len(pairs), "app": app, "market": market,
-            "delta_log_loss": round(app["log_loss"] - market["log_loss"], 4),
-            "delta_brier": round(app["brier"] - market["brier"], 4),
+            "delta_log_loss": round(delta_ll, 4),
+            "delta_brier": round(delta_br, 4),
+            "delta_log_loss_ci95": ll_ci, "delta_brier_ci95": br_ci,
+            "evidence": evidence,
             "interpretation": "negative favors app; positive favors market"}
-
 def _group_metrics(rows, key_fn):
     groups = defaultdict(list)
     for r in rows:
@@ -378,10 +410,16 @@ def report_lines(report):
     ]
     market = report.get("market_comparison") or {}
     if market.get("n"):
+        ll_ci = market.get("delta_log_loss_ci95")
+        br_ci = market.get("delta_brier_ci95")
+        ci_text = (f" · paired 95% CI log-loss {ll_ci[0]:+.4f} to {ll_ci[1]:+.4f}; "
+                   f"Brier {br_ci[0]:+.4f} to {br_ci[1]:+.4f}"
+                   if ll_ci and br_ci else "")
         lines.append(
             f"Same-pick market benchmark (n={market['n']}): app minus market "
-            f"log-loss {market['delta_log_loss']:+.4f}, Brier {market['delta_brier']:+.4f} "
-            "(negative favors app)")
+            f"log-loss {market['delta_log_loss']:+.4f}, Brier {market['delta_brier']:+.4f}"
+            f"{ci_text} · {market.get('evidence', 'inconclusive')}")
+        lines.append("Paired CIs are descriptive; multiple props from one game can make them too narrow.")
     if report.get("selection_note"):
         lines.append(report["selection_note"])
     for v in ("PLAY", "HIGH", "BOARD"):
