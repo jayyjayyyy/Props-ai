@@ -171,11 +171,9 @@ def why_pick(r, limit=3):
         risk = ("No flags on this pick — the risk left is ordinary variance."
                 if effective_verdict(r) in ("PLAY", "HIGH")
                 else "It doesn't clear every check, so treat it as a lean, not a play.")
-    while len(uniq) < 3:
-        uniq.append("It cleared the app's checks for tonight." if len(uniq) == 0
-                    else "Recent form and matchup both back it." if len(uniq) == 1
-                    else "The price hasn't run away from the fair number.")
-    return {"reasons": uniq[:limit], "risk": risk}
+    # Show only reasons supported by this row. Padding to three made sparse
+    # cards claim matchup/form/price support even when those inputs were absent.
+    return {"reasons": uniq[:max(0, int(limit))], "risk": risk}
 
 
 def _fmt_odds(price):
