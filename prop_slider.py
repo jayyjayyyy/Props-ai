@@ -703,7 +703,14 @@ def quote_html(q):
             f'<div><small>{_esc(lab)}</small><b>{_esc(val)}</b></div>'
             for lab, val in tiles
         )
-        note_parts = [q.get("versus") or "", q.get("label") or ""]\n        interval = q.get("sampling_interval")\n        if isinstance(interval, (tuple, list)) and len(interval) == 2:\n            note_parts.append(\n                "Raw sim 95% sampling interval "\n                f"{interval[0] * 100:.1f}–{interval[1] * 100:.1f}% (sampling noise only; not model uncertainty)"\n            )\n        note = " · ".join(part for part in note_parts if part)
+        note_parts = [q.get("versus") or "", q.get("label") or ""]
+        interval = q.get("sampling_interval")
+        if isinstance(interval, (tuple, list)) and len(interval) == 2:
+            note_parts.append(
+                "Raw sim 95% sampling interval "
+                f"{interval[0] * 100:.1f}–{interval[1] * 100:.1f}% (sampling noise only; not model uncertainty)"
+            )
+        note = " · ".join(part for part in note_parts if part)
         body = f'<div class="tiles">{cells}</div><div class="note">{_esc(note)}</div>'
     return (
         '<style>'
