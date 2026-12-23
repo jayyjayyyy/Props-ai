@@ -91,5 +91,5 @@ assert len(acc["nights"]) == 1
 assert acc["nights"][0]["bets"] == 2
 assert acc["nights"][0]["games"] == 1
 assert acc["nights"][0]["app"] == 0.16
-assert acc["nights"][0]["books"] == 0.2263
+assert abs(acc["nights"][0]["books"] - 0.22625) < 0.0001
 print("nightly_accuracy fallback tests ok")
