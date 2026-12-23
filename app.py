@@ -7362,12 +7362,36 @@ def sim_sig(sport, D):
 
 
 def sim_memo(name, sig, fn):
-    k = f"memo_{name}"
-    m = st.session_state.get(k)
-    if isinstance(m, (list, tuple)) and len(m) >= 2 and m[0] == sig:
-        return m[1]
+    """Small session LRU for expensive simulator outputs.
+
+    Full-roster game results can contain 100k-run NumPy arrays. Keep only
+    four recent results overall, and only one full per-game result across
+    sports; switching leagues must not retain three full simulations.
+    """
+    cache = st.session_state.get("_sim_memo_cache")
+    if not isinstance(cache, dict):
+        cache = {}
+    k = str(name)
+    if k.startswith("sgplay_"):
+        # A full game simulation is the largest entry. The user is only
+        # viewing one game at a time, so discard the previous league/game.
+        for old_key in list(cache):
+            if old_key.startswith("sgplay_") and old_key != k:
+                cache.pop(old_key, None)
+    hit = cache.get(k)
+    if isinstance(hit, (list, tuple)) and len(hit) >= 2 and hit[0] == sig:
+        cache.pop(k, None)  # LRU touch
+        cache[k] = hit
+        st.session_state["_sim_memo_cache"] = cache
+        return hit[1]
     v = fn()
-    st.session_state[k] = (sig, v)
+    cache.pop(k, None)
+    cache[k] = (sig, v)
+    while len(cache) > 4:
+        cache.pop(next(iter(cache)))
+    st.session_state["_sim_memo_cache"] = cache
+    # Remove the legacy per-name keys left by older app sessions.
+    st.session_state.pop(f"memo_{name}", None)
     return v
 
 
@@ -8372,6 +8396,13 @@ if isinstance(_mem, dict) and _mem.get("action") == "evict":
     _memo = st.session_state.get("_memo")
     if isinstance(_memo, dict):
         _memo.clear()
+    # Session-state simulation and research caches are independent of
+    # core.cache(). They can retain NumPy trial arrays and large result sets.
+    st.session_state.pop("_sim_memo_cache", None)
+    st.session_state.pop("pm_sim_cache", None)
+    for _key in list(st.session_state.keys()):
+        if isinstance(_key, str) and _key.startswith("memo_"):
+            st.session_state.pop(_key, None)
     st.session_state.pop("board_fallback", None)
     _model_mod = __import__("sys").modules.get("model")
     if _model_mod is not None:
