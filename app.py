@@ -1777,7 +1777,8 @@ def pick_of_the_night_section(rows, tab, when_play=False):
     return top
 
 
-def show(picks, highlight, tab, limit=8, compact=False, rest_note=None, note=None):
+def show(picks, highlight, tab, limit=8, compact=False, rest_note=None, note=None,
+         adjust_lines=False, adjust_rows=None):
     """note: optional fn(row) -> HTML shown inside each card, under it (Close shots: what it missed)."""
     # Auto = compact: Justin is phone-only, so the default card is the
     # small-ring one with why/stats folded; Full is the explicit opt-in
@@ -1824,6 +1825,24 @@ def show(picks, highlight, tab, limit=8, compact=False, rest_note=None, note=Non
             st.markdown(card(r, highlight, compact,
                              score=scores.get((r.get("sport"), r.get("event_id")))),
                         unsafe_allow_html=True)
+            # The nightly shortlist is the fastest route to a prop. Put its
+            # line control on the same card, using the full board for the sim.
+            _sid = prop_slider.stat_id_for_market(r.get("market")) if adjust_lines else None
+            _adjust_rows = ui_guard.render_rows(adjust_rows) if _sid else []
+            _host = next((x for x in _adjust_rows
+                          if x.get("event_id") == r.get("event_id")
+                          and x.get("selection") == r.get("selection")
+                          and prop_slider.stat_id_for_market(x.get("market")) == _sid), r) if _sid else None
+            if _sid and _host:
+                _adj_tag = hashlib.sha1(f"{tab}|{k}".encode()).hexdigest()[:10]
+                with st.expander(f"🎚️ Adjust {r.get('market') or 'prop'} line", expanded=False):
+                    _prop_line_slider(
+                        lambda _stat_id, _rows=_adjust_rows, _row=_host:
+                            _dist_for_stat(_rows, _row, _stat_id, None, None, True),
+                        lambda _stat_id, _rows=_adjust_rows, _row=_host:
+                            _book_line_for(_rows, _row, _stat_id),
+                        f"bestprop_{_adj_tag}", sport=r.get("sport"),
+                        who=r.get("selection") or "")
             if note:
                 try:
                     _nh = note(r)
@@ -4149,7 +4168,8 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                      if due else
                      "🔄 Refresh tonight's board (already fresh — reload saved boards)")
     if best:
-        show(best, "gate", "b", limit=6, compact=True)
+        show(best, "gate", "b", limit=6, compact=True,
+             adjust_lines=True, adjust_rows=pool)
         st.caption("Open the game for the full breakdown: charts, every book's price, every line.")
         n_legs = ui_guard.int_slider(ui_prefs().get("parlay_legs"), 2, 6, 4)
         c1, c2, c3 = button_row("best_parlay", spec=[3, 3, 2])
