@@ -584,7 +584,7 @@ def kalshi_plus(row, sim_prob=None):
 
 def active_filter_count(league="All", window="L10", min_hit=0, grade="Any",
                         odds="Any", sort="Hit rate", favorites_only=False,
-                        query=""):
+                        venue="All", rest="All", query=""):
     """How many Explore filters differ from the defaults.
 
     The search box sits outside the Filters popover, so `query` is ignored.
@@ -604,6 +604,10 @@ def active_filter_count(league="All", window="L10", min_hit=0, grade="Any",
     if str(sort or "Hit rate") not in ("Hit rate", ""):
         n += 1
     if favorites_only:
+        n += 1
+    if str(venue or "All") not in ("All", ""):
+        n += 1
+    if str(rest or "All") not in ("All", ""):
         n += 1
     return n
 
@@ -688,7 +692,8 @@ def peer_compare_html(peers):
 
 def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
                  odds="Any", query="", favorites_only=False, names=None, sort="Hit rate",
-                 five_gate=False, confirmed=False, kalshi_ev=False, positive_ev=False):
+                 venue="All", rest="All", five_gate=False, confirmed=False,
+                 kalshi_ev=False, positive_ev=False):
     """Return prepared cards that pass the board filters, best match first.
 
     five_gate, confirmed, and kalshi_ev are the one-tap chips: all five gates
@@ -709,6 +714,30 @@ def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
             continue
         if favorites_only and who.strip().lower() not in names:
             continue
+        if venue != "All":
+            home = row.get("home") if isinstance(row.get("home"), bool) else row.get("is_home")
+            raw_venue = str(row.get("venue") or "").strip().lower()
+            is_home = home if isinstance(home, bool) else (raw_venue == "home" if raw_venue in ("home", "away") else None)
+            if is_home is None or (venue == "Home") != is_home:
+                continue
+        if rest != "All":
+            rest_days = _int(row.get("rest_days"))
+            if rest_days is None:
+                raw_rest = row.get("rest")
+                rest_days = _int(raw_rest) if isinstance(raw_rest, (int, float)) else None
+            if rest_days is None and ("back-to-back" in str(row.get("alerts") or "").lower()
+                                      or "b2b" in str(row.get("alerts") or "").lower()):
+                rest_days = 0
+            if rest_days is None:
+                continue
+            if rest == "0D" and rest_days > 0:
+                continue
+            if rest == "1D" and rest_days != 1:
+                continue
+            if rest == "2D" and rest_days != 2:
+                continue
+            if rest == "3D+" and rest_days < 3:
+                continue
         card = prepare(row, window=window if window in BOARD_WINDOWS else "L10")
         rate = card["hit"]["rate"]
         if min_hit and (rate is None or rate * 100.0 < float(min_hit)):
