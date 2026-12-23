@@ -1579,8 +1579,14 @@ def injuries(espn_path, team_keys):
     """team_keys: full team names for the game (or nicknames, or empty for every team)."""
     try:
         data = _injuries_raw(espn_path)
+        # An empty but valid report means no listed injuries. A missing or
+        # malformed payload means the provider did not give us a report at all.
+        # Keep those states distinct so a feed outage cannot become a clean bill
+        # of health and a fresh-looking injury timestamp.
+        if not isinstance(data, dict) or not isinstance(data.get("injuries"), list):
+            return None
         out = []
-        names = [t.get("displayName", "") for t in data.get("injuries", [])]
+        names = [t.get("displayName", "") for t in data.get("injuries", []) if isinstance(t, dict)]
         keep = set()
         for want in team_keys or ():
             # Exact full-name hits win; only fall back to the nickname when nothing matches in full.
@@ -1598,7 +1604,7 @@ def injuries(espn_path, team_keys):
         return out
     except Exception as _exc:
         log_fail("core", _exc)
-        return []
+        return None
 
 
 # ESPN scoreboards per (league, day). Grading looked up three days of
@@ -2938,16 +2944,38 @@ def trim_graded_boards(max_boards=200, now=None):
 EV_MIN, KELLY_FRAC, MAX_UNITS = 2.5, 0.25, 2.0
 GATES = ["Lineup", "Price", "Matchup", "Situation", "Risk"]
 OUT_WORDS = ("out", "doubtful", "suspen", "suspension", "injured reserve", "injury reserve", "inactive", "physically unable", "non-football injury", "pup", "nfi", "ir")
-PENDING_WORDS = ("questionable", "day-to-day", "game-time", "gtd")
+PENDING_WORDS = ("questionable", "day-to-day", "day to day", "game-time", "game time",
+                 "gtd", "pending", "doubtful")
 
 
 def status_kind(s):
-    s = (s or "").lower()
-    if any(w == s or s.startswith(w) for w in OUT_WORDS):
+    """Normalize an injury-feed status conservatively.
+
+    Known healthy/available labels are clear. Ruled-out labels block. Explicit
+    uncertainty and unfamiliar non-empty labels remain pending instead of
+    silently passing the lineup gate.
+    """
+    s = " ".join(str(s or "").strip().lower().replace("_", " ").replace("-", " ").split())
+    if not s:
+        return "ok"
+    if any(w == s or s.startswith(w + " ") for w in OUT_WORDS):
         return "out"
     if any(w in s for w in PENDING_WORDS):
         return "pending"
-    return "ok"
+    if s in ("active", "available", "healthy", "cleared", "full participation",
+             "no injury", "not listed", "probable", "probable to play"):
+        return "ok"
+    # New or provider-specific status labels should require a human/news check.
+    return "pending"
+
+
+def lineup_player_unavailable(lineup, player_key):
+    """True only when the confirmed lineup explicitly marks a player inactive/DNP."""
+    lineup = lineup if isinstance(lineup, dict) else {}
+    entry = lineup.get(player_key)
+    if not isinstance(entry, dict):
+        return False
+    return entry.get("active") is False or entry.get("did_not_play") is True
 
 
 def kalshi_max_cents(p, ev_min=None):
@@ -3117,9 +3145,11 @@ def one_book_edge(r, p, ev_min):
 def apply_checks(rows, sport, ctx, inj, min_prob):
     """Run every row through the 5 gates. Adds gates, verdict, units, risks and form."""
     espn = SPORTS[sport][1]
-    status = {pkey(i["player"]): i for i in inj}
+    injury_report_available = isinstance(inj, list)
+    inj_rows = inj if injury_report_available else []
+    status = {pkey(i["player"]): i for i in inj_rows}
     by_team = defaultdict(list)
-    for i in inj:
+    for i in inj_rows:
         by_team[tkey(i["team"])].append(i)
     idx = {eid: player_index(espn, ctx.get(eid, {})) for eid in {r["event_id"] for r in rows}}
     # Game logs: every player with a prop, plus teammates who are out or questionable
@@ -3130,7 +3160,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         if r["market"] not in TEAM_MARKETS and pkey(r["selection"]) in ix:
             need.add(ix[pkey(r["selection"])][0])
     for eid, ix in idx.items():
-        for i in inj:
+        for i in inj_rows:
             if status_kind(i["status"]) != "ok" and pkey(i["player"]) in ix:
                 need.add(ix[pkey(i["player"])][0])
     logs = fetch_logs(espn, need) if need else {}
@@ -3364,7 +3394,9 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
 
         # 1. Lineup / injuries
         if team_mk:
-            if sport == "NHL" and sum(1 for v in (c.get("probable_status") or {}).values()
+            if not injury_report_available:
+                gates["Lineup"] = ("pending", "Injury report unavailable — verify lineup news before playing")
+            elif sport == "NHL" and sum(1 for v in (c.get("probable_status") or {}).values()
                                       if v == "confirmed") < 2:
                 gates["Lineup"] = ("pending", "Starting goalies not confirmed yet")
             elif quest:
@@ -3377,10 +3409,12 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             kind = status_kind(s_["status"]) if s_ else "ok"
             if kind == "out":
                 gates["Lineup"] = ("fail", f"Listed {s_['status']}")
+            elif lineup_player_unavailable(c.get("lineup"), pkey(r["selection"])):
+                gates["Lineup"] = ("fail", "Inactive / did not play in confirmed lineup")
+            elif not injury_report_available:
+                gates["Lineup"] = ("pending", "Injury report unavailable — verify player status before playing")
             elif kind == "pending":
                 gates["Lineup"] = ("pending", f"{s_['status']}: {s_['detail'] or 'waiting on news'}")
-            elif (c.get("lineup") or {}).get(pkey(r["selection"]), {}).get("active") is False:
-                gates["Lineup"] = ("fail", "Inactive in confirmed lineup")
             elif r["market"] == "Saves" and not any(
                     pkey(x) == pkey(r["selection"]) and
                     (c.get("probable_status") or {}).get(tk) == "confirmed"
@@ -4937,7 +4971,7 @@ GATE_ICON = {"pass": "✅", "fail": "❌", "pending": "⏳", "caution": "⚠️"
 
 # ---------- scan ----------
 def add_flags(rows, inj, ctx):
-    status = {pkey(i["player"]): i["status"] for i in inj}
+    status = {pkey(i["player"]): i["status"] for i in (inj if isinstance(inj, list) else [])}
     for r in rows:
         flags = []
         s = status.get(pkey(r["player/team"]))
@@ -6865,7 +6899,7 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
         r["_board_pulled_at"] = pulled_now
         # Injury list is cached <=15m in core.injuries; stamp pull time so the
         # 60m PLAY cap is absolute rather than relative.
-        r["_injury_at"] = pulled_now
+        r["_injury_at"] = pulled_now if isinstance(inj, list) else None
     _snap = line_moves([r for r in rows if not r.get("alt")]) or {}
     add_flags(rows, inj, ctx)
     add_recent([r for r in rows if r["market"] in TEAM_MARKETS], sport, ctx)
