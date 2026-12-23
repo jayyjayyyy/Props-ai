@@ -24,6 +24,18 @@ def test_line_bounds_leave_room_for_a_thumb():
     assert snapped in (27.0, 27.5)
 
 
+def test_each_player_card_has_its_own_sim_slider_anchored_to_main_lines():
+    app = _src("app.py")
+    game = app[app.index("def game_view("):app.index("def _boards_fetch(")]
+    assert 'for i, (n, rs) in enumerate(shown):' in game
+    assert 'st.expander("🎚️ Adjust this player\'s prop line"' in game
+    assert 'f"{gv.get(\'id\')}|{n}"' in game
+    assert 'if _r.get("alt"):' in game
+    assert 'continue' in game[game.index('if _r.get("alt"):'):game.index('_sid = prop_slider.stat_id_for_market')]
+    assert "_dist_for_stat(rows, _host, _stat_id, None, None, True)" in game
+    assert "_prop_line_slider(" in game and 'sport=gv.get("sport"), who=n' in game
+
+
 def test_sample_rows_stay_marked_and_live_mode_stays_off():
     import core
     import demo_board
