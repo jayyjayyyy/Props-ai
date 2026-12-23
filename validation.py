@@ -376,6 +376,12 @@ def report_lines(report):
         f"Walk-forward: {o['n']} scored · ECE {o['ece']} · log-loss {o['log_loss']} · Brier {o['brier']}",
         f"Frozen newest slice: {f['n']} · ECE {f['ece']} · log-loss {f['log_loss']} · Brier {f['brier']}",
     ]
+    market = report.get("market_comparison") or {}
+    if market.get("n"):
+        lines.append(
+            f"Same-pick market benchmark (n={market['n']}): app minus market "
+            f"log-loss {market['delta_log_loss']:+.4f}, Brier {market['delta_brier']:+.4f} "
+            "(negative favors app)")
     if report.get("selection_note"):
         lines.append(report["selection_note"])
     for v in ("PLAY", "HIGH", "BOARD"):
