@@ -422,3 +422,12 @@ def test_quote_card_keeps_the_selected_threshold_in_its_heading():
     # Missing estimates still retain the selected line for context.
     missing = ps.quote({"kind": "none"}, 24.5, stat="Points")
     assert "Sim line · Points · 24.5" in ps.quote_html(missing)
+
+
+def test_quote_card_labels_estimated_chance_and_model_fair_odds_clearly():
+    q = ps.quote({"kind": "summary", "median": 20, "prob": 55,
+                  "side": "Over", "anchor": 19.5}, 19.5, stat="Points")
+    html = ps.quote_html(q)
+    assert "Estimated Over chance" in html
+    assert "Model fair odds" in html
+    assert "Over 19.5" not in html
