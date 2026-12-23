@@ -3726,6 +3726,13 @@ VIEW_OPTS = ["All", "🔥 + ✅", "✅ only"]
 VIEW_LABEL = {"All": "All bets", "🔥 + ✅": "🔥 60%+ and ✅", "✅ only": "✅ Plays"}   # what the chips say
 
 
+def _clear_board_filters(pills_key, search_key):
+    """Reset only the current game-board filters; keep sport and other settings."""
+    st.session_state["view"] = "All"
+    st.session_state[pills_key] = []
+    st.session_state[search_key] = ""
+
+
 def openers_button(gv, min_prob):
     cfg = st.session_state.get("pull_cfg")
     cfg = cfg if isinstance(cfg, dict) else {}
@@ -3849,11 +3856,16 @@ def game_view(gv, min_prob):
     present += sorted(present_set - set(present))
     pills_key = f"pills_{gv.get('id') or 'game'}"
     ui_guard.repair_choices_state(st.session_state, pills_key, present)
+    search_key = f"player_search_{gv.get('id') or 'game'}"
     with st.expander("Filters — markets and player", expanded=False):
+        st.button("↺ Clear filters", key=f"clear_board_filters_{gv.get('id') or 'game'}",
+                  on_click=_clear_board_filters, args=(pills_key, search_key),
+                  width="stretch", help="Reset the show mode, selected markets, and player search.")
         with st.container(key="nav_markets"):  # market chips: one swipeable row on phones
             picked = st.pills("Markets", present, selection_mode="multi", key=pills_key,
                               label_visibility="collapsed") or []
-        search = st.text_input("Find a player", placeholder="🔎 Find a player", label_visibility="collapsed")
+        search = st.text_input("Find a player", placeholder="🔎 Find a player",
+                               label_visibility="collapsed", key=search_key)
     keep = lambda r: (not picked or r["market"] in picked) and \
         (view != "🔥 + ✅" or r.get("verdict") in ("PLAY", "HIGH")) and (view != "✅ only" or r.get("verdict") == "PLAY")
 
@@ -3924,6 +3936,7 @@ def game_view(gv, min_prob):
         best_verdict(kv[1]),
         -max((r["prob"] for r in kv[1]), default=0)))
     items = [kv for kv in items if not search or search.lower() in kv[0].lower()]
+    st.caption(f"{len(items)} players · {sum(len(v) for _, v in items)} props match the current filters.")
     if items:
         shown, total = ui_guard.cap_rows(items, ui_guard.MAX_PLAYER_BLOCKS)
         if total > len(shown):
