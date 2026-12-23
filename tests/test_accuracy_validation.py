@@ -36,6 +36,8 @@ def test_walk_forward_frozen_and_groups():
     assert comparison["n"] > 0
     assert comparison["app"]["n"] == comparison["market"]["n"] == comparison["n"]
     assert comparison["delta_log_loss"] is not None
+    assert rep["frozen_market_comparison"]["n"] > 0
+    assert any("Frozen newest-slice market check" in line for line in validation.report_lines(rep))
     assert set(rep["market_by_sport"]) == {"NBA", "NFL"}
     assert rep["market_by_market"]
     assert validation.report_lines(rep)
