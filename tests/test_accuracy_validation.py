@@ -31,6 +31,13 @@ def test_walk_forward_frozen_and_groups():
     assert rep["overall"]["log_loss"] is not None
     assert set(rep["by_sport"]) == {"NBA", "NFL"}
     assert rep["by_market"] and rep["by_price_bucket"]
+    # App and market are scored on the same held-out rows, not separate samples.
+    comparison = rep["market_comparison"]
+    assert comparison["n"] > 0
+    assert comparison["app"]["n"] == comparison["market"]["n"] == comparison["n"]
+    assert comparison["delta_log_loss"] is not None
+    assert set(rep["market_by_sport"]) == {"NBA", "NFL"}
+    assert rep["market_by_market"]
     assert validation.report_lines(rep)
 
 
