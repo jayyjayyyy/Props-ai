@@ -270,3 +270,15 @@ def test_a_lines_model_breakdown_shows_once_not_on_both_sides():
     out = note({"model": {"prob": 41.6}}, {"side": "Over"})
     assert "Stats model 42%" in out and "Over 24.5" in out
     assert note({"model": None}, None) == ""
+
+
+def test_board_filters_have_a_one_tap_reset_and_visible_result_count():
+    app = _src("app.py")
+    assert "def _clear_board_filters(pills_key, search_key):" in app
+    reset = app[app.index("def _clear_board_filters("):app.index("def openers_button(")]
+    assert 'st.session_state["view"] = "All"' in reset
+    assert 'st.session_state[pills_key] = []' in reset
+    assert 'st.session_state[search_key] = ""' in reset
+    assert 'on_click=_clear_board_filters, args=(pills_key, search_key)' in app
+    assert 'key=search_key' in app
+    assert 'props match the current filters.' in app
