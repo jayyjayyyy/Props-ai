@@ -130,6 +130,17 @@ def test_sim_memo_is_bounded_and_replaces_old_full_game_results():
     assert 'st.session_state["_sim_memo_cache"] = cache' in block
 
 
+def test_explore_distinguishes_missing_data_from_filters():
+    src = open(os.path.join(ROOT, "app.py")).read()
+    start = src.index("def _pm_board(")
+    end = src.index("\ndef _pm_nudge_line", start)
+    block = src[start:end]
+    assert '"No prop data loaded"' in block
+    assert '"No props match these filters"' in block
+    assert "haven't loaded yet" in block
+    assert "not that every bet is a bad bet" in block
+
+
 def test_board_fallback_cap_functional():
     import appearance
     fb = appearance.BoardFallback()
