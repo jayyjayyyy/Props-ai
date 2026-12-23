@@ -2941,8 +2941,11 @@ def system_builder_tab():
         st.info("No graded picks match these rules. Widen the filters or use a longer history window.")
     skipped = sum(excluded.values())
     st.caption(f"Data quality: {len(usable):,} eligible historical picks · "
-               f"{skipped:,} excluded (missing timestamps/outcomes/prices or recorded after tip). "
-               "This first version tests your saved picks, not every possible player prop in past seasons.")
+               f"{excluded.get('push', 0):,} pushes/ties and {excluded.get('void', 0):,} void/refunds "
+               f"excluded from win rate and ROI · "
+               f"{skipped - excluded.get('push', 0) - excluded.get('void', 0):,} other rows "
+               "excluded for missing timestamps/outcomes/prices or recorded after tip. "
+               "This tests your saved picks, not every possible player prop in past seasons.")
 
 def track_record():
     # Rarely used: folded so the record itself is the first thing on the page.
