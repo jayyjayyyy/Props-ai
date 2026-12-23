@@ -63,3 +63,15 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
     print("system builder tests passed")
+
+
+def test_calibration_buckets_compare_expected_and_actual_rates():
+    rows = [row(1, "win", prob=62), row(2, "loss", prob=64),
+            row(3, "win", prob=72)]
+    out = sb.evaluate(rows, now=NOW)
+    assert out["calibration"] == [
+        {"Probability band": "60–65%", "Picks": 2,
+         "Average chance": 0.63, "Actual hit rate": 0.5},
+        {"Probability band": "70–75%", "Picks": 1,
+         "Average chance": 0.72, "Actual hit rate": 1.0},
+    ]
