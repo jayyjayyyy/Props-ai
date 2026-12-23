@@ -347,6 +347,28 @@ def test_sim_cal_adoption_margin_clusters_correlated_rows_by_game():
     assert game_margin > row_margin, (row_margin, game_margin)
 
 
+def test_sim_cal_report_explains_game_and_effective_row_readiness():
+    report = {
+        "samples": 1200, "raw_samples": 900, "adopted_buckets": [],
+        "buckets": {
+            "pts": {
+                "n_eff": 400, "train_eff": 280, "holdout_eff": 120,
+                "train_games": 20, "holdout_games": 8,
+                "reason": "need 30 distinct training games / 12 held-out games",
+                "direct": {
+                    "train_games": 19, "holdout_games": 7,
+                    "reason": "direct refit needs more independent games",
+                },
+            }
+        },
+    }
+    lines = sim_cal.report_lines(report)
+    assert "30 train / 12 holdout games" in lines[0]
+    assert "games 20/30 train, 8/12 holdout" in lines[1]
+    assert "game minimum not met" in lines[1]
+    assert "direct games 19/30 train, 7/12 holdout" in lines[2]
+
+
 if __name__ == "__main__":
     for name, fn in sorted(list(globals().items())):
         if name.startswith("test_") and callable(fn):
