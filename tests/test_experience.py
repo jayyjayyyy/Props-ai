@@ -74,3 +74,22 @@ bets = [{"sport": "NHL", "market": "Shots", "result": "loss", "stake": 10, "pric
 t = ex.tendencies(bets)
 assert "bleeding" in t["by_market"][0]["read"] and t["by_market"][0]["roi"] == -1.0
 print("test_experience ok")
+
+
+# Nightly accuracy: SQL NULLs and alternate saved market fields must not
+# silently drop otherwise scoreable paired rows.
+night = "2026-12-22T23:00:00+00:00"
+acc = ex.nightly_accuracy([
+    {"result": "hit", "prob_db": None, "prob": 60, "market_prob": None,
+     "prob_market": 55, "commence_time": night},
+    {"result": "loss", "prob_db": 0.40, "prob": 99, "market_prob": None,
+     "book_probs": {"_meta_consensus_prob": 0.50}, "commence_time": night},
+    # Missing both market and app probability: correctly excluded.
+    {"result": "win", "prob_db": None, "prob": None, "commence_time": night},
+])
+assert len(acc["nights"]) == 1
+assert acc["nights"][0]["bets"] == 2
+assert acc["nights"][0]["games"] == 1
+assert acc["nights"][0]["app"] == 0.16
+assert acc["nights"][0]["books"] == 0.2263
+print("nightly_accuracy fallback tests ok")
