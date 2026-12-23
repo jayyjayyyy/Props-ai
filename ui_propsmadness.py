@@ -1763,8 +1763,9 @@ def line_movement_html(row):
         parts.append(f'<div><small>Move speed</small><b>{velocity:+.1f} pp/hr</b><span>Recent market pace</span></div>')
     detail = esc(row.get("move") or "")
     count_txt = f'{count} saved snapshots' if count else 'Snapshot count unavailable'
+    context = f'{detail} · {esc(count_txt)}' if detail else esc(count_txt)
     return (f'<div class="pm-line-move"><div class="pm-line-move-grid">{"".join(parts)}</div>'
-            f'<small>{detail or esc(count_txt)} · {esc(count_txt)}</small>'
+            f'<small>{context}</small>'
             '<p>pp = percentage points in the market’s fair chance for this side; it is not a change in the player’s stat line.</p></div>')
 
 
