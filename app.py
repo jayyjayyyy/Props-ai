@@ -3303,7 +3303,8 @@ def track_record():
                         ll_ci = item.get("delta_log_loss_ci95")
                         br_ci = item.get("delta_brier_ci95")
                         rows.append({
-                            "Group": group, "Paired n": item.get("n"),
+                            "Group": group, "Paired rows": item.get("n"),
+                            "Games": item.get("games", 0),
                             "Δ log-loss": item.get("delta_log_loss"),
                             "Δ Brier": item.get("delta_brier"),
                             "Log-loss 95% CI": (f"{ll_ci[0]:+.3f} to {ll_ci[1]:+.3f}"
@@ -3311,10 +3312,10 @@ def track_record():
                             "Brier 95% CI": (f"{br_ci[0]:+.3f} to {br_ci[1]:+.3f}"
                                              if isinstance(br_ci, (list, tuple)) and len(br_ci) == 2 else "—"),
                             "Evidence": item.get("evidence", "inconclusive"),
-                            "Sample": "Low" if item.get("n", 0) < 50 else "—"
+                            "Sample": "Low" if item.get("games", 0) < 30 else "—"
                         })
                     if rows:
-                        st.caption(title + " · negative deltas favor the app")
+                        st.caption(title + " · negative deltas favor the app · intervals are clustered by game")
                         st.dataframe(_pd().DataFrame(rows), hide_index=True, width="stretch")
             except Exception as e:
                 st.caption(f"Validation unavailable: {redact(e)}")
