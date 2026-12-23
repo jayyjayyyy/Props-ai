@@ -568,3 +568,14 @@ def test_best_ev_sort_orders_highest_positive_ev_first():
     ]
     cards = pm.filter_board(rows, sort="Best EV")
     assert [c["row"]["selection"] for c in cards] == ["High EV", "Low EV"]
+
+
+def test_rest_filter_parses_numeric_strings_and_rejects_invalid_negative_days():
+    rows = [
+        {"selection": "String rest", "sport": "NBA", "rest": "2", "market": "Points",
+         "side": "Over", "point": 10, "prob": 60, "l10_marks": ["hit"] * 8 + ["miss"] * 2},
+        {"selection": "Bad rest", "sport": "NBA", "rest_days": -1, "market": "Points",
+         "side": "Over", "point": 10, "prob": 60, "l10_marks": ["hit"] * 8 + ["miss"] * 2},
+    ]
+    cards = pm.filter_board(rows, rest="2D")
+    assert [c["row"]["selection"] for c in cards] == ["String rest"]
