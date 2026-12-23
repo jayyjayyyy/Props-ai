@@ -200,6 +200,22 @@ def test_adjusted_line_does_not_borrow_the_posted_quote():
     assert "pts" in loud and "EV" in loud
 
 
+def test_sportsbook_price_shopping_uses_valid_same_line_quotes():
+    row = {
+        "price": -110, "book": "FanDuel", "ev": 4.2,
+        "prices": {"FanDuel": -110, "DraftKings": -105,
+                   "BetMGM": "+102", "BadFeed": -50, "NaNBook": "nan"},
+    }
+    quotes = pm.sportsbook_price_rows(row)
+    assert [q["book"] for q in quotes] == ["BetMGM", "DraftKings", "FanDuel"]
+    html = pm.prices_html(row, sim_prob=60)
+    assert "Compare books · same line" in html
+    assert html.index("BetMGM") < html.index("DraftKings") < html.index("FanDuel")
+    assert "BEST" in html and "BadFeed" not in html and "NaNBook" not in html
+    assert pm.sportsbook_price_rows({"prices": []}) == []
+    assert "Price vs sim" in pm.prices_html({"price": -110}, sim_prob=55)
+
+
 def test_nhl_goalie_badges_confirmed_probable_and_ir():
     rows = pm.sample_slate()
     mcdavid = next(r for r in rows if r["selection"] == "Connor McDavid")
