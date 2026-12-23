@@ -378,3 +378,34 @@ def test_research_slider_is_wired_without_touching_the_simulator():
     assert 'sport == "MLB"' in sim and "mlb_props" in sim and '"sim": None' in sim
     assert "_capture_sim_run" in sim
     assert "bsim/" not in open(os.path.join(root, "prop_slider.py"), encoding="utf-8").read()
+
+
+
+def test_wilson_sampling_interval_is_valid_and_excludes_pushes():
+    # One thousand wins, 8,000 losses, and 1,000 pushes: pushes are excluded.
+    interval = ps.wilson_interval(1000, 9000)
+    assert interval and interval[0] < 1000 / 9000 < interval[1]
+    assert interval[0] > 0.08 and interval[1] < 0.15
+    assert ps.wilson_interval(0, 100)[0] == 0
+    assert ps.wilson_interval(100, 100)[1] == 1
+    assert ps.wilson_interval(1, 0) is None
+    assert ps.wilson_interval(2, 1) is None
+
+
+def test_quote_exposes_raw_sampling_interval_separately_from_calibrated_chance():
+    dist = ps.pack_counts([1] * 600 + [0] * 400)
+    dist["key"] = "pts"
+    q = ps.quote(dist, 0.5, calibrate=lambda p, _key: min(0.99, p + 0.05))
+    assert q["hit"] == 0.65
+    lo, hi = q["sampling_interval"]
+    assert lo < 0.60 < hi
+    html = ps.quote_html(q)
+    assert "Raw sim 95% sampling interval" in html
+    assert "sampling noise only; not model uncertainty" in html
+
+
+def test_summary_quotes_do_not_claim_a_monte_carlo_interval():
+    q = ps.quote({"kind": "summary", "median": 20, "prob": 55,
+                  "side": "Over", "anchor": 19.5}, 19.5)
+    assert q["sampling_interval"] is None
+    assert "Raw sim 95% sampling interval" not in ps.quote_html(q)
