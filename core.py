@@ -2937,7 +2937,7 @@ def trim_graded_boards(max_boards=200, now=None):
 # 5 Risk    - devil's-advocate list + 0.25x Kelly sizing, capped at 2 units
 EV_MIN, KELLY_FRAC, MAX_UNITS = 2.5, 0.25, 2.0
 GATES = ["Lineup", "Price", "Matchup", "Situation", "Risk"]
-OUT_WORDS = ("out", "doubtful", "suspen", "injured reserve", "ir")
+OUT_WORDS = ("out", "doubtful", "suspen", "suspension", "injured reserve", "injury reserve", "inactive", "physically unable", "non-football injury", "pup", "nfi", "ir")
 PENDING_WORDS = ("questionable", "day-to-day", "game-time", "gtd")
 
 
