@@ -1240,6 +1240,7 @@ def card(r, highlight, compact=False, score=None):
         detail_bits = (stat_strip(r) + extra + why_html(r, nested=False) + line_shop_html(r)
                        + gates_why_html(r) + history_chart(r)
                        + model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))
+                       + bars_html(r)
                        + ui_panels.options_html(r, limit=None) + books_html(r))
         return H(f"""<div class="tk tk-compact v-{vcls}{sample_cls}{' tc' if tv else ''}" style="{tv}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{gm} · {when}</span>{sample_badge}{pill}</div>
@@ -2905,6 +2906,25 @@ def system_builder_tab():
         st.caption(f"Sample: {report['sample_strength']} · "
                    f"Average recorded chance: {avg_prob:.1%} · "
                    f"Brier score: {brier:.4f} (lower is better)")
+        holdout = report.get("holdout") or {}
+        st.subheader("🧪 Out-of-sample check")
+        if holdout.get("available"):
+            train, test = holdout["train"], holdout["test"]
+            st.caption(f"{holdout['split']} · test window: "
+                       f"{str(holdout['test_start'])[:10]} to "
+                       f"{str(holdout['test_end'])[:10]}")
+            h1, h2, h3 = st.columns(3)
+            h1.metric("Earlier sample", f"{train['wins']}-{train['losses']}",
+                      f"{train['hit_rate']:.1%} hit rate")
+            h2.metric("Later holdout", f"{test['wins']}-{test['losses']}",
+                      f"{test['hit_rate']:.1%} hit rate")
+            h3.metric("Holdout ROI", f"{test['roi']:+.1%}",
+                      f"Brier {test['brier']:.3f}")
+            st.caption("The later sample is held out chronologically by game start. "
+                       "It is a reality check, not proof of future performance; "
+                       "small holdouts remain noisy.")
+        else:
+            st.info(f"Out-of-sample check unavailable: {holdout.get('reason', 'Not enough data.')}")
         if report.get("calibration"):
             calibration_rows = [{
                 "Probability band": bucket["Probability band"],
@@ -2941,8 +2961,11 @@ def system_builder_tab():
         st.info("No graded picks match these rules. Widen the filters or use a longer history window.")
     skipped = sum(excluded.values())
     st.caption(f"Data quality: {len(usable):,} eligible historical picks · "
-               f"{skipped:,} excluded (missing timestamps/outcomes/prices or recorded after tip). "
-               "This first version tests your saved picks, not every possible player prop in past seasons.")
+               f"{excluded.get('push', 0):,} pushes/ties and {excluded.get('void', 0):,} void/refunds "
+               f"excluded from win rate and ROI · "
+               f"{skipped - excluded.get('push', 0) - excluded.get('void', 0):,} other rows "
+               "excluded for missing timestamps/outcomes/prices or recorded after tip. "
+               "This tests your saved picks, not every possible player prop in past seasons.")
 
 def track_record():
     # Rarely used: folded so the record itself is the first thing on the page.

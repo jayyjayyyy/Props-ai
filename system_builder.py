@@ -48,11 +48,22 @@ def _parse_time(value):
 def point_in_time(rows):
     """Keep graded rows with a recorded pre-tip board timestamp and price."""
     usable, excluded = [], {"missing_timestamp": 0, "post_tip": 0,
-                            "missing_price": 0, "missing_outcome": 0}
+                            "missing_price": 0, "missing_outcome": 0,
+                            "push": 0, "void": 0}
     for row in rows or []:
         if not isinstance(row, dict):
             continue
         result = str(row.get("result") or "").lower()
+        # Pushes/ties and void/refunded picks are not wins or losses. Keep
+        # them visible as their own exclusions instead of quietly counting
+        # them as losses or as malformed outcomes.
+        if result in ("push", "tie", "tied"):
+            excluded["push"] += 1
+            continue
+        if result in ("void", "refund", "refunded", "cancelled", "canceled",
+                      "no_action", "no action"):
+            excluded["void"] += 1
+            continue
         if result not in ("win", "loss", "hit", "miss"):
             excluded["missing_outcome"] += 1
             continue
@@ -123,7 +134,45 @@ def evaluate(rows, sport="All", market="All", verdict="All", side="All",
         "Average chance": bucket["prob_sum"] / bucket["n"],
         "Actual hit rate": bucket["wins"] / bucket["n"],
     } for lower, bucket in sorted(bins.items())]
+    # Chronological holdout: group by game start so picks from the same
+    # event can never leak across the train/test boundary. This is a
+    # descriptive check on already-recorded probabilities, not model training.
+    game_starts = sorted({str(r.get("commence_time") or "") for r, _p in matched})
+    holdout = {"available": False, "reason": "Need at least 10 distinct game start times "
+                              "and 10 eligible picks for a chronological holdout."}
+    if len(game_starts) >= 10:
+        split_at = max(1, min(len(game_starts) - 1,
+                              int(math.floor(len(game_starts) * 0.70))))
+        train_starts = set(game_starts[:split_at])
+        train = [(r, p) for r, p in matched
+                 if str(r.get("commence_time") or "") in train_starts]
+        test = [(r, p) for r, p in matched
+                if str(r.get("commence_time") or "") not in train_starts]
+        if len(train) >= 5 and len(test) >= 5:
+            def holdout_metrics(items):
+                count = len(items)
+                won = sum(int(r["_system_win"]) for r, _p in items)
+                units = sum((r["_system_odds"] - 1.0) if r["_system_win"] else -1.0
+                            for r, _p in items)
+                score = sum((p - (1.0 if r["_system_win"] else 0.0)) ** 2
+                            for r, p in items) / count
+                return {"n": count, "wins": won, "losses": count - won,
+                        "hit_rate": won / count, "roi": units / count,
+                        "brier": score}
+            holdout = {
+                "available": True,
+                "split": "Chronological 70/30 by distinct game start",
+                "train": holdout_metrics(train),
+                "test": holdout_metrics(test),
+                "test_start": game_starts[split_at],
+                "test_end": game_starts[-1],
+            }
+        else:
+            holdout = {"available": False,
+                       "reason": "The chronological split needs at least 5 picks "
+                                 "in both the earlier and later samples."}
     return {
+        "holdout": holdout,
         "n": n, "wins": wins, "losses": losses,
         "hit_rate": wins / n if n else None,
         "profit_units": profit,
