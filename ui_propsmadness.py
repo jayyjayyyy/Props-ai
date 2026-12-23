@@ -674,14 +674,14 @@ def peer_compare_html(peers):
         grade = esc(p.get("grade") or "—")
         name = esc(item.get("name") or "Player")
         cards.append(
-            '<div class="pm-peer-row">'
-            f'<b>{name}</b><span>{esc(line_text)} line</span>'
+            '<div class="pm-peer-row" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:10px 0;border-bottom:1px solid rgba(128,128,128,.22);font-size:13px">'
+            f'<b style="flex:1 1 100%">{name}</b><span>{esc(line_text)} line</span>'
             f'<span>{esc(hit_text)}</span><span>{grade} grade</span>'
             f'<span>{esc(sim_text)} sim</span></div>')
     if not cards:
         return ""
-    return ('<div class="pm-peer-list">'
-            '<div class="pm-peer-head">Other players · same game and market</div>'
+    return ('<div class="pm-peer-list" style="margin:8px 0">'
+            '<div class="pm-peer-head" style="font-weight:650;padding-bottom:6px">Other players · same game and market</div>'
             + "".join(cards) + '</div>')
 
 
