@@ -77,6 +77,23 @@ def _when(row):
     return str(row.get("commence_time") or row.get("game_date") or "")
 
 
+def _event_key(row, index=None):
+    """Stable game grouping, with conservative fallbacks when event_id is absent."""
+    sport = str(row.get("sport") or row.get("league") or "")
+    event_id = row.get("event_id")
+    if event_id not in (None, ""):
+        return sport, "id", str(event_id)
+    start = _when(row)
+    matchup = row.get("game") or row.get("matchup") or row.get("event_name")
+    if not matchup:
+        away, home = row.get("away_team"), row.get("home_team")
+        if away and home:
+            matchup = f"{away} @ {home}"
+    if start:
+        return sport, "time", start, str(matchup or "")
+    return sport, "row", str(index if index is not None else id(row))
+
+
 def prepare(rows):
     """(usable rows sorted by time, leakage_dropped, unusable_dropped).
     A row is usable only with an outcome and at least one model prob;
@@ -93,7 +110,7 @@ def prepare(rows):
             leakage += 1
             continue
         usable.append({**r, "_y": y, "_probs": probs, "_when": _when(r)})
-    usable.sort(key=lambda r: (r["_when"], str(r.get("event_id") or "")))
+    usable.sort(key=lambda r: (r["_when"], _event_key(r)))
     return usable, leakage, dropped
 
 
@@ -131,17 +148,37 @@ def blend_prob(challenger, market, weight):
 
 
 def fit_blend_weight(train_rows):
-    """Grid-search the challenger weight on TRAIN rows only."""
-    pairs = [(r["_probs"]["challenger"], r["_probs"]["market"], r["_y"])
-             for r in train_rows
-             if r["_probs"]["challenger"] is not None
-             and r["_probs"]["market"] is not None]
-    if len(pairs) < 30:
+    """Grid-search challenger weight on TRAIN rows, giving each game equal weight.
+
+    A game with 40 player props must not count as 40 independent examples
+    against a game with one prop. Require 30 distinct game groups before
+    learning a weight; repeated rows from one event cannot satisfy that
+    minimum or dominate the objective.
+    """
+    groups = defaultdict(list)
+    for i, r in enumerate(train_rows or []):
+        probs = r.get("_probs") if isinstance(r, dict) else None
+        if not isinstance(probs, dict):
+            continue
+        c, m, y = probs.get("challenger"), probs.get("market"), r.get("_y")
+        if c is None or m is None or y not in (0, 1, 0.0, 1.0):
+            continue
+        groups[_event_key(r, i)].append((c, m, float(y)))
+    if len(groups) < 30:
         return 0.5
     best_w, best_ll = 0.5, None
     for i in range(21):
         w = i / 20
-        ll = metrics([(blend_prob(c, m, w), y) for c, m, y in pairs])["log_loss"]
+        # Average within each game first, then across games. This avoids
+        # treating a dense board as dozens of independent game outcomes.
+        game_losses = []
+        for pairs in groups.values():
+            losses = []
+            for c, m, y in pairs:
+                p = min(0.995, max(0.005, blend_prob(c, m, w)))
+                losses.append(-(y * math.log(p) + (1 - y) * math.log(1 - p)))
+            game_losses.append(sum(losses) / len(losses))
+        ll = sum(game_losses) / len(game_losses)
         if best_ll is None or ll < best_ll:
             best_w, best_ll = w, ll
     return best_w
@@ -156,8 +193,7 @@ def fold_edges(rows, folds):
     first = max(20, n // (folds + 1))
 
     def snap(i):
-        while 0 < i < n and rows[i].get("event_id") \
-                and rows[i].get("event_id") == rows[i - 1].get("event_id"):
+        while 0 < i < n and _event_key(rows[i], i) == _event_key(rows[i - 1], i - 1):
             i += 1
         return i
 
@@ -181,7 +217,7 @@ def walk_forward(rows, folds=4):
         train, test = data[:edges[i]], data[edges[i]:edges[i + 1]]
         if not test:
             continue
-        test_games.update(r.get("event_id") or f"row{id(r)}" for r in test)
+        test_games.update(_event_key(r, j) for j, r in enumerate(test))
         # Leakage guard, asserted not assumed: every train game starts
         # strictly before every test game in this fold.
         assert not train or train[-1]["_when"] <= test[0]["_when"], \
