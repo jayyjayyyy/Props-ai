@@ -124,3 +124,25 @@ def player_played(athlete, stats):
     if str(stats.get("minutes", "")).upper() == "DNP":
         return False
     return True
+
+
+# Football box scores list a player only in the stat groups he recorded
+# something in: a running back with 5 carries and no catches has a
+# rushing line and no receiving line at all. Being on the sheet means he
+# played, so a missing group is a zero, not "can't find him". Before this,
+# those bets were never graded: picks sat until the 3-day void and whole-
+# board grading skipped them, so low-usage Overs/Yes that lost (and the
+# Unders that won) never reached the record or learning (Dec 23 2026 review).
+FOOTBALL_ZERO_MARKETS = frozenset({
+    "Pass Yds", "Rush Yds", "Rec Yds", "Receptions", "Pass TDs",
+    "Completions", "Rush+Rec Yds", "Anytime TD"})
+
+
+def football_zero(stats, market):
+    """0.0 when a football player is on the box score (any stat group) but
+    has no line in this market's group; None otherwise."""
+    if market not in FOOTBALL_ZERO_MARKETS or not isinstance(stats, dict):
+        return None
+    if stats.get("__played") == "0" or stats.get("__dnp") == "1":
+        return None
+    return 0.0 if any(not str(k).startswith("__") for k in stats) else None

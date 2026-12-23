@@ -656,7 +656,9 @@ def prob_meta(r):
         # before that stamp existed these were always None and the sim CAL
         # refit had no usable rows). raw_true is this side's raw chance;
         # raw_over is over-space, the space dfs.calibrate operates in.
-        "_meta_sim_raw_true": _finite_prob(sim.get("raw_prob")),
+        # raw_prob is stamped in PERCENT (bsim.engine); _finite_prob guessed
+        # the unit and read a 0.75% long shot as 75%.
+        "_meta_sim_raw_true": _pct_prob(sim.get("raw_prob")),
         "_meta_sim_raw_over": _finite_prob(sim.get("raw_over_prob")),
         "_meta_cal_bucket": sim.get("cal_bucket"),
         # Simulator generation (bsim.engine.SIM_VERSION); sim_cal skips older ones.
@@ -678,7 +680,7 @@ def prob_meta(r):
         # the sharp-book consensus, how many sharp books priced it, and Kalshi's
         # de-vigged quote. learn.fit_sharp_anchor picks the tilt from these.
         "_meta_consensus_prob": _pct_prob(r.get("prob_consensus")),
-        "_meta_sharp_prob": _finite_prob(r.get("prob_sharp")),
+        "_meta_sharp_prob": _pct_prob(r.get("prob_sharp")),   # stored in percent
         "_meta_sharp_books": int(r["sharp_books"]) if isinstance(r.get("sharp_books"), (int, float))
         and r.get("sharp_books") else None,
         "_meta_kalshi_fair": _finite_prob((r.get("kalshi") or {}).get("fair"))
@@ -2707,6 +2709,8 @@ def grade_one(p, espn, e, comp, boxes):
         if d is not None and (d.get("__played") == "0" or not grading.player_played({}, d)):
             return "void", None  # listed, but did not play
         val = actual = stat_value(d, p.get("market")) if d else None
+        if val is None and d:
+            val = actual = grading.football_zero(d, p.get("market"))
         if val is None:
             return None, None  # can't find the player - leave for manual grading
         line = pt if pt is not None else 0.5
@@ -3753,9 +3757,11 @@ def books_clear_price(r):
         need, where = implied(r["price"]), f"{fmt_odds(r['price'])} at {r.get('book') or 'the best book'}"
     if need is None:
         return None
-    q = push_prob(r) or 0.0
-    need_adj = need / max(1e-9, 1 - q) if q < 0.95 else need   # a push refunds: break-even on the no-push runs
-    need_adj = min(0.99, need_adj)
+    # Chances here (market and app) are push-CONDITIONAL (push_info), so the
+    # break-even is the price's own implied chance. Dividing by (1 - q)
+    # again raised the bar on every whole-number line and blocked +EV
+    # spreads/totals near key numbers (Dec 23 2026 review).
+    need_adj = min(0.99, need)
     ok = m + BOOKS_CLEAR_SLACK + 1e-9 >= need_adj
     r["books_clear"] = bool(ok)
     r["books_need"] = round(need_adj * 100, 1)
@@ -4217,6 +4223,27 @@ def _option_ev(opt):
     return max(evs) if evs else None
 
 
+def _option_probs(r, o):
+    """The headline card r with its shipped-chance fields set to option o's
+    own chance. canonical_prob reads p_cal first, so an option rebuilt from
+    {**headline} kept the headline's chance: a second combine_cards pass
+    (app pool -> rank_best) gave every line the same chance and picked the
+    headline by EV, showing one line's price next to another's chance
+    (Dec 23 2026 review)."""
+    out = dict(r)
+    try:
+        op = float(o.get("prob")) if o.get("prob") is not None else None
+    except (TypeError, ValueError):
+        op = None
+    if op is not None and math.isfinite(op) and 0 < op < 100:
+        out["p_cal"] = out["p_canonical"] = op / 100.0
+        out["prob_canonical"] = out["true_prob"] = op
+    else:
+        for k in ("p_cal", "p_canonical", "prob_canonical", "true_prob"):
+            out.pop(k, None)
+    return out
+
+
 def _card_option(bucket):
     """One line of a combined card, from every row at that exact point
     (accent-variant duplicates merge: book prices union, best price and
@@ -4301,7 +4328,7 @@ def combine_cards(rows):
             # re-combining (even duplicate combined cards) keeps every
             # line instead of collapsing to the headline alone.
             for o in opts:
-                expanded.append({**r, "point": o.get("point"),
+                expanded.append({**_option_probs(r, o), "point": o.get("point"),
                                  "price": o.get("price"),
                                  "book": o.get("book") or "",
                                  "prices": {b["book"]: b["price"]

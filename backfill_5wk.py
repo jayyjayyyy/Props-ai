@@ -478,6 +478,22 @@ def supabase_get(table, params, env=None, timeout=30):
 
 
 
+def supabase_get_all(table, params, env=None, cap=60000, page=1000):
+    """Every row of a read, page by page. Supabase returns at most 1000
+    rows per request whatever `limit` asks for, so one big-limit read
+    silently drops the rest. params needs a stable `order`."""
+    out = []
+    while len(out) < cap:
+        got = supabase_get(table, {**params, "limit": str(page),
+                                   "offset": str(len(out))}, env=env)
+        if not isinstance(got, list):
+            break
+        out.extend(got)
+        if len(got) < page:
+            break
+    return out
+
+
 def stored_completed_ids(league, since, env=None):
     """Event ids already stored as completed WITH player lines, for the
     tonight-finals sweep to skip re-fetching their box scores. A game
@@ -490,15 +506,19 @@ def stored_completed_ids(league, since, env=None):
         if isinstance(since, str):
             since = date.fromisoformat(since[:10])
         start = (since - timedelta(days=1)).isoformat()
-        games = supabase_get(GAMES_TABLE, {
+        # Paged: a single read stops at 1000 rows, so on NCAAB nights (2,000+
+        # player rows over two days) most finished games looked unstored and
+        # their box scores were fetched and re-upserted every pull.
+        games = supabase_get_all(GAMES_TABLE, {
             "select": "espn_event_id", "league": f"eq.{league.upper()}",
             "completed": "eq.true", "game_date": f"gte.{start}",
-            "limit": "5000"}, env=env)
+            "order": "espn_event_id.asc"}, env=env)
         if not games:
             return set()
-        players = supabase_get(PLAYERS_TABLE, {
+        players = supabase_get_all(PLAYERS_TABLE, {
             "select": "espn_event_id", "league": f"eq.{league.upper()}",
-            "game_date": f"gte.{start}", "limit": "50000"}, env=env)
+            "game_date": f"gte.{start}",
+            "order": "espn_event_id.asc,player_id.asc"}, env=env)
         if not isinstance(games, list) or not isinstance(players, list):
             return set()
         with_players = {str(r.get("espn_event_id")) for r in players if isinstance(r, dict)}

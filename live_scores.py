@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 import requests
 
 import core
+import grading
 
 ESPN = core.ESPN
 
@@ -37,7 +38,11 @@ def _fetch(path, params=()):
 
 def scoreboard(espn_path, day):
     """Raw scoreboard for one day (date). NFL with no date -> current week."""
-    params = (("limit", 500),)
+    # College boards list only featured games without ESPN's groups
+    # filter (core.ESPN_DAY_EXTRA), so most NCAAB/NCAAF bets never got a
+    # live card, push or early grade (Dec 23 2026 review).
+    extra = getattr(core, "ESPN_DAY_EXTRA", {}).get(espn_path, {})
+    params = tuple((k, v) for k, v in {"limit": 500, **extra}.items())
     if day is not None:
         params += (("dates", day.strftime("%Y%m%d")),)
     return _fetch(f"{espn_path}/scoreboard", params)
@@ -360,6 +365,8 @@ def live_props(rows, box, state, frac=None):
         d = box.get(core.pkey(name)) if isinstance(box, dict) else None
         dnp = bool(d) and (d.get("__dnp") == "1" or (state == "post" and d.get("__played") == "0"))
         now = core.stat_value(d, mk) if d else None
+        if now is None and d:
+            now = grading.football_zero(d, mk)   # on the sheet, nothing in this group yet
         stt = prop_status(r.get("side"), line, now, state, frac)
         if dnp and now in (None, 0, 0.0):
             stt = {"need": None, "pace": None, "status": "Not playing", "tone": "dead"}

@@ -70,6 +70,10 @@ def lines_from_rows(rows, home_name):
             L["under"] = r.get("price")
         elif r["market"] == "Spread" and r["side"] == home_name:
             L["spread"] = -float(r["point"])
+            # the books' no-vig chance the home side covers (NFL anchors to it)
+            fs = r.get("prob_market", r.get("prob"))
+            if fs is not None:
+                L["fairS"] = float(fs) / 100
         elif r["market"] == "Moneyline":
             if r["side"] == home_name:
                 L["fairH"], L["hml"] = r.get("prob_market", r["prob"]) / 100, r.get("price")
@@ -81,7 +85,7 @@ def lines_from_rows(rows, home_name):
 def lines_from_odds(ev):
     """Main lines from one Odds API event with h2h / spreads / totals: consensus no-vig chances, best prices."""
     imp = lambda am: -am / (-am + 100) if am < 0 else 100 / (am + 100)
-    L, fh, n, tot, sp = {}, 0.0, 0, {}, {}
+    L, fh, n, tot, sp, spf = {}, 0.0, 0, {}, {}, {}
     for b in ev.get("bookmakers") or []:
         for m in b.get("markets") or []:
             oc = m.get("outcomes") or []
@@ -98,8 +102,11 @@ def lines_from_odds(ev):
                     tot.setdefault(o["point"], []).append((o["price"], u["price"]))
             elif m["key"] == "spreads":
                 h = next((o for o in oc if o["name"] == ev["home_team"]), None)
+                a = next((o for o in oc if o["name"] == ev["away_team"]), None)
                 if h and h.get("point") is not None:
                     sp[-h["point"]] = sp.get(-h["point"], 0) + 1
+                    if a and a.get("price") is not None and h.get("price") is not None:
+                        spf.setdefault(-h["point"], []).append((h["price"], a["price"]))
     if n:
         L["fairH"] = fh / n
     if tot:
@@ -110,6 +117,9 @@ def lines_from_odds(ev):
         L["over"], L["under"] = max(o for o, _ in qs), max(u for _, u in qs)
     if sp:
         L["spread"] = float(max(sp, key=lambda k: sp[k]))
+        qs = spf.get(L["spread"]) or []
+        if qs:
+            L["fairS"] = sum(imp(h) / (imp(h) + imp(a)) for h, a in qs) / len(qs)
     return L
 
 
@@ -159,6 +169,13 @@ def run(sport, D, g, L=None, n=8000, mkt=None, out=None, goalie=None, weather=No
     if sport == "NFL":
         g2 = {**g, **({"total": L["tot"]} if L.get("tot") is not None else {}),
               **({"spread": L["spread"]} if L.get("spread") is not None else {})}
+        # The books' no-vig chances at those lines: nfl.simulate leans the
+        # sim toward the PRICE, and without these it leaned toward 50% at
+        # the line number whatever the juice said (Dec 23 2026 review).
+        if L.get("tot") is not None and L.get("fairO") is not None:
+            g2["fairO"] = L["fairO"]
+        if L.get("spread") is not None and L.get("fairS") is not None:
+            g2["fairS"] = L["fairS"]
         wx = weather if weather is not None else data.nfl_weather(g)
         R = nfl.simulate(D, g2, n=n, seed=seed, out=out, weather=wx, marketWeight=mkt, qMix=True)
         hw, aw = float(np.mean(R["margin"] > 0)), float(np.mean(R["margin"] < 0))

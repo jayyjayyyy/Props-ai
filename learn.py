@@ -3444,7 +3444,11 @@ def fit_nudge(rows, min_n=MIN_NUDGE_N):
     out, report = {}, {}
     for key, items in by.items():
         d, info = _fit_nudge([i[0] for i in items], [i[1] for i in items],
-                             [i[2] for i in items], min_n, guard_spec(key[0])[0])
+                             [i[2] for i in items], min_n,
+                             # score with the cap the live nudge is clipped by (core uses
+                             # guard_spec(sport, market)); the sport cap is 5x wider on
+                             # totals/period lines and overstated the held-out gain
+                             guard_spec(key[0], key[1] if key[1] != "*" else None)[0])
         report["|".join(key)] = info
         if d is not None:
             out[key] = d
