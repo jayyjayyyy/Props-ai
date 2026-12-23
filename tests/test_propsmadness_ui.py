@@ -210,7 +210,8 @@ def test_sportsbook_price_shopping_uses_valid_same_line_quotes():
     assert [q["book"] for q in quotes] == ["BetMGM", "DraftKings", "FanDuel"]
     html = pm.prices_html(row, sim_prob=60)
     assert "Compare books · same line" in html
-    assert html.index("BetMGM") < html.index("DraftKings") < html.index("FanDuel")
+    shop = html.split("Compare books · same line", 1)[1]
+    assert shop.index("BetMGM") < shop.index("DraftKings") < shop.index("FanDuel")
     assert "BEST" in html and "BadFeed" not in html and "NaNBook" not in html
     assert pm.sportsbook_price_rows({"prices": []}) == []
     assert "Price vs sim" in pm.prices_html({"price": -110}, sim_prob=55)
