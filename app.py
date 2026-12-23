@@ -3684,7 +3684,8 @@ def player_summary(rs):
     top = min(rs, key=lambda r: (
         order.get(str(r.get("verdict") or "").strip().upper(), 3),
         -(ui_guard.finite(r.get("prob"), 0) or 0)))
-    label = "top rated" if top.get("verdict") in ("PLAY", "HIGH") else "highest estimate"
+    verdict = str(top.get("verdict") or "").strip().upper()
+    label = "top rated" if verdict in ("PLAY", "HIGH") else "highest estimate"
     return top, label
 
 
