@@ -3203,4 +3203,53 @@ a.pm-link {display: block; text-align: center; margin: 8px 0 12px; padding: 10px
 [class*="st-key-askai_"] [data-testid="stChatMessage"],
 [class*="st-key-askai_"] [data-testid="stMarkdown"] {
   max-width: 100%; overflow-wrap: anywhere;}
+
+/* Better Bets research-card refinement: clearer hierarchy and more legible
+   detail density without changing grades, model values, or interactions. */
+.pm-card {
+  position: relative; overflow: hidden;
+  background: linear-gradient(145deg, rgba(20,33,53,.98), rgba(10,18,31,.98));
+  border-color: rgba(148,163,184,.2);
+  box-shadow: 0 12px 28px rgba(0,0,0,.22), inset 0 1px 0 rgba(255,255,255,.035);
+  transition: border-color .16s ease, transform .16s ease, box-shadow .16s ease;
+}
+.pm-card:focus-within, .pm-card:hover {
+  border-color: rgba(16,232,160,.42);
+  box-shadow: 0 14px 30px rgba(0,0,0,.28), 0 0 0 1px rgba(16,232,160,.08);
+}
+.pm-card header {align-items: center; padding-bottom: 9px; border-bottom: 1px solid rgba(148,163,184,.13); margin-bottom: 9px;}
+.pm-card .name {font-size: 17px; line-height: 1.18;}
+.pm-card .sub {line-height: 1.35;}
+.pm-card .pm-badge-lg {min-width: 58px; min-height: 58px; font-size: 28px; box-shadow: 0 6px 18px rgba(0,0,0,.18);}
+.pm-block, .pm-chart {background: linear-gradient(180deg, rgba(20,33,53,.86), rgba(12,20,37,.9)); border-color: rgba(148,163,184,.17);}
+.pm-block h3 {display: flex; align-items: center; gap: 7px; letter-spacing: .075em;}
+.pm-kpis {gap: 9px;}
+.pm-kpis .kpi {min-height: 82px; display: flex; flex-direction: column; justify-content: space-between;
+  background: linear-gradient(145deg, rgba(255,255,255,.055), rgba(255,255,255,.018));
+  border-color: rgba(148,163,184,.18); box-shadow: inset 0 1px 0 rgba(255,255,255,.035);}
+.pm-kpis .kpi b {font-size: clamp(20px, 4vw, 25px); line-height: 1.1; font-variant-numeric: tabular-nums;}
+.pm-metrics div, .pm-prices div {border: 1px solid rgba(148,163,184,.12); background: rgba(4,10,20,.42); min-height: 62px;}
+.pm-metrics small, .pm-prices small {font-size: 10px; letter-spacing: .055em; text-transform: uppercase; line-height: 1.25;}
+.pm-metrics b, .pm-prices b {font-size: 17px; line-height: 1.2; margin-top: 3px; font-variant-numeric: tabular-nums;}
+.pm-parts li {padding: 9px 2px; line-height: 1.35;}
+.pm-parts li > b {font-variant-numeric: tabular-nums;}
+.pm-line-read {border: 1px solid rgba(16,232,160,.2); background: rgba(16,232,160,.055); border-radius: 12px; padding: 9px 11px;}
+.pm-line-read b {font-variant-numeric: tabular-nums;}
+.pm-book-shop {border: 1px solid rgba(148,163,184,.12);}
+.pm-book-shop li {min-height: 32px;}
+.pm-card :focus-visible, .pm-block :focus-visible, .pm-chart :focus-visible {
+  outline: 2px solid #10E8A0 !important; outline-offset: 3px !important;
+}
+@media (max-width: 560px) {
+  .pm-card {padding: 11px 10px 9px;}
+  .pm-card header {gap: 7px;}
+  .pm-card .name {font-size: 16px;}
+  .pm-card .pm-badge-lg {min-width: 52px; min-height: 52px; font-size: 25px;}
+  .pm-kpis {gap: 7px;}
+  .pm-kpis .kpi {min-height: 76px; padding: 9px 10px;}
+  .pm-metrics, .pm-prices {grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px;}
+  .pm-metrics div, .pm-prices div {padding: 8px 9px; min-height: 58px;}
+  .pm-book-shop ul {grid-template-columns: minmax(0, 1fr);}
+}
+
 """
