@@ -177,13 +177,13 @@ def _load_impl(sport):
 # Same removal rule as core.OUT_WORDS / core.status_kind (exact match or prefix).
 # Matching only the word "out" left ESPN's "Injured Reserve", "Suspension" and
 # "Out For Season" in the sim at a 90% play chance whenever missed <= 5.
-_OUT_WORDS = ("out", "doubtful", "suspen", "suspension", "injured reserve", "injury reserve", "inactive", "physically unable", "non-football injury", "pup", "nfi", "ir")
+_OUT_WORDS = ("out", "doubtful", "suspen", "suspended", "suspension", "injured reserve", "injury reserve", "inactive", "physically unable", "non football injury", "pup", "nfi", "ir")
 
 
 def status_out(status):
     """True when ESPN's status should sit the player, including IR and suspensions."""
-    s = (status or "").lower().strip()
-    return any(w == s or s.startswith(w) for w in _OUT_WORDS)
+    s = " ".join(str(status or "").lower().replace("-", " ").replace("_", " ").split())
+    return any(w == s or s.startswith(w + " ") for w in _OUT_WORDS)
 
 
 def _play_prob(status, is_out):
