@@ -8581,7 +8581,7 @@ def _pm_board(rows, sample, fav_only=False, back="board"):
     quick = _pm_quick()
     cards = pm_ui.filter_board(
         rows, five_gate=quick["five_gate"], confirmed=quick["confirmed"],
-        kalshi_ev=quick["kalshi_ev"], **filt)
+        kalshi_ev=quick["kalshi_ev"], positive_ev=quick["positive_ev"], **filt)
     _pm_parlay_bar()
     st.caption(f"{len(cards)} prop{'s' if len(cards) != 1 else ''}")
     if not cards:
