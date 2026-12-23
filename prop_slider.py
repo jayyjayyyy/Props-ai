@@ -617,12 +617,20 @@ def wilson_interval(successes, trials, z=1.959963984540054):
         return None
     if n <= 0 or k < 0 or k > n or not math.isfinite(z) or z <= 0:
         return None
-    p = k / n
+    # Preserve exact logical bounds when the sample has no wins or no losses.
+    if k == 0:
+        p = 0.0
+    elif k == n:
+        p = 1.0
+    else:
+        p = k / n
     z2 = z * z
     den = 1 + z2 / n
     center = (p + z2 / (2 * n)) / den
     half = z * math.sqrt((p * (1 - p) / n) + z2 / (4 * n * n)) / den
-    return max(0.0, center - half), min(1.0, center + half)
+    lower = 0.0 if k == 0 else max(0.0, center - half)
+    upper = 1.0 if k == n else min(1.0, center + half)
+    return lower, upper
 
 
 def _trial_interval(dist, line):
@@ -646,6 +654,9 @@ def quote(dist, line, book_line=None, stat="Points", calibrate=None):
     kind = kind_of(dist)
     priced = dict(dist, kind=kind)
     hit = None if kind == "none" else over_rate(priced, line)
+    # Keep sampling uncertainty on the raw simulation share. Calibration can
+    # move the displayed estimate, but must not be applied to this interval.
+    sampling_interval = _trial_interval(priced, line) if kind == "trials" else None
     adjusted = False
     if hit is not None and kind == "trials" and calibrate is not None and dist.get("key"):
         fixed = _num(calibrate(hit, dist["key"]))
@@ -669,6 +680,7 @@ def quote(dist, line, book_line=None, stat="Points", calibrate=None):
         "stat": stat or "Stat",
         "line": _num(line),
         "hit": hit,
+        "sampling_interval": sampling_interval,
         "fair": None if hit is None else american(hit),
         "fair_text": "—" if hit is None else format_american(hit),
         "mean": mean,
