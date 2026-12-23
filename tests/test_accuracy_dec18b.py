@@ -364,7 +364,7 @@ def test_sim_cal_report_explains_game_and_effective_row_readiness():
     }
     lines = sim_cal.report_lines(report)
     assert "30 train / 12 holdout games" in lines[0]
-    assert "20/30 train games, 8/12 holdout games" in lines[1]
+    assert "games 20/30 train, 8/12 holdout" in lines[1]
     assert "game minimum not met" in lines[1]
     assert "direct games 19/30 train, 7/12 holdout" in lines[2]
 
