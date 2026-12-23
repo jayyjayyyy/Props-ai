@@ -1377,3 +1377,16 @@ Two inputs that sim does not have were scored on Retrosheet.
 Wind, from the event-file `winddir` / `windspeed`, joined to the game log (2,429 games in 2024, 2,430 in 2023 and 2025). "Out" is +1 mph toward center and +0.6 toward a corner. Park fixed effects, so Coors is not counted as wind. Home runs per game improved on both holdouts (2024 Brier 0.24054 → 0.24038, CRPS 0.9050 → 0.9045; 2025 0.24550 → 0.24465, 0.9484 → 0.9454; about +0.022 home runs per mph out). Runs did not: 2024 got worse (Brier 0.24940 → 0.24967, CRPS 2.474 → 2.476) and 2025 was a split (RMSE and CRPS a hair better, Brier 0.24865 → 0.24872). Hits improved in 2024 and got worse in 2025. The props the sim prices follow hits and runs, not the home-run count on its own.
 
 Bullpen fatigue: relievers used yesterday, on days the team played again the next day (game log, 2023-25, about 4,100 team-games a year). One extra reliever was +0.06 to +0.10 runs allowed the next day in the fit. Held out, 2024 improved (Brier 0.25250 → 0.25230, CRPS 1.7226 → 1.7213) and 2025 got worse (0.24997 → 0.25023, 1.7851 → 1.7865). The heavy-workload bucket (4+ relievers) was above the mean in 2024 and below it in 2025. Not added.
+
+
+## Dec 23 2026 — sim calibration adoption counts games, not just prop rows
+
+The residual and direct simulator-calibration refit gates now require at least 30 distinct
+training games and 12 distinct held-out games, in addition to their existing
+effective-row minimums. The holdout's paired log-loss improvement uses a
+game-clustered standard error (with the weighted row-level SE as a floor), so
+multiple players and markets from one game cannot masquerade as independent
+evidence. The same event-blocked split remains in place. This changes only the
+evidence required to adopt a new curve; it does not change any shipped
+probabilities or force a calibration coefficient update. Regression tests cover
+large row counts concentrated in too few games and the wider clustered error.

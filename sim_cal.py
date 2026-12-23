@@ -44,6 +44,8 @@ from pricing import post_tip, time_key
 SETTING_KEY = "sim_cal_v1"
 MIN_TRAIN_EFF = 250.0     # effective (group-weighted) rows to fit a bucket
 MIN_HOLDOUT_EFF = 100.0   # effective rows to judge it
+MIN_TRAIN_GAMES = 30      # independent games in the fit slice
+MIN_HOLDOUT_GAMES = 12    # independent games in the adoption slice
 ADOPT_MARGIN = 0.002      # holdout log-loss must improve by at least this much
 ADOPT_Z = 2.2             # ...and by this many paired holdout SEs (see _adopt_margin)
 PRIOR_STRENGTH = 120.0    # pseudo-rows of identity prior (alpha=0, beta=1)
@@ -369,24 +371,27 @@ def _row_logloss(q, y):
 
 
 def _adopt_margin(diffs):
-    """Required holdout improvement: max(ADOPT_MARGIN, ADOPT_Z * paired SE).
+    """Required holdout improvement using game-clustered paired standard error.
 
-    diffs: [(base_loss - new_loss, weight)] per holdout row. A flat 0.002
-    margin adopted noise ~7-10% of the time per bucket at n=400 in null
-    simulation (the fitted curve is already shrunk, so holdout diffs are
-    small and their SE is the right scale). Pairing per row removes the
-    shared outcome noise; the SE uses the effective (group-weighted)
-    holdout size. Persistence/ratchet behaviour is unchanged."""
-    diffs = [(learn_mod._finite(d), learn_mod._weight(w)) for d, w in (diffs or [])
-             if isinstance((d, w), tuple)]
-    diffs = [(d, w) for d, w in diffs if d is not None and w is not None]
-    tot = sum(w for _d, w in diffs)
-    if tot <= 0 or len(diffs) < 2:
+    Accepts (base_loss - new_loss, weight[, event_id]) per holdout row. Multiple
+    players and markets from one game share the same game outcome environment;
+    counting them as independent understates uncertainty. learn.game_se keeps
+    the weighted row-level SE as a floor and raises it when game clustering
+    shows wider between-game variation.
+    """
+    clean = []
+    for item in diffs or []:
+        if not isinstance(item, (tuple, list)) or len(item) < 2:
+            continue
+        d, w = learn_mod._finite(item[0]), learn_mod._weight(item[1])
+        if d is not None and w is not None:
+            clean.append((d, w, item[2] if len(item) > 2 else None))
+    if len(clean) < 2:
         return ADOPT_MARGIN, 0.0
-    mean = sum(w * d for d, w in diffs) / tot
-    var = sum(w * (d - mean) ** 2 for d, w in diffs) / tot
-    n_eff = learn_mod.n_eff([w for _d, w in diffs])
-    se = math.sqrt(var / n_eff) if n_eff > 0 else 0.0
+    _mean, se, _games = learn_mod.game_se(
+        [x[0] for x in clean], [x[1] for x in clean], [x[2] for x in clean])
+    if not math.isfinite(se):
+        return float("inf"), se
     return max(ADOPT_MARGIN, ADOPT_Z * se), se
 
 
@@ -421,8 +426,16 @@ def _gate_direct(xs, current):
     n_tr = learn_mod.n_eff([x[2] for x in train])
     n_ho = learn_mod.n_eff([x[2] for x in hold])
     n_eff = learn_mod.n_eff([x[2] for x in kept])
+    train_games = learn_mod.n_games([x[3] for x in train4])
+    hold_games = learn_mod.n_games([x[3] for x in hold4])
     info.update({"n_eff": round(n_eff, 1), "train_eff": round(n_tr, 1),
-                 "holdout_eff": round(n_ho, 1)})
+                 "holdout_eff": round(n_ho, 1), "train_games": train_games,
+                 "holdout_games": hold_games})
+    if train_games < MIN_TRAIN_GAMES or hold_games < MIN_HOLDOUT_GAMES:
+        info["reason"] = (f"direct refit needs {MIN_TRAIN_GAMES} distinct training games / "
+                          f"{MIN_HOLDOUT_GAMES} held-out games, have "
+                          f"{train_games}/{hold_games}")
+        return None, info
     if n_tr < MIN_TRAIN_EFF or n_ho < MIN_HOLDOUT_EFF:
         info["reason"] = (f"direct refit needs {MIN_TRAIN_EFF:.0f} eff. train / "
                           f"{MIN_HOLDOUT_EFF:.0f} holdout raw rows, have "
@@ -433,8 +446,8 @@ def _gate_direct(xs, current):
     base = _direct_logloss(hold, current)
     new = _direct_logloss(hold, fitted)
     diffs = [(_row_logloss(_sigmoid(_cal_z(current, _logit(raw))), y)
-              - _row_logloss(_sigmoid(_cal_z(fitted, _logit(raw))), y), w)
-             for raw, y, w in hold]
+              - _row_logloss(_sigmoid(_cal_z(fitted, _logit(raw))), y), w, event)
+             for raw, y, w, event in hold4]
     margin, se = _adopt_margin(diffs)
     info.update({"fitted": fitted,
                  "holdout_logloss": round(new, 5) if new is not None else None,
@@ -510,8 +523,16 @@ def _gate(xs):
     hold = [(x[0], x[1], x[2]) for x in hold4]
     n_tr = learn_mod.n_eff([x[2] for x in train])
     n_ho = learn_mod.n_eff([x[2] for x in hold])
+    train_games = learn_mod.n_games([x[3] for x in train4])
+    hold_games = learn_mod.n_games([x[3] for x in hold4])
     info = {"n": len(xs), "n_eff": round(n_eff, 1), "train_eff": round(n_tr, 1),
-            "holdout_eff": round(n_ho, 1), "adopted": False}
+            "holdout_eff": round(n_ho, 1), "train_games": train_games,
+            "holdout_games": hold_games, "adopted": False}
+    if train_games < MIN_TRAIN_GAMES or hold_games < MIN_HOLDOUT_GAMES:
+        info["reason"] = (f"need {MIN_TRAIN_GAMES} distinct training games / "
+                          f"{MIN_HOLDOUT_GAMES} held-out games, have "
+                          f"{train_games}/{hold_games}")
+        return None, None, info
     if n_tr < MIN_TRAIN_EFF or n_ho < MIN_HOLDOUT_EFF:
         info["reason"] = (f"need {MIN_TRAIN_EFF:.0f} eff. train / {MIN_HOLDOUT_EFF:.0f} "
                           f"holdout, have {n_tr:.0f}/{n_ho:.0f}")
@@ -520,8 +541,8 @@ def _gate(xs):
     base = _logloss(hold, 0.0, 1.0)
     new = _logloss(hold, alpha, beta)
     diffs = [(_row_logloss(p, y)
-              - _row_logloss(_sigmoid(alpha + beta * _logit(p)), y), w)
-             for p, y, w in hold]
+              - _row_logloss(_sigmoid(alpha + beta * _logit(p)), y), w, event)
+             for p, y, w, event in hold4]
     margin, se = _adopt_margin(diffs)
     info.update({"alpha": round(alpha, 4), "beta": round(beta, 4),
                  "holdout_logloss": round(new, 5), "base_logloss": round(base, 5),

@@ -314,6 +314,39 @@ def test_refit_stays_put_when_the_sim_is_level():
     assert "pts" not in adopted
 
 
+def test_sim_cal_needs_distinct_games_not_just_many_player_rows():
+    # 1,000 effective player-stat records can still come from only 20 games.
+    # Event-blocking keeps the split clean, but both residual and direct gates
+    # must also refuse to treat those 20 games as 1,000 independent outcomes.
+    xs = [(0.35 + (i % 20) * 0.015, 1.0 if i % 3 else 0.0, 1.0,
+           f"game-{i % 20}") for i in range(1000)]
+    alpha, beta, residual = sim_cal._gate(xs)
+    assert alpha is None and beta is None
+    assert residual["train_eff"] >= sim_cal.MIN_TRAIN_EFF
+    assert residual["holdout_eff"] >= sim_cal.MIN_HOLDOUT_EFF
+    assert residual["train_games"] < sim_cal.MIN_TRAIN_GAMES
+    assert residual["holdout_games"] < sim_cal.MIN_HOLDOUT_GAMES
+    assert "distinct training games" in residual["reason"]
+
+    direct, direct_report = sim_cal._gate_direct(xs, sim_cal.DEFAULT_CAL["pts"])
+    assert direct is None
+    assert direct_report["train_games"] < sim_cal.MIN_TRAIN_GAMES
+    assert direct_report["holdout_games"] < sim_cal.MIN_HOLDOUT_GAMES
+    assert "distinct training games" in direct_report["reason"]
+
+
+def test_sim_cal_adoption_margin_clusters_correlated_rows_by_game():
+    # Ten props per game share the same game-level calibration shock. The
+    # clustered SE must be wider than pretending all 120 rows are independent.
+    diffs = [((0.01 if i // 10 < 6 else -0.01), 1.0)
+             for i in range(120)]
+    row_margin, row_se = sim_cal._adopt_margin(diffs)
+    clustered = [(d, w, f"game-{i // 10}") for i, (d, w) in enumerate(diffs)]
+    game_margin, game_se = sim_cal._adopt_margin(clustered)
+    assert game_se > row_se * 2.5, (row_se, game_se, row_margin, game_margin)
+    assert game_margin > row_margin, (row_margin, game_margin)
+
+
 if __name__ == "__main__":
     for name, fn in sorted(list(globals().items())):
         if name.startswith("test_") and callable(fn):
