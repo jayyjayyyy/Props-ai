@@ -615,6 +615,76 @@ def research_bar_title(row, line=None):
             f"{fmt_line(shown)} {row.get('market') or 'Prop'}").strip()
 
 
+def same_game_peers(rows, row, window="L10", limit=4):
+    """Comparable players in the same game, market, and side.
+
+    Each player keeps their own posted line; this is a context comparison,
+    not a shared-line projection. Missing game-log samples are not ranked.
+    """
+    row = row if isinstance(row, dict) else {}
+    event_id = row.get("event_id")
+    market = row.get("market")
+    sport = row.get("sport")
+    side = row.get("side")
+    current = str(row.get("selection") or row.get("player/team") or "").strip().lower()
+    if not event_id or not market or not current:
+        return []
+    peers, seen = [], set()
+    for candidate in rows or []:
+        if not isinstance(candidate, dict):
+            continue
+        who = str(candidate.get("selection") or candidate.get("player/team") or "").strip()
+        key = who.lower()
+        if (not who or key == current or key in seen
+                or candidate.get("event_id") != event_id
+                or candidate.get("sport") != sport
+                or candidate.get("market") != market
+                or candidate.get("side") != side):
+            continue
+        prepared = prepare(candidate, window=window)
+        hit = prepared.get("hit") or {}
+        if not hit.get("n") or hit.get("rate") is None:
+            continue
+        seen.add(key)
+        peers.append({"name": who, "prepared": prepared})
+    peers.sort(key=lambda item: (
+        item["prepared"]["hit"].get("rate") if item["prepared"]["hit"].get("rate") is not None else -1,
+        item["prepared"].get("score") or 0), reverse=True)
+    try:
+        limit = max(0, min(int(limit), 8))
+    except (TypeError, ValueError):
+        limit = 4
+    return peers[:limit]
+
+
+def peer_compare_html(peers):
+    """Compact, escaped same-game comparison cards for mobile research."""
+    cards = []
+    for item in peers or []:
+        if not isinstance(item, dict):
+            continue
+        p = item.get("prepared") if isinstance(item.get("prepared"), dict) else {}
+        hit = p.get("hit") if isinstance(p.get("hit"), dict) else {}
+        rate, n = _num(hit.get("rate")), _int(hit.get("n"))
+        hit_text = f"{rate:.0%} · {n} games" if rate is not None and n else "No sample"
+        sim = p.get("sim")
+        sim_text = f"{sim:.0f}%" if _num(sim) is not None else "—"
+        line = p.get("line")
+        line_text = fmt_line(line) if line is not None else "—"
+        grade = esc(p.get("grade") or "—")
+        name = esc(item.get("name") or "Player")
+        cards.append(
+            '<div class="pm-peer-row">'
+            f'<b>{name}</b><span>{esc(line_text)} line</span>'
+            f'<span>{esc(hit_text)}</span><span>{grade} grade</span>'
+            f'<span>{esc(sim_text)} sim</span></div>')
+    if not cards:
+        return ""
+    return ('<div class="pm-peer-list">'
+            '<div class="pm-peer-head">Other players · same game and market</div>'
+            + "".join(cards) + '</div>')
+
+
 def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
                  odds="Any", query="", favorites_only=False, names=None, sort="Hit rate",
                  five_gate=False, confirmed=False, kalshi_ev=False):
