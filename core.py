@@ -155,12 +155,31 @@ def evict_caches(reason="memory guard", keep=None):
             freed += n
         except Exception:
             pass
+    # These bounded-but-large memos are intentionally outside the generic
+    # cache decorator (they avoid expensive deep copies). They must join
+    # the same circuit breaker or an RSS eviction only clears the small
+    # decorated caches while the biggest retained payloads stay resident.
+    auxiliary = (("_ESPN_DAY_MEMO", "_ESPN_DAY_LOCK"),
+                 ("_SNAP_MEMO", "_SNAP_MEMO_LOCK"))
+    for memo_name, lock_name in auxiliary:
+        memo = globals().get(memo_name)
+        if hasattr(memo, "clear"):
+            lock = globals().get(lock_name)
+            try:
+                if lock is not None:
+                    with lock:
+                        memo.clear()
+                else:
+                    memo.clear()
+                cleared += 1
+            except Exception:
+                pass
     if cleared:
         _MEMORY_GUARD["evictions"] += 1
         _MEMORY_GUARD["last_evict"] = time.time()
         trim_memory()
         log_fail("memory guard",
-                 Exception(f"evicted {cleared} caches ({reason})"),
+                 Exception(f"evicted {cleared} caches and auxiliary memos ({reason})"),
                  optional=True)
     return cleared
 
