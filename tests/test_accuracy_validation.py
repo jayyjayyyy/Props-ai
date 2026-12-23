@@ -107,3 +107,11 @@ def test_market_comparison_confidence_intervals_cluster_correlated_props_by_game
     assert result["delta_brier"] > 0  # row-weighted point estimate favors market
     assert result["delta_brier_ci95"][0] < 0 < result["delta_brier_ci95"][1]
     assert result["ci_unit"] == "game"
+
+
+def test_validation_market_tables_show_game_count_not_only_row_count():
+    app_source = open(os.path.join(ROOT, "app.py"), encoding="utf-8").read()
+    assert '"Paired rows": item.get("n")' in app_source
+    assert '"Games": item.get("games", 0)' in app_source
+    assert 'item.get("games", 0) < 30' in app_source
+    assert "intervals are clustered by game" in app_source
