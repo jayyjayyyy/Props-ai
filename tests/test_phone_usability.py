@@ -42,10 +42,11 @@ def test_nightly_best_bet_cards_can_adjust_player_prop_lines():
     show = app[app.index("def show("):app.index("\ndef _has_leg_links(")]
     assert "adjust_lines=False, adjust_rows=None" in show
     assert 'prop_slider.stat_id_for_market(r.get("market")) if adjust_lines else None' in show
-    assert "Adjust {r.get('market') or 'prop'} line" in show
+    assert 'st.popover(f"🎚️ Adjust {r.get(\'market\') or \'prop\'}", width="stretch")' in show
     assert "_dist_for_stat(_rows, _row, _stat_id, None, None, True)" in show
     assert 'adjust_lines=True, adjust_rows=pool' in app
     assert 'default_label=prop_slider.label_for(_sid) or "Points"' in show
+    assert 'st.caption(f"Adjust {r.get(\'selection\') or \'this player\'}' in show
     game = app[app.index("def game_view("):app.index("def _boards_fetch(")]
     assert 'default_label=prop_slider.label_for(next(iter(player_props))) or "Points"' in game
 
