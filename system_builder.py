@@ -48,11 +48,22 @@ def _parse_time(value):
 def point_in_time(rows):
     """Keep graded rows with a recorded pre-tip board timestamp and price."""
     usable, excluded = [], {"missing_timestamp": 0, "post_tip": 0,
-                            "missing_price": 0, "missing_outcome": 0}
+                            "missing_price": 0, "missing_outcome": 0,
+                            "push": 0, "void": 0}
     for row in rows or []:
         if not isinstance(row, dict):
             continue
         result = str(row.get("result") or "").lower()
+        # Pushes/ties and void/refunded picks are not wins or losses. Keep
+        # them visible as their own exclusions instead of quietly counting
+        # them as losses or as malformed outcomes.
+        if result in ("push", "tie", "tied"):
+            excluded["push"] += 1
+            continue
+        if result in ("void", "refund", "refunded", "cancelled", "canceled",
+                      "no_action", "no action"):
+            excluded["void"] += 1
+            continue
         if result not in ("win", "loss", "hit", "miss"):
             excluded["missing_outcome"] += 1
             continue
