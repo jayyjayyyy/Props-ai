@@ -282,3 +282,14 @@ def test_board_filters_have_a_one_tap_reset_and_visible_result_count():
     assert 'on_click=_clear_board_filters, args=(pills_key, search_key)' in app
     assert 'key=search_key' in app
     assert 'props match the current filters.' in app
+
+
+def test_prop_line_slider_explains_hypothetical_threshold_and_book_comparison():
+    app = _src("app.py")
+    slider = app[app.index("def _prop_line_slider("):app.index("def _pm_research(")]
+    assert "does not change the sportsbook's posted line" in slider
+    assert "Testing {spec['label']} at {prop_slider.fmt_num(chosen)}" in slider
+    assert "prop_slider.versus(chosen, book)" in slider
+    assert "No posted line is available for comparison." in slider
+    assert "Lower the selected threshold by one step." in slider
+    assert "Raise the selected threshold by one step." in slider
