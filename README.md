@@ -116,6 +116,8 @@ Optional **Variables**: `PULL_SPORTS` (default `NBA,NHL,NFL,MLB`; add `NCAAB,NCA
 - **Parlays** – same-game legs are simulated together with estimated correlations.
 
 ## What else it checks
+- Explore has a **Positive EV** quick filter to isolate props with positive expected value, separately from the stricter five-gate PLAY verdict.
+- Player Research can compare other players in the same game, market and side using each player's own posted line and recent hit-rate sample.
 - Injuries, game info, back-to-backs and news (ESPN), weather at kickoff (Open-Meteo).
 - **Line movement** – opening vs current fair odds and lines (needs Supabase).
 - **Recent form** – each player's last 10 games vs the line (ESPN game logs).
