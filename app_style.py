@@ -1556,5 +1556,21 @@ BASE_CSS = """
     }
   }
 
+
+  /* Desktop deserves a real dashboard canvas. The previous 820px cap
+     made the wide layout feel like a phone column with empty gutters.
+     Keep the compact single-column reading flow on tablets and phones. */
+  @media (min-width: 1100px) {
+    .block-container {
+      max-width: 1180px !important;
+      padding-left: 2rem !important;
+      padding-right: 2rem !important;
+    }
+    .mast {margin-bottom: 16px !important;}
+    .st-key-nav_top, .st-key-sport_nav {max-width: 1180px; margin-left: auto; margin-right: auto;}
+  }
+  @media (min-width: 1500px) {
+    .block-container {max-width: 1260px !important;}
+  }
 </style>
 """
