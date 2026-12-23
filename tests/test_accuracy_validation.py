@@ -55,7 +55,7 @@ def test_paired_market_comparison_reports_uncertainty_and_evidence():
     assert result["evidence"].startswith("app better")
     assert "descriptive" in " ".join(validation.report_lines({
         "n": 120, "overall": validation.metrics([(0.5, 1)]),
-        "frozen": validation.metrics([]), "market_comparison": result
+        "frozen": validation.metrics([]), "market_comparison": result, "by_market": {}, "signals": {}
     }))
 
 def test_metrics_reliability():
