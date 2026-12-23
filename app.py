@@ -1819,6 +1819,7 @@ def show(picks, highlight, tab, limit=8, compact=False, rest_note=None, note=Non
             _tier.get(signals.effective_verdict(r), 2),
             not quickadd.is_favorite(r, _favs)))
     scores = scores_for_rows(picks[:limit])
+    _line_rows = ui_guard.render_rows(adjust_rows) if adjust_lines else []
     for r in picks[:limit]:
         k = r.get("_ui_key") or str(pk(r))
         with st.container(border=True):
@@ -1828,7 +1829,7 @@ def show(picks, highlight, tab, limit=8, compact=False, rest_note=None, note=Non
             # The nightly shortlist is the fastest route to a prop. Put its
             # line control on the same card, using the full board for the sim.
             _sid = prop_slider.stat_id_for_market(r.get("market")) if adjust_lines else None
-            _adjust_rows = ui_guard.render_rows(adjust_rows) if _sid else []
+            _adjust_rows = _line_rows if _sid else []
             _host = next((x for x in _adjust_rows
                           if x.get("event_id") == r.get("event_id")
                           and x.get("selection") == r.get("selection")
