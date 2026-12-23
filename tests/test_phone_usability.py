@@ -50,6 +50,18 @@ def test_nightly_best_bet_cards_can_adjust_player_prop_lines():
 
 
 
+def test_positive_ev_filter_is_separate_from_five_gate_verdict():
+    import ui_propsmadness as pm
+    rows = [dict(r) for r in pm.sample_slate()[:6]]
+    for i, row in enumerate(rows):
+        row["ev"] = 2.5 if i % 2 == 0 else -1.0
+    picked = pm.filter_board(rows, positive_ev=True)
+    assert picked
+    assert all(p["row"]["ev"] > 0 for p in picked)
+    assert len(picked) < len(rows)
+    assert ("positive_ev", "Positive EV") in pm.QUICK_FILTERS
+
+
 def test_same_game_peer_comparisons_only_include_matching_market_and_side():
     import ui_propsmadness as pm
     slate = pm.sample_slate()
