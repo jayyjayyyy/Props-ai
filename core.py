@@ -1604,7 +1604,7 @@ def injuries(espn_path, team_keys):
         return out
     except Exception as _exc:
         log_fail("core", _exc)
-        return []
+        return None
 
 
 # ESPN scoreboards per (league, day). Grading looked up three days of
