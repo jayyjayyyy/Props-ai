@@ -52,7 +52,7 @@ BOARD_WINDOWS = ("L5", "L10", "L15", "L30", "Season", "H2H")
 LEAGUES = ("All", "NBA", "NHL", "NFL", "MLB")
 ODDS_CHIPS = ("Any", "Favored", "Near even", "Plus money")
 GRADE_FILTERS = ("Any", "A+", "A or better", "B or better", "C or better")
-SORTS = ("Hit rate", "Matchup grade", "Sim edge", "Line")
+SORTS = ("Hit rate", "Matchup grade", "Sim edge", "Best EV", "Line")
 VENUES = ("All", "Home", "Away")
 RESTS = ("All", "0D", "1D", "2D", "3D+")
 # One-tap Explore chips. Keys are filter_board flags; labels are the chips.
@@ -734,6 +734,9 @@ def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
             return (card["score"], card["hit"]["rate"] or -1)
         if sort == "Sim edge":
             return (card["edge"] if card["edge"] is not None else -999, card["score"])
+        if sort == "Best EV":
+            ev = _num(card["row"].get("ev"))
+            return (ev if ev is not None else -999, card["score"])
         if sort == "Line":
             return (card["line"] if card["line"] is not None else -1, card["score"])
         return (card["hit"]["rate"] if card["hit"]["rate"] is not None else -1, card["score"])
@@ -1683,6 +1686,60 @@ def sim_html(sim, line, note=""):
     return f'<section class="pm-block"><h3>100k sim</h3>{body}{note_html}</section>'
 
 
+def sportsbook_price_rows(row, limit=6):
+    """Validated sportsbook quotes at this exact prop line, best payout first.
+
+    The prices map is populated by the Odds API board builder for the same
+    event, selection, market, side, and point. Invalid quotes are ignored.
+    """
+    row = row if isinstance(row, dict) else {}
+    raw = row.get("prices") if isinstance(row.get("prices"), dict) else {}
+    quotes = []
+    for book, price in raw.items():
+        odds = _num(price)
+        if odds is None or abs(odds) < 100:
+            continue
+        quotes.append({"book": str(book), "price": int(round(odds))})
+    quotes.sort(key=lambda q: q["price"], reverse=True)
+    try:
+        cap = max(1, min(12, int(limit)))
+    except (TypeError, ValueError):
+        cap = 6
+    return quotes[:cap]
+
+
+def line_movement_html(row):
+    """Explain saved market movement for this exact selection and line.
+
+    Movement is measured in fair-probability percentage points, not points
+    on the player's stat line. Missing snapshots stay explicitly unavailable.
+    """
+    row = row if isinstance(row, dict) else {}
+    move = _num(row.get("move_pp"))
+    recent = _num(row.get("recent_move_pp"))
+    velocity = _num(row.get("move_velocity_pp_hr"))
+    try:
+        count = max(0, int(row.get("snapshots_n") or 0))
+    except (TypeError, ValueError):
+        count = 0
+    if move is None and recent is None and count == 0:
+        return '<div class="pm-muted">Line movement: waiting for saved market snapshots.</div>'
+    parts = []
+    if move is not None:
+        direction = "toward this side" if move > 0 else "against this side" if move < 0 else "unchanged"
+        parts.append(f'<div><small>Since first seen</small><b>{move:+.1f} pp</b><span>{direction}</span></div>')
+    if recent is not None:
+        parts.append(f'<div><small>Recent move</small><b>{recent:+.1f} pp</b><span>Since last saved quote</span></div>')
+    if velocity is not None:
+        parts.append(f'<div><small>Move speed</small><b>{velocity:+.1f} pp/hr</b><span>Recent market pace</span></div>')
+    detail = esc(row.get("move") or "")
+    count_txt = f'{count} saved snapshots' if count else 'Snapshot count unavailable'
+    context = f'{detail} · {esc(count_txt)}' if detail else esc(count_txt)
+    return (f'<div class="pm-line-move"><div class="pm-line-move-grid">{"".join(parts)}</div>'
+            f'<small>{context}</small>'
+            '<p>pp = percentage points in the market’s fair chance for this side; it is not a change in the player’s stat line.</p></div>')
+
+
 def prices_html(row, sim_prob=None, compare=True):
     """Kalshi ask, Underdog line, and the best sportsbook price with edge.
 
@@ -1713,11 +1770,28 @@ def prices_html(row, sim_prob=None, compare=True):
         edge = sim_prob - implied * 100.0
     edge_txt = "" if edge is None else f'<span class="pm-edge-pill">{edge:+.1f} pts</span>'
     blocks.append(f'<div><small>{esc(book)}</small><b>{esc(odds)}</b>{edge_txt}{ev_txt}</div>')
+    # Show every available quote for this exact line; never mix alternate lines.
+    quotes = sportsbook_price_rows(row)
+    shopping = ""
+    if len(quotes) > 1:
+        items = []
+        best_price = quotes[0]["price"]
+        for q in quotes:
+            best_mark = '<em>BEST</em>' if q["price"] == best_price else ''
+            items.append(
+                f'<li><span>{esc(q["book"])}</span>'
+                f'<b>{esc(fmt_odds(q["price"]))}</b>{best_mark}</li>'
+            )
+        shopping = (
+            '<div class="pm-book-shop"><small>Compare books · same line</small>'
+            f'<ul>{"".join(items)}</ul></div>'
+        )
     note = "" if compare else (
         '<div class="pm-muted">Prices are for the posted line. '
         'Edge shows after a sim at the adjusted line.</div>')
+    movement = line_movement_html(row)
     return (f'<section class="pm-block"><h3>Price vs sim</h3>'
-            f'{lead}<div class="pm-prices">{"".join(blocks)}</div>{note}</section>')
+            f'{lead}<div class="pm-prices">{"".join(blocks)}</div>{shopping}{note}{movement}</section>')
 
 
 def grade_html(graded):
@@ -2849,6 +2923,20 @@ CSS = """
 .pm-metrics small, .pm-prices small {display: block; color: #9BAAC2; font-size: 11px;}
 .pm-metrics b, .pm-prices b {font-size: 16px; display: block; overflow-wrap: anywhere; color: #F4F8FF;}
 .pm-prices span {display: block; font-size: 12px;}
+.pm-book-shop {margin-top: 9px; padding: 9px 10px; border-radius: 10px; background: rgba(7,11,20,.34);}
+.pm-book-shop > small {display: block; color: #9BAAC2; font-size: 11px; margin-bottom: 5px;}
+.pm-book-shop ul {list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px;}
+.pm-book-shop li {display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; font-size: 12px; padding: 3px 0;}
+.pm-book-shop li span {overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #D6E0EF;}
+.pm-book-shop li b {font-size: 12px; color: #F4F8FF;}
+.pm-book-shop li em {font-style: normal; font-size: 9px; font-weight: 800; color: #2FD17C;}
+.pm-line-move {margin-top: 10px; padding: 9px 10px; border-radius: 10px; background: rgba(7,11,20,.34);}
+.pm-line-move-grid {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;}
+.pm-line-move-grid div {min-width: 0;}
+.pm-line-move-grid small, .pm-line-move > small {display: block; color: #9BAAC2; font-size: 10px;}
+.pm-line-move-grid b {display: block; color: #F4F8FF; font-size: 14px; overflow-wrap: anywhere;}
+.pm-line-move-grid span {display: block; color: #9BAAC2; font-size: 10px;}
+.pm-line-move p {margin: 5px 0 0; color: #8292AA; font-size: 10px;}
 .pm-band {position: relative; height: 10px; margin: 12px 8px 22px; background: #161f30; border-radius: 99px;}
 .pm-band i {position: absolute; top: -3px; width: 2px; height: 16px; background: #f5b942;}
 .pm-band b {position: absolute; top: -2px; width: 8px; height: 14px; margin-left: -4px; border-radius: 2px; background: #e8eef7;}
@@ -2897,6 +2985,11 @@ CSS = """
   padding: 7px 0; border-top: 1px solid rgba(148,163,184,.16); font-size: 13px;}
 .br.bet {grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.4fr) auto auto;}
 .br span:first-child {overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+
+@media (max-width: 520px) {
+  .pm-line-move-grid {grid-template-columns: repeat(2, minmax(0, 1fr));}
+  .pm-book-shop ul {grid-template-columns: minmax(0, 1fr);}
+}
 @media (max-width: 420px) {
   .br.bet {grid-template-columns: minmax(0, 1fr) auto auto;}
   .br.bet span:nth-child(2) {grid-column: 1 / -1; white-space: normal;}
