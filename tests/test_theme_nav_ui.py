@@ -143,3 +143,16 @@ def test_phone_jumps_reach_favorites_and_tracker_in_one_tap():
 def test_wordmark_still_marks_the_ai():
     app = _src("app.py")
     assert app.count("Better Bets <i>AI</i>") >= 1
+
+
+def test_desktop_dashboard_uses_wide_canvas_without_widening_phones():
+    shell = _shell_css()
+    assert "@media (min-width: 1100px)" in shell
+    assert "max-width: 1180px !important" in shell
+    assert "@media (min-width: 1500px)" in shell
+    assert "max-width: 1260px !important" in shell
+    # The existing narrow-screen rules remain in place and independently
+    # control phone gutters; desktop width must not leak into mobile.
+    assert "@media (max-width: 640px)" in shell
+    assert ".block-container {padding-left: .72rem !important; padding-right: .72rem !important;}" in shell
+
