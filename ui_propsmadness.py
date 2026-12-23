@@ -724,11 +724,11 @@ def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
             rest_days = _int(row.get("rest_days"))
             if rest_days is None:
                 raw_rest = row.get("rest")
-                rest_days = _int(raw_rest) if isinstance(raw_rest, (int, float)) else None
+                rest_days = _int(raw_rest)
             if rest_days is None and ("back-to-back" in str(row.get("alerts") or "").lower()
                                       or "b2b" in str(row.get("alerts") or "").lower()):
                 rest_days = 0
-            if rest_days is None:
+            if rest_days is None or rest_days < 0:
                 continue
             if rest == "0D" and rest_days > 0:
                 continue
