@@ -4679,6 +4679,13 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         age = board_age_min(gv)
         st.caption(f"💾 Odds pulled {age_words(age)} ago and saved — reopening costs no credits. "
                    "Tap 🔄 for fresh prices (lines move, especially near game time).")
+        # A saved board can still be useful for research, but old prices should
+        # never look current when someone is deciding whether to place a bet.
+        if age is not None and age > 60:
+            st.warning(
+                f"⏳ These saved odds are {age_words(age)} old. Treat prices and "
+                "edge estimates as potentially outdated; pull fresh odds before acting."
+            )
         game_view(gv, min_prob)
         watchlist_panel(gv)
         if gv.get("credits"):
