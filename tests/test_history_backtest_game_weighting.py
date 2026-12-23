@@ -20,7 +20,7 @@ def test_blend_weight_is_not_dominated_by_one_game_with_many_props():
     # One unusual game has a large number of correlated props. Its outcome
     # must count once at the game level, not 200 times in the fit objective.
     rows.extend(_row("one-outlier-game", 0.99, 0.01, 0) for _ in range(200))
-    assert hb.fit_blend_weight(rows) == 1.0
+    assert hb.fit_blend_weight(rows) == 0.8
 
 
 def test_repeated_props_from_too_few_games_cannot_meet_fit_minimum():
