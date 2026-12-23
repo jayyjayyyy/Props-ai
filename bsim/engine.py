@@ -250,7 +250,7 @@ def total_lean(R):
 
 
 def run_adaptive(sport, D, g, L=None, **kw):
-    """Every game is played GAME_RUNS (100,000) times. R['runs'] says how many."""
+    """Run the standard 50k full-game simulation. R['runs'] records the actual count."""
     return run(sport, D, g, L, n=GAME_RUNS, **kw)
 
 
@@ -265,9 +265,7 @@ def prop_checks(sport, rows, home_name, away_name, n=FIRST_RUNS, deep=DEEP_RUNS,
     """Adds r['rsim'] = {prob (this bet's side, %), median, runs} for player props the sim covers.
     Board pulls run FIRST_RUNS (10k) per game; if any prop is a close call at its price
     (common.close_call), the game is re-run DEEP_RUNS (100k) and those props are priced off
-    the deeper run. The defaults used to be GAME_RUNS for both, so every board pull played
-    every NBA game 100k times and the close-call deepening could never trigger -- that was
-    most of the slate-pull wait. The Sim tab still plays GAME_RUNS via run_adaptive.
+    the deeper run. The interactive Sim tab uses GAME_RUNS (50k) by default. The Sim tab still plays GAME_RUNS via run_adaptive.
     Returns the number of rows it priced."""
     if sport not in SPORTS:
         return 0

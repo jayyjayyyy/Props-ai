@@ -7362,12 +7362,36 @@ def sim_sig(sport, D):
 
 
 def sim_memo(name, sig, fn):
-    k = f"memo_{name}"
-    m = st.session_state.get(k)
-    if isinstance(m, (list, tuple)) and len(m) >= 2 and m[0] == sig:
-        return m[1]
+    """Small session LRU for expensive simulator outputs.
+
+    Full-roster game results can contain 100k-run NumPy arrays. Keep only
+    four recent results overall, and only one full per-game result across
+    sports; switching leagues must not retain three full simulations.
+    """
+    cache = st.session_state.get("_sim_memo_cache")
+    if not isinstance(cache, dict):
+        cache = {}
+    k = str(name)
+    if k.startswith("sgplay_"):
+        # A full game simulation is the largest entry. The user is only
+        # viewing one game at a time, so discard the previous league/game.
+        for old_key in list(cache):
+            if old_key.startswith("sgplay_") and old_key != k:
+                cache.pop(old_key, None)
+    hit = cache.get(k)
+    if isinstance(hit, (list, tuple)) and len(hit) >= 2 and hit[0] == sig:
+        cache.pop(k, None)  # LRU touch
+        cache[k] = hit
+        st.session_state["_sim_memo_cache"] = cache
+        return hit[1]
     v = fn()
-    st.session_state[k] = (sig, v)
+    cache.pop(k, None)
+    cache[k] = (sig, v)
+    while len(cache) > 4:
+        cache.pop(next(iter(cache)))
+    st.session_state["_sim_memo_cache"] = cache
+    # Remove the legacy per-name keys left by older app sessions.
+    st.session_state.pop(f"memo_{name}", None)
     return v
 
 
@@ -7535,6 +7559,104 @@ def sim_splits(sport, D):
     st.caption("▲ = they tend to hit together: pairing both Overs (or both Unders) in a combo or Flex entry is "
                "more likely than the separate chances suggest, and riskier if one misses. ▼ = when one is up the "
                "other tends to be down: don't stack both Overs. Strong ≥ 0.5 correlation, moderate ≥ 0.3.")
+
+
+def sim_team_research(sport, D):
+    """Team-level form and venue research from the same verified game log as the sim."""
+    D = D if isinstance(D, dict) else {}
+    teams = D.get("teams") if isinstance(D.get("teams"), dict) else {}
+    log = D.get("log") if isinstance(D.get("log"), (list, tuple)) else []
+    names = sorted(str(t) for t in teams if str(t).strip())
+    if not names or not log:
+        st.info("Team research needs the season's completed game logs. Try again after the stats refresh.")
+        return
+    ui_guard.repair_choice_state(st.session_state, f"tr_team_{sport}", names, names[0])
+    team = st.selectbox("Team", names, key=f"tr_team_{sport}")
+    if team not in names:
+        team = names[0]
+
+    # Logs are one row per completed game: (date, home, away, home score, away score).
+    played = []
+    for raw in log:
+        if not isinstance(raw, (list, tuple)) or len(raw) < 5:
+            continue
+        day, home, away, hs, aws = raw[:5]
+        if team == home:
+            opponent, pf, pa, venue = str(away), ui_guard.finite(hs, None), ui_guard.finite(aws, None), "Home"
+        elif team == away:
+            opponent, pf, pa, venue = str(home), ui_guard.finite(aws, None), ui_guard.finite(hs, None), "Away"
+        else:
+            continue
+        if pf is None or pa is None:
+            continue
+        played.append({"date": str(day), "opponent": opponent, "venue": venue,
+                       "pf": float(pf), "pa": float(pa),
+                       "result": "W" if pf > pa else "L" if pf < pa else "T"})
+    played.sort(key=lambda x: x["date"])
+    if not played:
+        st.info("No completed games found for this team.")
+        return
+
+    def summary(xs):
+        n = len(xs)
+        if not n:
+            return {"n": 0, "record": "—", "pf": None, "pa": None, "margin": None}
+        w = sum(x["result"] == "W" for x in xs)
+        l = sum(x["result"] == "L" for x in xs)
+        t = n - w - l
+        return {"n": n, "record": f"{w}-{l}" + (f"-{t}" if t else ""),
+                "pf": sum(x["pf"] for x in xs) / n,
+                "pa": sum(x["pa"] for x in xs) / n,
+                "margin": sum(x["pf"] - x["pa"] for x in xs) / n}
+
+    recent5, recent10 = summary(played[-5:]), summary(played[-10:])
+    season = summary(played)
+    home = summary([x for x in played if x["venue"] == "Home"])
+    away = summary([x for x in played if x["venue"] == "Away"])
+    st.caption(f"{sport} · {len(played)} completed games · through {played[-1]['date']}")
+    cols = st.columns(4)
+    for col, title_, item in ((cols[0], "Season", season), (cols[1], "Last 10", recent10),
+                              (cols[2], "Last 5", recent5), (cols[3], "Home / away", None)):
+        if item is None:
+            col.metric(title_, f"{home['record']} / {away['record']}")
+            col.caption(f"Home {home['pf']:.1f} PF · {home['pa']:.1f} PA" if home["n"] else "No home sample")
+            col.caption(f"Away {away['pf']:.1f} PF · {away['pa']:.1f} PA" if away["n"] else "No away sample")
+        else:
+            col.metric(title_, item["record"])
+            col.caption(f"{item['pf']:.1f} scored · {item['pa']:.1f} allowed" if item["n"] else "No sample")
+            if item["margin"] is not None:
+                col.caption(f"Average margin {item['margin']:+.1f}")
+
+    slate = ui_guard.dict_rows(bsim.engine.slate(sport, D))
+    next_game = next((g for g in slate if team in (g.get("home"), g.get("away"))), None)
+    if next_game:
+        home_name, away_name = str(next_game.get("home") or ""), str(next_game.get("away") or "")
+        opponent = away_name if team == home_name else home_name
+        st.markdown(f"**Next matchup:** {opponent} · {'Home' if team == home_name else 'Away'}")
+        try:
+            factors = bsim.matchup.factors(D, sport, home_name, away_name)
+        except Exception:
+            factors = {}
+        notes = factors.get("notes") if isinstance(factors, dict) else None
+        if isinstance(notes, (list, tuple)) and notes:
+            st.markdown("**Venue and head-to-head context**")
+            for note in notes[:4]:
+                st.markdown(f"- {ui_guard.text(note, 500)}")
+        else:
+            st.caption("Not enough completed matchup history to calculate a venue adjustment.")
+    else:
+        st.caption("No upcoming game for this team in the current slate.")
+
+    st.markdown("**Recent results**")
+    recent = list(reversed(played[-10:]))
+    rows = []
+    for x in recent:
+        rows.append({"Date": x["date"], "Opponent": f"{'vs' if x['venue'] == 'Home' else '@'} {x['opponent']}",
+                     "Venue": x["venue"], "Result": x["result"],
+                     "Score": f"{x['pf']:.0f}–{x['pa']:.0f}",
+                     "Margin": f"{x['pf'] - x['pa']:+.1f}"})
+    st.dataframe(_pd().DataFrame(rows), hide_index=True, width="stretch")
+    st.caption("Team form is descriptive, not a guarantee. Venue and head-to-head adjustments are shrunk toward neutral when samples are small.")
 
 
 def sim_report(sport, D):
@@ -8284,7 +8406,7 @@ def sim_tab(sport):
     else:
         thru = f"stats through {_nice_day(D.get('through')) or 'latest games'}"
     st.caption(f"{sport} simulator · {thru} · {ui_guard.text(D.get('inj_msg'), 500)}")
-    labels = ["📰 Injuries & matchups", "👥 Teammate splits", "🏟️ Game sim", "📊 Totals & moneyline"]
+    labels = ["📰 Injuries & matchups", "📈 Team research", "👥 Teammate splits", "🏟️ Game sim", "📊 Totals & moneyline"]
     if ui_guard.repair_bool_state(st.session_state, "show_flex", False):
         labels.insert(2, "🎯 Flex picks")
     # One part at a time, like the main sections: st.tabs ran all four on
@@ -8301,6 +8423,7 @@ def sim_tab(sport):
         part = last if last in labels else labels[0]
     st.session_state[f"sim_last_{sport}"] = part
     dispatch = {"📰 Injuries & matchups": sim_report,
+                "📈 Team research": sim_team_research,
                 "👥 Teammate splits": sim_splits,
                 "🎯 Flex picks": sim_flex,
                 "🏟️ Game sim": sim_game,
@@ -8372,6 +8495,13 @@ if isinstance(_mem, dict) and _mem.get("action") == "evict":
     _memo = st.session_state.get("_memo")
     if isinstance(_memo, dict):
         _memo.clear()
+    # Session-state simulation and research caches are independent of
+    # core.cache(). They can retain NumPy trial arrays and large result sets.
+    st.session_state.pop("_sim_memo_cache", None)
+    st.session_state.pop("pm_sim_cache", None)
+    for _key in list(st.session_state.keys()):
+        if isinstance(_key, str) and _key.startswith("memo_"):
+            st.session_state.pop(_key, None)
     st.session_state.pop("board_fallback", None)
     _model_mod = __import__("sys").modules.get("model")
     if _model_mod is not None:
@@ -8936,9 +9066,15 @@ def _pm_board(rows, sample, fav_only=False, back="board"):
     _pm_parlay_bar()
     st.caption(f"{len(cards)} prop{'s' if len(cards) != 1 else ''}")
     if not cards:
-        st.markdown(pm_ui.empty_html(
-            "Nothing matches",
-            "Loosen a filter, or star a player from Explore."), unsafe_allow_html=True)
+        if not rows:
+            title = "No prop data loaded"
+            body = ("The game schedule is available, but player-prop boards haven't loaded yet. "
+                    "Open Games to pull the slate or try again after the next scheduled odds refresh.")
+        else:
+            title = "No props match these filters"
+            body = ("Clear the hit-rate, matchup, venue, rest, or odds filters to see more props. "
+                    "A blank result means no rows match this view—not that every bet is a bad bet.")
+        st.markdown(pm_ui.empty_html(title, body), unsafe_allow_html=True)
         return
     shown = cards[:24]
     if len(cards) > len(shown):
@@ -8960,7 +9096,8 @@ def _pm_nudge_line(step):
 
 
 def _pm_run_sim(row, line):
-    """On-demand 100k sim at this line. A failed run does not reuse the posted-line sim."""
+    """On-demand 50k prop sim, selectively deepened to 100k for close calls.
+    A failed run does not reuse the posted-line sim."""
     saved = row.get("sim") if isinstance(row.get("sim"), dict) else {}
     if DEMO:
         if pm_ui.same_line(line, row.get("point")):
@@ -8990,12 +9127,19 @@ def _pm_run_sim(row, line):
         home = trial.get("home_team") or home
         away = trial.get("away_team") or away
         def _price():
-            return sim_mod.engine.prop_checks(sport, [trial], home, away, n=100000, deep=100000)
+            # Standard on-demand pricing starts at 50k. The engine selectively
+            # deepens close calls to 100k when the estimated edge is near the
+            # decision boundary, avoiding 100k arrays for every slider move.
+            return sim_mod.engine.prop_checks(sport, [trial], home, away,
+                                              n=50000, deep=100000)
         n, played = _capture_sim_run(sim_mod.engine, _price)
         dists = _bundles_from_R(sim_mod, played, trial.get("selection") or trial.get("player/team"))
         if n and isinstance(trial.get("rsim"), dict):
+            actual_runs = int(trial["rsim"].get("runs") or 0)
+            run_label = f"{actual_runs:,} full-roster runs"
             return {"ok": True, "sim": trial["rsim"], "dists": dists,
-                    "note": "100,000 full-roster runs for this line."}
+                    "note": f"{run_label} for this line"
+                            + (" (deepened for a close call)." if actual_runs > 50000 else ".")}
         return {"ok": False, "sim": None, "dists": dists,
                 "note": "No matching lineup in the sim for this line."}
     except Exception as exc:

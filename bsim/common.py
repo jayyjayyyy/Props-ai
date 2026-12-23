@@ -118,13 +118,15 @@ def am_to_prob(am):
     return -am / (-am + 100) if am < 0 else 100 / (am + 100)
 
 
-# Adaptive run counts: every game is simulated FIRST_RUNS times. A bet whose chance lands within DEEP_BAND
-# of what it needs to clear the Price gate (+2.5% EV at its best price) is a close call, so its game is
-# re-run DEEP_RUNS times and that bet is priced off the deeper run (noise about +/-1% at 10k, +/-0.3% at 100k).
+# Adaptive run counts: board-wide prop checks use a quick first pass. Props near
+# the price/EV decision boundary are selectively re-run at DEEP_RUNS. The
+# interactive full-game Sim tab uses GAME_RUNS as its default.
+# At p=0.50, Monte Carlo standard error is ~0.22 percentage points at 50k
+# and ~0.16 points at 100k; doubling runs improves precision, not model quality.
 FIRST_RUNS = 10000
 DEEP_RUNS = 100000
 DEEP_BAND = 0.03
-GAME_RUNS = 100000   # the 🎲 Sim tab plays every game this many times
+GAME_RUNS = 50000   # default full-game run count; deep dives can opt into 100k
 EV_MIN = 0.025
 
 
