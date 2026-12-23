@@ -1240,6 +1240,7 @@ def card(r, highlight, compact=False, score=None):
         detail_bits = (stat_strip(r) + extra + why_html(r, nested=False) + line_shop_html(r)
                        + gates_why_html(r) + history_chart(r)
                        + model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')))
+                       + bars_html(r)
                        + ui_panels.options_html(r, limit=None) + books_html(r))
         return H(f"""<div class="tk tk-compact v-{vcls}{sample_cls}{' tc' if tv else ''}" style="{tv}">
     <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{gm} · {when}</span>{sample_badge}{pill}</div>
