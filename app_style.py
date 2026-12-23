@@ -359,6 +359,19 @@ BASE_CSS = """
   .c-hi {background: var(--heat); color: var(--night);}
   .c-pend {background: rgba(185,166,255,.2);}
   .plb {padding: 0 10px 8px;}
+  /* The per-player line control is visually joined to its player card. */
+  details.pl:has(+ [class*="st-key-gvprop_action_"]) {
+      margin-bottom: 0; border-radius: 14px 14px 0 0;}
+  [class*="st-key-gvprop_action_"] {
+      margin: 0 0 10px; padding: 0 10px 10px;
+      background: var(--rink); border: 1px solid var(--line);
+      border-top: 0; border-radius: 0 0 14px 14px;}
+  [class*="st-key-gvprop_action_"] [data-testid="stPopover"] {width: 100%;}
+  [class*="st-key-gvprop_action_"] [data-testid="stPopover"] > button {
+      width: 100%; min-height: 44px; justify-content: center;
+      color: var(--heat); background: rgba(210,255,60,.08);
+      border: 1px solid rgba(210,255,60,.32); font-weight: 800;}
+  [data-testid="stPopoverBody"] {border: 1px solid var(--line); border-radius: 14px;}
   .pm {border-top: 1px solid var(--line);}
   .pm summary {display: grid; grid-template-columns: 1.05fr 1fr 1fr; gap: 6px; padding: 8px 2px;
       cursor: pointer; list-style: none; align-items: center;}
