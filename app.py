@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import requests
 import zlib
 import streamlit as st
@@ -8340,6 +8341,41 @@ st.markdown(H(f"""<div class="mast"><div class="wm">Better Bets <i>AI</i></div>
 _mem = core.memory_guard_check()
 ui_panels.health_banner()
 if isinstance(_mem, dict) and _mem.get("action") == "evict":
+    # core.cache() is only one of the app's memory stores. Streamlit's
+    # cache_data, this browser session's board/record memo, and the
+    # read-only model/warehouse indexes otherwise survive the eviction.
+    # Drop those too, then collect before rendering another large board.
+    try:
+        st.cache_data.clear()
+    except Exception:
+        pass
+    _memo = st.session_state.get("_memo")
+    if isinstance(_memo, dict):
+        _memo.clear()
+    st.session_state.pop("board_fallback", None)
+    _model_mod = sys.modules.get("model")
+    if _model_mod is not None:
+        try:
+            _lock = getattr(_model_mod, "_DVP_ROWS_LOCK", None)
+            _rows = getattr(_model_mod, "_DVP_ROWS", None)
+            if _rows is not None:
+                if _lock is not None:
+                    with _lock:
+                        _rows.clear()
+                else:
+                    _rows.clear()
+        except Exception:
+            pass
+    _warehouse_mod = sys.modules.get("warehouse_store")
+    if _warehouse_mod is not None:
+        try:
+            _state = getattr(_warehouse_mod, "_STATE", {})
+            _avgs = _state.get("avgs")
+            if isinstance(_avgs, dict):
+                _avgs.clear()
+        except Exception:
+            pass
+    core.trim_memory()
     st.caption("🧹 Memory was running high, so cached data was cleared to "
                "keep the app up — boards may take a moment to reload.")
 
