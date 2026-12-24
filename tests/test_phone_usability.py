@@ -117,7 +117,7 @@ def test_live_board_does_not_show_samples_until_opt_in():
     # into the live parlay pool.
     assert 'st.button("Preview sample props"' in fn
     assert "return []" in fn[fn.index("preview_samples"):fn.index('st.subheader("Tonight\'s best bets")')]
-    assert fn.index('show(best, "gate", "b"') < fn.index('key="your_book_pick"')
+    assert fn.index('show(visible_best, "gate", "b"') < fn.index('key="your_book_pick"')
     # The first card is rendered before the parlay builder row.
     assert fn.index('show(best, "gate", "b"') < fn.index('button_row("best_parlay"')
     game = app[app.index("def game_view"):app.index("def _boards_fetch")]
