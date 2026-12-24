@@ -117,8 +117,12 @@ def _event_key(row, index=None):
         away, home = row.get("away_team"), row.get("home_team")
         if away and home:
             matchup = f"{away} @ {home}"
-    if start:
-        return sport, "time", _same_instant_key(start), str(matchup or "")
+    if start and matchup:
+        return sport, "time_matchup", _same_instant_key(start), \
+            " ".join(str(matchup).casefold().split())
+    # A shared kickoff time is not an event identity. If neither an event
+    # id nor a matchup is available, keep this row independent so unrelated
+    # games cannot collapse into one fold or dominate one game's weight.
     return sport, "row", str(index if index is not None else id(row))
 
 
