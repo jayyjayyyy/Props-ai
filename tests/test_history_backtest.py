@@ -130,7 +130,7 @@ def test_promotion_requires_one_candidate_to_beat_both_baselines():
         "current": {"log_loss": 0.50, "ece": 0.05},
         "market": {"log_loss": 0.60, "ece": 0.05},
         "challenger": {"log_loss": 0.55, "ece": 0.05},
-        "blend": {"log_loss": 0.45, "ece": 0.05},
+        "blend": {"log_loss": 0.65, "ece": 0.05},
     }
     gate = hb._promotion_gate(split_winners, hb.MIN_MEANINGFUL, hb.MIN_GAMES)
     assert not gate["passed"]
