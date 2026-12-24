@@ -965,7 +965,8 @@ def board_shadow_rows(sb, now, deadline, clock=time.monotonic):
     rows = _paged(sb, "props_outcomes", {
         "select": "pick_key,sport,event_id,market,commence_time,prob,"
                   "market_prob,result,board_pulled_at,"
-                  "shadow:book_probs->>_meta_shadow_prob",
+                  "shadow:book_probs->>_meta_shadow_prob,"
+                  "role_shift:book_probs->>_meta_role_shift",
         "book_probs->>_meta_shadow_prob": "not.is.null",
         "result": "in.(win,loss)",
         "commence_time": f"gte.{since}",
@@ -977,6 +978,12 @@ def board_shadow_rows(sb, now, deadline, clock=time.monotonic):
         cur = _num(r.get("prob"))
         if ch is None or not 0 < ch < 1 or cur is None:
             continue
+        feature = r.get("role_shift")
+        if isinstance(feature, str):
+            try:
+                feature = json.loads(feature)
+            except (TypeError, ValueError):
+                feature = None
         out.append({
             "league": r.get("sport"), "market": r.get("market"),
             "commence_time": r.get("commence_time"),
@@ -986,6 +993,7 @@ def board_shadow_rows(sb, now, deadline, clock=time.monotonic):
             "market_prob": _num(r.get("market_prob")),
             "challenger_prob": ch,
             "feature_cutoff": r.get("board_pulled_at"),
+            "role_shift": feature if isinstance(feature, dict) else None,
         })
     return out
 
@@ -1515,6 +1523,24 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
                 log(f"shadow trainer: board shadow read skipped ({e})")
         summary["board_graded"] = len(board_rows)
         status = build_status(state, grade, board_rows)
+        # Independent expanding-window role-shift experiment. Every
+        # correction is trained on earlier days and scored on later days.
+        # The report is status-only: no learned adjustment is applied live.
+        try:
+            import role_shift_shadow
+            role_report = role_shift_shadow.evaluate(board_rows)
+            status["role_shift_shadow"] = role_report
+            summary["role_shift_shadow"] = {
+                "groups": role_report.get("groups_n", 0),
+                "evaluated_rows": role_report.get("evaluated_rows", 0),
+                "promotion_ready": sum(
+                    1 for x in role_report.get("groups", [])
+                    if x.get("promotion_gate")),
+            }
+        except Exception as _role_exc:
+            status["role_shift_shadow"] = {
+                "error": str(_role_exc)[:180], "groups": []}
+            log(f"shadow trainer: role-shift experiment skipped ({_role_exc})")
         if summary["retrained"] or summary["shadow_made"] \
                 or summary["shadow_graded"] or summary["this_season"]:
             save_setting(STATE_KEY, json.dumps(state))
