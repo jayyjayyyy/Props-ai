@@ -986,6 +986,7 @@ def board_shadow_rows(sb, now, deadline, clock=time.monotonic):
                 feature = None
         out.append({
             "league": r.get("sport"), "market": r.get("market"),
+            "pick_key": r.get("pick_key"),
             "selection": r.get("selection"), "side": r.get("side"),
             "point": r.get("point"),
             "commence_time": r.get("commence_time"),
@@ -1666,6 +1667,7 @@ def build_status(state, grade, board_rows=None):
         seasons = state.get("seasons", {}).get(league) or []
         graded = [{
             "league": league, "market": r.get("market"),
+            "pick_key": r.get("pick_key"),
             "commence_time": r.get("commence_time"),
             "event_id": r.get("event_id"),
             "selection": r.get("selection") or r.get("player"),
@@ -1682,10 +1684,14 @@ def build_status(state, grade, board_rows=None):
         # selection/side/line: several players can share an event, market,
         # timestamp, and even an identical rounded challenger probability.
         def _bet_identity(r):
-            return (r.get("event_id"), r.get("market"),
+            # pick_key is the canonical cross-table identity. Fall back to
+            # the full prop tuple for older saved shadow rows without it.
+            key = r.get("pick_key")
+            if key not in (None, ""):
+                return ("pick_key", str(key))
+            return ("prop", r.get("event_id"), r.get("market"),
                     r.get("selection") or r.get("player"),
-                    r.get("side"), r.get("point"),
-                    r.get("commence_time"))
+                    r.get("side"), r.get("point"), r.get("commence_time"))
         seen = {_bet_identity(r) for r in board}
         graded = board + [r for r in graded if _bet_identity(r) not in seen]
         entry = {
