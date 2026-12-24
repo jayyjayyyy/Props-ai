@@ -1716,5 +1716,60 @@ BASE_CSS = """
     [data-testid="stVerticalBlockBorderWrapper"], details.pl, [data-baseweb="tab"] {transition: none !important;}
   }
 
+
+  /* Command-center header: clear product identity, current sport, and location. */
+  .bb-topbar {
+    display: grid !important;
+    grid-template-columns: minmax(190px, 1fr) minmax(0, 1.2fr) auto;
+    align-items: center !important;
+    gap: 18px !important;
+    max-width: 1260px;
+    margin: 2px auto 14px !important;
+    padding: 12px 14px !important;
+    border: 1px solid rgba(148,178,224,.16);
+    border-radius: 18px;
+    background: linear-gradient(110deg, rgba(20,32,56,.92), rgba(12,20,37,.82));
+    box-shadow: 0 12px 30px rgba(0,0,0,.16), inset 0 1px 0 rgba(255,255,255,.035);
+  }
+  .bb-brand {display:flex; align-items:center; gap:11px; min-width:0;}
+  .bb-brand-mark {
+    display:grid; place-items:center; flex:0 0 42px; width:42px; height:42px;
+    border-radius:13px; color:#04170F; font:900 1.02rem/1 var(--body);
+    letter-spacing:-.06em; background:linear-gradient(145deg,#48F0B2,#10B98C);
+    box-shadow:0 5px 18px rgba(16,232,160,.2);
+  }
+  .bb-brand-copy {display:flex; flex-direction:column; min-width:0; gap:2px;}
+  .bb-brand-copy b {font:800 1rem/1 var(--display); letter-spacing:.045em; color:var(--chalk); white-space:nowrap;}
+  .bb-brand-copy i {font-style:normal; color:var(--hit);}
+  .bb-brand-copy small {font:700 .59rem/1.2 var(--body); color:var(--fog); letter-spacing:.13em; white-space:nowrap;}
+  .bb-context {display:flex; flex-direction:column; align-items:center; justify-content:center; min-width:0; gap:1px;}
+  .bb-context-sport {font:700 .65rem/1.2 var(--body); text-transform:uppercase; letter-spacing:.16em; color:var(--hit);}
+  .bb-where {font:800 1.55rem/1.05 var(--display) !important; color:var(--chalk) !important;
+    text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%;}
+  .bb-menu-open {min-width:92px; justify-self:end;}
+  @media (min-width:1100px) {
+    .bb-topbar {padding:13px 18px !important; margin-bottom:16px !important;}
+    .bb-brand-mark {width:46px;height:46px;flex-basis:46px;border-radius:14px;}
+    .bb-brand-copy b {font-size:1.12rem;}
+    .bb-where {font-size:1.8rem !important;}
+  }
+  @media (max-width:639.98px) {
+    .bb-topbar {grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; gap:8px !important;
+      padding:9px 9px !important; margin:0 0 10px !important; border-radius:15px;}
+    .bb-brand {gap:7px;}
+    .bb-brand-mark {width:34px;height:34px;flex-basis:34px;border-radius:10px;font-size:.88rem;}
+    .bb-brand-copy b {font-size:.78rem;letter-spacing:.015em;}
+    .bb-brand-copy small {font-size:.48rem;letter-spacing:.07em;}
+    .bb-context {align-items:flex-start;}
+    .bb-context-sport {font-size:.56rem;letter-spacing:.1em;}
+    .bb-where {font-size:1.12rem !important;text-align:left;line-height:1.05 !important;}
+    .bb-menu-open {min-width:0;min-height:38px !important;padding:0 9px !important;font-size:.78rem !important;}
+  }
+  @media (max-width:370px) {
+    .bb-brand-copy small {display:none;}
+    .bb-brand-copy b {font-size:.7rem;}
+    .bb-menu-open {font-size:.72rem !important;padding:0 7px !important;}
+  }
+
 </style>
 """
