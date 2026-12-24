@@ -328,7 +328,7 @@ def test_build_status_deduplicates_exact_bets_not_same_market_teammates():
             "pick_key": key, "result": "win",
         }
     board = {
-        "league": "NBA", "event_id": "game-1",
+        "league": "NBA", "pick_key": "a", "event_id": "game-1",
         "commence_time": "2026-12-23T19:00:00Z",
         "market": "Points", "selection": "Player A",
         "side": "over", "point": 20.5,
@@ -356,7 +356,7 @@ def test_board_shadow_rows_retains_exact_pick_identity():
         assert method == "GET" and table == "props_outcomes"
         assert "selection,side,point" in params["select"]
         return [{
-            "sport": "NBA", "event_id": "game-1", "market": "Points",
+            "sport": "NBA", "pick_key": "pick-1", "event_id": "game-1", "market": "Points",
             "selection": "Player A", "side": "Over", "point": 20.5,
             "commence_time": "2026-12-23T19:00:00Z",
             "prob": 0.58, "market_prob": 0.55, "result": "win",
@@ -364,6 +364,7 @@ def test_board_shadow_rows_retains_exact_pick_identity():
         }]
     rows = st.board_shadow_rows(fake_sb, now, time.monotonic() + 30)
     assert len(rows) == 1
+    assert rows[0]["pick_key"] == "pick-1"
     assert rows[0]["selection"] == "Player A"
     assert rows[0]["side"] == "Over"
     assert rows[0]["point"] == 20.5
