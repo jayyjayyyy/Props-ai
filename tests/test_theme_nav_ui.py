@@ -14,6 +14,7 @@ _SPORT_NAV = {
     "🎯 Close shots",
     "🎰 Parlay",
     "🔍 Scan",
+    "💎 Diamond Finder",
     "🧮 Check a prop",
     "🧾 Analyze a bet",
     "🎲 Sim",
