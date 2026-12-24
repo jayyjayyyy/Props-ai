@@ -62,21 +62,27 @@ def _outcome(row):
     return None
 
 
+def _identity_text(value, default=""):
+    """Normalize feed labels used to join independently captured snapshots."""
+    value = " ".join(str(value or "").split()).casefold()
+    return value or default
+
+
 def _market_key(row):
-    return (str(row.get("sport") or "Unknown"),
-            str(row.get("event_id") or "").strip(),
-            str(row.get("market") or "Unknown"),
-            str(row.get("selection") or "").strip().casefold(),
-            str(row.get("side") or "").strip().casefold(),
-            _number(row.get("point")) )
+    return (_identity_text(row.get("sport"), "unknown"),
+            _identity_text(row.get("event_id")),
+            _identity_text(row.get("market"), "unknown"),
+            _identity_text(row.get("selection")),
+            _identity_text(row.get("side")),
+            _number(row.get("point")))
 
 
 def _contract_key(row):
-    return (str(row.get("sport") or "Unknown"),
-            str(row.get("event_id") or "").strip(),
-            str(row.get("market") or "Unknown"),
-            str(row.get("selection") or "").strip().casefold(),
-            str(row.get("side") or "").strip().casefold())
+    return (_identity_text(row.get("sport"), "unknown"),
+            _identity_text(row.get("event_id")),
+            _identity_text(row.get("market"), "unknown"),
+            _identity_text(row.get("selection")),
+            _identity_text(row.get("side")))
 
 
 def _movement_index(snapshots):
