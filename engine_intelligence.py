@@ -113,6 +113,21 @@ def _wilson(wins, n, z=1.96):
     return (max(0.0, center - margin), min(1.0, center + margin))
 
 
+def _effective_n(cluster_ids):
+    """Kish effective sample size when multiple observations share a game.
+
+    Rows without an event id are treated as independent observations. This is
+    a conservative descriptive adjustment, not a full cluster bootstrap.
+    """
+    counts = defaultdict(int)
+    for index, cluster_id in enumerate(cluster_ids):
+        key = cluster_id if cluster_id else ("__row__", index)
+        counts[key] += 1
+    total = sum(counts.values())
+    squared = sum(count * count for count in counts.values())
+    return (total * total / squared) if squared else 0.0
+
+
 def _ece(pairs, bins=10):
     if not pairs:
         return None
@@ -130,12 +145,13 @@ def _ece(pairs, bins=10):
 
 def _metrics(rows, snapshots, movement=None):
     pairs, profit, returns, clv, line_moves = [], [], [], [], []
+    cluster_ids = []
     seen_moves = set()
     games = set()
     wins = losses = pushes = 0
     miss_over = miss_under = 0
     disagreement = []
-    for row in rows:
+    for row_index, row in enumerate(rows):
         y = _outcome(row)
         p = probability(row.get("model_prob"))
         if p is None:
@@ -151,7 +167,11 @@ def _metrics(rows, snapshots, movement=None):
         pairs.append((p, y))
         event = row.get("event_id")
         if event:
-            games.add((row.get("sport"), str(event)))
+            cluster_id = (str(row.get("sport") or "Unknown"), str(event))
+            games.add(cluster_id)
+        else:
+            cluster_id = None
+        cluster_ids.append(cluster_id)
         price_profit = _price_profit(row.get("price"))
         if y:
             wins += 1
@@ -189,6 +209,8 @@ def _metrics(rows, snapshots, movement=None):
                 if len(history) >= 2:
                     line_moves.append(history[-1][1] - history[0][1])
     n = len(pairs)
+    effective_n = _effective_n(cluster_ids)
+    hit_rate = wins / n if n else None
     brier = sum((p-y) ** 2 for p, y in pairs) / n if n else None
     logloss = (-sum(y * math.log(max(.005, min(.995, p)))
                     + (1-y) * math.log(max(.005, min(.995, 1-p)))
@@ -196,9 +218,11 @@ def _metrics(rows, snapshots, movement=None):
     total_profit = sum(profit) if profit else None
     return {
         "n": n, "games": len(games), "wins": wins, "losses": losses,
-        "pushes": pushes, "hit_rate": wins / n if n else None,
-        "hit_rate_ci95": (_wilson((wins / n) * len(games), len(games))
-                          if games else None),
+        "pushes": pushes, "hit_rate": hit_rate,
+        "effective_n": effective_n,
+        "cluster_design_effect": (n / effective_n if effective_n else None),
+        "hit_rate_ci95": (_wilson(hit_rate * effective_n, effective_n)
+                          if n else None),
         "avg_probability": sum(p for p, _ in pairs) / n if n else None,
         "brier": brier, "log_loss": logloss, "ece": _ece(pairs),
         "profit_units": total_profit,
@@ -253,14 +277,19 @@ def analyze(outcomes, snapshots=(), sport=None, min_rows=1):
         pairs = [(p, y) for p, y, _ in values]
         wins = sum(y for _, y in pairs)
         n = len(pairs)
+        event_ids = [(league, event) if event else None
+                     for _, _, event in values]
         games = len({event for _, _, event in values if event})
+        effective_n = _effective_n(event_ids)
         components.append({"sport": league, "market": market,
                            "component": name, "n": n, "games": games,
+                           "effective_n": effective_n,
                            "sample": ("meaningful" if games >= 200 and n >= 200 else
                                       "early" if games >= 50 and n >= 50 else "thin"),
                            "hit_rate": wins / n if n else None,
-                           "hit_rate_ci95": (_wilson((wins / n) * games, games)
-                                             if games else None),
+                           "hit_rate_ci95": (_wilson((wins / n) * effective_n,
+                                                       effective_n)
+                                             if n else None),
                            "brier": sum((p-y) ** 2 for p, y in pairs) / n,
                            "ece": _ece(pairs)})
     components.sort(key=lambda r: (r["sample"] != "meaningful", r["brier"],

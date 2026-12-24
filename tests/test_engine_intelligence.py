@@ -37,8 +37,10 @@ def test_alt_lines_do_not_inflate_game_sample():
     result = ei.analyze(rows)["overall"]
     assert result["n"] == 120
     assert result["games"] == 40
+    assert result["effective_n"] == 40
+    assert result["cluster_design_effect"] == 3
     assert result["sample"] == "thin"
-    # Confidence interval uses game count, not the 3 alternate lines per game.
+    # Three correlated alternate lines per game count as one effective sample.
     assert result["hit_rate_ci95"][0] < 0.93
 
 
@@ -112,3 +114,33 @@ def test_market_relative_line_ranges_are_separate():
     bands = ei.line_range_report(rows, min_rows=10)
     assert {r["line_band"] for r in bands} == {"low", "middle", "high"}
     assert all(r["sport"] == "NBA" and r["market"] == "Points" for r in bands)
+
+
+
+def test_uneven_props_per_game_use_cluster_effective_sample_size():
+    rows = []
+    # One game contributes ten props; ten other games contribute one each.
+    for line in range(10):
+        rows.append({"sport": "NBA", "market": "Points", "event_id": "busy",
+                     "point": 20.5 + line, "model_prob": 0.6,
+                     "result": "win", "price": -110})
+    for i in range(10):
+        rows.append({"sport": "NBA", "market": "Points", "event_id": f"g{i}",
+                     "point": 20.5, "model_prob": 0.6,
+                     "result": "win", "price": -110})
+    result = ei.analyze(rows)["overall"]
+    expected = (20 * 20) / (10 * 10 + 10)
+    assert result["n"] == 20
+    assert result["games"] == 11
+    assert abs(result["effective_n"] - expected) < 1e-9
+    assert result["effective_n"] < result["games"]
+    assert result["cluster_design_effect"] > 1
+    assert result["hit_rate_ci95"][0] < 0.6 < result["hit_rate_ci95"][1]
+
+
+def test_missing_event_ids_are_treated_as_independent_rows():
+    rows = [{"sport": "NFL", "market": "Receptions", "model_prob": 0.6,
+             "result": "win", "price": -110} for _ in range(8)]
+    result = ei.analyze(rows)["overall"]
+    assert result["games"] == 0
+    assert result["effective_n"] == 8
