@@ -13,7 +13,7 @@ The Engine Health page reads these existing tables. It does not duplicate them i
 ## Metrics and guardrails
 
 - Brier score, log loss, and expected calibration error use the saved model probability and graded result.
-- Hit rate is shown beside its 95% Wilson interval and the average predicted probability; it is not treated as proof of value.
+- Hit rate is shown beside its 95% Wilson interval scaled to distinct games (not raw prop rows) and the average predicted probability; it is not treated as proof of value.
 - Stored model-check component probabilities are scored independently so weak components can be identified without changing the live blend.
 - ROI uses a one-unit flat stake only where American odds are present. Pushes and unpriced rows are excluded from the denominator.
 - Effective sample status counts distinct games, not alternate lines: fewer than 50 games is thin, 50–199 is early, and at least 200 games plus 200 predictions is meaningful.
