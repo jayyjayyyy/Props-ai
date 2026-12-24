@@ -4123,6 +4123,9 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
     try:
         import shadow_trainer
         r["shadow_prob"] = shadow_trainer.board_shadow_prob(sport, r, setting)
+    except Exception as _exc:
+        r["shadow_prob"] = None
+        log_fail("shadow board price", _exc, optional=True)
     # Capture role context from the already-cached player-game logs. The
     # feature builder excludes all games on or after this event's date.
     # This snapshot is stored for shadow evaluation only; live probability
@@ -4136,8 +4139,8 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
             r["role_shift_feature"] = _role_shift.feature_for_pick(
                 _role_rows, sport, r.get("selection"), r.get("commence_time"))
     except Exception as _exc:
-        r["shadow_prob"] = None
-        log_fail("shadow board price", _exc, optional=True)
+        r["role_shift_feature"] = None
+        log_fail("role-shift feature", _exc, optional=True)
     stamp_canonical(r)
     _refresh_price_risk(r)
     kq = r.get("kalshi")
