@@ -164,6 +164,7 @@ def test_maybe_run_refits_once_then_noops_and_shadow_prices():
     assert state["history_metrics"]["NBA"]["test_rows"] > 0
     status = json.loads(db.settings[st.STATUS_KEY])
     assert status["per_league"]["NBA"]["seasons"] == 2
+    assert status["role_shift_shadow"]["groups_n"] == 0
     # Same fingerprint: no refit, no duplicate shadow pick.
     out2 = st.maybe_run(db.get, db.save, db.sb, budget_s=60, now=now)
     assert out2["retrained"] == [] and out2["shadow_made"] == 0
@@ -250,3 +251,36 @@ def test_shadow_pick_team_markets_and_unknowns():
     assert st.shadow_prob_for_pick(params, pick3) > 0.5
     pick4 = dict(pick, selection="Unknown Team")
     assert st.shadow_prob_for_pick(params, pick4) is None
+
+
+
+def test_board_shadow_rows_preserves_timestamped_role_feature():
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
+    feature = {
+        "v": 1, "eligible": True, "direction": "up",
+        "feature_cutoff": "2026-12-21",
+        "strength_pct": 24.0, "games_seen": 9,
+        "signals": [{"metric": "Minutes", "direction": "up",
+                     "change_pct": 24.0}],
+    }
+
+    def sb(method, table, params=None, json=None, prefer=None):
+        if table != "props_outcomes":
+            return []
+        return [{
+            "pick_key": "nba-points-player-over-20.5",
+            "sport": "NBA", "event_id": "event-1", "market": "Points",
+            "commence_time": (now - timedelta(days=1)).isoformat(),
+            "prob": 0.56, "market_prob": 0.53, "result": "win",
+            "board_pulled_at": (now - timedelta(days=1, hours=1)).isoformat(),
+            "shadow": "0.59", "role_shift": json_module.dumps(feature),
+        }]
+
+    # Avoid shadowing the fake Supabase json argument.
+    import json as json_module
+    rows = st.board_shadow_rows(sb, now, 1000)
+    assert len(rows) == 1
+    assert rows[0]["challenger_prob"] == 0.59
+    assert rows[0]["role_shift"]["direction"] == "up"
+    assert rows[0]["role_shift"]["feature_cutoff"] == "2026-12-21"
