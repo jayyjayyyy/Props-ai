@@ -292,8 +292,12 @@ def market_comparison(rows):
 def _group_metrics(rows, key_fn):
     groups = defaultdict(list)
     for r in rows:
-        groups[key_fn(r)].append((r["_p"], r["_y"]))
-    return {str(k): metrics(v) for k, v in sorted(groups.items(), key=lambda kv: str(kv[0]))}
+        groups[key_fn(r)].append(r)
+    return {
+        str(k): metrics([(r["_p"], r["_y"]) for r in grouped],
+                        [_event_group_key(r, i) for i, r in enumerate(grouped)])
+        for k, grouped in sorted(groups.items(), key=lambda kv: str(kv[0]))
+    }
 
 
 def _by(rows, key_fn):
