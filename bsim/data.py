@@ -8,7 +8,9 @@ from datetime import date, datetime
 
 import requests
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
+import feeds
 from . import nba, nfl_prep, nhl, splits
 from .common import norm, today_et
 
@@ -18,6 +20,7 @@ SDV = "https://github.com/sportsdataverse/sportsdataverse-data/releases/download
 ESPN_INJ = "https://site.api.espn.com/apis/site/v2/sports/{path}/injuries"
 ESPN_PATH = {"NFL": "football/nfl", "NBA": "basketball/nba", "NHL": "hockey/nhl"}
 STATS_TTL = 3 * 3600      # box scores change once a day
+ESPN_ROSTER = "https://site.api.espn.com/apis/site/v2/sports/{path}/teams/{id}/roster"
 INJ_TTL = 20 * 60         # injury news moves fast
 
 NFL_TEAMS = {"Arizona Cardinals": "ARI", "Atlanta Falcons": "ATL", "Baltimore Ravens": "BAL", "Buffalo Bills": "BUF",
@@ -92,6 +95,18 @@ def _try(url, ttl):
         return ""
 
 
+def _roster_injuries(sport, team_id):
+    """Unavailable players from one team's roster, or None when it didn't load."""
+    try:
+        return feeds.roster_injuries(json.loads(_fetch(
+            ESPN_ROSTER.format(path=ESPN_PATH[sport], id=team_id), INJ_TTL, max_stale=2 * 3600)))
+    except Exception:
+        return None
+
+
+_INJ_SHORT = {}     # sport -> True when players may be missing from the last report
+
+
 def _injuries(sport):
     """ESPN's injury report: {name key: (status, comment)}."""
     try:
@@ -108,6 +123,17 @@ def _injuries(sport):
             nm = norm((x.get("athlete") or {}).get("displayName"))
             if nm:
                 st[nm] = (x.get("status") or "", x.get("shortComment") or "")
+    # ESPN lists at most 25 a team: the rest come from the team rosters.
+    cut = [t for t in j.get("injuries") or [] if feeds.injuries_cut_short(t)]
+    more = []
+    if cut:
+        with ThreadPoolExecutor(8) as ex:
+            more = list(ex.map(lambda t: _roster_injuries(sport, t.get("id")), cut))
+    _INJ_SHORT[sport] = any(rows is None for rows in more)
+    for x in (x for rows in more for x in rows or []):
+        nm = norm(x["athlete"]["displayName"])
+        if nm:
+            st.setdefault(nm, (x["status"], ""))
     return st
 
 
@@ -321,6 +347,8 @@ def _nfl_live_injuries(D):
                 continue
             if not live and p.get("st") in ("Released", "Retired", "Practice squad"):
                 continue
+            if not x and p.get("st") and _INJ_SHORT.get("NFL"):
+                continue  # a roster didn't load: not being listed doesn't mean he's healthy
             p["st"] = live
             changed += 1
             if live == "Questionable":

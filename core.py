@@ -1572,6 +1572,9 @@ def analyze(event, sport, stale_min):
 
 
 # ---------- everything else that moves a bet ----------
+OUT_KEYS_MAX = 20  # names kept per team; 8 cut off some of an NFL team's absences
+
+
 @cache(900, max_entries=8, max_bytes=6*1024*1024)
 def _injuries_raw(espn_path):
     """The league injury payload, fetched once per league per 15 min.
@@ -1580,6 +1583,30 @@ def _injuries_raw(espn_path):
     refresh games forced it again)."""
     data, _ = get(f"{ESPN}/{espn_path}/injuries")
     return data if isinstance(data, dict) else {}
+
+
+@cache(900, max_entries=64, max_bytes=1024*1024)
+def _roster_injuries(espn_path, team_id):
+    """Unavailable players from one team's roster. Raises when ESPN doesn't answer, so a miss isn't kept."""
+    data, _ = get_obj(f"{ESPN}/{espn_path}/teams/{team_id}/roster")
+    rows = feeds.roster_injuries(data)
+    if rows is None:
+        raise ValueError("unexpected roster reply")
+    return rows
+
+
+def _team_injuries(espn_path, team):
+    """A team's league-report entries, plus the players ESPN's 25-entry limit cut off."""
+    rows = team.get("injuries", [])
+    if not feeds.injuries_cut_short(team) or not team.get("id"):
+        return rows
+    try:
+        listed = {pkey(i["athlete"]["displayName"]) for i in rows}
+        return rows + [i for i in _roster_injuries(espn_path, team["id"])
+                       if pkey(i["athlete"]["displayName"]) not in listed]
+    except Exception as _exc:
+        log_fail("core.roster_injuries", _exc)
+        return rows
 
 
 def injuries(espn_path, team_keys):
@@ -1603,7 +1630,8 @@ def injuries(espn_path, team_keys):
         for team in data.get("injuries", []):
             if team_keys and team.get("displayName", "") not in keep:
                 continue
-            for i in team.get("injuries", []):
+            # Every-team calls skip the rosters: that would be 32 requests.
+            for i in _team_injuries(espn_path, team) if team_keys else team.get("injuries", []):
                 out.append({"team": team["displayName"],
                             "player": i["athlete"]["displayName"],
                             "status": i.get("status", ""),
@@ -3218,8 +3246,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             pace_memo[r["event_id"]] = pace_ratio(espn, c, totals.get(r["event_id"]))
         s_ = status.get(pkey(r["selection"]))
         r["mates_out_n"] = len(mates)  # teammates ruled out tonight (learn.fit_player_bias)
-        r["mates_out_keys"] = sorted({pkey(i["player"]) for i in mates})[:8]
-        r["opp_out_keys"] = sorted({pkey(i["player"]) for i in out_(opp_tk)})[:8]
+        r["mates_out_keys"] = sorted({pkey(i["player"]) for i in mates})[:OUT_KEYS_MAX]
+        r["opp_out_keys"] = sorted({pkey(i["player"]) for i in out_(opp_tk)})[:OUT_KEYS_MAX]
         try:
             r["model"] = model.evaluate(
                 sport, hit[0], r["selection"], hit[2], r["market"], r["point"], r["side"],

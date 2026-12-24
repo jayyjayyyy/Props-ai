@@ -5647,6 +5647,12 @@ def prop_line_control(key, default_line, vals, book_line=None, step=0.5):
     return float(line)
 
 
+def _two_teams(prof, opp):
+    """The names injuries() needs for one player's game: his team and the opponent."""
+    names = (ui_guard.text((prof or {}).get("team_name")), ui_guard.text((opp or {}).get("name")))
+    return tuple(sorted({n for n in names if n}))
+
+
 def check_tab(sport):
     st.subheader("🧮 Check any prop")
     st.caption("Pick any player, stat and line. The stats model runs every check on his games and, "
@@ -5823,7 +5829,7 @@ def check_tab(sport):
             usage_pct = pct_ or None
 
     with st.spinner("Running every check…"):
-        inj = [i for i in ui_guard.dict_rows(injuries(SPORTS[sport][1], ()))
+        inj = [i for i in ui_guard.dict_rows(injuries(SPORTS[sport][1], _two_teams(prof, opp)))
                if ui_guard.text(i.get("player"))]
         mine = tkey(prof.get("team_name", ""))
         opp_name = tkey(opp.get("name")) if opp else ""
@@ -6013,7 +6019,7 @@ def model_leg(leg, sports):
         tl = [t for t in ui_guard.dict_rows(_model().teams(sp))
               if t.get("id") is not None and ui_guard.text(t.get("name"))]
         opp = next((t for t in tl if nxt and t["id"] == nxt.get("opp_id")), None)
-        inj = [i for i in ui_guard.dict_rows(injuries(SPORTS[sp][1], ()))
+        inj = [i for i in ui_guard.dict_rows(injuries(SPORTS[sp][1], _two_teams(prof, opp)))
                if ui_guard.text(i.get("player"))]
         mine = tkey(prof.get("team_name", ""))
         mates_out = [i["player"] for i in inj if tkey(i.get("team")) == mine and status_kind(i.get("status")) == "out"

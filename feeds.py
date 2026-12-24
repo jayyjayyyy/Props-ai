@@ -12,6 +12,58 @@ from names import player_key, team_name_key
 
 LOCAL_TZ = ZoneInfo("America/New_York")
 
+# ESPN's league injury report stops at 25 entries a team, newest first, and
+# "Active" news items use up the places. NFL teams hit it every week, so
+# players on injured reserve fall off the end (Dec 24 2026: Hurts, Montgomery).
+INJ_CAP = 25
+ROSTER_OUT_GROUPS = ("injuredReserveOrOut", "suspended")
+ROSTER_NEWS_DAYS = 7
+
+
+def injuries_cut_short(team):
+    """True when a team's entry in the league report is at ESPN's limit."""
+    rows = team.get("injuries") if isinstance(team, dict) else None
+    return isinstance(rows, list) and len(rows) >= INJ_CAP
+
+
+def roster_injuries(roster, now=None):
+    """Who ESPN's team roster has as unavailable, shaped like the league report.
+
+    A player in the injured/suspended group counts whatever the date. Anyone else
+    counts only with a designation from the last week: old ones stay on players who
+    are back, and on the practice squad. None when the reply isn't a roster.
+    """
+    groups = roster.get("athletes") if isinstance(roster, dict) else None
+    if not isinstance(groups, list) or not groups:
+        return None
+    now = now or datetime.now(timezone.utc)
+    out = []
+    for grp in groups:
+        if not isinstance(grp, dict):
+            continue
+        where = grp.get("position")
+        for a in grp.get("items") or []:
+            if not isinstance(a, dict) or not a.get("displayName") or where == "practiceSquad":
+                continue
+            notes = [i for i in a.get("injuries") or [] if isinstance(i, dict) and i.get("status")]
+            note = max(notes, key=lambda i: str(i.get("date") or ""), default={})
+            status = str(note.get("status") or "")
+            if where in ROSTER_OUT_GROUPS:
+                if where == "suspended":
+                    status = "Suspension"
+                elif status.lower() in ("", "active", "questionable", "probable"):
+                    status = "Out"
+            else:
+                try:
+                    when = datetime.fromisoformat(str(note.get("date")).replace("Z", "+00:00"))
+                    when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+                except ValueError:
+                    continue
+                if not status or status.lower() == "active" or now - when > timedelta(days=ROSTER_NEWS_DAYS):
+                    continue
+            out.append({"athlete": {"displayName": a["displayName"]}, "status": status, "shortComment": ""})
+    return out
+
 # NFL stadiums: (lat, lon, roof) roof=fixed|retractable|open. Retractable gets weather
 # unless ESPN confirms indoor; fixed domes never do.
 RETRACTABLE={"ARI","ATL","DAL","HOU","IND"}
