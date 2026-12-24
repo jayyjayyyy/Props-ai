@@ -1472,7 +1472,7 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
                 if hist_rows:
                     rep = history_backtest.walk_forward(hist_rows)
                     state["history_metrics"][league] = {
-                        "test_rows": rep["test_rows"],
+                        "test_rows": rep.get("scored_rows", rep["test_rows"]),
                         "challenger": rep["pooled"]["challenger"],
                         "sample_strength": rep["sample_strength"],
                         "seasons": seasons,
