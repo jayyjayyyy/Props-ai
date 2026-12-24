@@ -165,7 +165,8 @@ def evict_caches(reason="memory guard", keep=None):
     # the same circuit breaker or an RSS eviction only clears the small
     # decorated caches while the biggest retained payloads stay resident.
     auxiliary = (("_ESPN_DAY_MEMO", "_ESPN_DAY_LOCK"),
-                 ("_SNAP_MEMO", "_SNAP_MEMO_LOCK"))
+                 ("_SNAP_MEMO", "_SNAP_MEMO_LOCK"),
+                 ("_BOARD_STORE", "_BOARD_STORE_LOCK"))
     for memo_name, lock_name in auxiliary:
         memo = globals().get(memo_name)
         if hasattr(memo, "clear"):
@@ -6011,6 +6012,35 @@ def _fit_market_blend(rows, close=None, force=False):
     learn_mod.LAST_BLEND = report
 
 
+_BLEND_BG = {"running": False}
+
+
+def fit_market_blend_soon(spawn=None, wait_s=10):
+    """The sidebar's refit, off the page. It reads every graded row (~50 pages
+    of 1,000 by Dec 24 2026), and the whole app used to wait for that when a
+    server started and every 15 minutes after, to print one line of text.
+    Pulls still refit on their own through learn(). True when one started.
+    wait_s lets the page that asked finish drawing first."""
+    with _BLEND_LOCK:
+        if _BLEND_BG["running"] or time.time() - _BLEND_MEMO["t"] < BLEND_TTL:
+            return False
+        _BLEND_BG["running"] = True
+
+    def work():
+        try:
+            time.sleep(wait_s)
+            _fit_market_blend([])
+        except Exception as _exc:
+            log_fail("market blend", _exc)
+        finally:
+            _BLEND_BG["running"] = False
+    if spawn is None:
+        threading.Thread(target=work, name="blend-fit", daemon=True).start()
+    else:
+        spawn(work)
+    return True
+
+
 _LEARN_MEMO = {"t": 0.0, "n": 0}
 # A refit costs ~50 s of CPU and ~150 MB on a month of graded props (Dec 20
 # 2026 measurement), and it blocked whichever page triggered it every
@@ -7029,6 +7059,103 @@ def save_board(gv):
 BOARD_LOAD_CHUNK = 3
 
 
+# Saved boards already downloaded by this process, still compressed (an NBA
+# board is ~0.5 MB here, several MB once opened). A board only changes when a
+# new pull saves it with a new pulled_at, and every read checks pulled_at
+# first, so an entry can never hide a newer board. Moving between pages used
+# to download the same boards again each time; Explore did it on every tap.
+BOARD_STORE_BYTES = 24 * 1024 * 1024
+_BOARD_STORE = {}   # event_id -> (pulled_at, row, bytes), oldest use first
+_BOARD_STORE_LOCK = threading.Lock()
+
+
+def _board_store_get(eid, pulled):
+    if not pulled:
+        return None
+    with _BOARD_STORE_LOCK:
+        hit = _BOARD_STORE.get(eid)
+        if not hit or hit[0] != pulled:
+            return None
+        _BOARD_STORE[eid] = _BOARD_STORE.pop(eid)
+        return {**hit[1], "ctx": copy.deepcopy(hit[1].get("ctx"))}
+
+
+def _board_store_put(b):
+    """Keep one downloaded board. Only the compressed format: nothing can edit it in place."""
+    rows = b.get("rows") if isinstance(b, dict) else None
+    if not (isinstance(rows, dict) and rows.get("v") == 3 and isinstance(rows.get("z"), str)
+            and b.get("event_id") and b.get("pulled_at")):
+        return
+    ctx = copy.deepcopy(b.get("ctx"))
+    try:
+        size = len(rows["z"]) + 2 * len(json.dumps(ctx, default=str))
+    except Exception:
+        return
+    with _BOARD_STORE_LOCK:
+        _BOARD_STORE.pop(b["event_id"], None)
+        _BOARD_STORE[b["event_id"]] = (b["pulled_at"], {**b, "ctx": ctx}, size)
+        total = sum(v[2] for v in _BOARD_STORE.values())
+        while _BOARD_STORE and total > BOARD_STORE_BYTES:
+            total -= _BOARD_STORE.pop(next(iter(_BOARD_STORE)))[2]
+
+
+def _board_store_clear():
+    with _BOARD_STORE_LOCK:
+        _BOARD_STORE.clear()
+
+
+_BOARD_LISTS = {}   # (sport, ids, limit) -> (read at, [{event_id, pulled_at}]); used once, by the load that follows
+
+
+def _board_ids(event_ids):
+    return list(dict.fromkeys(str(i) for i in event_ids if i))[:60] if event_ids else None
+
+
+def _list_boards(sport, event_ids):
+    base = {"sport": f"eq.{sport}", "commence_time": f"gt.{datetime.now(timezone.utc).isoformat()}"}
+    if event_ids:
+        base["event_id"] = f"in.({','.join(event_ids)})"
+    return [b for b in sb("GET", "props_board", params={
+        "select": "event_id,pulled_at", **base, "order": "commence_time.asc"}) or [] if b.get("event_id")]
+
+
+def prefetch_boards(wants):
+    """Download several leagues' saved boards side by side, so the load_boards()
+    calls that follow find them in memory. wants: [(sport, event_ids or None, limit)].
+    Boards stay compressed here (about a tenth of their opened size). Never
+    raises: anything that fails is simply read again, and reported, by load_boards."""
+    if not SB_ON or not wants:
+        return
+    _rss = rss_mb()
+    if _rss is not None and _rss >= memory_thresholds()[0]:
+        return   # near the memory limit: let load_boards read them one at a time
+
+    def listing(want):
+        sport, event_ids, limit = want
+        event_ids = _board_ids(event_ids)
+        try:
+            got = _list_boards(sport, event_ids)
+        except Exception:
+            return []
+        _BOARD_LISTS[(sport, tuple(event_ids or ()))] = (time.time(), got)
+        got = got[:max(1, int(limit))] if limit else got[:60 if event_ids else 20]
+        return [b["event_id"] for b in got if _board_store_get(b["event_id"], b.get("pulled_at")) is None]
+
+    def download(chunk):
+        try:
+            for b in sb("GET", "props_board", params={
+                    "select": BOARD_COLS, "event_id": f"in.({','.join(chunk)})"}) or []:
+                _board_store_put(b)
+        except Exception:
+            pass
+    with ThreadPoolExecutor(4) as ex:
+        need = [i for ids in ex.map(listing, wants) for i in ids]
+        list(ex.map(download, [need[i:i + BOARD_LOAD_CHUNK] for i in range(0, len(need), BOARD_LOAD_CHUNK)]))
+
+
+BOARD_COLS = "event_id,sport,home_team,away_team,commence_time,pulled_at,rows,ctx"
+
+
 def load_boards(sport, event_ids=None, strict=False, limit=None):
     """Stored boards for upcoming games: {event_id: gv}.
 
@@ -7046,23 +7173,23 @@ def load_boards(sport, event_ids=None, strict=False, limit=None):
     elif not limit:
         limit = 20
     memory_guard_check()
-    base = {"sport": f"eq.{sport}", "commence_time": f"gt.{datetime.now(timezone.utc).isoformat()}"}
-    if event_ids:
-        base["event_id"] = f"in.({','.join(event_ids)})"
     try:
-        ids = [b["event_id"] for b in sb("GET", "props_board", params={
-            "select": "event_id", **base, "order": "commence_time.asc"}) or [] if b.get("event_id")]
+        ahead = _BOARD_LISTS.pop((sport, tuple(event_ids or ())), None)
+        listed = ahead[1] if ahead and time.time() - ahead[0] < 5 else _list_boards(sport, event_ids)
+        ids = [b["event_id"] for b in listed]
     except Exception as _exc:
         log_fail("core", _exc)
         if strict: raise
         return {}
     if limit:
         ids = ids[:max(1, int(limit))]
-    cols = "event_id,sport,home_team,away_team,commence_time,pulled_at,rows,ctx"
-
+    order = list(ids)
+    stamps = {b["event_id"]: b.get("pulled_at") for b in listed}
+    held = {i: b for i in ids if (b := _board_store_get(i, stamps.get(i))) is not None}
+    ids = [i for i in ids if i not in held]
     def read(chunk):
         return sb("GET", "props_board", params={
-            "select": cols, "event_id": f"in.({','.join(chunk)})"}) or []
+            "select": BOARD_COLS, "event_id": f"in.({','.join(chunk)})"}) or []
 
     # Chunks read concurrently (max 3 in flight): sequential chunk reads
     # made opening Tonight wait on 3 round-trips of multi-MB boards.
@@ -7108,8 +7235,14 @@ def load_boards(sport, event_ids=None, strict=False, limit=None):
         data += rows
         if exc is not None:
             failed = exc
+    for b in data:
+        _board_store_put(b)
     if failed is not None and strict:
         raise failed
+    data = list(held.values()) + data
+    if held:  # keep game-time order when some boards came from memory
+        at = {eid: n for n, eid in enumerate(order)}
+        data.sort(key=lambda b: at.get(b.get("event_id"), len(at)))
     out = {}
     for b in data:
         extra = b.get("ctx") or {}
