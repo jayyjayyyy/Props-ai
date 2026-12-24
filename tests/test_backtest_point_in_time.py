@@ -45,3 +45,16 @@ def test_point_in_time_accepts_equivalent_timezone_offsets():
     usable, stats = backtest.point_in_time([row])
     assert [item["pick_key"] for item in usable] == ["offset-pre-tip"]
     assert stats["leaked_excluded"] == stats["unstamped"] == 0
+
+def test_report_labels_missing_or_malformed_timing_as_unverifiable():
+    lines = backtest.report_lines({
+        "point_in_time": {
+            "rows": 1,
+            "leaked_excluded": 2,
+            "unstamped": 4,
+            "unverifiable_excluded": 4,
+        },
+        "pooled": {},
+    })
+    assert "4 unverifiable pregame timestamps" in lines[0]
+    assert "without pull timestamp" not in lines[0]

@@ -46,3 +46,35 @@ def test_slate_redesign_has_phone_layout_accessibility_and_reduced_motion():
     assert "prefers-reduced-motion: reduce" in shell
     assert "font-variant-numeric:tabular-nums" in shell
     assert "min-width:0" in shell
+
+def test_best_prop_filters_are_display_only_and_keep_full_parlay_pool():
+    app = _src("app.py")
+    best = app[app.index("def best_tonight("):app.index("def toggle_leg(")]
+    assert 'key=f"best_prop_search_{sport}"' in best
+    assert 'key=f"best_prop_tier_{sport}"' in best
+    assert "visible_best = best" in best
+    assert "show(visible_best" in best
+    assert "auto_parlay(pool" in best
+    assert "filters affect this list only" in best
+
+
+def test_matchup_search_filters_only_visible_games_and_has_empty_state():
+    app = _src("app.py")
+    tonight = app[app.index("def tonight_tab("):app.index("def toggle_leg(")]
+    assert 'key=f"tonight_game_search_{sport}"' in tonight
+    assert "away_team" in tonight and "home_team" in tonight
+    assert "best bets above still scan the full slate" in tonight
+    assert "No matchups found" in tonight
+
+
+def test_aurora_visual_refresh_is_responsive_and_accessible():
+    css = _src("app_style.py")
+    block = css[css.index("Aurora product refresh"):css.index(
+        "</style>", css.index("Aurora product refresh"))]
+    for token in ("--bb-bg: #080D17", "--bb-mint: #45E5AC",
+                  ".st-key-nav_pages", ".st-key-nav_views",
+                  ".st-key-sport_nav", "prefers-reduced-motion:reduce",
+                  "@media (min-width:1100px)", "@media (max-width:639.98px)",
+                  "details.pl[open]"):
+        assert token in block, token
+    assert ".bb-slate-hero" in css

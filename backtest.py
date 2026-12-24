@@ -1,9 +1,9 @@
 """Point-in-time backtest harness over graded boards.
 
 Replays graded rows using ONLY what was saved before tip: checks, probs,
-lines, prices, verdicts, board_pulled_at. Rows pulled at/after commence
-are excluded (leakage), rows without a pull timestamp are counted and
-flagged. Candidates are scored walk-forward by date: parameters for a
+lines, prices, verdicts, and verifiable board/event timestamps. Rows pulled
+at or after commence are excluded (leakage); rows with missing or malformed
+pull/start timestamps are counted as unverifiable and excluded. Candidates are scored walk-forward by date: parameters for a
 fold are fitted on earlier folds only, then scored on the fold.
 
 Candidates:
@@ -276,7 +276,7 @@ def report_lines(report):
     pit = report.get("point_in_time") or {}
     lines = [f"Point-in-time backtest: {pit.get('rows', 0)} graded rows "
              f"({pit.get('leaked_excluded', 0)} post-tip excluded, "
-             f"{pit.get('unstamped', 0)} without pull timestamp)."]
+             f"{pit.get('unstamped', 0)} unverifiable pregame timestamps)."]
     if report.get("reason"):
         lines.append(report["reason"])
         return lines
