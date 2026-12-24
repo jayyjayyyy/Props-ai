@@ -219,7 +219,7 @@ def test_build_status_keeps_promotion_gates_independent_by_market():
     assert not nba["market_reports"]["Rebounds"]["promotion_gate"]["passed"]
     assert nba["promotion_ready_markets"] == ["Points"]
     assert nba["market_reports"]["Points"]["test_games"] == 480
-    assert nba["market_reports"]["Rebounds"]["test_rows"] == 100
+    assert nba["market_reports"]["Rebounds"]["test_rows"] == 80
 
 
 def test_shadow_lines_plain_english():
