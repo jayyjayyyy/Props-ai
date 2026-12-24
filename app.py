@@ -11088,6 +11088,23 @@ def _live_fragment(sport, espn_path, day, cfg=None):
     if not games:
         st.info("No games on this day (or the live feed didn't answer; it retries on its own).")
         return
+    _live_counts = live_scores.filter_counts(games)
+    _live_labels = {
+        name: f"{name} · {_live_counts.get(name, 0)}"
+        for name in live_scores.LIVE_FILTERS
+    }
+    _live_filter_key = f"live_status_{sport}"
+    ui_guard.repair_choice_state(
+        st.session_state, _live_filter_key, list(live_scores.LIVE_FILTERS), "All")
+    st.segmented_control(
+        "Game status", list(live_scores.LIVE_FILTERS), key=_live_filter_key,
+        format_func=_live_labels.get, label_visibility="collapsed",
+        width="stretch", required=True)
+    games = live_scores.filter_games(
+        games, st.session_state.get(_live_filter_key, "All"))
+    if not games:
+        st.info("No games in this group right now. Choose All to see the full scoreboard.")
+        return
     by_id = {g["id"]: g for g in games if g["id"]}
     ids = list(by_id)
     key = f"live_game_{sport}"
