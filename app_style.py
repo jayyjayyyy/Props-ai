@@ -1782,5 +1782,403 @@ BASE_CSS = """
     .stButton button:active {transform:none;}
   }
 
+/* ===== Aurora product refresh · December 2026 =====
+     Visual-only layer: preserve Streamlit widget keys, navigation state,
+     prediction logic, and the existing responsive card markup. */
+  :root {
+    --bb-bg: #080D17;
+    --bb-surface: #101A2A;
+    --bb-surface-2: #152338;
+    --bb-border: rgba(151,174,207,.17);
+    --bb-border-strong: rgba(151,174,207,.28);
+    --bb-mint: #45E5AC;
+    --bb-blue: #79A9FF;
+    --bb-amber: #FFC66D;
+  }
+  [data-testid="stAppViewContainer"] {
+    background:
+      radial-gradient(54rem 28rem at 8% -12%, rgba(69,229,172,.105), transparent 68%),
+      radial-gradient(42rem 26rem at 100% 8%, rgba(91,137,255,.075), transparent 70%),
+      var(--bb-bg) !important;
+  }
+  [data-testid="stHeader"] {
+    background: rgba(8,13,23,.84) !important;
+    border-bottom: 1px solid rgba(151,174,207,.08);
+    backdrop-filter: blur(18px);
+  }
+  .block-container {
+    padding-top: 1.1rem !important;
+    padding-bottom: max(15rem, calc(12rem + env(safe-area-inset-bottom, 0px))) !important;
+  }
+  /* Compact masthead and a clearer current-page title. */
+  .mast {
+    align-items: center !important;
+    margin-bottom: 15px !important;
+    padding: 8px 2px 14px !important;
+    border-bottom: 1px solid var(--bb-border-strong) !important;
+  }
+  .mast .wm {font-size: clamp(2rem, 5vw, 2.7rem) !important; line-height: .96 !important;}
+  .mast .dt {font-size: .76rem !important; letter-spacing: .045em; text-transform: uppercase;}
+  .mast .dt b {font-size: 1.05rem !important; letter-spacing: .015em;}
+  .bb-topbar {
+    align-items: center !important;
+    gap: 12px !important;
+    margin: 2px 0 10px !important;
+    min-height: 46px;
+  }
+  .bb-menu-open {
+    min-height: 42px !important;
+    padding: 0 15px !important;
+    border-radius: 13px !important;
+    background: linear-gradient(145deg,rgba(69,229,172,.13),rgba(121,169,255,.07)) !important;
+    border: 1px solid rgba(69,229,172,.34) !important;
+    font-size: .88rem !important;
+    letter-spacing: .01em;
+  }
+  .bb-menu-open:hover {border-color: rgba(69,229,172,.7) !important;}
+  .bb-where {
+    font-size: clamp(1.45rem,3.3vw,2rem) !important;
+    font-weight: 800 !important;
+    letter-spacing: -.025em !important;
+    line-height: 1 !important;
+  }
+  /* Navigation reads as three distinct levels: destination, view, league. */
+  .st-key-nav_views {
+    margin: 2px 0 8px !important;
+    padding: 5px !important;
+    border: 1px solid var(--bb-border) !important;
+    border-radius: 15px !important;
+    background: rgba(16,26,42,.72) !important;
+  }
+  .st-key-nav_views [data-testid="stButtonGroup"] > div {
+    gap: 5px !important;
+  }
+  .st-key-nav_views [data-testid="stButtonGroup"] button {
+    min-height: 40px !important;
+    border-radius: 10px !important;
+    border: 1px solid transparent !important;
+    background: transparent !important;
+    transition: background .16s ease,border-color .16s ease;
+  }
+  .st-key-nav_views [data-testid="stButtonGroup"] button[aria-checked="true"],
+  .st-key-nav_views [data-testid="stButtonGroup"] button[data-selected="true"],
+  .st-key-nav_views [data-testid="stButtonGroup"] button[kind$="Active"] {
+    background: linear-gradient(120deg,rgba(69,229,172,.17),rgba(69,229,172,.07)) !important;
+    border-color: rgba(69,229,172,.34) !important;
+  }
+  .st-key-nav_views button p {font-size: .88rem !important; font-weight: 700 !important;}
+  .st-key-sport_nav {margin: 0 0 12px !important;}
+  .st-key-sport_nav [data-testid="stButtonGroup"] > div {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    gap: 7px !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    padding: 3px 2px 7px !important;
+    scrollbar-width: none !important;
+    -webkit-overflow-scrolling: touch;
+    mask-image: none !important;
+  }
+  .st-key-sport_nav [data-testid="stButtonGroup"] > div::-webkit-scrollbar {display:none;}
+  .st-key-sport_nav [data-testid="stButtonGroup"] button {
+    flex: 0 0 auto !important;
+    min-height: 37px !important;
+    border-radius: 10px !important;
+    padding: 0 12px !important;
+    background: rgba(255,255,255,.025) !important;
+    border: 1px solid var(--bb-border) !important;
+  }
+  .st-key-sport_nav [data-testid="stButtonGroup"] button[aria-checked="true"],
+  .st-key-sport_nav [data-testid="stButtonGroup"] button[data-selected="true"] {
+    background: rgba(69,229,172,.13) !important;
+    border-color: rgba(69,229,172,.5) !important;
+  }
+  .st-key-sport_nav button p {font-size: .82rem !important; font-weight: 700 !important;}
+  /* Fixed destination bar: a calm floating dock rather than a full-width slab. */
+  .st-key-nav_pages {
+    left: 50% !important;
+    right: auto !important;
+    transform: translateX(-50%) !important;
+    width: min(760px,calc(100% - 20px)) !important;
+    bottom: calc(8px + max(env(safe-area-inset-bottom,0px),var(--bb-vv-bottom,0px))) !important;
+    padding: 5px 9px !important;
+    border: 1px solid rgba(151,174,207,.22) !important;
+    border-radius: 19px !important;
+    background: rgba(14,23,38,.94) !important;
+    box-shadow: 0 14px 44px rgba(0,0,0,.42), inset 0 1px rgba(255,255,255,.045) !important;
+    backdrop-filter: blur(22px) saturate(145%) !important;
+  }
+  .st-key-nav_pages button {min-height: 50px !important; border-radius: 13px !important;}
+  .st-key-nav_pages button[aria-checked="true"]::before,
+  .st-key-nav_pages button[data-selected]::before,
+  .st-key-nav_pages button[kind$="Active"]::before {
+    top: 3px !important;
+    width: 20px !important;
+    height: 3px !important;
+    margin-left: -10px !important;
+    border-radius: 5px !important;
+    background: var(--bb-mint) !important;
+    box-shadow: 0 0 12px rgba(69,229,172,.55) !important;
+  }
+  .st-key-nav_pages button p {font-size: .82rem !important; letter-spacing: .005em;}
+  /* Research surfaces and prop cards: layered, restrained, and easier to scan. */
+  details.pl {
+    border: 1px solid var(--bb-border) !important;
+    border-radius: 17px !important;
+    background: linear-gradient(145deg,rgba(255,255,255,.035),transparent 46%),var(--bb-surface) !important;
+    box-shadow: 0 8px 24px rgba(0,0,0,.16) !important;
+    margin-bottom: 11px !important;
+  }
+  details.pl[open] {
+    border-color: rgba(69,229,172,.4) !important;
+    box-shadow: 0 12px 30px rgba(0,0,0,.22) !important;
+  }
+  .pl > summary {min-height: 72px !important; padding: 13px 15px !important;}
+  .pn b {font-size: 1.32rem !important; letter-spacing: -.015em !important;}
+  .plb {padding: 0 15px 15px !important;}
+  div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {
+    border: 1px solid var(--bb-border) !important;
+    border-radius: 17px !important;
+    background: linear-gradient(145deg,rgba(255,255,255,.035),transparent 48%),var(--bb-surface) !important;
+    box-shadow: 0 9px 26px rgba(0,0,0,.17) !important;
+    padding: 13px !important;
+    margin-bottom: 13px !important;
+  }
+  .tk {border-radius: 14px !important;}
+  .tk .tk-pick {font-size: 1.06rem; line-height: 1.25;}
+  .gh {
+    border-radius: 17px !important;
+    border: 1px solid var(--bb-border) !important;
+    background: linear-gradient(145deg,rgba(255,255,255,.035),transparent 50%),var(--bb-surface) !important;
+    box-shadow: 0 10px 26px rgba(0,0,0,.15) !important;
+  }
+  .tiles {gap: 9px !important; background: transparent !important; border: 0 !important;}
+  .tiles .tile {
+    border: 1px solid var(--bb-border) !important;
+    border-radius: 13px !important;
+    background: linear-gradient(155deg,rgba(255,255,255,.05),rgba(255,255,255,.012)) !important;
+  }
+  .tiles .tv {font-variant-numeric: tabular-nums; letter-spacing: -.035em;}
+  /* Filters and research controls feel like a deliberate control panel. */
+  [data-testid="stSidebar"] {
+    background: linear-gradient(180deg,#0D1727,#080D17) !important;
+    border-right: 1px solid var(--bb-border) !important;
+  }
+  [data-testid="stSidebar"] [data-testid="stHeading"] h2 {font-size: 1.45rem !important;}
+  [data-testid="stSidebar"] [data-testid="stExpander"],
+  [data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"] {
+    border-color: var(--bb-border) !important;
+    border-radius: 13px !important;
+  }
+  [data-testid="stSidebar"] [data-testid="stSlider"],
+  [data-testid="stSidebar"] [data-testid="stMultiSelect"],
+  [data-testid="stSidebar"] [data-testid="stSelectbox"] {margin-bottom: 5px;}
+  [data-testid="stSidebar"] [data-testid="stCaptionContainer"] {color: #A9B7CB !important;}
+  .stTextInput input, .stNumberInput input, .stTextArea textarea,
+  [data-baseweb="select"] > div {
+    border-radius: 11px !important;
+    background: rgba(7,13,23,.58) !important;
+    border-color: var(--bb-border-strong) !important;
+  }
+  [data-testid="stSlider"] [role="slider"] {box-shadow: 0 0 0 4px rgba(69,229,172,.12);}
+  [data-testid="stExpander"] {
+    border: 1px solid var(--bb-border) !important;
+    border-radius: 14px !important;
+    background: rgba(255,255,255,.018) !important;
+  }
+  [data-testid="stMetric"] {
+    border: 1px solid var(--bb-border) !important;
+    border-radius: 14px !important;
+    background: linear-gradient(150deg,rgba(255,255,255,.05),rgba(255,255,255,.012)) !important;
+    padding: 12px 14px !important;
+  }
+  [data-testid="stMetricValue"] {font-variant-numeric: tabular-nums; letter-spacing: -.04em;}
+  [data-testid="stDataFrame"],[data-testid="stTable"] {
+    border: 1px solid var(--bb-border) !important;
+    border-radius: 13px !important;
+    overflow: hidden !important;
+  }
+  /* Hover is deliberately subtle and disabled for touch/reduced-motion users. */
+  @media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
+    details.pl, div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {
+      transition: border-color .16s ease,box-shadow .16s ease,transform .16s ease;
+    }
+    details.pl:hover, div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk):hover {
+      transform: translateY(-1px);
+      border-color: rgba(121,169,255,.32) !important;
+    }
+  }
+  @media (min-width:1100px) {
+    .block-container {max-width: 1320px !important; padding-left: 2.25rem !important; padding-right: 2.25rem !important;}
+    .st-key-nav_pages {width: min(820px,calc(100% - 36px)) !important;}
+  }
+  @media (max-width:639.98px) {
+    .block-container {padding-top: .8rem !important; padding-left: .68rem !important; padding-right: .68rem !important;
+      padding-bottom: calc(16rem + env(safe-area-inset-bottom,0px)) !important;}
+    .mast {margin-bottom: 11px !important; padding-bottom: 11px !important;}
+    .mast .wm {font-size: 1.92rem !important;}
+    .mast .dt {font-size: .65rem !important;}
+    .mast .dt b {font-size: .95rem !important;}
+    .bb-topbar {gap: 9px !important; margin-bottom: 8px !important;}
+    .bb-menu-open {min-height: 40px !important; padding: 0 12px !important; font-size: .82rem !important;}
+    .bb-where {font-size: 1.38rem !important;}
+    .st-key-nav_views {padding: 4px !important; margin-bottom: 6px !important;}
+    .st-key-nav_views [data-testid="stButtonGroup"] > div {overflow-x:auto !important; flex-wrap:nowrap !important;}
+    .st-key-nav_views [data-testid="stButtonGroup"] button {flex:0 0 auto !important; min-height:38px !important; padding:0 10px !important;}
+    .st-key-nav_views button p {font-size:.8rem !important; white-space:nowrap !important;}
+    .st-key-nav_pages {width:calc(100% - 14px) !important; bottom:calc(5px + max(env(safe-area-inset-bottom,0px),var(--bb-vv-bottom,0px))) !important;
+      padding:4px !important; border-radius:16px !important;}
+    .st-key-nav_pages button {min-height:47px !important; padding:0 2px !important;}
+    .st-key-nav_pages button p {font-size:.72rem !important;}
+    .st-key-sport_nav [data-testid="stButtonGroup"] button {min-height:35px !important; padding:0 10px !important;}
+    .st-key-sport_nav button p {font-size:.76rem !important;}
+    .pl > summary {min-height:68px !important; padding:11px 10px !important;}
+    .pn b {font-size:1.13rem !important;}
+    .plb {padding:0 10px 12px !important;}
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {padding:9px !important; border-radius:15px !important;}
+    .tiles {gap:5px !important;}
+    .tiles .tile {padding:8px 3px !important; border-radius:11px !important;}
+    .tiles .tv {font-size:1.2rem !important;}
+    .tiles .tl {font-size:.6rem !important;}
+    [data-testid="stMetric"] {padding:9px 10px !important;}
+  }
+  @media (prefers-reduced-motion:reduce) {
+    .st-key-nav_views button,details.pl,div[data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {transition:none !important;}
+  }
+
+/* Long secondary nav rows must scroll, not squeeze eight tool labels into unreadable pills. */
+  @media (max-width:639.98px) {
+    .st-key-nav_views [data-testid="stButtonGroup"],
+    .st-key-nav_views [data-testid="stButtonGroup"] > div {
+      display:flex !important; flex-wrap:nowrap !important; justify-content:flex-start !important;
+      gap:7px !important; overflow-x:auto !important; overflow-y:hidden !important;
+      scrollbar-width:none !important; -webkit-overflow-scrolling:touch;
+      padding:2px 2px 7px !important; mask-image:none !important; -webkit-mask-image:none !important;
+    }
+    .st-key-nav_views [data-testid="stButtonGroup"]::-webkit-scrollbar,
+    .st-key-nav_views [data-testid="stButtonGroup"] > div::-webkit-scrollbar {display:none;}
+    .st-key-nav_views button {
+      flex:0 0 auto !important; width:auto !important; min-width:max-content !important;
+      padding:6px 13px !important; min-height:42px !important;
+    }
+    .st-key-nav_views button p {font-size:.82rem !important;white-space:nowrap !important;}
+    [class*="st-key-tonight_game_search_"] input {
+      min-height:46px !important; border-radius:13px !important;
+      background:rgba(20,32,56,.72) !important; border-color:rgba(148,178,224,.28) !important;
+    }
+  }
+
+  /* Slate pulse: group the live board counts into one scannable summary. */
+  .bb-board-pulse {
+    margin: 7px 0 18px; padding: 12px 14px 10px;
+    border: 1px solid rgba(148,178,224,.18); border-radius: 16px;
+    background: linear-gradient(120deg,rgba(16,232,160,.055),rgba(20,32,56,.72) 42%,rgba(12,20,37,.8));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.035);
+  }
+  .bb-pulse-head {display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px;}
+  .bb-pulse-head > div {display:flex;align-items:baseline;gap:9px;min-width:0;}
+  .bb-pulse-head span {font:800 .62rem/1 var(--body);letter-spacing:.16em;color:var(--hit);}
+  .bb-pulse-head b {font:800 1.08rem/1 var(--display);color:var(--chalk);}
+  .bb-pulse-head small {font:500 .7rem/1.2 var(--body);color:var(--fog);text-align:right;}
+  .bb-board-pulse .status-strip {
+    border:0;background:transparent;padding:5px 0 1px;margin:0;
+    gap:7px 15px;font-size:.84rem;
+  }
+  .bb-board-pulse .status-strip > span {
+    display:inline-flex;align-items:center;gap:4px;
+    padding:5px 9px;border:1px solid rgba(148,178,224,.13);
+    border-radius:999px;background:rgba(255,255,255,.025);
+  }
+  .bb-board-pulse .status-strip > span:first-child {
+    border-color:rgba(16,232,160,.25);background:rgba(16,232,160,.07);
+  }
+  .bb-board-pulse .status-strip > span:nth-child(2) {
+    border-color:rgba(255,177,48,.2);background:rgba(255,177,48,.055);
+  }
+  @media (max-width:639.98px) {
+    .bb-board-pulse {padding:10px 11px 8px;margin:5px 0 15px;}
+    .bb-pulse-head b {font-size:1rem;}
+    .bb-pulse-head small {font-size:.62rem;}
+    .bb-board-pulse .status-strip {gap:6px;font-size:.76rem;}
+    .bb-board-pulse .status-strip > span {padding:5px 7px;}
+  }
+
+  /* Command-center header: clear product identity, current sport, and location. */
+  .bb-topbar {
+    display: grid !important;
+    grid-template-columns: minmax(190px, 1fr) minmax(0, 1.2fr) auto;
+    align-items: center !important;
+    gap: 18px !important;
+    max-width: 1260px;
+    margin: 2px auto 14px !important;
+    padding: 12px 14px !important;
+    border: 1px solid rgba(148,178,224,.16);
+    border-radius: 18px;
+    background: linear-gradient(110deg, rgba(20,32,56,.92), rgba(12,20,37,.82));
+    box-shadow: 0 12px 30px rgba(0,0,0,.16), inset 0 1px 0 rgba(255,255,255,.035);
+  }
+  .bb-brand {display:flex; align-items:center; gap:11px; min-width:0;}
+  .bb-brand-mark {
+    display:grid; place-items:center; flex:0 0 42px; width:42px; height:42px;
+    border-radius:13px; color:#04170F; font:900 1.02rem/1 var(--body);
+    letter-spacing:-.06em; background:linear-gradient(145deg,#48F0B2,#10B98C);
+    box-shadow:0 5px 18px rgba(16,232,160,.2);
+  }
+  .bb-brand-copy {display:flex; flex-direction:column; min-width:0; gap:2px;}
+  .bb-brand-copy b {font:800 1rem/1 var(--display); letter-spacing:.045em; color:var(--chalk); white-space:nowrap;}
+  .bb-brand-copy i {font-style:normal; color:var(--hit);}
+  .bb-brand-copy small {font:700 .59rem/1.2 var(--body); color:var(--fog); letter-spacing:.13em; white-space:nowrap;}
+  .bb-context {display:flex; flex-direction:column; align-items:center; justify-content:center; min-width:0; gap:1px;}
+  .bb-context-sport {font:700 .65rem/1.2 var(--body); text-transform:uppercase; letter-spacing:.16em; color:var(--hit);}
+  .bb-where {font:800 1.55rem/1.05 var(--display) !important; color:var(--chalk) !important;
+    text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%;}
+  .bb-menu-open {min-width:92px; justify-self:end;}
+  @media (min-width:1100px) {
+    .bb-topbar {padding:13px 18px !important; margin-bottom:16px !important;}
+    .bb-brand-mark {width:46px;height:46px;flex-basis:46px;border-radius:14px;}
+    .bb-brand-copy b {font-size:1.12rem;}
+    .bb-where {font-size:1.8rem !important;}
+  }
+  @media (max-width:639.98px) {
+    .bb-topbar {grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; gap:8px !important;
+      padding:9px 9px !important; margin:0 0 10px !important; border-radius:15px;}
+    .bb-brand {gap:7px;}
+    .bb-brand-mark {width:34px;height:34px;flex-basis:34px;border-radius:10px;font-size:.88rem;}
+    .bb-brand-copy b {font-size:.78rem;letter-spacing:.015em;}
+    .bb-brand-copy small {font-size:.48rem;letter-spacing:.07em;}
+    .bb-context {align-items:flex-start;}
+    .bb-context-sport {font-size:.56rem;letter-spacing:.1em;}
+    .bb-where {font-size:1.12rem !important;text-align:left;line-height:1.05 !important;}
+    .bb-menu-open {min-width:0;min-height:38px !important;padding:0 9px !important;font-size:.78rem !important;}
+  }
+  @media (max-width:370px) {
+    .bb-brand-copy small {display:none;}
+    .bb-brand-copy b {font-size:.7rem;}
+    .bb-menu-open {font-size:.72rem !important;padding:0 7px !important;}
+  }
+
+
+  /* Best-prop shortlist controls: clear, compact, and touch-friendly. */
+  [class*="st-key-best_prop_search_"] [data-baseweb="input"] {
+    min-height:46px !important; border-radius:13px !important;
+    background:rgba(20,32,56,.72) !important; border-color:rgba(148,178,224,.25) !important;
+  }
+  [class*="st-key-best_prop_tier_"] [data-testid="stSegmentedControl"] {
+    width:100%; padding:3px; border:1px solid rgba(148,178,224,.2);
+    border-radius:13px; background:rgba(12,20,37,.78);
+  }
+  [class*="st-key-best_prop_tier_"] button {
+    min-height:40px !important; border-radius:10px !important;
+    font-size:.78rem !important; font-weight:800 !important;
+  }
+  [class*="st-key-best_prop_tier_"] button[aria-checked="true"],
+  [class*="st-key-best_prop_tier_"] button[data-selected="true"] {
+    background:linear-gradient(90deg,#10E8A0,#00D4B8) !important;
+    color:#031A12 !important; border-color:transparent !important;
+  }
+  @media (max-width:639.98px) {
+    [class*="st-key-best_prop_tier_"] button {padding-left:7px !important;padding-right:7px !important;}
+  }
+
 </style>
 """
