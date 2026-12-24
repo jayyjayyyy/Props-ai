@@ -1666,6 +1666,8 @@ def build_status(state, grade, board_rows=None):
             "league": league, "market": r.get("market"),
             "commence_time": r.get("commence_time"),
             "event_id": r.get("event_id"),
+            "selection": r.get("selection") or r.get("player"),
+            "side": r.get("side"), "point": r.get("point"),
             "outcome": 1 if r["result"] == "win" else 0,
             "current_prob": r.get("current_prob"),
             "market_prob": r.get("market_prob"),
@@ -1674,11 +1676,16 @@ def build_status(state, grade, board_rows=None):
         } for r in live_rows if r.get("sport") == league]
         board = [r for r in board_rows if r.get("league") == league]
         # A board row and a highlighted pick can be the same bet; the
-        # board copy wins so one bet counts once.
-        seen = {(r.get("event_id"), r.get("market"), r.get("commence_time"),
-                 r.get("challenger_prob")) for r in board}
-        graded = board + [r for r in graded if (r.get("event_id"), r.get("market"),
-                          r.get("commence_time"), r.get("challenger_prob")) not in seen]
+        # board copy wins so one bet counts once. Include the actual
+        # selection/side/line: several players can share an event, market,
+        # timestamp, and even an identical rounded challenger probability.
+        def _bet_identity(r):
+            return (r.get("event_id"), r.get("market"),
+                    r.get("selection") or r.get("player"),
+                    r.get("side"), r.get("point"),
+                    r.get("commence_time"), r.get("challenger_prob"))
+        seen = {_bet_identity(r) for r in board}
+        graded = board + [r for r in graded if _bet_identity(r) not in seen]
         entry = {
             "seasons": len(seasons),
             "seasons_loaded": len(grade.get(league) or []),
