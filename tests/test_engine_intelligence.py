@@ -68,6 +68,8 @@ def test_clv_requires_matching_same_line_pre_game_snapshot():
     result = ei.analyze(outcomes, snapshots)["overall"]
     assert result["clv_n"] == 1
     assert abs(result["clv_pp"] - 6.0) < 1e-9
+    assert result["line_move_n"] == 1
+    assert result["line_move_avg"] == 1.0
 
 
 def test_invalid_data_and_unknown_prices_are_not_guessed():
