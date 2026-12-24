@@ -7,7 +7,7 @@ or outcomes are excluded and sample size is always shown.
 from datetime import datetime, timedelta, timezone
 import math
 
-from pricing import post_tip, time_key
+from pricing import decimal as american_decimal, post_tip, time_key, valid_american
 
 
 def _number(value):
@@ -29,11 +29,12 @@ def _prob(value):
 
 def _decimal_odds(value):
     n = _number(value)
-    if n is None or n == 0:
+    # This evaluator consumes American prices. Reject malformed feed values
+    # such as -50 instead of silently converting them into plausible odds.
+    if n is None or not valid_american(n):
         return None
-    if n > 0:
-        return 1.0 + n / 100.0
-    return 1.0 + 100.0 / abs(n)
+    odds = american_decimal(n)
+    return odds if math.isfinite(odds) else None
 
 
 def _parse_time(value):
@@ -71,10 +72,12 @@ def point_in_time(rows):
         if result not in ("win", "loss", "hit", "miss"):
             excluded["missing_outcome"] += 1
             continue
-        if not row.get("board_pulled_at") or not row.get("commence_time"):
+        pulled_at = _parse_time(row.get("board_pulled_at"))
+        commence_at = _parse_time(row.get("commence_time"))
+        if pulled_at is None or commence_at is None:
             excluded["missing_timestamp"] += 1
             continue
-        if post_tip(row.get("board_pulled_at"), row.get("commence_time")):
+        if post_tip(pulled_at, commence_at):
             excluded["post_tip"] += 1
             continue
         odds = _decimal_odds(row.get("price"))
