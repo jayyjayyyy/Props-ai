@@ -264,3 +264,15 @@ def test_failure_profile_normalizes_result_and_side_whitespace():
     assert profile["graded"] == 1
     assert profile["over_misses"] == 1
     assert profile["pushes"] == 1
+
+
+
+def test_metrics_normalize_whitespace_in_push_and_miss_labels():
+    result = ei.analyze([
+        {"result": " PUSH ", "model_prob": 0.6},
+        {"result": " loss ", "side": " OVER ", "model_prob": 0.6,
+         "price": -110},
+    ])["overall"]
+    assert result["pushes"] == 1
+    assert result["losses"] == 1
+    assert result["over_misses"] == 1
