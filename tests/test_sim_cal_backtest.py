@@ -137,3 +137,27 @@ def test_sim_cal_group_weights_ignore_ineligible_rows():
     assert len(samples) == len(over) == 1
     assert samples[0][5] == 1.0
     assert over[0][5] == 1.0
+
+
+
+def test_calibration_samples_require_parseable_pregame_timestamps():
+    valid = _rows(n=1)[0]
+    valid["book_probs"]["_meta_sim_raw_over"] = valid["book_probs"]["_meta_raw_sim_prob"]
+    bad_rows = []
+    for field, value in (
+        ("board_pulled_at", None),
+        ("board_pulled_at", "not-a-timestamp"),
+        ("commence_time", None),
+        ("commence_time", "not-a-timestamp"),
+        ("board_pulled_at", "2026-11-01T03:00:00+00:00"),
+    ):
+        bad = dict(valid)
+        bad["book_probs"] = dict(valid["book_probs"])
+        bad[field] = value
+        bad_rows.append(bad)
+    # Unknown timestamps are not evidence of a pregame pull. A valid row
+    # remains trainable, while missing, malformed, and post-tip rows do not
+    # enter either the residual or direct calibration path.
+    rows = [valid] + bad_rows
+    assert len(sim_cal.samples(rows)) == 1
+    assert len(sim_cal.over_samples(rows)) == 1
