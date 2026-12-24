@@ -2054,7 +2054,7 @@ def roster_info(espn_path, team_id):
         k = pkey(a.get("displayName", ""))
         if not k:
             continue
-        if k in out and out[k]["id"] != a.get("id"):
+        if k in out and (out[k]["id"] is None or a.get("id") is None or out[k]["id"] != a.get("id")):
             # Two teammates with one name (Vancouver's two Elias
             # Petterssons): the last one used to win, so one player's
             # props were modeled from the other's game log. A name we
