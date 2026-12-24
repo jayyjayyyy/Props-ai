@@ -14,6 +14,7 @@ _SPORT_NAV = {
     "🎯 Close shots",
     "📡 Role-Shift Radar",
     "📊 Engine Health",
+    "🧠 Shadow Trainer",
     "🎰 Parlay",
     "🔍 Scan",
     "💎 Diamond Finder",
