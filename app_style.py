@@ -1717,6 +1717,41 @@ BASE_CSS = """
   }
 
 
+  /* Slate pulse: group the live board counts into one scannable summary. */
+  .bb-board-pulse {
+    margin: 7px 0 18px; padding: 12px 14px 10px;
+    border: 1px solid rgba(148,178,224,.18); border-radius: 16px;
+    background: linear-gradient(120deg,rgba(16,232,160,.055),rgba(20,32,56,.72) 42%,rgba(12,20,37,.8));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.035);
+  }
+  .bb-pulse-head {display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px;}
+  .bb-pulse-head > div {display:flex;align-items:baseline;gap:9px;min-width:0;}
+  .bb-pulse-head span {font:800 .62rem/1 var(--body);letter-spacing:.16em;color:var(--hit);}
+  .bb-pulse-head b {font:800 1.08rem/1 var(--display);color:var(--chalk);}
+  .bb-pulse-head small {font:500 .7rem/1.2 var(--body);color:var(--fog);text-align:right;}
+  .bb-board-pulse .status-strip {
+    border:0;background:transparent;padding:5px 0 1px;margin:0;
+    gap:7px 15px;font-size:.84rem;
+  }
+  .bb-board-pulse .status-strip > span {
+    display:inline-flex;align-items:center;gap:4px;
+    padding:5px 9px;border:1px solid rgba(148,178,224,.13);
+    border-radius:999px;background:rgba(255,255,255,.025);
+  }
+  .bb-board-pulse .status-strip > span:first-child {
+    border-color:rgba(16,232,160,.25);background:rgba(16,232,160,.07);
+  }
+  .bb-board-pulse .status-strip > span:nth-child(2) {
+    border-color:rgba(255,177,48,.2);background:rgba(255,177,48,.055);
+  }
+  @media (max-width:639.98px) {
+    .bb-board-pulse {padding:10px 11px 8px;margin:5px 0 15px;}
+    .bb-pulse-head b {font-size:1rem;}
+    .bb-pulse-head small {font-size:.62rem;}
+    .bb-board-pulse .status-strip {gap:6px;font-size:.76rem;}
+    .bb-board-pulse .status-strip > span {padding:5px 7px;}
+  }
+
   /* Command-center header: clear product identity, current sport, and location. */
   .bb-topbar {
     display: grid !important;
