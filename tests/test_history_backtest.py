@@ -124,13 +124,14 @@ def test_paired_promotion_metrics_are_identical_even_with_partial_market_coverag
 
 
 def test_promotion_requires_one_candidate_to_beat_both_baselines():
-    # Challenger beats market but not current; blend beats current but not
-    # market. Taking the best loss independently would incorrectly pass.
+    # Challenger wins on log loss but fails calibration; blend passes
+    # calibration but fails the current-model log-loss comparison. Combining
+    # the best metric from each candidate would incorrectly pass.
     split_winners = {
         "current": {"log_loss": 0.50, "ece": 0.05},
         "market": {"log_loss": 0.60, "ece": 0.05},
-        "challenger": {"log_loss": 0.55, "ece": 0.05},
-        "blend": {"log_loss": 0.65, "ece": 0.05},
+        "challenger": {"log_loss": 0.45, "ece": 0.20},
+        "blend": {"log_loss": 0.55, "ece": 0.05},
     }
     gate = hb._promotion_gate(split_winners, hb.MIN_MEANINGFUL, hb.MIN_GAMES)
     assert not gate["passed"]
