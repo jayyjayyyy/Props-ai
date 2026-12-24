@@ -1828,5 +1828,28 @@ BASE_CSS = """
     .bb-menu-open {font-size:.72rem !important;padding:0 7px !important;}
   }
 
+
+  /* Best-prop shortlist controls: clear, compact, and touch-friendly. */
+  [class*="st-key-best_prop_search_"] [data-baseweb="input"] {
+    min-height:46px !important; border-radius:13px !important;
+    background:rgba(20,32,56,.72) !important; border-color:rgba(148,178,224,.25) !important;
+  }
+  [class*="st-key-best_prop_tier_"] [data-testid="stSegmentedControl"] {
+    width:100%; padding:3px; border:1px solid rgba(148,178,224,.2);
+    border-radius:13px; background:rgba(12,20,37,.78);
+  }
+  [class*="st-key-best_prop_tier_"] button {
+    min-height:40px !important; border-radius:10px !important;
+    font-size:.78rem !important; font-weight:800 !important;
+  }
+  [class*="st-key-best_prop_tier_"] button[aria-checked="true"],
+  [class*="st-key-best_prop_tier_"] button[data-selected="true"] {
+    background:linear-gradient(90deg,#10E8A0,#00D4B8) !important;
+    color:#031A12 !important; border-color:transparent !important;
+  }
+  @media (max-width:639.98px) {
+    [class*="st-key-best_prop_tier_"] button {padding-left:7px !important;padding-right:7px !important;}
+  }
+
 </style>
 """
