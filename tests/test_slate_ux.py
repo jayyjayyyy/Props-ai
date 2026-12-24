@@ -30,6 +30,14 @@ def test_tonight_overview_is_rendered_after_rejudge_before_ranked_picks():
     assert "best_tonight(sport, games, boards" in tonight
 
 
+def test_live_center_status_filters_have_compact_touch_layout():
+    css = _src("app_style.py")
+    assert '[class*="st-key-live_status_"]' in css
+    assert "flex-wrap:nowrap" in css
+    assert "min-height:40px" in css
+    assert "@media (max-width:639.98px)" in css
+
+
 def test_slate_redesign_has_phone_layout_accessibility_and_reduced_motion():
     css = _src("app_style.py")
     shell = css[css.index("Slate UX v2"):css.index("</style>", css.index("Slate UX v2"))]
