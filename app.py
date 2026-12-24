@@ -4729,6 +4729,13 @@ def tonight_digest(boards, total_games=None, game_ids=None):
         bits.append(f"<span>⚠️ {d['stale']} possible stale book — verify price</span>")
     st.markdown(H(f'<div class="status-strip">{"".join(bits)}</div>'),
                 unsafe_allow_html=True)
+def clear_slate_filters(sport):
+    """Reset the current sport's slate controls in a pre-widget callback."""
+    st.session_state[f"slate_search_{sport}"] = ""
+    st.session_state[f"slate_filter_{sport}"] = "All"
+    st.session_state[f"slate_sort_{sport}"] = "Start time"
+
+
 def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     sel = st.session_state.get("game")
     if not isinstance(sel, dict) or not sel.get("id"):
@@ -4911,7 +4918,7 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                             label_visibility="collapsed")
         st.segmented_control("Show games", list(slate_ui.FILTERS),
                              key=_filter_key, label_visibility="collapsed",
-                             width="stretch")
+                             width="stretch", required=True)
     _visible = slate_ui.filter_games(
         shown_games, slate_status,
         query=st.session_state.get(_search_key, ""),
@@ -4927,13 +4934,10 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             _pulled_total, len(shown_games)))
     if not _visible:
         st.info("No games match those filters. Try a different team or switch back to All.")
-        if st.button("Clear slate filters", key=f"slate_clear_{sport}",
-                     width="stretch"):
-            st.session_state[_search_key] = ""
-            st.session_state[_filter_key] = "All"
-            st.session_state[_sort_key] = "Start time"
-            st.rerun()
-    for gi, (g, _stat, _p, _h, _props) in enumerate(_visible):
+        st.button("Clear slate filters", key=f"slate_clear_{sport}",
+                  width="stretch", on_click=clear_slate_filters,
+                  args=(sport,))
+    for g, _stat, _p, _h, _props in _visible:
         if _stat.get("pulled"):
             status = " ".join(x for x in (
                 f"<b>✅ {_stat['plays']}</b>" if _stat["plays"] else "",
@@ -4944,7 +4948,7 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             status = "not pulled yet"
         st.markdown(matchup_html(g, look, status, score=scores.get(g["id"])),
                     unsafe_allow_html=True)
-        st.button("View props  →", key=f"g_{sport}_{gi}_{g['id']}",
+        st.button("View props  →", key=f"g_{sport}_{g['id']}",
                   on_click=open_game, args=(g, sport), width="stretch")
     bankroll_panel(compact=True)
     watchlist_panel()
