@@ -206,3 +206,42 @@ def test_pricing_instant_normalizes_naive_and_aware_datetime_objects():
     assert instant(naive) == instant(offset)
     assert post_tip(datetime(2026, 12, 23, 15, 30,
                              tzinfo=timezone(timedelta(hours=-5))), naive)
+
+
+def test_small_training_sample_defaults_to_market_not_challenger():
+    # A challenger that is confidently wrong must not receive an arbitrary
+    # 50% blend weight when fewer than 30 independent games are available.
+    rows = []
+    for i in range(29):
+        outcome = i % 2
+        rows.append({
+            "league": "NBA", "market": "Points",
+            "commence_time": f"2026-12-{i + 1:02d}T18:00:00Z",
+            "event_id": f"game-{i}", "outcome": outcome,
+            "current_prob": 0.01 if outcome else 0.99,
+            "market_prob": 0.01 if outcome else 0.99,
+            "challenger_prob": 0.99 if outcome else 0.01,
+        })
+    prepared, leakage, dropped = hb.prepare(rows)
+    assert leakage == 0 and dropped == 0
+    assert len({hb._event_key(row, i) for i, row in enumerate(prepared)}) == 29
+    assert hb.fit_blend_weight(prepared) == 0.0
+
+
+def test_blend_can_learn_after_thirty_independent_games():
+    # Once the minimum independent-game sample exists, the weight is learned
+    # from training outcomes rather than held at the conservative default.
+    rows = []
+    for i in range(40):
+        outcome = i % 2
+        market = 0.50
+        challenger = 0.99 if outcome else 0.01
+        rows.append({
+            "league": "NBA", "market": "Points",
+            "commence_time": f"2026-12-{(i % 28) + 1:02d}T18:{i:02d}:00Z",
+            "event_id": f"game-{i}", "outcome": outcome,
+            "current_prob": 0.50, "market_prob": market,
+            "challenger_prob": challenger,
+        })
+    prepared, _leakage, _dropped = hb.prepare(rows)
+    assert hb.fit_blend_weight(prepared) > 0.0
