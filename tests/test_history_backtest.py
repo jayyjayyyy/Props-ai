@@ -218,9 +218,9 @@ def test_small_training_sample_defaults_to_market_not_challenger():
             "league": "NBA", "market": "Points",
             "commence_time": f"2026-12-{i + 1:02d}T18:00:00Z",
             "event_id": f"game-{i}", "outcome": outcome,
-            "current_prob": 0.01 if outcome else 0.99,
-            "market_prob": 0.01 if outcome else 0.99,
-            "challenger_prob": 0.99 if outcome else 0.01,
+            "current_prob": 0.99 if outcome else 0.01,
+            "market_prob": 0.99 if outcome else 0.01,
+            "challenger_prob": 0.01 if outcome else 0.99,
         })
     prepared, leakage, dropped = hb.prepare(rows)
     assert leakage == 0 and dropped == 0
