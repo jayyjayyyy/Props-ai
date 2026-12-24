@@ -10849,7 +10849,9 @@ elif section == "🧾 Analyze a bet":
     analyze_tab(sport)
 elif section == "🧮 Check a prop":
     check_tab(sport)
-elif section == "💎 Diamond Finder":\n    diamond_finder_tab(sport, min_prob)\nelif section == "🔍 Scan":
+elif section == "💎 Diamond Finder":
+    diamond_finder_tab(sport, min_prob)
+elif section == "🔍 Scan":
     pools[(sport, "scan")] = ui_guard.render_rows(
         scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges,
                  stale_min, hide_flagged))[:300]
