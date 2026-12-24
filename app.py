@@ -11156,12 +11156,16 @@ def _live_fragment(sport, espn_path, day, cfg=None):
     names = [t["abbr"] or f"Team {i + 1}" for i, t in enumerate(teams)]
     pick = st.radio("Team", names, horizontal=True, key=tkey, label_visibility="collapsed")
     team = teams[names.index(pick)] if pick in names else teams[0]
+    _box_search = st.text_input(
+        "Find a player", key=f"live_box_search_{sport}_{gid}_{team['abbr']}",
+        placeholder="Search player name…", label_visibility="collapsed")
     for grp in team["groups"]:
         cols, seen = [], {}
         for c in grp["columns"]:  # dataframes need unique column names
             seen[c] = seen.get(c, 0) + 1
             cols.append(c if seen[c] == 1 else f"{c} ({seen[c]})")
-        rows = grp["rows"] + ([grp["totals"]] if grp["totals"] else [])
+        player_rows = live_scores.search_box_rows(grp, _box_search)
+        rows = player_rows + ([grp["totals"]] if grp["totals"] else [])
         if not rows:
             continue
         st.markdown(f"**{_esc(grp['title'])}**")
