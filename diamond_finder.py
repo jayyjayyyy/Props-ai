@@ -133,8 +133,9 @@ def _event_identity(row, index):
     """Return a sport-scoped event key without merging unrelated slate games."""
     sport = str(row.get("sport") or row.get("league") or "?").strip().casefold()
     event_id = row.get("event_id")
-    if event_id not in (None, ""):
-        return sport, "id", str(event_id).strip().casefold()
+    normalized_event_id = str(event_id).strip().casefold() if event_id is not None else ""
+    if normalized_event_id:
+        return sport, "id", normalized_event_id
     matchup = row.get("game") or row.get("matchup") or row.get("event_name")
     if not matchup:
         away = row.get("away_team") or row.get("away")
@@ -159,10 +160,13 @@ def rank_candidates(rows, sort_by="value", **thresholds):
         if item is None:
             continue
         r = item["row"]
+        # Feed casing/whitespace differences should not create duplicate
+        # cards for the same exact selection. Keep the displayed source row.
+        normalize = lambda value: " ".join(str(value or "").casefold().split())
         key = (_event_identity(r, row_index),
-               str(r.get("selection") or r.get("player") or ""),
-               str(r.get("market") or ""),
-               str(r.get("side") or ""),
+               normalize(r.get("selection") or r.get("player")),
+               normalize(r.get("market")),
+               normalize(r.get("side")),
                _finite(r.get("point")))
         prior = best.get(key)
         if prior is None or (item["ev_pct"], item["edge_pp"]) > (
