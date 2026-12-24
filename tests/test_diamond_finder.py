@@ -86,3 +86,15 @@ def test_consistent_market_confirmation_is_descriptive_only():
     assert out is not None
     assert out["price_quality"] == "Consistent market"
     assert out["price_warnings"] == []
+
+
+def test_explanation_surfaces_price_risks_to_the_user():
+    out = df.candidate(_row(0.40, 200, agreement="Low", spread_pp=9))
+    explanation = df.explain(out)
+    assert "Price quality: verify price." in explanation
+    assert "Books show low agreement" in explanation
+    assert "Wide book spread" in explanation
+
+
+def test_explanation_remains_compatible_with_legacy_candidate_shape():
+    assert df.explain({"reason": "Legacy explanation"}) == "Legacy explanation"
