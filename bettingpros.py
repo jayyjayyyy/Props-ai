@@ -231,6 +231,7 @@ def reply_meta(payload, limit=400):
     return _json.dumps(meta, default=str)[:limit]
 
 
+PULL_WINDOW_H = 48  # a pull more than this before tip is for an earlier game
 PAGE_SIZE = 100   # the API defaults to 20 a page (its reply echoes limit and page)
 MAX_PAGES = 3
 
@@ -293,12 +294,21 @@ def over_before(idx, row):
         t_tip = datetime.fromisoformat(tip.replace("Z", "+00:00"))
     except ValueError:
         return None
+    from datetime import timedelta, timezone
+    if t_tip.tzinfo is None:
+        t_tip = t_tip.replace(tzinfo=timezone.utc)
+    # Only a pull for THIS game: the same player often has the same line
+    # in an earlier game, and with no lower bound that older game's pick
+    # stood in for this one in the BP_SHARE fit.
+    oldest = t_tip - timedelta(hours=PULL_WINDOW_H)
     best = None
     for at, p in idx.get(k, []):
         try:
             t = datetime.fromisoformat(at.replace("Z", "+00:00"))
         except ValueError:
             continue
-        if t < t_tip:
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=timezone.utc)
+        if oldest <= t < t_tip:
             best = p
     return best

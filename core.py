@@ -3903,9 +3903,12 @@ def _bp_now(sport):
         if not mmap.get(sport):
             return {}
         since = (datetime.now(timezone.utc) - timedelta(hours=30)).isoformat()
-        rows = sb("GET", _bp_mod.TABLE, params={
+        # Paged, newest first: PostgREST caps one read at 1000 rows in no set
+        # order, so "limit 5000" could silently drop this slate's picks.
+        rows = _paged(_bp_mod.TABLE, {
             "select": "sport,market_id,pkey,line,rec_side,prob,bet_rating,fetched_at",
-            "sport": f"eq.{sport}", "fetched_at": f"gte.{since}", "limit": "5000"}) or []
+            "sport": f"eq.{sport}", "fetched_at": f"gte.{since}",
+            "order": "fetched_at.desc,market_id.asc,pkey.asc,line.asc"}, cap=10000) or []
         return _bp_mod.lookup_index(rows, mmap)
     except Exception as _exc:
         log_fail("bettingpros", _exc, level="debug")

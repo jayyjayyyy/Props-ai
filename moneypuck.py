@@ -116,23 +116,55 @@ def lines(min_icetime=600):
     return sorted(rows, key=lambda r: -r["icetime_s"])
 
 
+def _name_counts():
+    """How many skaters (all situations collapsed) share each full name.
+    skaters() keeps one row per name, so two Elias Petterssons on one team
+    would otherwise borrow each other's line."""
+    counts = {}
+    for r in _read("moneypuck_skaters_2026.csv"):
+        if str(r.get("situation") or "all") != "all":
+            continue
+        k = pkey(r.get("name") or "")
+        if k:
+            counts[k] = counts.get(k, 0) + 1
+    return counts
+
+
+_NAME_COUNTS = None
+
+
 @lru_cache(maxsize=1)
 def _line_index():
-    """surname -> most-used line row, built once (lines() is icetime-sorted,
-    so the first row seen per surname is the answer best_line_for gave)."""
+    """(team, surname, kind) -> most-used line row, built once. lines() is
+    icetime-sorted, so the first row seen per key is the most-used one.
+    Keyed by surname alone, Jack Hughes (a NJD centre) was shown Quinn and
+    Luke Hughes's defence pairing, and 49 shared surnames crossed teams."""
     idx = {}
     for r in lines():
+        kind = str(r.get("position") or "").strip().lower()
+        team = str(r.get("team") or "").strip().upper()
         for p in r["name"].split("-"):
             parts = pkey(p).split()
             if parts:
-                idx.setdefault(parts[-1], r)
+                idx.setdefault((team, parts[-1], kind), r)
     return idx
 
 
 def best_line_for(name):
-    """Most-used 5on5 line containing the player's surname, or None."""
-    surname = pkey(name).split()[-1] if pkey(name) else ""
-    return _line_index().get(surname) if surname else None
+    """Most-used 5on5 line (forwards) or pairing (defence) on the player's
+    own team that carries his surname, or None when unknown/ambiguous."""
+    global _NAME_COUNTS
+    key = pkey(name) if name else ""
+    sk = skaters().get(key) if key else None
+    if not sk:
+        return None
+    if _NAME_COUNTS is None:
+        _NAME_COUNTS = _name_counts()
+    if _NAME_COUNTS.get(key, 0) > 1:
+        return None  # two players with this exact name: can't tell whose line
+    kind = "pairing" if str(sk.get("position") or "").strip().upper() == "D" else "line"
+    team = str(sk.get("team") or "").strip().upper()
+    return _line_index().get((team, key.split()[-1], kind))
 
 
 def _prior_rows():
@@ -209,6 +241,11 @@ def context_notes(name, market, game_time=None):
         return []
     notes, key = [], pkey(name)
     sk, gl = skaters().get(key), goalies().get(key)
+    global _NAME_COUNTS
+    if _NAME_COUNTS is None:
+        _NAME_COUNTS = _name_counts()
+    if _NAME_COUNTS.get(key, 0) > 1:
+        sk = None  # two skaters share this name: the stats could be the other one's
     if gl and market == "Saves":
         notes.append(f"MoneyPuck {SNAPSHOT_DATE}: GSAx {gl['gsax']:+.1f} "
                      f"({gl['gsax_per_game']:+.2f}/gm, {gl['games']} gp) — context only")
