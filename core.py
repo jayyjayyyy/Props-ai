@@ -34,6 +34,10 @@ import bettingpros as _bp_mod
 from logutil import log_fail, classify_db_error, note_success, redact, clear_where
 from pricing import canonical_prob, decimal, devig, fmt_odds, implied
 from names import player_key as _player_key, team_name_key as _team_name_key
+from game_rules import (  # noqa: E402,F401  (moved out of core.py; same names here)
+    ts, tkey, team_full, same_team, nickname_clash, is_home_side, same_side_team, pkey,
+    period_points, team_score, lineup_player_unavailable, efficiency_expected_total,
+    scope_params, _player_on_team)
 from board_pack import (  # noqa: F401  (moved out of core.py; same names here)
     _BOARD_CONST_KEYS, _BOOK_LINE_KEYS, _MODEL_CHECK_KEYS, _PROFILE_CHECK_KEYS,
     _derived_book_probs, _derived_prices, pack_board_rows, unpack_board_rows,
@@ -685,6 +689,7 @@ def prob_meta(r):
         "_meta_cal_bucket": sim.get("cal_bucket"),
         # Simulator generation (bsim.engine.SIM_VERSION); sim_cal skips older ones.
         "_meta_sim_v": sim.get("v"),
+        "_meta_sim_lv": sim.get("lv"),      # the light sim's own generation (sim.VERSION)
         "_meta_cal_key": f"{r.get('sport') or ''}|{r.get('market') or ''}|{r.get('side') or ''}",
         # Market microstructure at log time (display/learning diagnostics;
         # no verdict reads these back). Lets CLV/calibration be sliced by
@@ -889,72 +894,6 @@ STAT_KEYS = {
 # implied, decimal, fmt_odds, and devig live in pricing.py and are re-exported above.
 
 
-def ts(s):
-    """Parse an ISO stamp to an aware datetime (naive read as UTC, how
-    the app writes them). A naive/aware pair used to crash line-move
-    and CLV comparisons outright."""
-    if isinstance(s, datetime):
-        dt = s
-    else:
-        dt = datetime.fromisoformat(str(s).strip().replace("Z", "+00:00"))
-    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
-
-
-def tkey(name):
-    """Team match key: The Odds API and ESPN spell some teams differently
-    ('Los Angeles Clippers' vs 'LA Clippers'), so match on the nickname."""
-    w = name.lower().replace(".", "").split()
-    if not w:
-        return ""
-    return " ".join(w[-2:]) if w[-1] == "sox" else w[-1]
-
-
-def team_full(name):
-    """Full-name match key, so 'Georgia Bulldogs' and 'Mississippi State Bulldogs' stay apart.
-    names.team_name_key also folds accents and 'St'/'State' so Odds API and ESPN spellings of
-    the same team ('Montréal', 'Morehead St') match and their bets get graded."""
-    return _team_name_key(name)
-
-
-def same_team(espn_name, odds_name):
-    """True when an ESPN team name and an odds-feed team name are the same team: full name first,
-    then the nickname (which handles 'LA Clippers' vs 'Los Angeles Clippers')."""
-    return team_full(espn_name) == team_full(odds_name) or tkey(espn_name) == tkey(odds_name)
-
-
-def nickname_clash(home, away):
-    """True when a game's two teams share a nickname (Kentucky Wildcats @
-    Arizona Wildcats, LSU Tigers @ Auburn Tigers): tkey can't tell them apart."""
-    h, a = tkey(home or ""), tkey(away or "")
-    return bool(h) and h == a and team_full(home or "") != team_full(away or "")
-
-
-def is_home_side(who, home, away):
-    """Whether a side/selection name is the home team. Nickname match (feeds spell
-    full names differently), except in a same-nickname game, where only the full
-    name can tell the teams apart (Dec 23 2026 review: both teams were priced as
-    the home team there)."""
-    if nickname_clash(home, away):
-        return team_full(who or "") == team_full(home or "")
-    return tkey(who or "") == tkey(home or "")
-
-
-def same_side_team(x, y, home=None, away=None):
-    """Two side/selection names name the same team of one game."""
-    if team_full(x or "") == team_full(y or ""):
-        return True
-    if tkey(x or "") != tkey(y or ""):
-        return False
-    return not nickname_clash(home, away) if (home or away) else True
-
-
-def pkey(name):
-    """Player match key (names.player_key): accent-folded, hyphen-split,
-    initials merged, suffix stripped, nicknames unified. Book/ESPN/Kalshi
-    spellings of one player must land on one key or joins miss silently."""
-    return _player_key(name)
-
-
 def sigma_for(mk, sport, line):
     if mk in SIGMA_K:
         return max(0.8, SIGMA_K[mk] * max(line, 0.5) ** 0.5)
@@ -1056,7 +995,8 @@ def sb(method, table, params=None, json=None, prefer=None):
 
 
 # ---------- settings you can change from the app (stored in Supabase) ----------
-_SETTINGS = {"t": 0.0, "v": {}, "gen": 0, "local": {}}
+_SETTINGS = {"t": 0.0, "v": {}, "gen": 0, "local": {}, "retry_at": 0.0}
+SETTINGS_RETRY_S = 5  # after a failed read, serve the last values this long before asking again
 _SETTINGS_LOCK = threading.Lock()
 # Big snapshot values parked in props_settings (MoneyPuck lines/teams,
 # NFL usage, sim CAL, NFL team stats). The bulk settings read used to
@@ -1104,7 +1044,7 @@ def setting(name):
             return hit[1] if hit else None
         _BIG_SETTINGS[name] = (time.time(), value)
         return value
-    if time.time() - _SETTINGS["t"] > 60:
+    if time.time() - _SETTINGS["t"] > 60 and time.time() >= _SETTINGS.get("retry_at", 0.0):
         with _SETTINGS_LOCK:
             gen = _SETTINGS["gen"]
         try:
@@ -1119,7 +1059,10 @@ def setting(name):
         except Exception as _exc:
             log_fail("core", _exc)
             # Don't stamp t on failure: that served stale settings for a
-            # full minute after a transient read error.
+            # full minute after a transient read error. But don't retry on
+            # the very next call either: a board makes thousands of them, and
+            # each one waited out the 20s timeout during an outage.
+            _SETTINGS["retry_at"] = time.time() + SETTINGS_RETRY_S
     return _SETTINGS["v"].get(name)
 
 
@@ -1206,7 +1149,7 @@ def setting_fresh(name):
     """setting() without the 60s cache: for read-merge-write saves that
     must not merge over (and clobber) another session's newer value."""
     _BIG_SETTINGS.pop(name, None)
-    _SETTINGS["t"] = 0.0
+    _SETTINGS["t"] = _SETTINGS["retry_at"] = 0.0
     return setting(name)
 
 
@@ -2146,25 +2089,6 @@ def _lines(c):
     return out
 
 
-def period_points(lines, period, sport):
-    """Points in the first half / quarter / period from per-period scores, or None."""
-    if not lines:
-        return None
-    n = {"1Q": 1, "1P": 1}.get(period)
-    if period == "1H":
-        n = 1 if sport in ("NCAAB",) else 2   # college basketball plays halves
-    if n is None or len(lines) < n:
-        return None
-    return sum(lines[:n])
-
-
-def team_score(c_for, c_against, lines_for, lines_against, period, sport):
-    if not period:
-        return c_for, c_against
-    a, b = period_points(lines_for, period, sport), period_points(lines_against, period, sport)
-    return (a, b) if a is not None and b is not None else (None, None)
-
-
 def add_recent(picks, sport, ctx):
     """Last-10-game results behind each pick: the player's stat, or the team's results."""
     espn = SPORTS[sport][1]
@@ -3044,13 +2968,8 @@ def status_kind(s):
     return "pending"
 
 
-def lineup_player_unavailable(lineup, player_key):
-    """True only when the confirmed lineup explicitly marks a player inactive/DNP."""
-    lineup = lineup if isinstance(lineup, dict) else {}
-    entry = lineup.get(player_key)
-    if not isinstance(entry, dict):
-        return False
-    return entry.get("active") is False or entry.get("did_not_play") is True
+# Fee-adjusted cost of one contract at 1c..99c: the same for every bet.
+_KALSHI_COSTS = tuple(pricing.cost_per_contract(c / 100) for c in range(1, 100))
 
 
 def kalshi_max_cents(p, ev_min=None):
@@ -3064,8 +2983,7 @@ def kalshi_max_cents(p, ev_min=None):
     if ev_min is None or ev_min < 0:
         return None
     best = None
-    for c in range(1, 100):
-        cost = pricing.cost_per_contract(c / 100)
+    for c, cost in enumerate(_KALSHI_COSTS, 1):
         if cost > 0 and p / cost - 1 >= ev_min / 100:
             best = c
     return best
@@ -3082,6 +3000,12 @@ def active_profile():
     p = profiles.get(ACTIVE_PROFILE)
     if H2H_MIN is not None:
         p["h2h_min"] = float(H2H_MIN)
+    # Sizes are percents of bankroll, so one "unit" is 1% of it. The flat $10
+    # made the Kalshi depth cap and fee rounding judge the wrong stake on any
+    # bankroll other than $1,000.
+    if SB_ON:
+        import bankroll
+        p["unit_dollars"] = bankroll.parse_config(setting(bankroll.SETTING_KEY))["bankroll"] / 100.0
     return p
 
 
@@ -3103,56 +3027,6 @@ def player_index(espn, c):
                 out[p] = (a["id"], tk, a["pos"], a["head"])
     return out
 
-
-def efficiency_expected_total(team_game_lists):
-    """Expected game total from opponent-adjusted efficiency alone.
-
-    Each team's offence and defence are rated against the sample league
-    mean (shrunk toward it), then crossed: expected score = offence x
-    opponent defence / league. Raw recent totals confound pace with
-    efficiency and schedule strength -- a high total can mean fast
-    teams, efficient ones, or weak past opponents. Crossing offence
-    with tonight's defence removes the schedule part; without
-    possession data the teams' own pace still sits inside their
-    ratings, so pace_ratio is a residual, not a pure tempo read.
-    Games are newest-first (team_games order) and recency-weighted
-    (half-life 5 games) so recent form counts more than a month-old
-    blowout; shrinkage uses the effective (weighted) sample size.
-    None when either side is too thin or any score is missing/non-finite
-    (a NaN here used to propagate into pace_ratio)."""
-    lists = []
-    for lst in team_game_lists or []:
-        if not lst or len(lst) < 3:
-            continue
-        rows = []
-        for g in lst:
-            try:
-                f, a = float(g["for"]), float(g["against"])
-            except (KeyError, TypeError, ValueError):
-                return None
-            if not (math.isfinite(f) and math.isfinite(a)) or f < 0 or a < 0:
-                return None
-            rows.append((f, a))
-        lists.append(rows)
-    if len(lists) < 2:
-        return None
-    weights = [[0.5 ** (i / 5.0) for i in range(len(rows))]
-               for rows in lists[:2]]
-    league = sum(w * f for rows, ws in zip(lists[:2], weights)
-                 for (f, _a), w in zip(rows, ws)) / \
-        max(sum(sum(ws) for ws in weights), 1e-9)
-    if league <= 0:
-        return None
-    ratings = []
-    for rows, ws in zip(lists[:2], weights):
-        n_eff = sum(ws)
-        off = (sum(w * f for (f, _a), w in zip(rows, ws))
-               + 5 * league) / (n_eff + 5)
-        dfn = (sum(w * a for (_f, a), w in zip(rows, ws))
-               + 5 * league) / (n_eff + 5)
-        ratings.append((off, dfn))
-    (off_a, def_a), (off_b, def_b) = ratings
-    return off_a * def_b / league + off_b * def_a / league
 
 def pace_ratio(espn, c, total_line):
     """Pace residual: market total vs the efficiency-expected total.
@@ -3215,6 +3089,39 @@ def one_book_edge(r, p, ev_min):
         return None
     return (f"Only {r.get('book')} pays this: at {r.get('second_book') or 'the next book'} "
             f"{fmt_odds(second)} it's {ev2:+.1f}% EV")
+
+
+def price_gate(r, p, ev_min, bar=""):
+    """The Price gate for a row at chance p: ("pass" | "fail", why).
+
+    One function for the first pass and the re-judge on the shipped chance.
+    The re-judge used to carry a shorter copy that left out three rules (a
+    book you can bet at, the books' own chance clearing the price, the
+    minimum lean), so a row they had failed came back as a pass and the
+    Standard profile could call it a PLAY."""
+    ev, move = _num(r.get("ev")), _num(r.get("move_pp"))
+    if not pricing.valid_american(r.get("price")):
+        return "fail", "Best price is unreadable"
+    if move is not None and move <= -3:
+        return "fail", "Market moving against this side"
+    if ev is None:
+        return "fail", "EV is unreadable at this price"
+    if ev < ev_min:
+        return "fail", (f"{ev:+.1f}% EV — needs {r.get('price_needed')} or better"
+                        + (f" (Kalshi ≤ {r['kalshi_max']}¢)" if r.get("kalshi_max") else "") + bar)
+    one = one_book_edge(r, p, ev_min)
+    if one:
+        return "fail", one
+    if r.get("book_bettable") is False:
+        return "fail", (f"Best price is at {r.get('book')}, not a book you can bet at "
+                        "(Settings → Books you can bet at)")
+    clear = books_clear_price(r)
+    if clear and not clear[0]:
+        return "fail", clear[1]
+    lean = lean_short(r)
+    if lean:
+        return "fail", lean
+    return "pass", f"{ev:+.1f}% EV at {r.get('best odds')} ({r.get('book')})" + bar
 
 
 def apply_checks(rows, sport, ctx, inj, min_prob):
@@ -3517,25 +3424,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         r["price_needed"] = american((1 + ev_min / (100 * (1 - q_))) / p) \
             if p and q_ < 0.95 else ""
         r["kalshi_max"] = kalshi_max_cents(p, ev_min)
-        _ev, _move = _num(r.get("ev")), _num(r.get("move_pp"))
-        if _move is not None and _move <= -3:
-            gates["Price"] = ("fail", "Market moving against this side")
-        elif _ev is None:
-            gates["Price"] = ("fail", "EV is unreadable at this price")
-        elif _ev >= ev_min and (one_ := one_book_edge(r, p, ev_min)):
-            gates["Price"] = ("fail", one_)
-        elif _ev >= ev_min and r.get("book_bettable") is False:
-            gates["Price"] = ("fail", f"Best price is at {r.get('book')}, not a book you can bet at "
-                                      "(Settings → Books you can bet at)")
-        elif _ev >= ev_min and (bc_ := books_clear_price(r)) and not bc_[0]:
-            gates["Price"] = ("fail", bc_[1])
-        elif _ev >= ev_min and (ln_ := lean_short(r)):
-            gates["Price"] = ("fail", ln_)
-        elif _ev >= ev_min:
-            gates["Price"] = ("pass", f"{_ev:+.1f}% EV at {r.get('best odds')} ({r.get('book')})" + bar)
-        else:
-            gates["Price"] = ("fail", f"{_ev:+.1f}% EV — needs {r['price_needed']} or better"
-                              + (f" (Kalshi ≤ {r['kalshi_max']}¢)" if r["kalshi_max"] else "") + bar)
+        gates["Price"] = price_gate(r, p, ev_min, bar)
 
         # 3. Matchup / form
         be = implied(r["price"])
@@ -4202,21 +4091,7 @@ def _refresh_price_risk(r):
     r["price_needed"] = american((1 + ev_min / (100 * (1 - q_))) / p) \
         if q_ < 0.95 else ""
     r["kalshi_max"] = kalshi_max_cents(p, ev_min)
-    ev = _num(r.get("ev"))
-    move = _num(r.get("move_pp"))
-    if not pricing.valid_american(r["price"]):
-        gates["Price"] = ("fail", "Best price is unreadable")
-    elif move is not None and move <= -3:
-        gates["Price"] = ("fail", "Market moving against this side")
-    elif ev is None:
-        gates["Price"] = ("fail", "EV is unreadable at this price")
-    elif ev >= ev_min and (one_ := one_book_edge(r, p, ev_min)):
-        gates["Price"] = ("fail", one_)
-    elif ev >= ev_min:
-        gates["Price"] = ("pass", f"{ev:+.1f}% EV at {r.get('best odds')} ({r.get('book')})" + bar)
-    else:
-        gates["Price"] = ("fail", f"{ev:+.1f}% EV — needs {r['price_needed']} or better"
-                          + (f" (Kalshi ≤ {r['kalshi_max']}¢)" if r["kalshi_max"] else "") + bar)
+    gates["Price"] = price_gate(r, p, ev_min, bar)
     dd = decimal(r["price"])
     kelly = (p * dd - 1) / (dd - 1) if dd is not None and dd == dd and dd > 1 else 0
     r["units"] = round(min(MAX_UNITS, max(0.0, KELLY_FRAC * kelly * 100)) * 4) / 4
@@ -5136,14 +5011,6 @@ def regions_for(sharp, exchanges):
     if BY_BOOKS and sharp:
         return "books:" + ",".join(PROP_BOOKS + (EXCHANGE_BOOKS if exchanges else ()))
     return ",".join(["us"] + (["eu"] if sharp else []) + (["us_ex"] if exchanges else []))
-
-
-def scope_params(tag):
-    """{"bookmakers": ...} or {"regions": ...} for a regions_for() tag."""
-    tag = tag or "us"
-    if tag.startswith("books:"):
-        return {"bookmakers": tag[6:]}
-    return {"regions": tag}
 
 
 def region_count(sharp, exchanges):
@@ -7266,6 +7133,57 @@ def refresh_due_games(games, boards, now=None):
     return sorted(due, key=lambda g: g["commence_time"])
 
 
+_DAY_LIMITS = {}  # sports day -> (read at, {pick_key: units})
+
+
+def day_stake_limits(day, fresh=False):
+    """{pick_key: units} for one sports day (6 AM to 6 AM Eastern) once every
+    saved PLAY, in every league, shares the profile's day cap. Read at most
+    once a minute. {} (no change to any stake) when the picks can't be read."""
+    if not SB_ON:
+        return {}
+    hit = _DAY_LIMITS.get(day)
+    if hit and not fresh and time.time() - hit[0] <= 60:
+        return hit[1]
+    lo = datetime(day.year, day.month, day.day, 6, tzinfo=LOCAL_TZ)
+    hi = lo + timedelta(days=1)
+    try:
+        plays = _paged("props_picks", {
+            "select": "pick_key,units,ev,commence_time", "verdict": "eq.PLAY", "units": "gt.0",
+            "and": f"(commence_time.gte.{lo.astimezone(timezone.utc).isoformat()},"
+                   f"commence_time.lt.{hi.astimezone(timezone.utc).isoformat()})",
+            "order": "pick_key.asc"}, strict=True)
+        limits = learn_mod.day_limits(plays, active_profile().get("day_cap"), datetime.now(timezone.utc))
+    except Exception as _exc:
+        log_fail("daily stake cap", _exc, optional=True)
+        limits = {}
+    if len(_DAY_LIMITS) > 6:
+        _DAY_LIMITS.clear()
+    _DAY_LIMITS[day] = (time.time(), limits)
+    return limits
+
+
+def cap_day_units(rows, fresh=False):
+    """Trim PLAY stakes to the day cap, in place. The verdict stays PLAY: the
+    bet is still good, there is just no room left for it today."""
+    asked = set()
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        r.pop("day_capped", None)
+        if r.get("verdict") != "PLAY" or not (_num(r.get("units")) or 0) > 0:
+            continue
+        start = pricing.instant(r.get("commence") or r.get("commence_time"))
+        if start is None:
+            continue
+        day = (start.astimezone(LOCAL_TZ) - timedelta(hours=6)).date()
+        limit = day_stake_limits(day, fresh=fresh and day not in asked).get(pk(r))
+        asked.add(day)
+        if limit is not None and limit < r["units"]:
+            r["units"], r["day_capped"] = limit, True
+    return rows
+
+
 def rejudge(gv, min_prob):
     """Re-apply the profile. Justin's checks are re-run when the board stored their inputs."""
     prof = active_profile()
@@ -7284,6 +7202,7 @@ def rejudge(gv, min_prob):
     if prof["id"] == "justin":
         learn_mod.size_rows(gv["rows"], prof,
                             headline_keys={pk(r) for r in combine_cards(gv["rows"])})
+        cap_day_units(gv["rows"])
     gv["min_prob"] = min_prob
     return gv
 
@@ -7435,21 +7354,6 @@ PASS_CATCH = ({"Pass Yds", "Pass TDs", "Completions"}, {"Rec Yds", "Receptions",
 
 def _dir(r):
     return -1 if r["side"] in ("Under", "No") else 1
-
-
-def _player_on_team(pl, team_row, team_name):
-    """Whether a player leg belongs to the team a team leg names. A player
-    row's `team` is the ESPN abbreviation ("BOS"), so comparing its nickname
-    key with the team's name ("celtics") never matched: a Team Total and its
-    own scorer were priced as near-independent and a side with its own
-    player as negatively linked (Dec 23 2026 review)."""
-    pt = str(pl.get("team") or "").strip()
-    if not pt:
-        return False
-    tt = str(team_row.get("team") or "").strip()   # the board stamps the leg team's abbreviation
-    if tt:
-        return tt.upper() == pt.upper()
-    return tkey(team_name or "") == tkey(pt) or team_full(team_name or "") == team_full(pt)
 
 
 def leg_corr_kind(a, b):
@@ -7844,7 +7748,11 @@ def place_bet(r, stake, price, book, seen_price=None, seen_book=None):
                 return "This bet was already saved."
     except Exception:
         pass  # lookup failure must not lose a real bet
-    log_picks([r])  # make sure the pick exists so it gets graded
+    # Grading reads the pick, so a bet without one stays open forever. Say so
+    # instead of reporting "Saved" (save_ticket already stops here too).
+    err = log_picks([r])
+    if err:
+        return f"Bet not saved, try again. {err}"
     row = {"pick_key": pk(r), "sport": r["sport"], "event_id": r["event_id"], "game": r["game"],
            "commence_time": r["commence"], "market": r["market"], "selection": r["selection"],
            "side": r["side"], "point": r["point"], "price": int(price), "book": book,
@@ -7869,12 +7777,38 @@ def place_bet(r, stake, price, book, seen_price=None, seen_book=None):
     return None
 
 
+def _restore_lost_picks(bets):
+    """Re-create the pick behind a placed bet whose pick never saved, so the
+    next grading run can settle it. No verdict or chance is made up: the row
+    carries only what the bet itself recorded."""
+    rows = {}
+    for b in bets or []:
+        away, _, home = str(b.get("game") or "").partition(" @ ")
+        if not home or b.get("sport") not in SPORTS or not b.get("commence_time") or not b.get("event_id"):
+            continue
+        rows[b["pick_key"]] = {
+            **{k: b.get(k) for k in ("pick_key", "sport", "event_id", "game", "commence_time", "market",
+                                     "selection", "side", "point", "price", "book")},
+            "home_team": home, "away_team": away}
+    if not rows:
+        return 0
+    try:
+        sb("POST", "props_picks", params={"on_conflict": "pick_key"}, json=list(rows.values()),
+           prefer="resolution=ignore-duplicates,return=minimal")
+        return len(rows)
+    except Exception as _exc:
+        log_fail("restore lost picks", _exc)
+        return 0
+
+
 def grade_bets():
     """Copy each finished pick's result onto the bets placed on it."""
     if not SB_ON:
         return 0
     try:
-        bets = sb("GET", "props_bets", params={"select": "id,pick_key", "result": "is.null",
+        bets = sb("GET", "props_bets", params={"select": "id,pick_key,sport,event_id,game,commence_time,"
+                                                         "market,selection,side,point,price,book",
+                                                "result": "is.null",
                                                 "order": "id.asc", "limit": "500"}) or []
     except Exception as _exc:
         log_fail("core", _exc)
@@ -7889,19 +7823,21 @@ def grade_bets():
     if not bets:
         return 0
     keys = sorted({b["pick_key"] for b in bets})
-    res = {}
+    res, missing = {}, set()
     for i in range(0, len(keys), 40):
         chunk = ",".join('"' + k.replace('"', '') + '"' for k in keys[i:i + 40])
         try:
-            for p in sb("GET", "props_picks", params={"select": "pick_key,result",
-                                                      "pick_key": f"in.({chunk})",
-                                                      "result": "not.is.null"}) or []:
-                if isinstance(p, dict) and p.get("pick_key") \
-                        and p.get("result") in ("win", "loss", "push", "void"):
-                    res[p["pick_key"]] = p["result"]  # junk result copied onto bets
+            found = [p for p in sb("GET", "props_picks", params={
+                "select": "pick_key,result", "pick_key": f"in.({chunk})"}) or []
+                if isinstance(p, dict) and p.get("pick_key")]
         except Exception as _exc:
             log_fail("core", _exc)
-            pass
+            continue
+        missing |= set(keys[i:i + 40]) - {p["pick_key"] for p in found}
+        for p in found:
+            if p.get("result") in ("win", "loss", "push", "void"):
+                res[p["pick_key"]] = p["result"]  # junk result copied onto bets
+    _restore_lost_picks([b for b in bets if b["pick_key"] in missing])
     n = 0
     for b in bets:
         if b["pick_key"] in res:
@@ -8148,6 +8084,7 @@ def my_tickets():
     (RLS with an anon key, setup SQL not run) degrades to no tickets and a
     note in the tickets section -- never the global stale-data banner."""
     global TICKETS_ERROR
+    import bankroll
     if not SB_ON:
         TICKETS_ERROR = None
         return []
@@ -8158,7 +8095,7 @@ def my_tickets():
                       {"select": "*", "order": "created_at.desc,id.desc"},
                       cap=50000, strict=True)
         TICKETS_ERROR = None
-        return rows
+        return [bankroll.settle_ticket(t) for t in rows]
     except Exception as _exc:
         status = getattr(_exc, "status_code", None)
         if status == 400:
@@ -8169,7 +8106,7 @@ def my_tickets():
                               {"select": "*", "order": "id.desc"},
                               cap=50000, strict=True)
                 TICKETS_ERROR = None
-                return rows
+                return [bankroll.settle_ticket(t) for t in rows]
             except Exception as _exc2:
                 _exc = _exc2
         TICKETS_ERROR = classify_db_error(_exc, what="saved tickets", table="props_tickets", key_kind=key_kind())

@@ -424,7 +424,7 @@ def build_context(row, line=None, window=None, summary=None, sim=None, graded=No
         "season": splits.get("season") or "",
         "split_note": splits.get("split_note") or "",
         "situation": _situation(row, splits) or "",
-        "kelly": f"{units:g}u" if units is not None else "",
+        "kelly": f"{units:g}% of bankroll" if units is not None else "",
         "risks": _risks(row),
         "alerts": " ".join(str(row.get("alerts") or "").split()),
         "verdict": _verdict_label(row),

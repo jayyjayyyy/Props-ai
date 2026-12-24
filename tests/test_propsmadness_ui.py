@@ -393,7 +393,8 @@ def test_explore_mobile_flow_is_wired_in_the_handlers():
     opened = app[app.index("def _pm_open_row"):app.index("def _pm_close_row")]
     closed = app[app.index("def _pm_close_row"):app.index("def _pm_track_row")]
     assert "pm_scroll_top" in opened and "pm_scroll_top" in closed
-    assert "scrollTop" in app and "stMain" in app
+    page = _src("page_text.py")   # the scroll script lives there now
+    assert "scrollTop" in page and "stMain" in page and app.count("_PM_SCROLL_JS") >= 2
     research = app[app.index("def _pm_research"):app.index("def _pm_tracker")]
     assert "pm_backbar" in research and "← Board" in research
     assert "research_bar_title" in research

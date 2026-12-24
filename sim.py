@@ -48,6 +48,10 @@ from core import N, is_home_side, pkey, split_market, tkey
 from bsim.common import DEEP_RUNS, close_call
 
 RUNS = 10000
+# This simulator's generation, saved with every result (_meta_sim_lv). 2: Dec 24 2026,
+# NBA points and MLB hits stopped reading low next to a 3PM / Total Bases line.
+# sim_cal.LIGHT_FIXED keeps results priced before that out of the learned lean.
+VERSION = 2
 SPORT = {  # margin SD, total SD (fallbacks when the team model has no projection)
     "NBA": (12.5, 19.0), "NCAAB": (11.0, 17.0), "NFL": (13.5, 13.5), "NCAAF": (16.0, 16.0),
     "NHL": (2.4, 2.3), "MLB": (4.2, 4.4),
@@ -595,6 +599,9 @@ class Game:
         self._draws = {}        # (player, market) -> (lp, array)
         self._alt_cache = {}    # (player, market, mu, sd, phi, dist) -> array
         self._draw_lam = {}     # (player, market) -> canonical Poisson rate or None
+        self._team_f = {}       # (home, market, starter, had_blowout) -> shared multiplier
+        self._sport_f = {}      # (home, market, starter) -> sport multiplier
+        self._medians = {}      # id(draw) -> (draw, median); Over and Under read one draw
 
     def _rng(self, *parts):
         """Per-stream RNG seeded by game + stream identity (player, market,
@@ -855,6 +862,12 @@ class Game:
             return self._mean1(np.where(self._ot_u < p_ot, bump, 1.0))
         return 1.0
 
+    def median(self, x):
+        """Median of a stat() array, worked out once per array."""
+        if id(x) not in self._medians:
+            self._medians[id(x)] = (x, float(np.median(x)))   # holding x keeps its id its own
+        return self._medians[id(x)][1]
+
     def score(self, lp):
         """A number per run; the bet wins where it's above 0 (at the posted line)."""
         if lp["kind"] == "team":
@@ -1022,7 +1035,8 @@ class Game:
                         max(disc, (0.3 * float(lp["sd"])) ** 2))
                     resid_sd = min(max(resid_sd, 0.3 * float(lp["sd"])), float(lp["sd"]))
                     sub = dict(lp, mu=resid_mu, sd=resid_sd)
-                    return 3.0 * fg + np.maximum(self._raw_draw(sub), 0.0)
+                    x = 3.0 * fg + np.maximum(self._raw_draw(sub), 0.0)
+                    return np.maximum(self._own_curve(lp, x), 3.0 * fg)
                 return np.maximum(self._raw_draw(lp), 3.0 * fg)
         # 3PM drawn after Points (unregistered order): cap at floor(pts/3).
         if mk == "3PM" and (player, "Points") in self._draws:
@@ -1059,6 +1073,21 @@ class Game:
             return np.maximum(self._raw_draw(lp), goals)
         return self._raw_draw(lp, record_key=(player, mk))
 
+    def _own_curve(self, lp, x, tie=None):
+        """x's nights in the same order, but with this leg's own spread of results.
+
+        A stat built from another (points on top of threes, hits out of total
+        bases) keeps its link to that stat through the order of the nights, but
+        building it also bent its curve: with a 3PM line on the board a player's
+        Points Over read 4-5 points lower than without one, and Hits Over 0.5
+        read 8 lower next to a Total Bases line (Dec 24 2026 review). tie orders
+        equal nights (more total bases first in line for a hit)."""
+        own = self._raw_draw(lp)
+        order = np.argsort(x) if tie is None else np.lexsort((own, tie, x))
+        out = np.empty_like(own)
+        out[order] = np.sort(own)
+        return out
+
     def _hits_from_tb(self, lp, tb_lp):
         """Hits ~ Binomial(Total Bases, p_run): p centred on
         mu_hits/mu_tb with beta heterogeneity sized toward the model's
@@ -1079,7 +1108,8 @@ class Game:
             p_run = rng.beta(max(p * k, 0.05), max((1 - p) * k, 0.05), self.runs)
         else:
             p_run = np.full(self.runs, p)
-        return rng.binomial(tb, np.clip(p_run, 0.0, 1.0)).astype(float)
+        x = rng.binomial(tb, np.clip(p_run, 0.0, 1.0)).astype(float)
+        return np.minimum(self._own_curve(lp, x, tb), tb)
 
     def _goals_from_sog(self, lp, sog_lp):
         """Goals ~ Binomial(SOG, p_run): p centred on mu_goals/mu_sog, with
@@ -1168,7 +1198,18 @@ class Game:
             s *= math.sqrt(cap / rel)
         return out
 
-    def _raw_draw(self, lp, record_key=None):
+    def _team_factors(self, lp):
+        """(multiplier, intentional mean): everything about the night that is the
+        same for all of a team's players in one market (scoring, pace, score
+        state, blowout minutes, script, team night). Every random draw in here
+        has its own named stream, so building it once per (team, market, role)
+        and sharing it gives the same numbers as rebuilding it for each player."""
+        key = (lp["home"], lp["market"], bool(lp.get("starter", True)), bool(lp.get("had_blowout")))
+        if key not in self._team_f:
+            self._team_f[key] = self._build_team_factors(lp)
+        return self._team_f[key]
+
+    def _build_team_factors(self, lp):
         g, mk, sport = self.gp, lp["market"], self.gp["sport"]
         if sport == "NHL":
             # Player stats count regulation+OT, not the shootout winner:
@@ -1262,17 +1303,25 @@ class Game:
                       or (sport == "NHL" and mk in NHL_SHOT_LOAD))
         if mk in TEAM_SHOCK and not sport_link:
             mult = mult * self._shared(self._team, lp["home"], TEAM_SD, "team")
+        return mult, intentional
+
+    def _raw_draw(self, lp, record_key=None):
+        mk, sport = lp["market"], self.gp["sport"]
+        mult, intentional = self._team_factors(lp)
         # Teammate allocation (usage/target/carry/rebound/shot share): the
         # negative-correlation counterpart to the positive team shock above.
         mult = mult * self._alloc_factor(lp)
         # Sport coherence: MLB pitching night / NHL shot volume /
         # NFL QB-receiver link / basketball overtime (priors, mean-1).
-        mult = mult * self._sport_factor(lp)
+        skey = (lp["home"], mk, bool(lp.get("starter", True)))
+        if skey not in self._sport_f:
+            self._sport_f[skey] = self._sport_factor(lp)
+        mult *= self._sport_f[skey]
         beta_f = self._beta_factor(lp)
         if beta_f is not None:
-            mult = mult * beta_f
+            mult *= beta_f
         else:
-            mult = mult * self._shared(self._form, lp["player"], 0.10, "form")
+            mult *= self._shared(self._form, lp["player"], 0.10, "form")
         # Per-player minutes distribution, shared across his legs: lognormal
         # with his usage CV (capped in leg_params), mean 1. The model's
         # phi/sd is the TOTAL dispersion (per-game totals already include
@@ -1283,7 +1332,7 @@ class Game:
         cv = min(float(lp.get("minutes_cv") or 0.0), 0.35)
         if cv > 0:
             f = np.exp(cv * pz - cv ** 2 / 2)
-            mult = mult * (f / max(float(np.mean(f)), 1e-9))
+            mult *= (f / max(float(np.mean(f)), 1e-9))
         # Bimodal mixtures (foul trouble / bench short-stint / questionable)
         # are kept OUT of the budget scaling below: log-scaling a two-point
         # mixture turns it back into a smooth lognormal and the short-night
@@ -1306,13 +1355,13 @@ class Game:
         # Renormalise to the intentional mean: individually centred factors
         # still covary (opponent scoring vs NHL score state for a goalie),
         # and that covariance was dragging marginal means off the model's mu.
-        mult = mult * (intentional / max(float(np.mean(mult)), 1e-12))
+        mult *= (intentional / max(float(np.mean(mult)), 1e-12))
         # Spend the stacked multipliers out of the model budget, not on top
         # of it: scale their combined log-variance to the capped share and
         # let the residual draw carry the rest of the model's dispersion.
         mult = self._budget_scale(mult, lp)
         mult = mult * self._cap_mixture(mult, mix, lp)
-        mult = mult * (intentional / max(float(np.mean(mult)), 1e-12))
+        mult *= (intentional / max(float(np.mean(mult)), 1e-12))
         # Discrete injury zero-event: applied after the mixture cap so
         # the atom at zero survives (cap-scaling would lift it off zero).
         # Non-zero runs scale up so the mean stays the model's.
@@ -1408,22 +1457,35 @@ class Game:
             z[mid] = (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / \
                      (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1)
             return np.maximum(np.round(lam + np.sqrt(np.maximum(lam, 0.0)) * z), 0.0)
-        # pmf recurrence, vectorised over runs; k up to a generous tail.
+        # pmf recurrence; k up to a generous tail. The running total only climbs,
+        # so the quantile is the number of steps u is still above it. Worked in
+        # blocks that fit the CPU cache, dropping settled runs as k climbs.
         kmax = int(np.max(lam) + 12 * math.sqrt(np.max(lam)) + 30)
-        pmf = np.exp(-lam)
-        cdf = pmf.copy()
-        out = np.where(u <= cdf, 0.0, out)
-        done = u <= cdf
-        for k in range(1, kmax + 1):
-            pmf = pmf * lam / k
-            cdf = cdf + pmf
-            hit = (~done) & (u <= cdf)
-            out = np.where(hit, float(k), out)
-            done = done | hit
-            if bool(np.all(done)):
-                break
-        out = np.where(done, out, float(kmax))
-        return out
+        shape = lam.shape
+        lam, u = lam.ravel(), np.broadcast_to(np.asarray(u, dtype=float), shape).ravel()
+        out = np.zeros(lam.shape)
+        for s in range(0, lam.size, 8192):
+            l_, u_, o_ = lam[s:s + 8192], u[s:s + 8192], out[s:s + 8192]
+            pmf = np.exp(-l_)
+            cdf = pmf.copy()
+            live = None                      # None: the whole block is still in play
+            for k in range(1, kmax + 2):
+                over = u_ > cdf
+                n = int(np.count_nonzero(over))
+                if n < 0.7 * over.size:
+                    live = np.flatnonzero(over) if live is None else live[over]
+                    l_, u_, pmf, cdf = l_[over], u_[over], pmf[over], cdf[over]
+                    o_[live] += 1.0
+                elif live is None:
+                    o_ += over
+                else:
+                    o_[live] += over
+                if not n:
+                    break
+                pmf *= l_
+                pmf /= k
+                cdf += pmf
+        return np.minimum(out, float(kmax)).reshape(shape)
 
 
 def run(sport, rows, team_of=lambda r: None):
@@ -1506,7 +1568,7 @@ def _price(r, g, gp, lp):
     if lp["kind"] == "prop":
         x = g.stat(lp)
         sc = (x - lp["point"]) * (1 if lp["side"] in ("Over", "Yes") else -1)
-        med = float(np.median(x))
+        med = g.median(x)
     else:
         sc, med = g.score(lp), None
     ties = float(np.mean(sc == 0))
@@ -1523,7 +1585,7 @@ def _price(r, g, gp, lp):
         med = None
     mc_se = math.sqrt(max(p * (1 - p), 0.0) / max(g.runs, 1)) * 100
     r["sim"] = {"prob": round(p * 100, 1), "median": None if med is None else round(med, 1),
-                "runs": g.runs, "src": gp["src"], "push": round(ties * 100, 1),
+                "runs": g.runs, "lv": VERSION, "src": gp["src"], "push": round(ties * 100, 1),
                 "mc_se": round(mc_se, 2)}
 
 

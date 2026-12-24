@@ -116,6 +116,52 @@ def stake_for_units(units, cfg, open_exposure=0.0):
     return _money(dollars), capped
 
 
+def stake_for_kelly(pct, cfg, open_exposure=0.0):
+    """A quarter-Kelly size (a PERCENT of bankroll, what core stores in r["units"])
+    -> (dollars, capped_by). The card and the save form both use this, so they
+    can't show two different stakes for one bet."""
+    cfg = parse_config(cfg)
+    try:
+        pct = float(pct or 0)
+    except (TypeError, ValueError):
+        pct = 0.0
+    return stake_for_units(pct * cfg["bankroll"] / 100.0 / cfg["unit_dollars"], cfg, open_exposure)
+
+
+def american_odds(dec):
+    """Decimal odds -> whole American odds (int)."""
+    return int(round((dec - 1) * 100)) if dec >= 2 else int(round(-100 / (dec - 1)))
+
+
+def settle_ticket(t):
+    """A won parlay with a pushed or voided leg pays the odds without that leg.
+
+    The ticket keeps the full price it was bet at, so profit, ROI and the
+    bankroll curve paid it as if every leg had won. Returns the ticket with
+    price (and seen_price) divided by the refunded legs' odds; the originals
+    stay in paid_price / paid_seen_price. Every other ticket comes back as is.
+    A leg saved without odds counts as -110, as save_ticket prices it. Books
+    can round differently, so this is a close estimate of the real payout."""
+    if not isinstance(t, dict) or t.get("result") != "win" or "paid_price" in t:
+        return t
+    lr = t.get("leg_results")
+    legs = t.get("legs")
+    if not isinstance(lr, dict) or not isinstance(legs, list):
+        return t
+    ratio = 1.0
+    for leg in legs:
+        if isinstance(leg, dict) and lr.get(leg.get("pick_key")) in ("push", "void"):
+            ratio *= decimal_odds(leg.get("price")) or decimal_odds(-110)
+    if ratio <= 1.0:
+        return t
+    out = {**t, "paid_price": t.get("price"), "paid_seen_price": t.get("seen_price")}
+    for k in ("price", "seen_price"):
+        dec = decimal_odds(t.get(k))
+        if dec is not None:
+            out[k] = american_odds(max(1.01, dec / ratio))
+    return out
+
+
 def decimal_odds(price):
     if isinstance(price, bool):
         return None

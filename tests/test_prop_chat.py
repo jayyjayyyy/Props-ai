@@ -231,7 +231,7 @@ def test_api_error_falls_back_without_a_traceback():
     finally:
         core.GEMINI_KEY, core.gemini = saved
     assert "Books disagree (8 pts apart)" in text
-    assert "1.5u" in text
+    assert "1.5% of bankroll" in text
     assert "sk-live" not in text and "Traceback" not in text
     assert "GEMINI_API_KEY" in note
     assert "didn't respond" in note
@@ -253,7 +253,7 @@ def test_blank_question_and_broken_gates_do_not_raise():
     risk_gate = next(g for g in ctx["gates"] if g["name"] == "Risk")
     assert risk_gate["status"] == "fail"
     answer, note = prop_chat.answer(broken, "What's the biggest risk?", allow_live=False)
-    assert "thin book" in answer and "0.5u" in answer
+    assert "thin book" in answer and "0.5% of bankroll" in answer
     assert "GEMINI_API_KEY" in note
     assert prop_chat.history({}, "missing") == []
 

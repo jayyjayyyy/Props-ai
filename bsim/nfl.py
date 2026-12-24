@@ -485,8 +485,10 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
                 M = int(rc.max())
                 if M:
                     zz = rng.standard_normal((M, N))
-                    yy = np.maximum(-3, per * np.exp(YSD * zz - YSD * YSD / 2))
-                    y = (yy * (np.arange(M)[:, None] < rc)).sum(axis=0)
+                    # yards only for the catches that happened (row by row, the same sums)
+                    row, run = np.nonzero(np.arange(M)[:, None] < rc)
+                    yy = np.maximum(-3, per[run] * np.exp(YSD * zz[row, run] - YSD * YSD / 2))
+                    y = np.bincount(run, weights=yy, minlength=N)
                 else:
                     y = np.zeros(N)
                 st["rec"][j], st["recyds"][j] = rc, y

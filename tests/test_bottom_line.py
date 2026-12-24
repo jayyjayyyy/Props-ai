@@ -12,7 +12,7 @@ def test_breakeven():
 
 def test_play_line():
     r = {"verdict": "PLAY", "prob": 71, "price": -110, "units": 1.5}
-    s = experience.bottom_line(r, 10)
+    s = experience.bottom_line(r, 15)
     assert s.startswith("Bet it: 71% to hit") and "52%" in s and "$15" in s
 
 

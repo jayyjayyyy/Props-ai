@@ -61,7 +61,7 @@ title, body = ease.digest_push(
 assert title == "🔔 New bets: 1 PLAY · 1 HIGH % · 1 watchlist hit", title
 assert body.index("✅ PLAY") < body.index("🔥 HIGH %")  # PLAY first
 assert "LeBron James Over 25.5 Points" in body and "72% to hit" in body
-assert "1.5u" in body and "Watchlist hit" in body
+assert "1.5% stake" in body and "Watchlist hit" in body
 many = [row("PLAY", 60 + i, f"Over {i}.5", f"P{i}") for i in range(14)]
 title, body = ease.digest_push(many)
 assert title == "🔔 New bets: 14 PLAY" and body.endswith("+4 more in the app")

@@ -10,4 +10,9 @@ secrets.toml
 *.apk
 releases/*.apk
 bsim/__pycache__/
-data/
+# Season files the app ships with are tracked; anything else written to data/ is not.
+data/*
+!data/moneypuck_*.csv
+!data/nba_prior_*
+!data/nfl_*.csv
+!data/nhl_prior_*.csv
