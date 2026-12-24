@@ -116,7 +116,7 @@ def test_load_boards_chunks_concurrent_and_complete():
     core.SB_ON = True
 
     def fake_sb(method, table, params=None, json=None, prefer=None):
-        if params.get("select") == "event_id":
+        if params.get("select") == "event_id,pulled_at":
             return [{"event_id": f"ev{i}"} for i in range(9)]
         time.sleep(0.25)  # each chunk read is a slow multi-MB round-trip
         ids = params["event_id"][4:-1].split(",")

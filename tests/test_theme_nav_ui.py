@@ -171,7 +171,7 @@ def test_tonight_matchup_search_is_presentation_only_and_has_empty_state():
     assert "best bets above still scan the full slate" in tonight
     assert "No matchups found" in tonight
     best = app[app.index("def best_tonight("):app.index("def toggle_leg(")]
-    assert "pool, pool_games = rows, games" in best
+    assert "pool, pool_games, pool_boards = None, games, list(have.values())" in best
 
 
 def test_best_prop_search_and_verdict_filters_do_not_change_parlay_pool():

@@ -184,6 +184,15 @@ def _decompress(stored):
     return out if isinstance(out, (dict, list)) else None
 
 
+def _copier(c):
+    """How to give a row its own copy of a shared check. Checks are flat dicts,
+    where a plain copy is just as separate as a deep one and about 15x faster
+    (deep copies were most of the time it took to open a saved board)."""
+    if isinstance(c, dict) and not any(isinstance(v, (dict, list)) for v in c.values()):
+        return dict
+    return copy.deepcopy
+
+
 def unpack_board_rows(stored):
     """Exact inverse of pack_board_rows (and compress_board_rows).
     Old-format boards (a plain list of row dicts) pass through
@@ -201,6 +210,7 @@ def unpack_board_rows(stored):
         return []
     const = stored.get("c") if isinstance(stored.get("c"), dict) else {}
     pc_table = stored.get("pc") if isinstance(stored.get("pc"), list) else []
+    own = [_copier(c) for c in pc_table]
     rows = []
     for packed in stored["r"]:
         if not isinstance(packed, dict):
@@ -211,7 +221,7 @@ def unpack_board_rows(stored):
             ix = r.pop("_pc")
             if isinstance(ix, list) and all(isinstance(i, int) and 0 <= i < len(pc_table)
                                             for i in ix):
-                r["profile_checks"] = [copy.deepcopy(pc_table[i]) for i in ix]
+                r["profile_checks"] = [own[i](pc_table[i]) for i in ix]
         bl = r.get("book_lines")
         if isinstance(bl, list) and bl and all(
                 isinstance(b, list) and len(b) == 5 for b in bl):

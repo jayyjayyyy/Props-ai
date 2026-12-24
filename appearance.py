@@ -32,13 +32,17 @@ _THEME_CSS = {
     "night": "",
     "oled": """
   :root {--night: #000000; --rink: #05080D; --rink2: #0A1018;
-         --line: rgba(210,255,60,.22);}
+         --line: rgba(176,186,255,.24); --deep: #000000;
+         --g-page: linear-gradient(#000000, #000000);
+         --g-card: linear-gradient(180deg, #0B1420, #05080D);
+         --g-hero: linear-gradient(180deg, #0A2B36, #05141B);}
   [data-testid="stAppViewContainer"] {background: #000000;}
   [data-testid="stSidebar"] {background: #000000;}
 """,
     "contrast": """
   :root {--night: #0A1220; --rink: #16263C; --rink2: #1F3350;
-         --line: rgba(210,255,60,.45); --chalk: #FFFFFF;
+         --line: rgba(200,208,255,.5); --deep: #050816;
+         --g-card: linear-gradient(180deg, #1F3350, #16263C); --g-edge: #6E8FBC; --chalk: #FFFFFF;
          --fog: #C7D5E4; --hit: #4DFFB0; --miss: #FF7A88;
          --heat: #FFD166; --gold: #FFD166;}
   [data-testid="stAppViewContainer"] {background: var(--night);}

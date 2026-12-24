@@ -142,7 +142,7 @@ assert 'class="vd vd-{cls}"' in _app and '" lean-pass" if lean == "Pass"' in _ap
 # other 🔴 in app.py would be a card baking the live emoji back in.
 _recap_pill = "f\"🔴 {game.get('label') or 'Live'}\""
 assert 'replace("🔴 ", "", 1)' in _app and _app.replace(_recap_pill, "").count("🔴") == 1
-assert 'class="ss-best"' in _app
+assert "ui_board.ticket_html(" in _app  # the best PLAY is the ticket now
 assert '"Nothing passes yet"' in _app and '"No games pulled yet"' in _app
 print("pass 50 slice C ok")
 
