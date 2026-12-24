@@ -48,7 +48,9 @@ def entry_key(e):
 def implied_cents(american):
     """American odds -> implied probability in cents (0-100), or None."""
     a = _num(american)
-    if a is None or a == 0:
+    # Only a real American price (|odds| >= 100): a -50 feed glitch read
+    # as 33c and fired a "cents" target on a price that doesn't exist.
+    if a is None or abs(a) < 100:
         return None
     p = (-a) / (-a + 100) if a < 0 else 100 / (a + 100)
     return round(p * 100, 1)

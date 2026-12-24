@@ -689,25 +689,30 @@ def kind_record(rows, min_n=8):
         sk = side if side in ("Over", "Under", "Yes", "No") else "side"
         key = (str(r.get("sport") or ""), str(r.get("market") or ""), sk, r["verdict"])
         price = _num(r.get("price"))
-        if price is None or not math.isfinite(price) or price == 0 or abs(price) < 100:
-            ret = 1.0 if r["result"] == "win" else -1.0   # unpriced: even money
+        # An unpriced pick has unknown profit: scoring it at even money
+        # pulled a kind's ROI toward +-100% at whatever odds it really had.
+        if price is None or not math.isfinite(price) or abs(price) < 100:
+            ret = None
         elif r["result"] == "win":
             ret = price / 100.0 if price > 0 else 100.0 / -price
         else:
             ret = -1.0
-        a = acc.setdefault(key, [0, 0, 0.0, 0.0, 0])
+        a = acc.setdefault(key, [0, 0, 0.0, 0.0, 0, 0])
         a[0] += r["result"] == "win"
         a[1] += r["result"] == "loss"
-        a[2] += ret
+        if ret is not None:
+            a[2] += ret
+            a[5] += 1
         sp = _share(r.get("prob_db", r.get("prob")))
         if sp is not None and 0 < sp < 1:
             a[3] += sp
             a[4] += 1
     out = {}
-    for key, (w, l, ret, psum, pn) in acc.items():
+    for key, (w, l, ret, psum, pn, priced) in acc.items():
         n = w + l
         if n >= max(1, int(_num(min_n) or 8)):
-            out[key] = {"w": w, "l": l, "n": n, "hit": w / n, "roi": ret / n,
+            out[key] = {"w": w, "l": l, "n": n, "hit": w / n,
+                        "roi": ret / priced if priced else None,
                         "said": psum / pn if pn else None}
     return out
 
@@ -727,8 +732,9 @@ def kind_line(rec, r):
         return ""
     what = f"{r.get('sport', '')} {r.get('market', '')}".strip()
     what += {"Over": " Overs", "Under": " Unders", "Yes": " Yes", "No": " No"}.get(sk, "")
+    roi = f", {x['roi']:+.0%} ROI" if x.get("roi") is not None else ""
     return (f"📒 {what} rated {v}: {x['w']}-{x['l']} this season "
-            f"({x['hit']:.0%}, {x['roi']:+.0%} ROI)")
+            f"({x['hit']:.0%}{roi})")
 
 
 def tier_line(rec, min_n=10):

@@ -326,7 +326,7 @@ def test_board_shadow_rows_preserves_timestamped_role_feature():
 
     # Avoid shadowing the fake Supabase json argument.
     import json as json_module
-    rows = st.board_shadow_rows(sb, now, 1000)
+    rows = st.board_shadow_rows(sb, now, 1000, clock=lambda: 0.0)
     assert len(rows) == 1
     assert rows[0]["challenger_prob"] == 0.59
     assert rows[0]["role_shift"]["direction"] == "up"
@@ -354,7 +354,7 @@ def test_role_shift_archive_read_is_bounded_and_filters_to_saved_features():
         }]
 
     import json as json_module
-    rows = st.role_shift_board_rows(sb, now, 1000)
+    rows = st.role_shift_board_rows(sb, now, 1000, clock=lambda: 0.0)
     assert rows[0]["role_shift"]["direction"] == "up"
     assert seen["book_probs->>_meta_role_shift"] == "not.is.null"
     assert "gte." in seen["commence_time"]
