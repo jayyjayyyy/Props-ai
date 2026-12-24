@@ -159,3 +159,18 @@ def test_desktop_dashboard_uses_wide_canvas_without_widening_phones():
     assert "@media (max-width: 640px)" in shell
     assert ".block-container {padding-left: .72rem !important; padding-right: .72rem !important;}" in shell
 
+
+
+
+def test_command_center_header_has_brand_sport_and_active_view():
+    app = _src("app.py")
+    assert 'class="bb-brand"' in app
+    assert 'class="bb-context-sport"' in app
+    assert 'SPORT_LABEL.get(sport, sport)' in app
+    assert 'VIEW_LABEL.get(section, section)' in app
+    css = _src("app_style.py")
+    start = css.index("Command-center header")
+    shell = css[start:css.index("</style>", start)]
+    assert "grid-template-columns" in shell
+    assert "@media (max-width:639.98px)" in shell
+    assert ".bb-brand-mark" in shell and ".bb-menu-open" in shell
