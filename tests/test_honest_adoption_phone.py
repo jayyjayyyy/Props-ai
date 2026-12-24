@@ -241,7 +241,7 @@ def test_phone_first_card_consolidation():
     assert 'play_count"]} PLAY' not in ten
     # Your-book selectbox renders after the best-bets cards, collapsed.
     best = app[app.index("def best_tonight"):app.index("def record_strip")]
-    assert best.index('show(best, "gate", "b"') < best.index('key="your_book_pick"')
+    assert best.index('show(visible_best, "gate", "b"') < best.index('key="your_book_pick"')
     assert "Your book" in best and "expanded=False" in best
     # Slate hero is one slim strip now.
     ui = _src("ui_panels.py")
