@@ -38,6 +38,20 @@ def test_parse_games_sorts_and_orients():
     assert ls.parse_games({}) == [] and ls.parse_games(None) == []
 
 
+def test_live_team_search_matches_full_names_and_abbreviations():
+    games = [
+        {"id": "a", "away": {"name": "Boston Celtics", "abbr": "BOS"},
+         "home": {"name": "New York Knicks", "abbr": "NYK"}},
+        {"id": "b", "away": {"name": "Los Angeles Lakers", "abbr": "LAL"},
+         "home": {"name": "Golden State Warriors", "abbr": "GSW"}},
+    ]
+    assert [g["id"] for g in ls.search_games(games, "boston")] == ["a"]
+    assert [g["id"] for g in ls.search_games(games, "NYK")] == ["a"]
+    assert [g["id"] for g in ls.search_games(games, " lAl ")] == ["b"]
+    assert ls.search_games(games, "") == games
+    assert ls.search_games(games, "not a team") == []
+
+
 def test_live_status_filters_and_counts_are_consistent():
     games = [
         {"id": "live", "state": "in"},
