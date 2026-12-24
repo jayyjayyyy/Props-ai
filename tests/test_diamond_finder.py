@@ -189,3 +189,11 @@ def test_diamond_finder_includes_extreme_plus_money_but_caps_feed_outliers():
     assert df.candidate(_row(0.10, 1500)) is not None
     assert df.candidate(_row(0.10, 3000)) is not None
     assert df.candidate(_row(0.10, 3001)) is None
+
+
+
+def test_incomplete_prop_identity_does_not_collapse_distinct_rows():
+    first = _row(0.40, 200, event_id="game-1", selection=None)
+    second = _row(0.40, 200, event_id="game-1", selection=None)
+    result = df.rank_candidates([first, second])
+    assert len(result) == 2
