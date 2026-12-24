@@ -1771,7 +1771,7 @@ BASE_CSS = """
   .st-key-slate_controls + div [data-testid="stButton"] button {
     min-height:42px; border-radius:11px !important; font-weight:700;
   }
-  @media (max-width: 640px) {
+  @media (max-width: 639.98px) {
     .st-key-slate_controls {padding:9px; margin-top:7px; border-radius:13px;}
     .st-key-slate_controls [data-testid="stButtonGroup"] {gap:4px !important;}
     .st-key-slate_controls [data-testid="stButtonGroup"] button {
