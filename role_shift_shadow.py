@@ -121,8 +121,18 @@ def evaluate(rows, *, min_train_games=MIN_TRAIN_GAMES,
             day_rows = by_day[day]
             train_games = len({r["event"] for r in train})
             if train_games >= min_train_games:
-                residual = sum(r["outcome"] - r["base"] for r in train) / len(train)
-                shrink = len(train) / (len(train) + max(1.0, shrink_games))
+                # Give each game equal weight even when the board has
+                # many alternate lines for that event.
+                by_event = defaultdict(list)
+                for prior in train:
+                    by_event[prior["event"]].append(
+                        prior["outcome"] - prior["base"])
+                game_residuals = [
+                    sum(values) / len(values) for values in by_event.values()
+                    if values]
+                residual = (sum(game_residuals) / len(game_residuals)
+                            if game_residuals else 0.0)
+                shrink = train_games / (train_games + max(1.0, shrink_games))
                 adjustment = max(-max_adjustment,
                                  min(max_adjustment, residual * shrink))
                 for row in day_rows:
