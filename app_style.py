@@ -1782,5 +1782,76 @@ BASE_CSS = """
     .stButton button:active {transform:none;}
   }
 
+  /* Nightly slate controls: clear hierarchy and thumb-sized filters. */
+  .st-key-slate_controls {
+    margin:10px 0 12px; padding:12px;
+    border:1px solid rgba(148,178,224,.18); border-radius:16px;
+    background:linear-gradient(145deg,rgba(20,34,56,.86),rgba(10,18,32,.84));
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.025);
+  }
+  .st-key-slate_controls [data-testid="stTextInput"] input,
+  .st-key-slate_controls [data-testid="stSelectbox"] > div > div {
+    min-height:44px; border-radius:11px !important;
+    background:rgba(4,10,18,.62) !important;
+    border-color:rgba(148,178,224,.24) !important;
+  }
+  .st-key-slate_controls [data-testid="stButtonGroup"] {margin-top:3px;}
+  .st-key-slate_controls [data-testid="stButtonGroup"] button {
+    min-height:42px !important; border-radius:10px !important;
+    font-size:.82rem !important;
+  }
+  .slate-resultbar {
+    display:flex; align-items:center; justify-content:space-between; gap:10px;
+    flex-wrap:wrap; margin:0 1px 12px; padding:9px 12px;
+    border:1px solid rgba(148,178,224,.14); border-radius:11px;
+    background:rgba(255,255,255,.025); color:var(--fog); font-size:.78rem;
+    font-variant-numeric:tabular-nums;
+  }
+  .slate-resultbar b {color:var(--chalk); font-size:.92rem;}
+  .slate-resultbar i {font-style:normal; font-weight:800; margin-left:5px;}
+  .slate-resultbar i.play {color:var(--hit);}
+  .slate-resultbar i.high {color:var(--gold);}
+  div[data-testid="stElementContainer"]:has(.mu) {margin-top:7px;}
+  .mu {
+    background:
+      radial-gradient(75% 120% at 0% 0%,rgba(54,227,163,.075),transparent 65%),
+      linear-gradient(145deg,rgba(24,36,55,.98),rgba(12,20,32,.98)) !important;
+    border-color:rgba(148,178,224,.2) !important;
+    border-radius:15px 15px 0 0 !important;
+    padding:14px 15px 12px !important;
+  }
+  .mu .mid .t {font-variant-numeric:tabular-nums; letter-spacing:-.025em;}
+  .mu .mid .s {font-size:.74rem; font-weight:600;}
+  div[data-testid="stElementContainer"]:has(.mu) + div[data-testid="stElementContainer"] .stButton button {
+    min-height:43px; margin-top:-13px !important; border-radius:0 0 15px 15px !important;
+    background:linear-gradient(100deg,rgba(27,48,66,.98),rgba(17,31,45,.98)) !important;
+    border:1px solid rgba(148,178,224,.2) !important;
+    border-top:1px solid rgba(148,178,224,.1) !important;
+    color:#8CF0C2 !important; font-weight:700 !important;
+  }
+  @media (max-width: 639.98px) {
+    /* Eight Tools views no longer get squeezed into unreadable equal-width pills. */
+    .st-key-nav_views [data-testid="stButtonGroup"] {
+      width:100% !important; overflow-x:auto !important; overflow-y:hidden !important;
+      scrollbar-width:none; -webkit-overflow-scrolling:touch;
+    }
+    .st-key-nav_views [data-testid="stButtonGroup"]::-webkit-scrollbar {display:none;}
+    .st-key-nav_views [data-testid="stButtonGroup"] > div {
+      display:flex !important; width:max-content !important; min-width:100% !important;
+      flex-wrap:nowrap !important; overflow:visible !important;
+    }
+    .st-key-nav_views [data-testid="stButtonGroup"] button {
+      flex:0 0 auto !important; width:auto !important; min-width:max-content !important;
+      padding-left:13px !important; padding-right:13px !important;
+    }
+    .st-key-slate_controls {padding:9px; margin-top:7px; border-radius:13px;}
+    .st-key-slate_controls [data-testid="stButtonGroup"] {gap:4px !important;}
+    .st-key-slate_controls [data-testid="stButtonGroup"] button {
+      min-width:0 !important; padding-left:5px !important; padding-right:5px !important;
+      font-size:.76rem !important;
+    }
+    .slate-resultbar {font-size:.72rem; padding:8px 10px;}
+  }
+
 </style>
 """
