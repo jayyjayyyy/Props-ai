@@ -1,0 +1,112 @@
+"""Conservative longshot-value discovery built on the shipped board probability.
+
+Diamond Finder does not invent a second probability. It uses the same calibrated,
+canonical probability that the board ships, compares it with the listed American
+price, and only surfaces candidates when the price math clears explicit floors.
+A candidate is not a recommendation or a guarantee; stale quotes remain labeled.
+"""
+import math
+
+from pricing import canonical_prob, decimal, implied, valid_american, fmt_odds
+
+
+DEFAULTS = {
+    "min_odds": 100,
+    "max_odds": 1200,
+    "min_edge_pp": 2.0,
+    "min_ev_pct": 3.0,
+    "min_prob": 0.08,
+    "max_prob": 0.50,
+}
+
+
+def _finite(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def candidate(row, *, min_odds=100, max_odds=1200,
+              min_edge_pp=2.0, min_ev_pct=3.0,
+              min_prob=0.08, max_prob=0.50):
+    """Return an auditable candidate record, or None when evidence is insufficient.
+
+    Edge is measured against the listed price's raw implied probability, not a
+    claimed no-vig market probability. This is intentionally conservative and
+    is labeled that way in the UI.
+    """
+    if not isinstance(row, dict):
+        return None
+    odds = _finite(row.get("price"))
+    if odds is None or not valid_american(odds):
+        return None
+    odds = int(round(odds))
+    if odds < min_odds or odds > max_odds:
+        return None
+    prob = canonical_prob(row)
+    if prob is None or not min_prob <= prob <= max_prob:
+        return None
+    implied_prob = implied(odds)
+    dec = decimal(odds)
+    if not (math.isfinite(implied_prob) and math.isfinite(dec) and dec > 1):
+        return None
+    edge_pp = (prob - implied_prob) * 100.0
+    ev_pct = (prob * dec - 1.0) * 100.0
+    if edge_pp < min_edge_pp or ev_pct < min_ev_pct:
+        return None
+
+    model = row.get("model") if isinstance(row.get("model"), dict) else {}
+    checks = [c for c in (model.get("checks") or [])
+              if isinstance(c, dict) and not c.get("trial")
+              and _finite(c.get("prob")) is not None]
+    market = str(row.get("market") or "Prop")
+    return {
+        "row": row,
+        "probability": prob,
+        "listed_implied": implied_prob,
+        "edge_pp": edge_pp,
+        "ev_pct": ev_pct,
+        "odds": odds,
+        "odds_label": fmt_odds(odds),
+        "market": market,
+        "evidence_checks": len(checks),
+        "tier": "Stronger candidate" if edge_pp >= 4.0 and ev_pct >= 6.0
+                else "Worth researching",
+        "reason": (f"Model estimate is {edge_pp:.1f} percentage points above "
+                   f"the listed price's {implied_prob:.1%} break-even rate; "
+                   f"estimated return is {ev_pct:+.1f}% per unit staked."),
+    }
+
+
+def rank_candidates(rows, sort_by="value", **thresholds):
+    """Deduplicate the same prop and rank only candidates with complete price math."""
+    found, seen = [], set()
+    for row in rows or []:
+        item = candidate(row, **thresholds)
+        if item is None:
+            continue
+        r = item["row"]
+        key = (str(r.get("event_id") or ""),
+               str(r.get("selection") or r.get("player") or ""),
+               str(r.get("market") or ""),
+               str(r.get("side") or ""),
+               _finite(r.get("point")),
+               item["odds"])
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(item)
+    if sort_by == "probability":
+        return sorted(found, key=lambda x: (x["probability"], x["ev_pct"]), reverse=True)
+    return sorted(found, key=lambda x: (x["ev_pct"], x["edge_pp"]), reverse=True)
+
+
+def explain(candidate_row):
+    """Short, factual explanation for a surfaced candidate."""
+    if not isinstance(candidate_row, dict):
+        return ""
+    return str(candidate_row.get("reason") or "")
