@@ -8,6 +8,20 @@ FILTERS = ("All", "PLAY", "HIGH", "Unpulled")
 SORTS = ("Start time", "Most PLAYs", "Most props")
 
 
+def filter_counts(games, statuses):
+    """Counts of games represented by each quick filter, not prop totals."""
+    rows = [g for g in games or [] if isinstance(g, dict) and g.get("id")]
+    statuses = statuses if isinstance(statuses, dict) else {}
+    counts = {"All": len(rows), "PLAY": 0, "HIGH": 0, "Unpulled": 0}
+    for game in rows:
+        stat = statuses.get(str(game.get("id")))
+        stat = stat if isinstance(stat, dict) else {}
+        counts["PLAY"] += int(_count(stat.get("plays")) > 0)
+        counts["HIGH"] += int(_count(stat.get("high")) > 0)
+        counts["Unpulled"] += int(not bool(stat.get("pulled")))
+    return counts
+
+
 def _count(value):
     try:
         return max(0, int(value or 0))
