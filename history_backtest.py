@@ -216,6 +216,7 @@ def walk_forward(rows, folds=4):
     paired_scored = {m: [] for m in _MODELS}
     fold_reports = []
     paired_games = set()
+    scored_games = set()
     for i in range(len(edges) - 1):
         train, test = data[:edges[i]], data[edges[i]:edges[i + 1]]
         if not test:
@@ -228,6 +229,7 @@ def walk_forward(rows, folds=4):
         fold_scored = {m: [] for m in _MODELS}
         fold_paired = {m: [] for m in _MODELS}
         for j, r in enumerate(test):
+            scored_games.add(_event_key(r, edges[i] + j))
             p = r["_probs"]
             if p["challenger"] is not None and p["market"] is not None:
                 fold_scored["blend"].append(
@@ -292,6 +294,7 @@ def walk_forward(rows, folds=4):
         "promotion_comparison": paired,
         "scored_rows": max((pooled[m]["n"] for m in _MODELS), default=0),
         "test_rows": test_n, "test_games": len(paired_games),
+        "scored_games": len(scored_games),
         "sample_strength": ("not meaningful" if test_n < MIN_MEANINGFUL or len(paired_games) < MIN_GAMES
                             else "weak" if test_n < WEAK_SAMPLE else "ok"),
         "promotion_gate": gate,
