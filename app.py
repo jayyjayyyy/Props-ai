@@ -4354,6 +4354,8 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         return []
     st.session_state["preview_samples"] = False
     st.subheader("Tonight's best bets")
+    st.caption("Ranked from the slate's saved sportsbook prices. Adjust a card's line to explore "
+               "how the estimated hit chance changes, then open the game for the full evidence.")
     scope_opts = [f"{SPORT_LABEL.get(sport, sport)} only", "⭐ Every sport"]
     ui_guard.repair_choice_state(st.session_state, "best_scope",
                                  scope_opts, scope_opts[0])
@@ -4726,8 +4728,13 @@ def tonight_digest(boards, total_games=None, game_ids=None):
         bits.append(f"<span>💨 {d['steam']} steam</span>")
     if d.get("stale"):
         bits.append(f"<span>⚠️ {d['stale']} possible stale book — verify price</span>")
-    st.markdown(H(f'<div class="status-strip">{"".join(bits)}</div>'),
-                unsafe_allow_html=True)
+    st.markdown(H(
+        '<section class="bb-board-pulse" aria-label="Tonight slate status">'
+        '<div class="bb-pulse-head"><div><span>SLATE PULSE</span>'
+        '<b>Board status</b></div>'
+        '<small>Rejudged saved odds · live checks</small></div>'
+        f'<div class="status-strip">{"".join(bits)}</div></section>'),
+        unsafe_allow_html=True)
 def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     sel = st.session_state.get("game")
     if not isinstance(sel, dict) or not sel.get("id"):
