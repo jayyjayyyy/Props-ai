@@ -134,9 +134,10 @@ import ui_propsmadness as pm_ui  # noqa: E402
 import prop_slider  # noqa: E402
 import diamond_finder  # noqa: E402
 import role_shift  # noqa: E402
+import engine_intelligence  # noqa: E402
 import polymarket_combos  # noqa: E402
 import prop_chat  # noqa: E402
-for _mod in (ui_auth, ui_panels, demo_board):
+for _mod in (ui_auth, ui_panels, demo_board, role_shift, engine_intelligence):
     try:
         if os.path.getmtime(_mod.__file__) > getattr(_mod, "LOADED_AT", 0):
             importlib.reload(_mod)
@@ -8389,6 +8390,102 @@ def sim_game(sport, D):
                             f"{median:g} (calibrated on past seasons' stat lines)")
 
 
+
+@core.cache(300, max_entries=4, max_bytes=12 * 1024 * 1024)
+def _engine_health_data(sport):
+    """Bounded, cached read of existing prediction and market archives."""
+    since = (datetime.now(timezone.utc) - timedelta(days=120)).isoformat()
+    outcomes = core._paged("props_outcomes", {
+        "select": "sport,event_id,commence_time,market,selection,side,point,prob,market_prob,true_prob,price,model_prob,sim_prob,result,actual,graded_at,board_pulled_at",
+        "sport": f"eq.{sport}", "graded_at": f"gte.{since}",
+        "order": "graded_at.desc"}, cap=5000)
+    snapshots = core._paged("props_snapshots", {
+        "select": "sport,event_id,market,selection,side,point,fair_prob,best_price,best_book,taken_at",
+        "sport": f"eq.{sport}", "taken_at": f"gte.{since}",
+        "order": "taken_at.desc"}, cap=10000)
+    return (outcomes or []), (snapshots or [])
+
+
+def engine_health_tab(sport):
+    """Transparent diagnostics; reports performance but never adjusts picks."""
+    st.subheader("📊 Engine Health")
+    st.caption("A reality check on graded predictions, calibration, returns, and same-line market movement. "
+               "This page is diagnostic only — it does not change probabilities or recommendations.")
+    if not SB_ON:
+        st.info("Connect the saved prediction database to inspect engine performance.")
+        return
+    try:
+        with st.spinner("Reviewing graded predictions and market snapshots…"):
+            outcomes, snapshots = _engine_health_data(sport)
+    except Exception as exc:
+        st.warning("Engine diagnostics are temporarily unavailable. Please try again shortly.")
+        core.log_fail("engine_health_tab", exc)
+        return
+    report = engine_intelligence.analyze(outcomes, snapshots, sport=sport)
+    overall = report["overall"]
+    if not overall["n"]:
+        st.info("No usable graded predictions are available for this sport in the last 120 days.")
+        return
+    def _pct(v):
+        return "—" if v is None else f"{v:.1%}"
+    def _num(v, digits=3):
+        return "—" if v is None else f"{v:.{digits}f}"
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Graded picks", f'{overall["n"]:,}', f'{overall["games"]:,} games')
+    c2.metric("Hit rate", _pct(overall["hit_rate"]), f'Avg model {_pct(overall["avg_probability"])}')
+    c3.metric("Brier score", _num(overall["brier"]), "Lower is better")
+    c4.metric("Calibration error", _pct(overall["ece"]), "Lower is better")
+    c5, c6, c7 = st.columns(3)
+    c5.metric("Tracked ROI", _pct(overall["roi"]), "1-unit flat stake, priced picks")
+    c6.metric("Same-line CLV", "—" if overall["clv_pp"] is None else f'{overall["clv_pp"]:+.2f} pp',
+              f'{overall["clv_n"]:,} matched closes')
+    c7.metric("Model / sim gap", "—" if overall["avg_model_sim_gap_pp"] is None
+              else f'{overall["avg_model_sim_gap_pp"]:.2f} pp')
+    st.caption(f'Sample status: **{overall["sample"].title()}**. '
+               "Meaningful requires at least 200 distinct games and 200 graded predictions. "
+               "Hit rate alone does not establish value or profitability.")
+    if report["markets"]:
+        st.markdown("**Performance by sport and prop market**")
+        display = []
+        for row in report["markets"]:
+            display.append({
+                "Sport": row["sport"], "Market": row["market"],
+                "Picks": row["n"], "Games": row["games"],
+                "Sample": row["sample"].title(),
+                "Hit rate": _pct(row["hit_rate"]),
+                "Avg probability": _pct(row["avg_probability"]),
+                "Brier": _num(row["brier"]),
+                "ECE": _pct(row["ece"]),
+                "ROI": _pct(row["roi"]),
+                "CLV": "—" if row["clv_pp"] is None else f'{row["clv_pp"]:+.2f} pp',
+            })
+        st.dataframe(display, use_container_width=True, hide_index=True)
+    bands = engine_intelligence.line_range_report(outcomes, snapshots, sport=sport)
+    if bands:
+        with st.expander("Line-range performance (within each market)"):
+            st.caption("Low, middle, and high are relative to the observed line distribution for that market; unlike stat units are never mixed.")
+            st.dataframe([{
+                "Market": r["market"], "Line band": r["line_band"].title(),
+                "Range": f'{r["from_line"]:g}–{r["to_line"]:g}',
+                "Picks": r["n"], "Games": r["games"],
+                "Hit rate": _pct(r["hit_rate"]), "Brier": _num(r["brier"]),
+                "ROI": _pct(r["roi"]), "Sample": r["sample"].title(),
+            } for r in bands], use_container_width=True, hide_index=True)
+    profile = engine_intelligence.failure_profile(outcomes)
+    with st.expander("Miss and data-quality review"):
+        st.write({
+            "Graded outcomes reviewed": profile["graded"],
+            "Over misses": profile["over_misses"],
+            "Under misses": profile["under_misses"],
+            "Pushes excluded from hit rate": profile["pushes"],
+            "Rows missing model probability": profile["missing_probability"],
+        })
+        st.caption("These are observed miss directions and data gaps, not inferred causes. "
+                   "Injury, role, matchup, blowout, and stale-line explanations require timestamped supporting evidence.")
+    st.caption(f'Archive coverage: {report["rows_seen"]:,} outcome rows and '
+               f'{report["market_snapshot_rows"]:,} market snapshots read. '
+               "Only same-player, same-market, same-side, same-line snapshots strictly before tip count toward CLV.")
+
 def role_shift_radar_tab(sport):
     """Surface sustained opportunity changes from the existing cached game-log pull."""
     st.subheader("📡 Role-Shift Radar")
@@ -10819,6 +10916,7 @@ def show_sport_nav(section):
         "📺 Live",
         "🎯 Close shots",
         "📡 Role-Shift Radar",
+        "📊 Engine Health",
         "🎰 Parlay",
         "🔍 Scan",
         "💎 Diamond Finder",
@@ -10834,13 +10932,13 @@ def show_sport_nav(section):
 PAGES = {
     "🏟️ Games": ["🧭 Explore", "🏟️ Tonight", "📺 Live", "🎯 Close shots"],
     "🎟️ My bets": ["⭐ Favorites", "📊 Tracker", "🎰 Parlay", "📡 Live bets", "🏁 Recap", "📈 Record"],
-    "🧰 Tools": ["🔍 Scan", "💎 Diamond Finder", "📡 Role-Shift Radar", "🧮 Check a prop", "🧾 Analyze a bet", "🧪 Systems", "🎲 Sim"],
+    "🧰 Tools": ["🔍 Scan", "💎 Diamond Finder", "📡 Role-Shift Radar", "📊 Engine Health", "🧮 Check a prop", "🧾 Analyze a bet", "🧪 Systems", "🎲 Sim"],
     "⚙️": ["⚙️ Settings"],
 }
 VIEW_LABEL = {"🧭 Explore": "Explore", "🏟️ Tonight": "Upcoming", "📺 Live": "Live & final",
               "🎯 Close shots": "Close calls", "⭐ Favorites": "Favorites", "📊 Tracker": "Tracker",
               "🎰 Parlay": "Slip & parlay", "📡 Live bets": "Live bets", "🏁 Recap": "Recap",
-              "📈 Record": "Record", "🔍 Scan": "Scan", "💎 Diamond Finder": "Diamond Finder", "📡 Role-Shift Radar": "Role-Shift Radar", "🧮 Check a prop": "Check a prop",
+              "📈 Record": "Record", "🔍 Scan": "Scan", "💎 Diamond Finder": "Diamond Finder", "📡 Role-Shift Radar": "Role-Shift Radar", "📊 Engine Health": "Engine Health", "🧮 Check a prop": "Check a prop",
               "🧾 Analyze a bet": "Analyze a bet", "🧪 Systems": "Systems", "🎲 Sim": "Sim", "⚙️ Settings": "Settings"}
 PAGE_LABEL = {"🏟️ Games": "Games", "🎟️ My bets": "My bets", "🧰 Tools": "Tools", "⚙️": "Settings"}
 SECTIONS = [v for vs in PAGES.values() for v in vs]
@@ -10970,6 +11068,8 @@ elif section == "💎 Diamond Finder":
     diamond_finder_tab(sport, min_prob)
 elif section == "📡 Role-Shift Radar":
     role_shift_radar_tab(sport)
+elif section == "📊 Engine Health":
+    engine_health_tab(sport)
 elif section == "🔍 Scan":
     pools[(sport, "scan")] = ui_guard.render_rows(
         scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges,
