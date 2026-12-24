@@ -74,8 +74,8 @@ def candidate(row, *, min_odds=100, max_odds=1200,
         "odds_label": fmt_odds(odds),
         "market": market,
         "evidence_checks": len(checks),
-        "tier": "Stronger candidate" if edge_pp >= 4.0 and ev_pct >= 6.0
-                else "Worth researching",
+        "tier": "Higher modeled edge" if edge_pp >= 4.0 and ev_pct >= 6.0
+                else "Research candidate",
         "reason": (f"Model estimate is {edge_pp:.1f} percentage points above "
                    f"the listed price's {implied_prob:.1%} break-even rate; "
                    f"estimated return is {ev_pct:+.1f}% per unit staked."),
