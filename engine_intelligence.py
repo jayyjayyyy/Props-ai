@@ -56,10 +56,11 @@ def _outcome(row):
 
 def _market_key(row):
     return (str(row.get("sport") or "Unknown"),
+            str(row.get("event_id") or ""),
             str(row.get("market") or "Unknown"),
             str(row.get("selection") or "").strip().casefold(),
             str(row.get("side") or "").strip().casefold(),
-            _number(row.get("point")))
+            _number(row.get("point")) )
 
 
 def _snapshot_index(snapshots):
