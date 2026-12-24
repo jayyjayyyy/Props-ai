@@ -8421,7 +8421,7 @@ def diamond_finder_tab(sport, min_prob):
     sort_label = st.segmented_control("Rank candidates", sort_opts, key=sort_key,
                                       label_visibility="collapsed")
     candidates = diamond_finder.rank_candidates(
-        core.combine_cards(rows),
+        rows,
         sort_by="probability" if sort_label == "Most likely" else "value")
     st.caption(f"{len(candidates)} qualifying longshot candidates from {len(rows)} saved prop rows. "
                "Candidates require plus-money odds, a model edge, and positive expected value.")
