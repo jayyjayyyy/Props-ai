@@ -255,3 +255,19 @@ def test_cluster_sample_size_normalizes_sport_and_event_id_variants():
     assert result["n"] == 2
     assert result["games"] == 1
     assert result["effective_n"] == 1
+
+
+
+def test_analyze_groups_market_labels_with_case_and_whitespace_variants():
+    rows = [
+        {"sport": "NBA", "market": "Points", "event_id": "g1",
+         "selection": "Player A", "model_prob": 0.6, "result": "win"},
+        {"sport": " nba ", "market": " points  ", "event_id": "g2",
+         "selection": "Player B", "model_prob": 0.6, "result": "loss"},
+    ]
+    result = ei.analyze(rows)
+    assert len(result["markets"]) == 1
+    assert result["markets"][0]["n"] == 2
+    assert result["markets"][0]["sport"] == "NBA"
+    assert result["markets"][0]["market"] == "Points"
+    assert len(ei.analyze(rows, sport=" NBA ")["markets"]) == 1
