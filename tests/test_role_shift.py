@@ -96,7 +96,8 @@ def test_pregame_feature_snapshot_captures_sustained_signal_and_is_compact():
         rows, "NBA", "Test Player", "2026-12-23T23:00:00Z")
     assert feature and feature["eligible"] is True
     assert feature["direction"] == "up"
-    assert feature["signals"][0]["metric"] == "Minutes"
+    assert feature["strength_pct"] >= 20
+    assert "signals" not in feature
     assert feature["feature_cutoff"] < "2026-12-23"
     assert feature["v"] == 1
 
