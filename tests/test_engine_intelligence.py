@@ -218,3 +218,26 @@ def test_blank_event_ids_cannot_match_snapshots_for_clv_or_line_movement():
     result = ei.analyze(outcomes, snapshots)["overall"]
     assert result["clv_n"] == 0
     assert result["line_move_n"] == 0
+
+
+
+def test_snapshot_matching_normalizes_feed_label_whitespace_and_case():
+    outcomes = [{
+        "sport": " nba ", "market": " POINTS ", "selection": " Player A ",
+        "side": " OVER ", "point": 20.5, "event_id": " G1 ",
+        "commence_time": "2026-12-23T20:00:00Z",
+        "market_prob": 0.50, "model_prob": 0.60,
+        "result": "win", "price": -110,
+    }]
+    snapshots = [
+        {"sport": "NBA", "market": "points", "selection": "player a",
+         "side": "over", "point": 20.5, "event_id": "g1",
+         "taken_at": "2026-12-23T18:00:00Z", "fair_prob": 0.55},
+        {"sport": " nba ", "market": " POINTS ", "selection": " Player A ",
+         "side": " OVER ", "point": 20.5, "event_id": " G1 ",
+         "taken_at": "2026-12-23T19:00:00Z", "fair_prob": 0.58},
+    ]
+    result = ei.analyze(outcomes, snapshots)["overall"]
+    assert result["clv_n"] == 1
+    assert abs(result["clv_pp"] - 8.0) < 1e-9
+    assert result["line_move_n"] == 1
