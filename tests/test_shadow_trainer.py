@@ -440,9 +440,19 @@ def test_missing_result_stat_can_be_zero_when_matching_opportunity_is_zero():
             "player_name": "Zero Touch Back", "played": True,
             "stats": stats,
         })
+    # Another player's positive opportunities establish the league rate
+    # prior; a zero-opportunity-only league cannot estimate a per-touch rate.
+    for i in range(60):
+        rows.append({
+            "league": "NFL", "game_date": f"2025-09-{(i % 28) + 1:02d}",
+            "player_id": "rb-active", "player_key": "active back",
+            "player_name": "Active Back", "played": True,
+            "stats": {"carries": 10, "targets": 5,
+                      "rushing_yards": 40, "receiving_yards": 20},
+        })
     model = st.fit_player_model("NFL", rows)
-    # All 60 games are still usable for the combined market: the omitted
-    # rushing-yards field corresponds to an explicit zero carries count.
+    # All 60 zero-opportunity games are still usable for workload; the
+    # omitted rushing-yards field corresponds to explicitly zero carries.
     assert model["Rush+Rec Yds"]["players"]["zero touch back"]["games"] == 60
 
 
