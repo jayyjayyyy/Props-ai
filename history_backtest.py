@@ -275,8 +275,9 @@ def walk_forward(rows, folds=4):
             if paired[rival]["log_loss"] is None:
                 gate["reasons"].append(f"no paired {rival} probabilities to beat")
             elif best_new is None or best_new >= paired[rival]["log_loss"]:
+                rival_ll = paired[rival]["log_loss"]
                 gate["reasons"].append(
-                    f"challenger/blend paired log loss {best_new} does not beat {rival} {paired[rival]["log_loss"]}")
+                    f"challenger/blend paired log loss {best_new} does not beat {rival} {rival_ll}")
         cur_ece = paired["current"]["ece"]
         new_ece = min((paired[m]["ece"] for m in ("challenger", "blend")
                        if paired[m]["ece"] is not None), default=None)
