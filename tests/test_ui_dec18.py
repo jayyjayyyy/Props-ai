@@ -33,7 +33,7 @@ def test_filter_chips_say_what_they_show():
     app = _src("app.py")
     assert 'VIEW_OPTS = ["All", "🔥 + ✅", "✅ only"]' in app          # stored values unchanged
     assert 'VIEW_LABEL = {"All": "All bets", "🔥 + ✅": "🔥 60%+ and ✅", "✅ only": "✅ Plays"}' in app
-    assert "format_func=lambda v: VIEW_LABEL.get(v, v)" in app
+    assert "format_func=VIEW_LABEL.get" in app
 
 
 def test_runner_up_parlays_fold_under_the_best_one():
