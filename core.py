@@ -1121,6 +1121,23 @@ def setting(name):
 
 
 def save_setting(name, value):
+    # Streamlit reruns can ask to persist the same (sometimes multi-MB)
+    # trainer/settings payload repeatedly. If this process has a known-good
+    # cached value and it is unchanged, avoid the PostgREST write entirely.
+    # This preserves all stored training data while reducing write/API usage.
+    try:
+        if name in BIG_SETTING_KEYS:
+            _known = _BIG_SETTINGS.get(name)
+            if _known and _known[1] == value:
+                return
+        else:
+            with _SETTINGS_LOCK:
+                _known_present = name in _SETTINGS["v"]
+                _known_value = _SETTINGS["v"].get(name)
+            if _known_present and _known_value == value:
+                return
+    except Exception:
+        pass
     sb("POST", "props_settings", params={"on_conflict": "key"},
        prefer="resolution=merge-duplicates,return=minimal",
        json=[{"key": name, "value": value, "updated_at": datetime.now(timezone.utc).isoformat()}])
