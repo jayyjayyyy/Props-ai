@@ -121,3 +121,27 @@ def test_paired_promotion_metrics_are_identical_even_with_partial_market_coverag
                                          "challenger", "blend")}) == 1
     assert report["test_rows"] == paired["current"]["n"]
     assert report["test_games"] <= report["scored_games"]
+
+
+def test_promotion_requires_one_candidate_to_beat_both_baselines():
+    # Challenger beats market but not current; blend beats current but not
+    # market. Taking the best loss independently would incorrectly pass.
+    split_winners = {
+        "current": {"log_loss": 0.50, "ece": 0.05},
+        "market": {"log_loss": 0.60, "ece": 0.05},
+        "challenger": {"log_loss": 0.55, "ece": 0.05},
+        "blend": {"log_loss": 0.45, "ece": 0.05},
+    }
+    gate = hb._promotion_gate(split_winners, hb.MIN_MEANINGFUL, hb.MIN_GAMES)
+    assert not gate["passed"]
+    assert gate["qualifying_models"] == []
+    assert len(gate["reasons"]) == 2
+
+    challenger_wins = {
+        **split_winners,
+        "challenger": {"log_loss": 0.40, "ece": 0.05},
+    }
+    gate = hb._promotion_gate(challenger_wins, hb.MIN_MEANINGFUL,
+                              hb.MIN_GAMES)
+    assert gate["passed"]
+    assert gate["qualifying_models"] == ["challenger"]
