@@ -40,7 +40,11 @@ def _parse_time(value):
     try:
         s = str(value or "").replace("Z", "+00:00")
         d = datetime.fromisoformat(s)
-        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+        # All comparisons and chronological splits use absolute instants.
+        # Treat legacy naive timestamps as UTC, matching pricing.instant().
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return d.astimezone(timezone.utc)
     except (TypeError, ValueError):
         return None
 
@@ -89,6 +93,10 @@ def evaluate(rows, sport="All", market="All", verdict="All", side="All",
     """Apply a transparent filter set and score flat one-unit singles."""
     data, excluded = point_in_time(rows)
     now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    else:
+        now = now.astimezone(timezone.utc)
     cutoff = now - timedelta(days=max(0, int(days))) if days else None
     matched = []
     for row in data:
@@ -137,17 +145,20 @@ def evaluate(rows, sport="All", market="All", verdict="All", side="All",
     # Chronological holdout: group by game start so picks from the same
     # event can never leak across the train/test boundary. This is a
     # descriptive check on already-recorded probabilities, not model training.
-    game_starts = sorted({str(r.get("commence_time") or "") for r, _p in matched})
+    # Normalize offsets before splitting: 18:00Z and 13:00-05:00 are
+    # the same kickoff, not two independent chronological boundaries.
+    start_keys = {id(r): (_parse_time(r.get("commence_time")).isoformat()
+                          if _parse_time(r.get("commence_time")) else None)
+                  for r, _p in matched}
+    game_starts = sorted({key for key in start_keys.values() if key is not None})
     holdout = {"available": False, "reason": "Need at least 10 distinct game start times "
                               "and 10 eligible picks for a chronological holdout."}
     if len(game_starts) >= 10:
         split_at = max(1, min(len(game_starts) - 1,
                               int(math.floor(len(game_starts) * 0.70))))
         train_starts = set(game_starts[:split_at])
-        train = [(r, p) for r, p in matched
-                 if str(r.get("commence_time") or "") in train_starts]
-        test = [(r, p) for r, p in matched
-                if str(r.get("commence_time") or "") not in train_starts]
+        train = [(r, p) for r, p in matched if start_keys[id(r)] in train_starts]
+        test = [(r, p) for r, p in matched if start_keys[id(r)] in set(game_starts[split_at:])]
         if len(train) >= 5 and len(test) >= 5:
             def holdout_metrics(items):
                 count = len(items)
@@ -166,6 +177,7 @@ def evaluate(rows, sport="All", market="All", verdict="All", side="All",
                 "test": holdout_metrics(test),
                 "test_start": game_starts[split_at],
                 "test_end": game_starts[-1],
+                "distinct_start_times": len(game_starts),
             }
         else:
             holdout = {"available": False,
