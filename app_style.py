@@ -1580,7 +1580,7 @@ BASE_CSS = """
     box-shadow: 0 0 0 4px rgba(244,184,96,.12) !important;
   }
   :where(button, [role="button"]):disabled,
-  :where(button, [aria-disabled="true"], [data-disabled="true"]) {
+  :where(button, [role="button"]):where([aria-disabled="true"], [data-disabled="true"]) {
     cursor: not-allowed !important;
     opacity: .48 !important;
     filter: saturate(.55);
