@@ -20,9 +20,9 @@ def test_discovery_ranks_by_ev_and_requires_market_edge():
         {"name": "Invalid", "model_prob": 0.8, "market_prob": 0.5, "price": 50},
     ]
     found = vd.discover(rows)
-    assert [row["name"] for row in found] == ["A", "B"]
-    assert found[0]["edge_pp"] == 7.000000000000001 or abs(found[0]["edge_pp"] - 7) < 1e-9
-    assert found[0]["value_positive"] is True
+    assert [row["name"] for row in found] == ["B", "A"]
+    assert abs(found[1]["edge_pp"] - 7) < 1e-9
+    assert all(row["value_positive"] for row in found)
 
 
 def test_longshot_discovery_requires_positive_ev_and_market_edge():
