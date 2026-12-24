@@ -134,3 +134,21 @@ def test_holdout_collapses_equivalent_timezone_spellings():
     assert holdout["train"]["n"] == 14
     assert holdout["test"]["n"] == 6
     assert holdout["test_start"].endswith("+00:00")
+
+
+def test_invalid_timestamp_and_non_american_prices_are_excluded():
+    rows = [
+        row(1, board_pulled_at="not-a-time"),
+        row(2, commence_time="not-a-time"),
+        row(3, price=-50),
+        row(4, price=0),
+        row(5, price=50),
+        row(6, price=-110),
+    ]
+    out = sb.evaluate(rows, now=NOW)
+    assert out["n"] == 1
+    assert out["excluded"]["missing_timestamp"] == 2
+    assert out["excluded"]["missing_price"] == 3
+    assert sb._decimal_odds(-50) is None
+    assert sb._decimal_odds(50) is None
+    assert sb._decimal_odds(-110) == 1 + 100 / 110
