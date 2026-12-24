@@ -232,8 +232,8 @@ def _promotion_gate(paired, test_n, game_n):
                     f"log loss {candidate_ll} does not beat {rival} {rival_ll}")
         current_ece = current["ece"]
         candidate_ece = candidate_metrics["ece"]
-        if current_ece is not None and candidate_ece is not None \\
-                and candidate_ece > current_ece + 0.01:
+        if (current_ece is not None and candidate_ece is not None
+                and candidate_ece > current_ece + 0.01):
             reasons.append(
                 f"calibration error {candidate_ece} worse than current "
                 f"{current_ece} + 0.01")
