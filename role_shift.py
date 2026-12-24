@@ -245,14 +245,6 @@ def feature_for_pick(rows, league, selection, commence_time):
                 "strength_pct": (max(abs(x["change_pct"])
                                      for x in signal["signals"])
                                  if signal else 0.0),
-                "signals": ([{
-                    "metric": x["metric"], "direction": x["direction"],
-                    "change_pct": x["change_pct"],
-                    "recent_avg": x["recent_avg"],
-                    "baseline_avg": x["baseline_avg"],
-                    "recent_n": x["recent_n"],
-                    "baseline_n": x["baseline_n"],
-                } for x in signal["signals"][:4]] if signal else []),
                 "games_seen": n,
                 "feature_cutoff": latest.get(pkey),
             }
