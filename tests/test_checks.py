@@ -618,7 +618,7 @@ def test_app_refreshes_every_engine_helper_after_an_update():
     used = set(_re.findall(r"^import (\w+)", core_src, _re.M)) & local
     start = src.index("freshen.freshen((")
     end = src.index("changed_only=True", start)
-    listed = set(_re.findall(r'"(\\w+)"', src[start:end]))
+    listed = set(_re.findall(r'"([^"]+)"', src[start:end]))
     assert used <= listed | {"logutil"}, used - listed
 
 
