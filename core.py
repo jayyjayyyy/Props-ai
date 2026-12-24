@@ -2047,9 +2047,26 @@ def roster_info(espn_path, team_id):
     ath = data.get("athletes", [])
     if ath and "items" in ath[0]:  # NFL / MLB rosters are grouped by position
         ath = [a for grp in ath for a in grp.get("items", [])]
-    return {pkey(a.get("displayName", "")): {
-        "id": a.get("id"), "pos": (a.get("position") or {}).get("abbreviation", ""),
-        "head": (a.get("headshot") or {}).get("href", "")} for a in ath}
+    out, shared = {}, set()
+    for a in ath:
+        if not isinstance(a, dict):
+            continue
+        k = pkey(a.get("displayName", ""))
+        if not k:
+            continue
+        if k in out and out[k]["id"] != a.get("id"):
+            # Two teammates with one name (Vancouver's two Elias
+            # Petterssons): the last one used to win, so one player's
+            # props were modeled from the other's game log. A name we
+            # can't tell apart gets no log rather than the wrong one.
+            shared.add(k)
+            continue
+        out[k] = {"id": a.get("id"),
+                  "pos": (a.get("position") or {}).get("abbreviation", ""),
+                  "head": (a.get("headshot") or {}).get("href", "")}
+    for k in shared:
+        out.pop(k, None)
+    return out
 
 
 def roster(espn_path, team_id):
