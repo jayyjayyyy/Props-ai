@@ -79,7 +79,7 @@ import freshen  # noqa: E402
 # a helper: Streamlit keeps the old module in memory after a deploy, so
 # `from logutil import redact` ahead of this line crashed the whole app when redact was
 # added to the already-loaded logutil (PR #93).
-if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "names", "board_pack", "bettingpros", "system_builder"),
+if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "role_shift", "names", "board_pack", "bettingpros", "system_builder"),
                    changed_only=True):
     core.LOADED_AT = 0  # core copies names out of these (pack_board_rows, fmt_odds, ...): rebind them
 try:
@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder", "role_shift"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -133,6 +133,7 @@ import demo_board  # noqa: E402
 import ui_propsmadness as pm_ui  # noqa: E402
 import prop_slider  # noqa: E402
 import diamond_finder  # noqa: E402
+import role_shift  # noqa: E402
 import polymarket_combos  # noqa: E402
 import prop_chat  # noqa: E402
 for _mod in (ui_auth, ui_panels, demo_board):
@@ -8388,6 +8389,72 @@ def sim_game(sport, D):
                             f"{median:g} (calibrated on past seasons' stat lines)")
 
 
+def role_shift_radar_tab(sport):
+    """Surface sustained opportunity changes from the existing cached game-log pull."""
+    st.subheader("📡 Role-Shift Radar")
+    st.caption("Find players whose repeatable workload is changing — before treating a recent box-score streak as a new normal. "
+               "This is a research signal only; it never changes live probabilities or recommendations.")
+    if not SB_ON:
+        st.info("Connect the saved game-log database to use Role-Shift Radar.")
+        return
+    try:
+        with st.spinner("Checking recent player opportunities…"):
+            rows = _model()._dvp_rows(sport)
+            candidates = role_shift.analyze(rows or [], sport)
+    except Exception as exc:
+        st.warning("Role data is temporarily unavailable: " + _esc(str(exc)[:180]))
+        return
+    if not rows:
+        st.info("No recent player game logs are available for this league yet.")
+        return
+    up_n = sum(1 for x in candidates if x["direction"] == "up")
+    down_n = sum(1 for x in candidates if x["direction"] == "down")
+    mixed_n = sum(1 for x in candidates if x["direction"] == "mixed")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Growing roles", up_n)
+    c2.metric("Shrinking roles", down_n)
+    c3.metric("Mixed signals", mixed_n)
+    st.caption("Signals compare the last 3 games with the previous 3–8 games. "
+               "At least 3 games in each window and sustained movement are required. "
+               "Data is drawn from the existing league game-log cache; no odds credits or extra per-player requests.")
+    mode = st.selectbox("Show role changes", ["All changes", "Growing", "Shrinking", "Mixed"],
+                        key=f"role_shift_mode_{sport}")
+    search = st.text_input("Find a player", key=f"role_shift_search_{sport}",
+                           placeholder="Search player name…")
+    wanted = {"All changes": None, "Growing": "up", "Shrinking": "down", "Mixed": "mixed"}[mode]
+    shown = [x for x in candidates
+             if (wanted is None or x["direction"] == wanted)
+             and (not search.strip() or search.strip().lower() in x["player"].lower())]
+    if not shown:
+        st.info("No players currently meet the sustained-change threshold for this filter. "
+                "That is better than promoting a one-game spike into a role change.")
+        return
+    st.caption(f"{len(shown)} qualifying player(s) · showing the strongest signals first")
+    for item in shown[:40]:
+        title = {"up": "↑ Growing opportunity", "down": "↓ Shrinking opportunity",
+                 "mixed": "↕ Mixed workload"}[item["direction"]]
+        with st.container(border=True):
+            left, right = st.columns([3, 1])
+            left.markdown(f"**{_esc(item['player'])}**")
+            left.caption(f"{title} · {item['sample_label']} · {item['games_seen']} games checked")
+            right.caption("Latest log")
+            right.markdown(f"**{_esc(str(item.get('latest_game') or '—')[:10])}**")
+            for signal in item["signals"][:3]:
+                arrow = "↑" if signal["direction"] == "up" else "↓"
+                label = f"{arrow} {signal['metric']}"
+                a, b, c = st.columns([1.4, 1, 1])
+                a.markdown(f"**{label}**")
+                b.metric("Recent", signal["recent_avg"])
+                c.metric("Prior avg", signal["baseline_avg"],
+                         delta=f"{signal['change_pct']:+.0f}%", delta_color="normal")
+                st.caption(f"{signal['recent_n']} recent games vs {signal['baseline_n']} prior games · "
+                           f"{signal['aligned_recent']}/3 recent games moved in the same direction")
+    if len(shown) > 40:
+        st.caption(f"{len(shown) - 40} additional candidates not shown.")
+    st.info("Interpretation: increased opportunity can create a projection mismatch, but it is not automatically a bet. "
+            "Check confirmed availability, returning teammates, matchup, line movement, and the current price before acting.")
+
+
 def diamond_finder_tab(sport, min_prob):
     """Find overlooked longshots from saved boards without spending odds credits."""
     st.subheader("💎 Diamond Finder")
@@ -10753,6 +10820,7 @@ def show_sport_nav(section):
         "🎰 Parlay",
         "🔍 Scan",
         "💎 Diamond Finder",
+        "📡 Role-Shift Radar",
         "🧮 Check a prop",
         "🧾 Analyze a bet",
         "🎲 Sim",
@@ -10765,13 +10833,13 @@ def show_sport_nav(section):
 PAGES = {
     "🏟️ Games": ["🧭 Explore", "🏟️ Tonight", "📺 Live", "🎯 Close shots"],
     "🎟️ My bets": ["⭐ Favorites", "📊 Tracker", "🎰 Parlay", "📡 Live bets", "🏁 Recap", "📈 Record"],
-    "🧰 Tools": ["🔍 Scan", "💎 Diamond Finder", "🧮 Check a prop", "🧾 Analyze a bet", "🧪 Systems", "🎲 Sim"],
+    "🧰 Tools": ["🔍 Scan", "💎 Diamond Finder", "📡 Role-Shift Radar", "🧮 Check a prop", "🧾 Analyze a bet", "🧪 Systems", "🎲 Sim"],
     "⚙️": ["⚙️ Settings"],
 }
 VIEW_LABEL = {"🧭 Explore": "Explore", "🏟️ Tonight": "Upcoming", "📺 Live": "Live & final",
               "🎯 Close shots": "Close calls", "⭐ Favorites": "Favorites", "📊 Tracker": "Tracker",
               "🎰 Parlay": "Slip & parlay", "📡 Live bets": "Live bets", "🏁 Recap": "Recap",
-              "📈 Record": "Record", "🔍 Scan": "Scan", "💎 Diamond Finder": "Diamond Finder", "🧮 Check a prop": "Check a prop",
+              "📈 Record": "Record", "🔍 Scan": "Scan", "💎 Diamond Finder": "Diamond Finder", "📡 Role-Shift Radar": "Role-Shift Radar", "🧮 Check a prop": "Check a prop",
               "🧾 Analyze a bet": "Analyze a bet", "🧪 Systems": "Systems", "🎲 Sim": "Sim", "⚙️ Settings": "Settings"}
 PAGE_LABEL = {"🏟️ Games": "Games", "🎟️ My bets": "My bets", "🧰 Tools": "Tools", "⚙️": "Settings"}
 SECTIONS = [v for vs in PAGES.values() for v in vs]
@@ -10899,6 +10967,8 @@ elif section == "🧮 Check a prop":
     check_tab(sport)
 elif section == "💎 Diamond Finder":
     diamond_finder_tab(sport, min_prob)
+elif section == "📡 Role-Shift Radar":
+    role_shift_radar_tab(sport)
 elif section == "🔍 Scan":
     pools[(sport, "scan")] = ui_guard.render_rows(
         scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges,
