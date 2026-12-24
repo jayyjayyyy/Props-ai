@@ -191,7 +191,7 @@ def _metrics(rows, snapshots, movement=None):
         if p is None:
             p = probability(row.get("prob"))
         if y is None:
-            if str(row.get("result") or "").lower() == "push":
+            if str(row.get("result") or "").strip().lower() == "push":
                 pushes += 1
             continue
         if p is None:
@@ -215,7 +215,7 @@ def _metrics(rows, snapshots, movement=None):
             if price_profit is not None:
                 profit += [-1.0]
                 returns.append(-1.0)
-            side = str(row.get("side") or "").lower()
+            side = str(row.get("side") or "").strip().lower()
             if side == "over":
                 miss_over += 1
             elif side == "under":
