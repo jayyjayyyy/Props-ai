@@ -38,6 +38,23 @@ def test_parse_games_sorts_and_orients():
     assert ls.parse_games({}) == [] and ls.parse_games(None) == []
 
 
+def test_live_status_filters_and_counts_are_consistent():
+    games = [
+        {"id": "live", "state": "in"},
+        {"id": "upcoming", "state": "pre"},
+        {"id": "final", "state": "post"},
+        {"id": "postponed", "state": "postponed"},
+    ]
+    assert ls.filter_counts(games) == {
+        "All": 4, "Live": 1, "Upcoming": 1, "Final": 2}
+    assert [g["id"] for g in ls.filter_games(games, "Live")] == ["live"]
+    assert [g["id"] for g in ls.filter_games(games, "Upcoming")] == ["upcoming"]
+    assert [g["id"] for g in ls.filter_games(games, "Final")] == [
+        "final", "postponed"]
+    assert ls.filter_games(games, "All") == games
+    assert ls.filter_games(games, "unknown") == games
+
+
 def test_parse_box_nba_and_nfl_groups():
     summ = {"header": {"competitions": [_comp("in", "Q3 4:12")]},
             "boxscore": {"players": [
