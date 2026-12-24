@@ -83,6 +83,32 @@ def _sides(comp, state):
     return _side(away, state), _side(home, state)
 
 
+LIVE_FILTERS = ("All", "Live", "Upcoming", "Final")
+
+
+def filter_games(games, status="All"):
+    """Filter parsed scoreboard games without changing their source ordering."""
+    rows = [g for g in (games or []) if isinstance(g, dict)]
+    if status == "Live":
+        return [g for g in rows if str(g.get("state") or "").lower() == "in"]
+    if status == "Upcoming":
+        return [g for g in rows if str(g.get("state") or "").lower() == "pre"]
+    if status == "Final":
+        return [g for g in rows
+                if str(g.get("state") or "").lower() not in ("in", "pre")]
+    return rows
+
+
+def filter_counts(games):
+    rows = [g for g in (games or []) if isinstance(g, dict)]
+    return {
+        "All": len(rows),
+        "Live": sum(str(g.get("state") or "").lower() == "in" for g in rows),
+        "Upcoming": sum(str(g.get("state") or "").lower() == "pre" for g in rows),
+        "Final": sum(str(g.get("state") or "").lower() not in ("in", "pre") for g in rows),
+    }
+
+
 def parse_games(board):
     """Scoreboard JSON -> games sorted live, upcoming, final."""
     out = []
