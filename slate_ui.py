@@ -9,6 +9,13 @@ FILTERS = ("All", "PLAY", "HIGH", "Unpulled")
 SORTS = ("Start time", "Most PLAYs", "Most props")
 
 
+def _count(value):
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def filter_games(games, statuses, query="", show="All", sort="Start time"):
     """Return visible games using precomputed status counts.
 
@@ -28,9 +35,9 @@ def filter_games(games, statuses, query="", show="All", sort="Start time"):
                               str(game.get("home_team") or ""))).casefold()
             if needle not in names:
                 continue
-        plays = max(0, int(stat.get("plays") or 0))
-        high = max(0, int(stat.get("high") or 0))
-        props = max(0, int(stat.get("props") or 0))
+        plays = _count(stat.get("plays"))
+        high = _count(stat.get("high"))
+        props = _count(stat.get("props"))
         pulled = bool(stat.get("pulled"))
         if show == "PLAY" and not plays:
             continue
