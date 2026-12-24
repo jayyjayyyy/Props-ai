@@ -8705,6 +8705,14 @@ def engine_health_tab(sport):
 
 def shadow_trainer_tab(sport):
     """Dedicated, read-only home for the independent challenger experiments."""
+    def _confidence_lcb(group, comparator):
+        checks = group.get("event_weighted_brier_improvement")
+        checks = checks if isinstance(checks, dict) else {}
+        result = checks.get(comparator)
+        result = result if isinstance(result, dict) else {}
+        value = result.get("lower_95_pp")
+        return f"{value:+.3f} pp" if isinstance(value, (int, float)) else "—"
+
     st.subheader("🧠 Shadow Trainer")
     st.caption("A separate research track that learns from historical seasons and grades "
                "challenger predictions against the live model and market. Nothing here "
@@ -8791,6 +8799,9 @@ def shadow_trainer_tab(sport):
                            if x.get("base_brier") is not None else "—"),
             "Adjusted Brier": (round(x["adjusted_brier"], 4)
                                if x.get("adjusted_brier") is not None else "—"),
+            "Base 95% LCB": _confidence_lcb(x, "base"),
+            "Current 95% LCB": _confidence_lcb(x, "current"),
+            "Market 95% LCB": _confidence_lcb(x, "market"),
             "Research gate": "Passed" if x.get("promotion_gate") else "Not passed",
         } for x in groups], use_container_width=True, hide_index=True)
     else:
@@ -8800,12 +8811,21 @@ def shadow_trainer_tab(sport):
                        int(role.get("evaluated_rows") or 0),
                        int(role.get("eligible_groups") or 0)))
     st.caption("Promotion is evaluated independently by market on paired out-of-sample "
-               "predictions. A result from one market cannot supply another market's sample "
-               "size, and passing this research gate never silently switches the live model.")
+               "predictions. The event-weighted 95% lower confidence bound must be positive "
+               "against the baseline, current model, and market. A result from one market cannot supply another market's sample size, and passing this research gate "
+               "never silently switches the live model.")
 
 
 def role_shift_shadow_panel(sport):
     """Show the independently graded role-feature experiment beside the radar."""
+    def _confidence_lcb(group, comparator):
+        checks = group.get("event_weighted_brier_improvement")
+        checks = checks if isinstance(checks, dict) else {}
+        result = checks.get(comparator)
+        result = result if isinstance(result, dict) else {}
+        value = result.get("lower_95_pp")
+        return f"{value:+.3f} pp" if isinstance(value, (int, float)) else "—"
+
     try:
         raw = core.setting("shadow_trainer")
         status = json.loads(raw) if isinstance(raw, str) else raw
@@ -8826,6 +8846,9 @@ def role_shift_shadow_panel(sport):
                                if x.get("base_brier") is not None else "—"),
                 "Adjusted Brier": (round(x["adjusted_brier"], 4)
                                    if x.get("adjusted_brier") is not None else "—"),
+                "Base 95% LCB": _confidence_lcb(x, "base"),
+                "Current 95% LCB": _confidence_lcb(x, "current"),
+                "Market 95% LCB": _confidence_lcb(x, "market"),
                 "Adjusted Log Loss": (round(x["adjusted_log_loss"], 4)
                                       if x.get("adjusted_log_loss") is not None else "—"),
                 "Adjusted ECE": (round(x["adjusted_ece"], 4)
@@ -8841,7 +8864,9 @@ def role_shift_shadow_panel(sport):
                            report.get("eligible_groups", 0) if isinstance(report, dict) else 0))
         st.caption("The walk-forward adjustment is trained only on earlier dates, "
                    "weighted by distinct game, capped at 3 percentage points, and checked "
-                   "against the live model and market. It never changes live probabilities.")
+                   "against the live model and market. Promotion also requires positive "
+                   "event-weighted 95% lower confidence bounds for all three comparisons. "
+                   "It never changes live probabilities.")
 
 
 def role_shift_radar_tab(sport):
