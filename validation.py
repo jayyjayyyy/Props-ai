@@ -233,15 +233,27 @@ def _mean_ci(values):
 
 
 def _cluster_mean_ci(values, groups):
-    """95% CI over event-level mean differences, not correlated prop rows."""
+    """Cluster-robust 95% CI centered on the row-weighted point estimate.
+
+    The sandwich variance sums within-event residual totals, preserving the
+    reported row-weighted estimand while treating each game as independent.
+    """
     buckets = defaultdict(list)
     for i, (value, group) in enumerate(zip(values or [], groups or [])):
         if not isinstance(value, (int, float)) or not math.isfinite(value):
             continue
         key = group if group not in (None, "") else ("__row__", i)
         buckets[key].append(float(value))
-    means = [sum(xs) / len(xs) for xs in buckets.values() if xs]
-    return _mean_ci(means), len(means)
+    clean = [value for bucket in buckets.values() for value in bucket]
+    n, games = len(clean), len(buckets)
+    if n == 0 or games < 2:
+        return None, games
+    mean = sum(clean) / n
+    cluster_sums = [sum(value - mean for value in bucket)
+                    for bucket in buckets.values()]
+    variance = (games / (games - 1)) * sum(x * x for x in cluster_sums) / (n * n)
+    half = 1.96 * math.sqrt(max(0.0, variance))
+    return [round(mean - half, 4), round(mean + half, 4)], games
 
 
 def market_comparison(rows):
