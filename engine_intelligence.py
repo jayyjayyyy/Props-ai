@@ -197,7 +197,8 @@ def _metrics(rows, snapshots, movement=None):
     return {
         "n": n, "games": len(games), "wins": wins, "losses": losses,
         "pushes": pushes, "hit_rate": wins / n if n else None,
-        "hit_rate_ci95": _wilson(wins, n),
+        "hit_rate_ci95": (_wilson((wins / n) * len(games), len(games))
+                          if games else None),
         "avg_probability": sum(p for p, _ in pairs) / n if n else None,
         "brier": brier, "log_loss": logloss, "ece": _ece(pairs),
         "profit_units": total_profit,
@@ -258,7 +259,8 @@ def analyze(outcomes, snapshots=(), sport=None, min_rows=1):
                            "sample": ("meaningful" if games >= 200 and n >= 200 else
                                       "early" if games >= 50 and n >= 50 else "thin"),
                            "hit_rate": wins / n if n else None,
-                           "hit_rate_ci95": _wilson(wins, n),
+                           "hit_rate_ci95": (_wilson((wins / n) * games, games)
+                                             if games else None),
                            "brier": sum((p-y) ** 2 for p, y in pairs) / n,
                            "ece": _ece(pairs)})
     components.sort(key=lambda r: (r["sample"] != "meaningful", r["brier"],
