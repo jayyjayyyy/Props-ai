@@ -4444,7 +4444,6 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         else:
             st.info("No top-ranked props match those filters. Clear the search or choose All.")
         st.caption("Open the game for the full breakdown: charts, every book's price, every line.")
-        st.caption("Open the game for the full breakdown: charts, every book's price, every line.")
         n_legs = ui_guard.int_slider(ui_prefs().get("parlay_legs"), 2, 6, 4)
         c1, c2, c3 = button_row("best_parlay", spec=[3, 3, 2])
         if c1.button(f"🎰 Best {n_legs} PLAYs → parlay", width="stretch", type="primary"):
