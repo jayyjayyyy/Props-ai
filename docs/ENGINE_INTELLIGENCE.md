@@ -38,7 +38,8 @@ snapshot in the existing `props_outcomes.book_probs` metadata. The snapshot
 uses the already-cached `props_player_game_logs` rows, includes only games
 whose calendar date is strictly before the target event date, and records
 whether the player had a sustained opportunity increase/decrease, mixed
-signals, or adequate history without a detected shift. Same-day games are excluded conservatively, timestamps are normalized to UTC,
+signals, or adequate history without a detected shift. The signal direction is
+market-specific (for example, NFL receiving yards follow targets, not carries). Same-day games are excluded conservatively, timestamps are normalized to UTC,
 and date-only log rows are rejected because they cannot prove final-before-tip ordering.
 
 The scheduled Shadow Trainer reads only graded rows with these saved features
