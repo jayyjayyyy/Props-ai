@@ -78,6 +78,34 @@ def score_candidate(row):
     }
 
 
+def discover_board(rows, probability_fn, market_probability_fn, *,
+                   min_ev=0.0, min_edge_pp=0.0, longshot_only=False):
+    """Adapt real board rows using the engine's canonical/no-vig helpers.
+
+    The callbacks are deliberately supplied by the caller to avoid a core
+    import here. Rows missing a canonical probability, same-contract
+    no-vig market anchor, or valid best American price are excluded.
+    """
+    candidates = []
+    for row in rows or ():
+        if not isinstance(row, dict):
+            continue
+        try:
+            model = probability_fn(row)
+            market = market_probability_fn(row)
+        except Exception:
+            continue
+        odds = row.get("price")
+        if model is None or market is None:
+            continue
+        candidate = dict(row)
+        candidate.update(model_prob=model, market_prob=market,
+                         american_odds=odds)
+        candidates.append(candidate)
+    return discover(candidates, min_ev=min_ev, min_edge_pp=min_edge_pp,
+                    longshot_only=longshot_only)
+
+
 def discover(rows, *, min_ev=0.0, min_edge_pp=0.0, longshot_only=False):
     """Return price-valid, market-compared candidates, best EV first.
 
