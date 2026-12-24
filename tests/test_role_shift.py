@@ -120,3 +120,15 @@ def test_duplicate_rows_do_not_inflate_role_history_sample():
     short.extend(dict(short[0]) for _ in range(5))
     assert role_shift.feature_for_pick(
         short, "NBA", "Test Player", "2026-12-23T23:00:00Z") is None
+
+
+
+def test_role_snapshot_is_saved_in_existing_book_probability_metadata():
+    import core
+    feature = {
+        "v": 1, "eligible": True, "direction": "up",
+        "strength_pct": 18.0, "games_seen": 8,
+        "feature_cutoff": "2026-12-21", "signals": [],
+    }
+    meta = core.prob_meta({"role_shift_feature": feature})
+    assert meta["_meta_role_shift"] == feature
