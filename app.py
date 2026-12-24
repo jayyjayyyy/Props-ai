@@ -8402,7 +8402,8 @@ def role_shift_radar_tab(sport):
             rows = _model()._dvp_rows(sport)
             candidates = role_shift.analyze(rows or [], sport)
     except Exception as exc:
-        st.warning("Role data is temporarily unavailable: " + _esc(str(exc)[:180]))
+        core.log_fail("role_shift_radar_tab", exc)
+        st.warning("Role data is temporarily unavailable. Please try again shortly.")
         return
     if not rows:
         st.info("No recent player game logs are available for this league yet.")
@@ -10817,6 +10818,7 @@ def show_sport_nav(section):
         "🏟️ Tonight",
         "📺 Live",
         "🎯 Close shots",
+        "📡 Role-Shift Radar",
         "🎰 Parlay",
         "🔍 Scan",
         "💎 Diamond Finder",
