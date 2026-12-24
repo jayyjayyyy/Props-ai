@@ -4728,32 +4728,6 @@ def tonight_digest(boards, total_games=None, game_ids=None):
         bits.append(f"<span>⚠️ {d['stale']} possible stale book — verify price</span>")
     st.markdown(H(f'<div class="status-strip">{"".join(bits)}</div>'),
                 unsafe_allow_html=True)
-def tonight_slate_header(sport, day, games, boards):
-    """A compact, honest slate overview above ranked picks and matchups."""
-    games = ui_guard.dict_rows(games)
-    boards = boards if isinstance(boards, dict) else {}
-    pulled = sum(1 for g in games if isinstance(boards.get(g.get("id")), dict))
-    try:
-        date_label = day.strftime("%A · %b %-d")
-    except Exception:
-        date_label = "Upcoming slate"
-    sport_label = SPORT_LABEL.get(sport, sport)
-    st.markdown(H(
-        '<section class="bb-slate-hero">'
-        '<div class="bb-slate-copy">'
-        '<div class="bb-slate-kicker">YOUR MATCHUP CENTER · '
-        + _esc(date_label.upper()) + '</div>'
-        '<div class="bb-slate-title">' + _esc(sport_label)
-        + ' <span>board</span></div>'
-        '<p>Ranked opportunities first. Open any matchup for every priced prop, '
-        'book comparison, line movement and the full five-gate breakdown.</p>'
-        '</div><div class="bb-slate-stats">'
-        '<div><b>' + str(len(games)) + '</b><small>MATCHUPS</small></div>'
-        '<div><b>' + str(pulled) + '<i>/' + str(len(games)) + '</i></b>'
-        '<small>BOARDS PULLED</small></div>'
-        '</div></section>'), unsafe_allow_html=True)
-
-
 def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     sel = st.session_state.get("game")
     if not isinstance(sel, dict) or not sel.get("id"):
@@ -4876,12 +4850,12 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         st.warning("📴 Couldn't reach your saved boards — showing the "
                    "last ones loaded this session. Prices may have "
                    "moved since.")
-    # Rejudge ONCE before the overview/digest/best/games so every count
-    # on screen agrees with the cards below.
+    # Rejudge ONCE before digest/best/games so every count on screen
+    # agrees (digest used to count raw stored PLAYs that freshness
+    # rejudge then downgraded below it).
     for g in games:
         if isinstance(boards.get(g["id"]), dict):
             boards[g["id"]] = rejudge(boards[g["id"]], min_prob)
-    tonight_slate_header(sport, day, games, boards)
     tonight_digest(boards, total_games=len(games), game_ids=[g["id"] for g in games])
     rows = best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min)
     today = datetime.now(LOCAL_TZ).date()
@@ -11049,7 +11023,9 @@ def show_sport_nav(section):
 # Three pages, each a short row of views. Every old section is still a view
 # routed by name below, so jumps (Tonight's Best -> Parlay) keep working.
 PAGES = {
-    "🏟️ Games": ["🧭 Explore", "🏟️ Tonight", "📺 Live", "🎯 Close shots"],
+    # Lead with the actual nightly board: selecting a sport should land on
+    # tonight's games and props, not the secondary discovery view.
+    "🏟️ Games": ["🏟️ Tonight", "🧭 Explore", "📺 Live", "🎯 Close shots"],
     "🎟️ My bets": ["⭐ Favorites", "📊 Tracker", "🎰 Parlay", "📡 Live bets", "🏁 Recap", "📈 Record"],
     "🧰 Tools": ["🔍 Scan", "💎 Diamond Finder", "📡 Role-Shift Radar", "📊 Engine Health", "🧮 Check a prop", "🧾 Analyze a bet", "🧪 Systems", "🎲 Sim"],
     "⚙️": ["⚙️ Settings"],
@@ -11122,8 +11098,16 @@ if page != "🎟️ My bets":
         _jump_trk.button("Tracker", key="jump_tracker", width="stretch",
                          on_click=_go_section, args=("📊 Tracker",))
 # Menu button (filters, profile, saved views live in the side menu) and where you are.
-_topbar.html('<div class="bb-topbar"><button type="button" class="bb-menu-open">☰&nbsp;Menu</button>'
-             f'<span class="bb-where">{_esc(VIEW_LABEL.get(section, section))}</span></div>')
+_page_context = PAGE_LABEL.get(page, "Games").upper()
+_sport_context = (SPORT_LABEL.get(sport, sport).upper()
+                  if show_sport_nav(section) else "")
+_context_line = " / ".join(x for x in (_page_context, _sport_context) if x)
+_topbar.html(
+    '<div class="bb-topbar">'
+    '<button type="button" class="bb-menu-open"><span class="bb-menu-icon">☰</span> Menu</button>'
+    '<div class="bb-location"><span class="bb-context">' + _esc(_context_line) + '</span>'
+    f'<span class="bb-where">{_esc(VIEW_LABEL.get(section, section))}</span></div>'
+    '<span class="bb-live-indicator" aria-hidden="true"></span></div>')
 with _menu_slot:
     st.markdown("### ☰ Menu")
     st.caption("Pages are along the bottom: Games, My bets, Tools and Settings.")
