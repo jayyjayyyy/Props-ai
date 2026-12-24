@@ -1685,7 +1685,7 @@ def build_status(state, grade, board_rows=None):
             return (r.get("event_id"), r.get("market"),
                     r.get("selection") or r.get("player"),
                     r.get("side"), r.get("point"),
-                    r.get("commence_time"), r.get("challenger_prob"))
+                    r.get("commence_time"))
         seen = {_bet_identity(r) for r in board}
         graded = board + [r for r in graded if _bet_identity(r) not in seen]
         entry = {
