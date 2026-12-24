@@ -1638,6 +1638,8 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
             save_setting(STATE_KEY, json.dumps(state))
         if summary["retrained"] or summary["shadow_made"] \
                 or summary["shadow_graded"] or board_rows or role_rows \
+                or (summary.get("role_shift_shadow") and
+                    not summary["role_shift_shadow"].get("cached")) \
                 or summary["this_season"] \
                 or not get_setting(STATUS_KEY):
             save_setting(STATUS_KEY, json.dumps(status))
