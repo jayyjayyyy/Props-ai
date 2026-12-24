@@ -88,11 +88,11 @@ def test_tracker_kpis_and_breakdowns():
     assert mixed["record"] == stats["record"]
 
 
-def test_explore_is_the_home_view_and_old_sections_stay():
+def test_tonight_is_the_home_view_and_old_sections_stay():
     app = _src("app.py")
     pages = app[app.index("PAGES = {"):app.index("PAGE_LABEL")]
     games = pages.split("],", 1)[0]
-    assert games.index("🧭 Explore") < games.index("🏟️ Tonight")
+    assert games.index("🏟️ Tonight") < games.index("🧭 Explore")
     assert "🎯 Close shots" in games
     for name in ("📺 Live", "🎰 Parlay", "🔍 Scan", "🧮 Check a prop",
                  "🧾 Analyze a bet", "🎲 Sim", "⚙️ Settings"):
