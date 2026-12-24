@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -135,6 +135,7 @@ import prop_slider  # noqa: E402
 import diamond_finder  # noqa: E402
 import role_shift  # noqa: E402
 import engine_intelligence  # noqa: E402
+import value_discovery  # noqa: E402
 import polymarket_combos  # noqa: E402
 import prop_chat  # noqa: E402
 import slate_ui  # noqa: E402
@@ -4461,6 +4462,52 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                  adjust_lines=True, adjust_rows=pool)
         else:
             st.info("No top-ranked props match those filters. Clear the search or choose All.")
+
+        # Research-only opportunity panel. Use the engine's canonical
+        # probability, same-contract no-vig market anchor and best executable
+        # American price; never changes gates, verdicts, ranking or parlays.
+        value_rows = value_discovery.discover_board(
+            pool, core.canonical_prob, core.market_anchor)
+        if value_rows:
+            longshots = [r for r in value_rows if r.get("longshot_value")]
+            with st.expander("💎 Value Finder & Longshot Radar", expanded=False):
+                st.caption(
+                    "Price-aware research: positive expected value and edge versus "
+                    "the no-vig market. This does not override the five gates or "
+                    "change the engine's picks, stakes or parlays.")
+                left, right = st.columns(2, gap="medium")
+                with left:
+                    st.markdown("**Best mispriced opportunities**")
+                    for candidate in value_rows[:5]:
+                        name = ui_guard.text(candidate.get("selection") or
+                                             candidate.get("player/team") or "Prop", 48)
+                        pick = ui_guard.text(candidate.get("pick") or
+                                             candidate.get("market") or "", 48)
+                        edge = candidate["edge_pp"]
+                        ev = candidate["ev_per_unit"] * 100
+                        odds = ui_guard.text(candidate.get("best odds") or
+                                             candidate.get("price"), 12)
+                        st.markdown(
+                            f"- **{name}** · {pick}  \\n"
+                            f"  Edge **{edge:+.1f} pp** · EV **{ev:+.1f}% / unit** · {odds}")
+                with right:
+                    st.markdown("**Longshot Radar**")
+                    if not longshots:
+                        st.caption("No longshots currently clear both the EV and market-edge checks.")
+                    for candidate in longshots[:5]:
+                        name = ui_guard.text(candidate.get("selection") or
+                                             candidate.get("player/team") or "Prop", 48)
+                        pick = ui_guard.text(candidate.get("pick") or
+                                             candidate.get("market") or "", 48)
+                        prob = core.canonical_prob(candidate)
+                        edge = candidate["edge_pp"]
+                        ev = candidate["ev_per_unit"] * 100
+                        odds = ui_guard.text(candidate.get("best odds") or
+                                             candidate.get("price"), 12)
+                        st.markdown(
+                            f"- **{name}** · {pick}  \\n"
+                            f"  {prob:.1%} model chance · {edge:+.1f} pp edge · "
+                            f"{ev:+.1f}% EV / unit · {odds}")
         st.caption("Open the game for the full breakdown: charts, every book's price, every line.")
         n_legs = ui_guard.int_slider(ui_prefs().get("parlay_legs"), 2, 6, 4)
         c1, c2, c3 = button_row("best_parlay", spec=[3, 3, 2])
