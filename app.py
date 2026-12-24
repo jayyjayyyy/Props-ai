@@ -10822,7 +10822,6 @@ def show_sport_nav(section):
         "🎰 Parlay",
         "🔍 Scan",
         "💎 Diamond Finder",
-        "📡 Role-Shift Radar",
         "🧮 Check a prop",
         "🧾 Analyze a bet",
         "🎲 Sim",
