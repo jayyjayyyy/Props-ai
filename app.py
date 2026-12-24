@@ -8766,7 +8766,8 @@ def shadow_trainer_tab(sport):
                 use_container_width=True, hide_index=True)
         st.caption("Counts describe the current-season training fit, not unique games or graded betting outcomes. "
                    "Player coverage is the retained projection pool; the same athlete can appear in multiple markets. "
-                   "Last refresh: " + str(report.get("this_season_at") or "not recorded"))
+                   "Fit status: " + str(report.get("this_season_fit_status") or "legacy") +
+                   " · Last refresh: " + str(report.get("this_season_at") or "not recorded"))
     if report.get("this_season_error"):
         st.warning("Current-season refresh issue: " + str(report.get("this_season_error")))
 

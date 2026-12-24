@@ -1418,8 +1418,8 @@ def current_due(state, now):
                 last = last.replace(tzinfo=timezone.utc)
         except (TypeError, ValueError):
             last = None
-        wait = CURRENT_EVERY_H if c.get("at") and not c.get("error") \
-            else CURRENT_RETRY_H
+        wait = (CURRENT_RETRY_H if c.get("error") or c.get("fit_status") in
+                ("partial", "insufficient_data") else CURRENT_EVERY_H)
         if last is None or (now - last).total_seconds() >= wait * 3600:
             due.append((last or datetime.min.replace(tzinfo=timezone.utc),
                         league))
@@ -1473,6 +1473,8 @@ def fit_current(league, now, load_unit=None, log=print):
                               keep=CURRENT_MAX_PLAYERS, by_opportunity=True)
     log(f"shadow trainer: this season {league} {season}: {len(games)} games, "
         f"{len(players)} player rows")
+    fit_status = ("ready" if team and player else
+                  "partial" if team or player else "insufficient_data")
     market_coverage = {}
     for market, model in (player or {}).items():
         projections = (model or {}).get("players") or {}
@@ -1482,8 +1484,9 @@ def fit_current(league, now, load_unit=None, log=print):
                                 for p in projections.values()
                                 if isinstance(p, dict)),
         }
-    return {"at": stamp, "season": season, "games": len(games),
-            "player_rows": len(players), "player_markets": market_coverage,
+    return {"at": stamp, "season": season, "fit_status": fit_status,
+            "games": len(games), "player_rows": len(players),
+            "player_markets": market_coverage,
             "team_markets": list(TEAM_MARKETS) if team else [],
             "team": team, "player": player}
 
@@ -1776,6 +1779,9 @@ def build_status(state, grade, board_rows=None):
         cur = (state.get("current") or {}).get(league) or {}
         if cur:
             entry["this_season"] = cur.get("season")
+            entry["this_season_fit_status"] = cur.get("fit_status") or (
+                "ready" if cur.get("team") and cur.get("player") else
+                "partial" if cur.get("team") or cur.get("player") else "unknown")
             entry["this_season_games"] = int(cur.get("games") or 0)
             entry["this_season_player_rows"] = int(cur.get("player_rows") or 0)
             entry["this_season_player_markets"] = (
