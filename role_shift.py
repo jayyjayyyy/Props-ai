@@ -46,6 +46,54 @@ _METRICS = {
     ),
 }
 
+# Keep opportunity features market-relevant: a receiver's target increase
+# should not be cancelled by fewer carries when evaluating receiving yards.
+_MARKET_METRICS = {
+    "NBA": {
+        "Points": ("Minutes", "Field-goal attempts", "Free-throw attempts",
+                   "Three-point attempts"),
+        "3PM": ("Minutes", "Three-point attempts"),
+        "Pts+Reb+Ast": ("Minutes", "Field-goal attempts",
+                        "Free-throw attempts"),
+        "Pts+Reb": ("Minutes", "Field-goal attempts"),
+        "Pts+Ast": ("Minutes", "Field-goal attempts"),
+        "Reb+Ast": ("Minutes",),
+        "Rebounds": ("Minutes",), "Assists": ("Minutes",),
+        "Blocks": ("Minutes",), "Steals": ("Minutes",),
+        "Turnovers": ("Minutes", "Field-goal attempts"),
+    },
+    "NCAAB": {
+        "Points": ("Minutes", "Field-goal attempts", "Free-throw attempts"),
+        "3PM": ("Minutes", "Field-goal attempts"),
+        "Rebounds": ("Minutes",), "Assists": ("Minutes",),
+    },
+    "NFL": {
+        "Pass Yds": ("Pass attempts",), "Pass TDs": ("Pass attempts",),
+        "Completions": ("Pass attempts",),
+        "Rush Yds": ("Carries",),
+        "Rec Yds": ("Targets",), "Receptions": ("Targets",),
+        "Rush+Rec Yds": ("Carries", "Targets"),
+        "Anytime TD": ("Carries", "Targets"),
+    },
+    "NCAAF": {
+        "Pass Yds": ("Pass attempts",), "Rush Yds": ("Carries",),
+        "Rec Yds": ("Targets",),
+    },
+    "NHL": {
+        "Shots on Goal": ("Time on ice", "Shots on goal"),
+        "Points": ("Time on ice", "Shots on goal"),
+        "Assists": ("Time on ice", "Shots on goal"),
+        "Goals": ("Time on ice", "Shots on goal"),
+        "Blocked Shots": ("Time on ice",), "Saves": ("Time on ice",),
+    },
+    "MLB": {
+        "Hits": ("Plate appearances", "At-bats"),
+        "Total Bases": ("Plate appearances", "At-bats"),
+        "Strikeouts": ("Batters faced",),
+    },
+}
+
+
 
 def _number(value):
     if isinstance(value, bool) or value is None:
@@ -198,7 +246,7 @@ def _utc_date(value):
         return None
 
 
-def feature_for_pick(rows, league, selection, commence_time):
+def feature_for_pick(rows, league, selection, commence_time, market=None):
     """Point-in-time role snapshot for one player prop, or None if unavailable.
 
     Only completed games with game_date strictly before the target event's
@@ -214,7 +262,8 @@ def feature_for_pick(rows, league, selection, commence_time):
     if not target_date or not key:
         return None
 
-    cache_key = (id(rows), league, target_date)
+    relevant = _MARKET_METRICS.get(league, {}).get(str(market or ""))
+    cache_key = (id(rows), league, target_date, str(market or ""))
     indexed = _FEATURE_CACHE.get(cache_key)
     if indexed is not None:
         _FEATURE_CACHE.pop(cache_key, None)
@@ -256,15 +305,23 @@ def feature_for_pick(rows, league, selection, commence_time):
             n = len(seen)
             # A no-shift control is valid only when at least one repeatable
             # opportunity metric has six real, distinct-game observations.
-            if n < 6 or max(metric_coverage.get(pkey, {}).values() or [0]) < 6:
+            covered = metric_coverage.get(pkey, {})
+            coverage_values = ([covered.get(label, 0) for label in relevant]
+                               if relevant else list(covered.values()))
+            if n < 6 or max(coverage_values or [0]) < 6:
                 continue
             signal = detected.get(pkey)
+            signals = ([x for x in signal["signals"]
+                        if not relevant or x["metric"] in relevant]
+                       if signal else [])
+            directions = {x["direction"] for x in signals}
+            direction = ("mixed" if len(directions) > 1 else
+                         next(iter(directions)) if directions else "none")
             indexed[pkey] = {
                 "v": 1, "eligible": True,
-                "direction": signal.get("direction") if signal else "none",
-                "strength_pct": (max(abs(x["change_pct"])
-                                     for x in signal["signals"])
-                                 if signal else 0.0),
+                "direction": direction,
+                "strength_pct": (max(abs(x["change_pct"]) for x in signals)
+                                 if signals else 0.0),
                 "games_seen": n,
                 "feature_cutoff": latest.get(pkey),
             }
