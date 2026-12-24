@@ -216,3 +216,40 @@ def failure_profile(rows):
         if probability(row.get("model_prob")) is None and probability(row.get("p_cal")) is None:
             out["missing_probability"] += 1
     return out
+
+
+def line_range_report(outcomes, snapshots=(), sport=None, min_rows=25):
+    """Market-relative low/mid/high line bands; never compare unlike stat units."""
+    rows = [r for r in outcomes or () if isinstance(r, dict)
+            and _number(r.get("point")) is not None]
+    if sport and str(sport).lower() not in ("all", ""):
+        rows = [r for r in rows if str(r.get("sport") or "").upper()
+                == str(sport).upper()]
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[(str(row.get("sport") or "Unknown"),
+                 str(row.get("market") or "Unknown"))].append(row)
+    index = _snapshot_index(snapshots)
+    reports = []
+    for (league, market), items in grouped.items():
+        points = sorted(_number(r.get("point")) for r in items)
+        if len(points) < min_rows or len(set(points)) < 3:
+            continue
+        q1 = points[int((len(points) - 1) * 0.33)]
+        q2 = points[int((len(points) - 1) * 0.66)]
+        bands = defaultdict(list)
+        for row in items:
+            point = _number(row.get("point"))
+            band = "low" if point <= q1 else "high" if point > q2 else "middle"
+            bands[band].append(row)
+        for band, band_rows in bands.items():
+            stats = _metrics(band_rows, index)
+            if stats["n"] >= min_rows:
+                reports.append({"sport": league, "market": market,
+                                "line_band": band, "from_line": min(
+                                    _number(r.get("point")) for r in band_rows),
+                                "to_line": max(_number(r.get("point")) for r in band_rows),
+                                **stats})
+    reports.sort(key=lambda r: (r["sport"], r["market"],
+                                ("low", "middle", "high").index(r["line_band"])))
+    return reports
