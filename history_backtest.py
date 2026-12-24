@@ -107,10 +107,10 @@ def _when(row):
 
 def _event_key(row, index=None):
     """Stable game grouping, with conservative fallbacks when event_id is absent."""
-    sport = str(row.get("sport") or row.get("league") or "")
+    sport = str(row.get("sport") or row.get("league") or "").strip().casefold()
     event_id = row.get("event_id")
     if event_id not in (None, ""):
-        return sport, "id", str(event_id)
+        return sport, "id", str(event_id).strip()
     start = _when(row)
     matchup = row.get("game") or row.get("matchup") or row.get("event_name")
     if not matchup:
