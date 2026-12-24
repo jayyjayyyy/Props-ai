@@ -8915,7 +8915,7 @@ def role_shift_radar_tab(sport):
 def diamond_finder_tab(sport, min_prob):
     """Find overlooked longshots from saved boards without spending odds credits."""
     st.subheader("💎 Diamond Finder")
-    st.caption("Overlooked plus-money props with a real price edge — not just high odds. "
+    st.caption("Overlooked plus-money props through +3000 with a real price edge — not just high odds. "
                "Uses the board's shipped probability and saved odds; it does not create a new model.")
     # Make the research layer visible without allowing it to alter live picks.
     try:

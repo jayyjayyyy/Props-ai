@@ -182,3 +182,10 @@ def test_evidence_check_fraction_validation_does_not_rescale_percent_values():
     ]})
     out = df.candidate(row)
     assert out["evidence_checks"] == 0
+
+def test_diamond_finder_includes_extreme_plus_money_but_caps_feed_outliers():
+    # +1500 is a valid longshot when the shipped probability clears both
+    # the raw break-even edge and expected-value floors.
+    assert df.candidate(_row(0.10, 1500)) is not None
+    assert df.candidate(_row(0.10, 3000)) is not None
+    assert df.candidate(_row(0.10, 3001)) is None
