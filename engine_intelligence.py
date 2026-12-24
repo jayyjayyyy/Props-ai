@@ -78,6 +78,18 @@ def _snapshot_index(snapshots):
     return indexed
 
 
+def _wilson(wins, n, z=1.96):
+    """95% Wilson interval for observed hit rate; avoids false precision."""
+    if not n:
+        return None
+    p = wins / n
+    z2 = z * z
+    den = 1 + z2 / n
+    center = (p + z2 / (2 * n)) / den
+    margin = z * math.sqrt((p * (1 - p) / n) + z2 / (4 * n * n)) / den
+    return (max(0.0, center - margin), min(1.0, center + margin))
+
+
 def _ece(pairs, bins=10):
     if not pairs:
         return None
@@ -154,6 +166,7 @@ def _metrics(rows, snapshots):
     return {
         "n": n, "games": len(games), "wins": wins, "losses": losses,
         "pushes": pushes, "hit_rate": wins / n if n else None,
+        "hit_rate_ci95": _wilson(wins, n),
         "avg_probability": sum(p for p, _ in pairs) / n if n else None,
         "brier": brier, "log_loss": logloss, "ece": _ece(pairs),
         "profit_units": total_profit,
@@ -185,6 +198,26 @@ def analyze(outcomes, snapshots=(), sport=None, min_rows=1):
                  str(row.get("market") or "Unknown"))].append(row)
     overall = _metrics(rows, index)
     markets = []
+    component_pairs = defaultdict(list)
+    for row in rows:
+        y = _outcome(row)
+        checks = row.get("model_checks")
+        if y is None or not isinstance(checks, dict):
+            continue
+        for name, value in checks.items():
+            p = probability(value)
+            if p is not None:
+                component_pairs[str(name)].append((p, y))
+    components = []
+    for name, pairs in component_pairs.items():
+        wins = sum(y for _, y in pairs)
+        n = len(pairs)
+        components.append({"component": name, "n": n,
+                           "hit_rate": wins / n if n else None,
+                           "hit_rate_ci95": _wilson(wins, n),
+                           "brier": sum((p-y) ** 2 for p, y in pairs) / n,
+                           "ece": _ece(pairs)})
+    components.sort(key=lambda r: (r["brier"], -r["n"], r["component"]))
     for (league, market), items in sorted(grouped.items()):
         stats = _metrics(items, index)
         if stats["n"] >= min_rows:
@@ -192,6 +225,7 @@ def analyze(outcomes, snapshots=(), sport=None, min_rows=1):
     markets.sort(key=lambda r: (r["sample"] != "meaningful", -r["n"],
                                 r["sport"], r["market"]))
     return {"overall": overall, "markets": markets,
+            "components": components,
             "rows_seen": len(rows), "market_snapshot_rows": sum(
                 len(v) for v in index.values())}
 
