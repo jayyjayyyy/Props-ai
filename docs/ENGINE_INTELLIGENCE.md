@@ -77,6 +77,14 @@ non-comparable prices/probabilities are omitted rather than guessed. This
 helper is research/presentation-only and does not alter production probabilities,
 existing five gates, verdicts, stakes, or parlay selection.
 
+
+The Tonight board now exposes these diagnostics in a collapsed **Value Finder &
+Longshot Radar** panel. Its adapter calls the engine's canonical probability
+resolver and no-vig market-anchor resolver for each saved board row, then
+uses the row's executable best American price. Rows missing any of those
+inputs are excluded. The panel is read-only: it cannot add a pick, bypass a
+gate, alter ranking, or enter a parlay automatically.
+
 ## Opportunity-first challenger
 
 The history-trained Shadow Trainer already models player opportunity before
