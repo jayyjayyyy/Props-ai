@@ -8627,6 +8627,107 @@ def engine_health_tab(sport):
                f'{report["market_snapshot_rows"]:,} market snapshots read. '
                "Only same-player, same-market, same-side, same-line snapshots strictly before tip count toward CLV.")
 
+def shadow_trainer_tab(sport):
+    """Dedicated, read-only home for the independent challenger experiments."""
+    st.subheader("🧠 Shadow Trainer")
+    st.caption("A separate research track that learns from historical seasons and grades "
+               "challenger predictions against the live model and market. Nothing here "
+               "changes live probabilities, rankings, gates, or recommendations.")
+    try:
+        raw = core.setting("shadow_trainer")
+        status = json.loads(raw) if isinstance(raw, str) else raw
+        status = status if isinstance(status, dict) else {}
+    except Exception as exc:
+        core.log_fail("shadow_trainer_tab", exc)
+        status = {}
+    leagues = status.get("per_league") if isinstance(status.get("per_league"), dict) else {}
+    report = leagues.get(sport) if isinstance(leagues.get(sport), dict) else {}
+    if not report:
+        st.info(f"No {sport} Shadow Trainer report is available yet. It will appear after "
+                "the historical training and shadow-grading jobs have usable data.")
+        st.caption("The research track runs separately from the live betting engine and "
+                   "does not spend additional odds credits.")
+        return
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("History seasons", str(report.get("seasons_loaded", report.get("seasons", 0))))
+    c2.metric("Historical test rows", f'{int(report.get("history_test_rows") or 0):,}')
+    c3.metric("Graded shadow picks", f'{int(report.get("graded_shadow") or 0):,}')
+    c4.metric("Games graded", f'{int(report.get("graded_shadow_games") or 0):,}')
+    pending = int(status.get("shadow_pending") or 0)
+    st.caption(f"{pending:,} shadow picks are still awaiting a final result. "
+               f"Last status update: {status.get('at') or 'not recorded'}.")
+
+    ready = report.get("promotion_ready_markets") or []
+    if ready:
+        st.success("Research gate passed for: " + ", ".join(str(x) for x in ready)
+                   + ". This is research eligibility only, not automatic deployment.")
+    else:
+        st.info("No market has cleared the independent promotion gate yet. "
+                "The challenger stays in shadow while evidence accumulates.")
+    if report.get("this_season_games") is not None:
+        st.markdown("**Current-season data**")
+        st.caption("{} games observed · last refresh {}".format(
+            int(report.get("this_season_games") or 0),
+            report.get("this_season_at") or "not recorded"))
+    if report.get("this_season_error"):
+        st.warning("Current-season refresh issue: " + str(report.get("this_season_error")))
+
+    markets = report.get("market_reports")
+    markets = markets if isinstance(markets, dict) else {}
+    st.markdown("**Market-by-market walk-forward validation**")
+    if markets:
+        rows = []
+        for market, item in sorted(markets.items()):
+            item = item if isinstance(item, dict) else {}
+            gate = item.get("promotion_gate")
+            gate = gate if isinstance(gate, dict) else {}
+            rows.append({
+                "Market": market,
+                "Test picks": int(item.get("test_rows") or 0),
+                "Distinct games": int(item.get("test_games") or 0),
+                "Sample": str(item.get("sample_strength") or "not available").title(),
+                "Research gate": "Passed" if gate.get("passed") else "Gathering evidence",
+            })
+        st.dataframe(rows, use_container_width=True, hide_index=True)
+        for market, item in sorted(markets.items()):
+            item = item if isinstance(item, dict) else {}
+            gate = item.get("promotion_gate")
+            gate = gate if isinstance(gate, dict) else {}
+            reasons = gate.get("reasons") or []
+            if not gate.get("passed") and reasons:
+                st.caption(f"{market}: " + "; ".join(str(x) for x in reasons[:3]))
+    else:
+        st.caption("No market has enough graded out-of-sample rows to report yet.")
+
+    role = status.get("role_shift_shadow")
+    role = role if isinstance(role, dict) else {}
+    groups = role.get("groups") if isinstance(role.get("groups"), list) else []
+    groups = [x for x in groups if isinstance(x, dict) and x.get("sport") == sport]
+    st.markdown("**Role-shift feature experiment**")
+    if groups:
+        st.dataframe([{
+            "Market": x.get("market"),
+            "Role": str(x.get("direction") or "").title(),
+            "Test games": int(x.get("test_games") or 0),
+            "Test picks": int(x.get("test_rows") or 0),
+            "Base Brier": (round(x["base_brier"], 4)
+                           if x.get("base_brier") is not None else "—"),
+            "Adjusted Brier": (round(x["adjusted_brier"], 4)
+                               if x.get("adjusted_brier") is not None else "—"),
+            "Research gate": "Passed" if x.get("promotion_gate") else "Not passed",
+        } for x in groups], use_container_width=True, hide_index=True)
+    else:
+        st.caption("{} eligible snapshots · {} evaluated rows · {} groups. "
+                   "Each group needs at least 50 earlier games before later-game testing.".format(
+                       int(status.get("role_shift_snapshot_rows") or 0),
+                       int(role.get("evaluated_rows") or 0),
+                       int(role.get("eligible_groups") or 0)))
+    st.caption("Promotion is evaluated independently by market on paired out-of-sample "
+               "predictions. A result from one market cannot supply another market's sample "
+               "size, and passing this research gate never silently switches the live model.")
+
+
 def role_shift_shadow_panel(sport):
     """Show the independently graded role-feature experiment beside the radar."""
     try:
@@ -11136,6 +11237,7 @@ def show_sport_nav(section):
         "🎯 Close shots",
         "📡 Role-Shift Radar",
         "📊 Engine Health",
+        "🧠 Shadow Trainer",
         "🎰 Parlay",
         "🔍 Scan",
         "💎 Diamond Finder",
@@ -11153,13 +11255,13 @@ PAGES = {
     # tonight's games and props, not the secondary discovery view.
     "🏟️ Games": ["🏟️ Tonight", "🧭 Explore", "📺 Live", "🎯 Close shots"],
     "🎟️ My bets": ["⭐ Favorites", "📊 Tracker", "🎰 Parlay", "📡 Live bets", "🏁 Recap", "📈 Record"],
-    "🧰 Tools": ["🔍 Scan", "💎 Diamond Finder", "📡 Role-Shift Radar", "📊 Engine Health", "🧮 Check a prop", "🧾 Analyze a bet", "🧪 Systems", "🎲 Sim"],
+    "🧰 Tools": ["🔍 Scan", "💎 Diamond Finder", "🧠 Shadow Trainer", "📡 Role-Shift Radar", "📊 Engine Health", "🧮 Check a prop", "🧾 Analyze a bet", "🧪 Systems", "🎲 Sim"],
     "⚙️": ["⚙️ Settings"],
 }
 VIEW_LABEL = {"🧭 Explore": "Explore", "🏟️ Tonight": "Upcoming", "📺 Live": "Live & final",
               "🎯 Close shots": "Close calls", "⭐ Favorites": "Favorites", "📊 Tracker": "Tracker",
               "🎰 Parlay": "Slip & parlay", "📡 Live bets": "Live bets", "🏁 Recap": "Recap",
-              "📈 Record": "Record", "🔍 Scan": "Scan", "💎 Diamond Finder": "Diamond Finder", "📡 Role-Shift Radar": "Role-Shift Radar", "📊 Engine Health": "Engine Health", "🧮 Check a prop": "Check a prop",
+              "📈 Record": "Record", "🔍 Scan": "Scan", "💎 Diamond Finder": "Diamond Finder", "📡 Role-Shift Radar": "Role-Shift Radar", "📊 Engine Health": "Engine Health", "🧠 Shadow Trainer": "Shadow Trainer", "🧮 Check a prop": "Check a prop",
               "🧾 Analyze a bet": "Analyze a bet", "🧪 Systems": "Systems", "🎲 Sim": "Sim", "⚙️ Settings": "Settings"}
 PAGE_LABEL = {"🏟️ Games": "Games", "🎟️ My bets": "My bets", "🧰 Tools": "Tools", "⚙️": "Settings"}
 SECTIONS = [v for vs in PAGES.values() for v in vs]
@@ -11303,6 +11405,8 @@ elif section == "📡 Role-Shift Radar":
     role_shift_radar_tab(sport)
 elif section == "📊 Engine Health":
     engine_health_tab(sport)
+elif section == "🧠 Shadow Trainer":
+    shadow_trainer_tab(sport)
 elif section == "🔍 Scan":
     pools[(sport, "scan")] = ui_guard.render_rows(
         scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges,
