@@ -6,6 +6,7 @@ price, and only surfaces candidates when the price math clears explicit floors.
 A candidate is not a recommendation or a guarantee; stale quotes remain labeled.
 """
 import math
+import re
 
 from pricing import canonical_prob, decimal, implied, valid_american, fmt_odds, instant
 
@@ -151,7 +152,13 @@ def _event_identity(row, index):
     if start and matchup:
         parsed = instant(start)
         when = parsed.isoformat() if parsed is not None else str(start).strip()
-        return sport, "time_matchup", when, " ".join(str(matchup).casefold().split())
+        normalized = " ".join(str(matchup).casefold().split())
+        # Archives can reverse home/away order for the same fixture.
+        teams = re.split(r"\s+(?:@|vs?\.?)\s+", normalized)
+        if len(teams) == 2 and all(teams):
+            normalized = " vs ".join(sorted(
+                " ".join(team.split()) for team in teams))
+        return sport, "time_matchup", when, normalized
     # Insufficient identity: retain both candidates rather than silently
     # deduplicating different games into one longshot.
     return sport, "row", index

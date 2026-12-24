@@ -38,6 +38,7 @@ Honesty rules baked in:
 import csv
 import json
 import math
+import re
 from collections import defaultdict
 from datetime import datetime, timezone
 
@@ -118,8 +119,15 @@ def _event_key(row, index=None):
         if away and home:
             matchup = f"{away} @ {home}"
     if start and matchup:
-        return sport, "time_matchup", _same_instant_key(start), \
-            " ".join(str(matchup).casefold().split())
+        normalized = " ".join(str(matchup).casefold().split())
+        # The same fixture can be supplied as either "Away @ Home" or
+        # "Home @ Away" by different archives. Canonicalize the pair so
+        # duplicate rows cannot straddle walk-forward train/test boundaries.
+        teams = re.split(r"\s+(?:@|vs?\.?)\s+", normalized)
+        if len(teams) == 2 and all(teams):
+            normalized = " vs ".join(sorted(
+                " ".join(team.split()) for team in teams))
+        return sport, "time_matchup", _same_instant_key(start), normalized
     # A shared kickoff time is not an event identity. If neither an event
     # id nor a matchup is available, keep this row independent so unrelated
     # games cannot collapse into one fold or dominate one game's weight.
