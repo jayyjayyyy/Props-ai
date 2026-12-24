@@ -311,3 +311,60 @@ def test_role_shift_archive_read_is_bounded_and_filters_to_saved_features():
     assert rows[0]["role_shift"]["direction"] == "up"
     assert seen["book_probs->>_meta_role_shift"] == "not.is.null"
     assert "gte." in seen["commence_time"]
+
+
+def test_build_status_deduplicates_exact_bets_not_same_market_teammates():
+    # The board and highlighted stream may contain the same exact pick.
+    # Different players in the same game/market can share a rounded
+    # challenger probability and must still remain separate observations.
+    def live(selection, key):
+        return {
+            "sport": "NBA", "event_id": "game-1",
+            "commence_time": "2026-12-23T19:00:00Z",
+            "market": "Points", "selection": selection,
+            "side": "over", "point": 20.5,
+            "challenger_prob": 0.6123, "current_prob": 0.58,
+            "market_prob": 0.55, "made_at": "2026-12-23T18:00:00Z",
+            "pick_key": key, "result": "win",
+        }
+    board = {
+        "league": "NBA", "pick_key": "a", "event_id": "game-1",
+        "commence_time": "2026-12-23T19:00:00Z",
+        "market": "Points", "selection": "Player A",
+        "side": "over", "point": 20.5,
+        "challenger_prob": 0.6110, "outcome": 1,
+        "current_prob": 0.58, "market_prob": 0.55,
+        "feature_cutoff": "2026-12-23T18:00:00Z",
+    }
+    state = {
+        "seasons": {"NBA": []}, "history_metrics": {}, "current": {},
+        "shadow_picks": [live("Player A", "a"), live("Player B", "b")],
+    }
+    status = st.build_status({"seasons": {"NBA": []},
+                              "history_metrics": {}, "current": {},
+                              "shadow_picks": [live("Player A", "a"),
+                                               live("Player B", "b")]},
+                             {"NBA": []}, [board])
+    assert status["per_league"]["NBA"]["graded_shadow"] == 2
+
+
+def test_board_shadow_rows_retains_exact_pick_identity():
+    from datetime import datetime, timezone
+    import time
+    now = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
+    def fake_sb(method, table, params):
+        assert method == "GET" and table == "props_outcomes"
+        assert "selection,side,point" in params["select"]
+        return [{
+            "sport": "NBA", "pick_key": "pick-1", "event_id": "game-1", "market": "Points",
+            "selection": "Player A", "side": "Over", "point": 20.5,
+            "commence_time": "2026-12-23T19:00:00Z",
+            "prob": 0.58, "market_prob": 0.55, "result": "win",
+            "shadow": "0.6123", "board_pulled_at": "2026-12-23T18:00:00Z",
+        }]
+    rows = st.board_shadow_rows(fake_sb, now, time.monotonic() + 30)
+    assert len(rows) == 1
+    assert rows[0]["pick_key"] == "pick-1"
+    assert rows[0]["selection"] == "Player A"
+    assert rows[0]["side"] == "Over"
+    assert rows[0]["point"] == 20.5
