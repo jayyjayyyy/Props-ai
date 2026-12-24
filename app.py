@@ -8624,6 +8624,8 @@ def diamond_finder_tab(sport, min_prob):
                                    if x.get("base_brier") is not None else "—"),
                     "Adjusted Brier": (round(x["adjusted_brier"], 4)
                                        if x.get("adjusted_brier") is not None else "—"),
+                    "Adjusted ECE": (round(x["adjusted_ece"], 4)
+                                     if x.get("adjusted_ece") is not None else "—"),
                     "Adjustment": "{:+.2f} pp".format(
                         x.get("mean_adjustment_pp", 0)),
                     "Research gate": ("passed" if x.get("promotion_gate")
