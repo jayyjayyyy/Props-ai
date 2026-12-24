@@ -13,13 +13,16 @@ def test_calibration_metrics_and_sample_uses_distinct_games():
         rows.append({"sport": "NBA", "market": "Points",
                      "event_id": f"g{i}", "model_prob": 0.6,
                      "result": "win" if i < 36 else "loss",
-                     "price": -110, "side": "Over"})
+                     "price": -110, "side": "Over",
+                     "model_checks": {"minutes": 0.58, "usage": 0.62}})
     report = ei.analyze(rows)
     overall = report["overall"]
     assert overall["n"] == 60 and overall["games"] == 60
     assert overall["hit_rate"] == 0.6
     assert overall["sample"] == "early"
     assert overall["brier"] is not None and overall["log_loss"] is not None
+    assert overall["hit_rate_ci95"][0] < 0.6 < overall["hit_rate_ci95"][1]
+    assert {x["component"] for x in report["components"]} == {"minutes", "usage"}
     assert len(report["markets"]) == 1
 
 
