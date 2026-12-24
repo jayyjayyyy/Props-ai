@@ -1775,6 +1775,7 @@ def build_status(state, grade, board_rows=None):
         }
         cur = (state.get("current") or {}).get(league) or {}
         if cur:
+            entry["this_season"] = cur.get("season")
             entry["this_season_games"] = int(cur.get("games") or 0)
             entry["this_season_player_rows"] = int(cur.get("player_rows") or 0)
             entry["this_season_player_markets"] = (
