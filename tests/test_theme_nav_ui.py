@@ -197,7 +197,7 @@ def test_tonight_matchup_search_does_not_filter_best_prop_pool():
     assert 'away_team' in tonight and 'home_team' in tonight
     assert "best bets above still scan the full slate" in tonight
     best = app[app.index("def best_tonight("):app.index("def toggle_leg(")]
-    assert "pool = rows" in best
+    assert "pool, pool_games = rows, games" in best
 
 
 
