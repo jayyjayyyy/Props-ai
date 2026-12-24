@@ -1573,6 +1573,7 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
             except Exception as e:
                 log(f"shadow trainer: board shadow read skipped ({e})")
         summary["board_graded"] = len(board_rows)
+        role_rows = []
         status = build_status(state, grade, board_rows)
         # Independent expanding-window role-shift experiment. Every
         # correction is trained on earlier days and scored on later days.
@@ -1598,7 +1599,7 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
                 or summary["shadow_graded"] or summary["this_season"]:
             save_setting(STATE_KEY, json.dumps(state))
         if summary["retrained"] or summary["shadow_made"] \
-                or summary["shadow_graded"] or board_rows \
+                or summary["shadow_graded"] or board_rows or role_rows \
                 or summary["this_season"] \
                 or not get_setting(STATUS_KEY):
             save_setting(STATUS_KEY, json.dumps(status))
