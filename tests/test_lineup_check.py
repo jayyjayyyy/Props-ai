@@ -391,3 +391,17 @@ if isinstance(panel, dict):
     assert not failed.exception
     body = " ".join(m.value for m in failed.markdown)
     assert "scoreboard" in body and "pm-note" in body
+
+
+
+def test_team_matching_does_not_merge_teams_with_shared_nicknames():
+    assert lc._same_team("Boston Red Sox", "Boston Red Sox") is True
+    assert lc._same_team("Boston Red Sox", "Red Sox") is True
+    assert lc._same_team("Boston Red Sox", "Chicago White Sox") is False
+    assert lc._same_team("Los Angeles Clippers", "San Diego Clippers") is False
+    assert lc._same_team("Boston Celtics", "Celtics") is True
+
+
+def test_team_matching_rejects_partial_or_empty_names():
+    assert lc._same_team("", "Boston Celtics") is False
+    assert lc._same_team("Boston", "New York") is False
