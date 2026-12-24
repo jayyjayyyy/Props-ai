@@ -1716,5 +1716,64 @@ BASE_CSS = """
     [data-testid="stVerticalBlockBorderWrapper"], details.pl, [data-baseweb="tab"] {transition: none !important;}
   }
 
+
+
+  /* 2026 dashboard pass: clear navigation context, calmer controls,
+     and better density on desktop without sacrificing phone ergonomics. */
+  .bb-topbar {display:flex !important;align-items:center !important;gap:12px !important;margin:5px 0 13px !important;min-height:48px;}
+  .bb-menu-open {
+    display:inline-flex !important;align-items:center !important;justify-content:center !important;gap:8px !important;
+    min-height:42px !important;padding:0 14px !important;border:1px solid rgba(54,227,163,.32) !important;
+    border-radius:12px !important;background:linear-gradient(145deg,rgba(54,227,163,.13),rgba(54,227,163,.045)) !important;
+    color:var(--chalk) !important;box-shadow:inset 0 1px rgba(255,255,255,.045);
+  }
+  .bb-menu-icon {color:var(--bb-accent);font-size:1.05rem;}
+  .bb-location {display:flex;flex-direction:column;min-width:0;gap:1px;line-height:1.15;}
+  .bb-context {color:var(--fog);font-size:.64rem;font-weight:800;letter-spacing:.13em;text-transform:uppercase;}
+  .bb-where {color:var(--chalk) !important;font-family:var(--display) !important;font-size:1.28rem !important;font-weight:900 !important;letter-spacing:.015em;line-height:1.05;}
+  .bb-live-indicator {width:7px;height:7px;flex:0 0 7px;margin-left:auto;border-radius:50%;background:var(--bb-accent);box-shadow:0 0 0 4px rgba(54,227,163,.09),0 0 14px rgba(54,227,163,.45);opacity:.75;}
+  .st-key-sport_nav {margin:0 0 10px !important;}
+  .st-key-sport_nav [data-testid="stButtonGroup"] {display:flex !important;flex-wrap:nowrap !important;gap:7px !important;padding:2px 1px 6px !important;overflow-x:auto !important;scrollbar-width:none;}
+  .st-key-sport_nav [data-testid="stButtonGroup"]::-webkit-scrollbar,.st-key-nav_views [data-testid="stButtonGroup"]::-webkit-scrollbar {display:none;}
+  .st-key-sport_nav [data-testid="stButtonGroup"] button {min-height:40px !important;flex:0 0 auto !important;padding:0 13px !important;border-radius:11px !important;font-size:.82rem !important;}
+  .st-key-sport_nav [data-testid="stButtonGroup"] button[aria-checked="true"],.st-key-sport_nav [data-testid="stButtonGroup"] button[data-selected="true"] {box-shadow:inset 0 -2px var(--bb-accent),0 5px 16px rgba(0,0,0,.12) !important;}
+  .st-key-nav_pages {padding:7px 9px !important;border:1px solid rgba(164,184,208,.13) !important;border-radius:16px !important;background:rgba(10,17,29,.94) !important;box-shadow:0 10px 28px rgba(0,0,0,.18);}
+  .st-key-nav_pages [data-testid="stButtonGroup"] {gap:5px !important;}
+  .st-key-nav_pages [data-testid="stButtonGroup"] button {min-height:46px !important;border-radius:11px !important;font-size:.9rem !important;font-weight:800 !important;}
+  .st-key-nav_pages [data-testid="stButtonGroup"] button[aria-checked="true"],.st-key-nav_pages [data-testid="stButtonGroup"] button[data-selected="true"] {background:rgba(54,227,163,.11) !important;box-shadow:inset 0 0 0 1px rgba(54,227,163,.23) !important;}
+  .st-key-nav_views {margin:0 0 10px !important;}
+  .st-key-nav_views [data-testid="stButtonGroup"] {display:flex !important;flex-wrap:nowrap !important;gap:6px !important;overflow-x:auto !important;padding:2px 1px 7px !important;scrollbar-width:none;}
+  .st-key-nav_views [data-testid="stButtonGroup"] button {min-height:38px !important;flex:0 0 auto !important;padding:0 12px !important;border-radius:10px !important;font-size:.82rem !important;}
+  .st-key-nav_views [data-testid="stButtonGroup"] button[aria-checked="true"],.st-key-nav_views [data-testid="stButtonGroup"] button[data-selected="true"] {background:rgba(54,227,163,.12) !important;border-color:rgba(54,227,163,.48) !important;color:#EFFFF8 !important;}
+  .st-key-phone_jumps {margin:0 0 10px !important;}
+  .st-key-phone_jumps button {min-height:40px !important;border-radius:10px !important;border:1px solid var(--line) !important;background:rgba(255,255,255,.025) !important;font-size:.82rem !important;font-weight:800 !important;}
+  .block-container > div[data-testid="stVerticalBlock"] {gap:.8rem;}
+  [data-testid="stSubheader"] {margin-top:.55rem !important;}
+  [data-testid="stMarkdownContainer"] h2 {margin-top:.85rem !important;}
+  [data-testid="stCaptionContainer"] {max-width:78ch;}
+  [data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {border-radius:17px !important;padding:13px !important;}
+  details.pl {border-radius:17px !important;}
+  [data-testid="stExpander"] summary {min-height:44px;align-items:center;}
+  [data-baseweb="select"] > div,[data-testid="stTextInput"] input,[data-testid="stNumberInput"] input,[data-testid="stDateInput"] input,[data-testid="stTextArea"] textarea {border-radius:11px !important;background:rgba(255,255,255,.035) !important;}
+  @media (min-width:1100px) {
+    .bb-topbar {margin-bottom:15px !important;}
+    .st-key-nav_pages {max-width:720px;margin:0 auto 9px !important;}
+    .st-key-nav_views [data-testid="stButtonGroup"],.st-key-sport_nav [data-testid="stButtonGroup"] {justify-content:center;}
+    .st-key-nav_top {margin-bottom:8px !important;}
+  }
+  @media (max-width:640px) {
+    .bb-topbar {gap:9px !important;margin:2px 0 9px !important;min-height:44px;}
+    .bb-menu-open {min-height:40px !important;padding:0 11px !important;font-size:.88rem !important;}
+    .bb-context {font-size:.58rem !important;letter-spacing:.11em;}
+    .bb-where {font-size:1.18rem !important;}
+    .bb-live-indicator {width:6px;height:6px;flex-basis:6px;}
+    .st-key-nav_pages {padding:5px !important;border-radius:13px !important;}
+    .st-key-nav_pages [data-testid="stButtonGroup"] {gap:3px !important;}
+    .st-key-nav_pages [data-testid="stButtonGroup"] button {min-height:43px !important;padding:0 5px !important;font-size:.8rem !important;}
+    .st-key-nav_views [data-testid="stButtonGroup"] button {min-height:40px !important;padding:0 11px !important;}
+    [data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {padding:9px !important;}
+  }
+  @media (prefers-reduced-motion:reduce) {.bb-menu-open,.st-key-nav_pages button,.st-key-nav_views button {transition:none !important;}}
+
 </style>
 """
