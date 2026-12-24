@@ -205,6 +205,47 @@ def fold_edges(rows, folds):
     return edges if len(edges) > 1 else []
 
 
+
+def _promotion_gate(paired, test_n, game_n):
+    """A single challenger or blend must beat both baselines on paired rows."""
+    gate = {"passed": False, "reasons": [], "qualifying_models": []}
+    if test_n < MIN_MEANINGFUL:
+        gate["reasons"].append(
+            f"only {test_n} complete out-of-sample rows shared by current, market, and challenger; need {MIN_MEANINGFUL}+ before this means anything")
+        return gate
+    if game_n < MIN_GAMES:
+        gate["reasons"].append(
+            f"only {game_n} complete out-of-sample games shared by all models; need {MIN_GAMES}+ different games")
+        return gate
+
+    current = paired["current"]
+    for candidate in ("challenger", "blend"):
+        candidate_metrics = paired[candidate]
+        reasons = []
+        for rival in ("current", "market"):
+            rival_ll = paired[rival]["log_loss"]
+            candidate_ll = candidate_metrics["log_loss"]
+            if rival_ll is None or candidate_ll is None:
+                reasons.append(f"missing {rival} or {candidate} log loss")
+            elif candidate_ll >= rival_ll:
+                reasons.append(
+                    f"log loss {candidate_ll} does not beat {rival} {rival_ll}")
+        current_ece = current["ece"]
+        candidate_ece = candidate_metrics["ece"]
+        if current_ece is not None and candidate_ece is not None \\
+                and candidate_ece > current_ece + 0.01:
+            reasons.append(
+                f"calibration error {candidate_ece} worse than current "
+                f"{current_ece} + 0.01")
+        if not reasons:
+            gate["qualifying_models"].append(candidate)
+        else:
+            gate["reasons"].append(f"{candidate}: " + "; ".join(reasons))
+    gate["passed"] = bool(gate["qualifying_models"])
+    if gate["passed"]:
+        gate["reasons"] = []
+    return gate
+
 def walk_forward(rows, folds=4):
     """Pooled out-of-sample comparison. Returns a report dict; see the
     module docstring for the honesty/gate rules."""
@@ -263,30 +304,7 @@ def walk_forward(rows, folds=4):
     pooled = {m: metrics(scored[m]) for m in _MODELS}
     paired = {m: metrics(paired_scored[m]) for m in _MODELS}
     test_n = paired["current"]["n"]
-    gate = {"passed": False, "reasons": []}
-    if test_n < MIN_MEANINGFUL:
-        gate["reasons"].append(
-            f"only {test_n} complete out-of-sample rows shared by current, market, and challenger; need {MIN_MEANINGFUL}+ before this means anything")
-    elif len(paired_games) < MIN_GAMES:
-        gate["reasons"].append(
-            f"only {len(paired_games)} complete out-of-sample games shared by all models; need {MIN_GAMES}+ different games")
-    else:
-        best_new = min((paired[m]["log_loss"] for m in ("challenger", "blend")
-                        if paired[m]["log_loss"] is not None), default=None)
-        for rival in ("current", "market"):
-            if paired[rival]["log_loss"] is None:
-                gate["reasons"].append(f"no paired {rival} probabilities to beat")
-            elif best_new is None or best_new >= paired[rival]["log_loss"]:
-                rival_ll = paired[rival]["log_loss"]
-                gate["reasons"].append(
-                    f"challenger/blend paired log loss {best_new} does not beat {rival} {rival_ll}")
-        cur_ece = paired["current"]["ece"]
-        new_ece = min((paired[m]["ece"] for m in ("challenger", "blend")
-                       if paired[m]["ece"] is not None), default=None)
-        if cur_ece is not None and new_ece is not None and new_ece > cur_ece + 0.01:
-            gate["reasons"].append(
-                f"paired calibration error {new_ece} worse than current {cur_ece} + 0.01")
-        gate["passed"] = not gate["reasons"]
+    gate = _promotion_gate(paired, test_n, len(paired_games))
     return {
         "rows_in": len(rows or []), "usable": len(data),
         "leakage_dropped": leakage, "unusable_dropped": dropped,
