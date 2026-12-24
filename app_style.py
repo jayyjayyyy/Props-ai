@@ -1717,70 +1717,63 @@ BASE_CSS = """
   }
 
 
-  /* Slate UX v2: clearer hierarchy, calmer surfaces, better touch/readability. */
-  .bb-slate-hero {
-    display:flex; align-items:center; justify-content:space-between; gap:18px;
-    position:relative; overflow:hidden; margin:8px 0 12px; padding:20px 22px;
-    border:1px solid rgba(16,232,160,.22); border-radius:20px;
-    background:
-      radial-gradient(85% 150% at 100% 0%, rgba(16,232,160,.13), transparent 58%),
-      linear-gradient(135deg, #111E32 0%, #0D1728 58%, #102238 100%);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,.035);
+
+  /* 2026 dashboard pass: clear navigation context, calmer controls,
+     and better density on desktop without sacrificing phone ergonomics. */
+  .bb-topbar {display:flex !important;align-items:center !important;gap:12px !important;margin:5px 0 13px !important;min-height:48px;}
+  .bb-menu-open {
+    display:inline-flex !important;align-items:center !important;justify-content:center !important;gap:8px !important;
+    min-height:42px !important;padding:0 14px !important;border:1px solid rgba(54,227,163,.32) !important;
+    border-radius:12px !important;background:linear-gradient(145deg,rgba(54,227,163,.13),rgba(54,227,163,.045)) !important;
+    color:var(--chalk) !important;box-shadow:inset 0 1px rgba(255,255,255,.045);
   }
-  .bb-slate-copy {min-width:0; flex:1;}
-  .bb-slate-kicker {font-size:.68rem; line-height:1.3; font-weight:800; letter-spacing:.14em;
-    color:#10E8A0; margin-bottom:6px;}
-  .bb-slate-title {font-family:var(--display); font-size:2.15rem; line-height:.98;
-    font-weight:800; letter-spacing:-.015em; color:var(--chalk);}
-  .bb-slate-title span {color:#9BAAC2; font-weight:600;}
-  .bb-slate-copy p {max-width:560px; margin:8px 0 0; color:#AAB8CD;
-    font-size:.88rem; line-height:1.5;}
-  .bb-slate-stats {display:flex; flex:0 0 auto; gap:8px;}
-  .bb-slate-stats > div {min-width:92px; padding:10px 12px; border-radius:13px;
-    border:1px solid rgba(148,178,224,.16); background:rgba(4,12,24,.35); text-align:center;}
-  .bb-slate-stats b {display:block; color:#F4F8FF; font-family:var(--display);
-    font-size:1.65rem; line-height:1.05; font-weight:800; font-variant-numeric:tabular-nums;}
-  .bb-slate-stats b i {font-style:normal; color:#7E91AC; font-size:1rem;}
-  .bb-slate-stats small {display:block; margin-top:4px; color:#9BAAC2; font-size:.58rem;
-    font-weight:800; letter-spacing:.09em; white-space:nowrap;}
-  /* Improve scanning without turning every panel into a bright card. */
-  [data-testid="stSubheader"] {margin-top:1.15rem !important; margin-bottom:.5rem !important;}
-  [data-testid="stCaptionContainer"] {line-height:1.45;}
-  [data-testid="stExpander"] {border:1px solid rgba(148,178,224,.18) !important;
-    border-radius:14px !important; background:rgba(12,20,37,.58) !important;}
-  [data-testid="stExpander"] summary {padding:10px 13px !important; font-weight:650;}
-  [data-testid="stDataFrame"], [data-testid="stTable"] {border:1px solid var(--line);
-    border-radius:14px; overflow:hidden;}
-  [data-testid="stTextInput"] input, [data-testid="stNumberInput"] input,
-  [data-testid="stSelectbox"] [data-baseweb="select"] > div,
-  [data-testid="stMultiSelect"] [data-baseweb="select"] > div {
-    border-radius:11px !important; border-color:rgba(148,178,224,.25) !important;}
-  .stButton button, [data-testid="stPopover"] button, .stDownloadButton button {
-    transition:transform .14s ease, border-color .14s ease, filter .14s ease;}
-  .stButton button:hover, [data-testid="stPopover"] button:hover,
-  .stDownloadButton button:hover {border-color:rgba(16,232,160,.5) !important; filter:brightness(1.06);}
-  .stButton button:active {transform:translateY(1px);}
-  [data-testid="stMetric"] {background:rgba(20,32,56,.52); border:1px solid var(--line);
-    border-radius:14px; padding:12px 14px;}
-  [data-testid="stMetricLabel"] {color:var(--fog) !important; font-size:.78rem !important;}
-  [data-testid="stMetricValue"] {font-family:var(--display) !important; font-weight:800;
-    font-variant-numeric:tabular-nums;}
-  @media (max-width: 639.98px) {
-    .bb-slate-hero {align-items:stretch; flex-direction:column; gap:13px; margin:6px 0 10px;
-      padding:15px 15px 13px; border-radius:16px;}
-    .bb-slate-title {font-size:1.85rem;}
-    .bb-slate-copy p {font-size:.8rem; line-height:1.42; margin-top:6px;}
-    .bb-slate-stats {display:grid; grid-template-columns:1fr 1fr; gap:7px;}
-    .bb-slate-stats > div {min-width:0; padding:8px 9px; text-align:left;}
-    .bb-slate-stats b {font-size:1.35rem;}
-    .bb-slate-stats small {font-size:.56rem;}
-    [data-testid="stExpander"] summary {padding:9px 10px !important;}
-    [data-testid="stMetric"] {padding:9px 10px;}
+  .bb-menu-icon {color:var(--bb-accent);font-size:1.05rem;}
+  .bb-location {display:flex;flex-direction:column;min-width:0;gap:1px;line-height:1.15;}
+  .bb-context {color:var(--fog);font-size:.64rem;font-weight:800;letter-spacing:.13em;text-transform:uppercase;}
+  .bb-where {color:var(--chalk) !important;font-family:var(--display) !important;font-size:1.28rem !important;font-weight:900 !important;letter-spacing:.015em;line-height:1.05;}
+  .bb-live-indicator {width:7px;height:7px;flex:0 0 7px;margin-left:auto;border-radius:50%;background:var(--bb-accent);box-shadow:0 0 0 4px rgba(54,227,163,.09),0 0 14px rgba(54,227,163,.45);opacity:.75;}
+  .st-key-sport_nav {margin:0 0 10px !important;}
+  .st-key-sport_nav [data-testid="stButtonGroup"] {display:flex !important;flex-wrap:nowrap !important;gap:7px !important;padding:2px 1px 6px !important;overflow-x:auto !important;scrollbar-width:none;}
+  .st-key-sport_nav [data-testid="stButtonGroup"]::-webkit-scrollbar,.st-key-nav_views [data-testid="stButtonGroup"]::-webkit-scrollbar {display:none;}
+  .st-key-sport_nav [data-testid="stButtonGroup"] button {min-height:40px !important;flex:0 0 auto !important;padding:0 13px !important;border-radius:11px !important;font-size:.82rem !important;}
+  .st-key-sport_nav [data-testid="stButtonGroup"] button[aria-checked="true"],.st-key-sport_nav [data-testid="stButtonGroup"] button[data-selected="true"] {box-shadow:inset 0 -2px var(--bb-accent),0 5px 16px rgba(0,0,0,.12) !important;}
+  .st-key-nav_pages {padding:7px 9px !important;border:1px solid rgba(164,184,208,.13) !important;border-radius:16px !important;background:rgba(10,17,29,.94) !important;box-shadow:0 10px 28px rgba(0,0,0,.18);}
+  .st-key-nav_pages [data-testid="stButtonGroup"] {gap:5px !important;}
+  .st-key-nav_pages [data-testid="stButtonGroup"] button {min-height:46px !important;border-radius:11px !important;font-size:.9rem !important;font-weight:800 !important;}
+  .st-key-nav_pages [data-testid="stButtonGroup"] button[aria-checked="true"],.st-key-nav_pages [data-testid="stButtonGroup"] button[data-selected="true"] {background:rgba(54,227,163,.11) !important;box-shadow:inset 0 0 0 1px rgba(54,227,163,.23) !important;}
+  .st-key-nav_views {margin:0 0 10px !important;}
+  .st-key-nav_views [data-testid="stButtonGroup"] {display:flex !important;flex-wrap:nowrap !important;gap:6px !important;overflow-x:auto !important;padding:2px 1px 7px !important;scrollbar-width:none;}
+  .st-key-nav_views [data-testid="stButtonGroup"] button {min-height:38px !important;flex:0 0 auto !important;padding:0 12px !important;border-radius:10px !important;font-size:.82rem !important;}
+  .st-key-nav_views [data-testid="stButtonGroup"] button[aria-checked="true"],.st-key-nav_views [data-testid="stButtonGroup"] button[data-selected="true"] {background:rgba(54,227,163,.12) !important;border-color:rgba(54,227,163,.48) !important;color:#EFFFF8 !important;}
+  .st-key-phone_jumps {margin:0 0 10px !important;}
+  .st-key-phone_jumps button {min-height:40px !important;border-radius:10px !important;border:1px solid var(--line) !important;background:rgba(255,255,255,.025) !important;font-size:.82rem !important;font-weight:800 !important;}
+  .block-container > div[data-testid="stVerticalBlock"] {gap:.8rem;}
+  [data-testid="stSubheader"] {margin-top:.55rem !important;}
+  [data-testid="stMarkdownContainer"] h2 {margin-top:.85rem !important;}
+  [data-testid="stCaptionContainer"] {max-width:78ch;}
+  [data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {border-radius:17px !important;padding:13px !important;}
+  details.pl {border-radius:17px !important;}
+  [data-testid="stExpander"] summary {min-height:44px;align-items:center;}
+  [data-baseweb="select"] > div,[data-testid="stTextInput"] input,[data-testid="stNumberInput"] input,[data-testid="stDateInput"] input,[data-testid="stTextArea"] textarea {border-radius:11px !important;background:rgba(255,255,255,.035) !important;}
+  @media (min-width:1100px) {
+    .bb-topbar {margin-bottom:15px !important;}
+    .st-key-nav_pages {max-width:720px;margin:0 auto 9px !important;}
+    .st-key-nav_views [data-testid="stButtonGroup"],.st-key-sport_nav [data-testid="stButtonGroup"] {justify-content:center;}
+    .st-key-nav_top {margin-bottom:8px !important;}
   }
-  @media (prefers-reduced-motion: reduce) {
-    .stButton button, [data-testid="stPopover"] button, .stDownloadButton button {transition:none;}
-    .stButton button:active {transform:none;}
+  @media (max-width:640px) {
+    .bb-topbar {gap:9px !important;margin:2px 0 9px !important;min-height:44px;}
+    .bb-menu-open {min-height:40px !important;padding:0 11px !important;font-size:.88rem !important;}
+    .bb-context {font-size:.58rem !important;letter-spacing:.11em;}
+    .bb-where {font-size:1.18rem !important;}
+    .bb-live-indicator {width:6px;height:6px;flex-basis:6px;}
+    .st-key-nav_pages {padding:5px !important;border-radius:13px !important;}
+    .st-key-nav_pages [data-testid="stButtonGroup"] {gap:3px !important;}
+    .st-key-nav_pages [data-testid="stButtonGroup"] button {min-height:43px !important;padding:0 5px !important;font-size:.8rem !important;}
+    .st-key-nav_views [data-testid="stButtonGroup"] button {min-height:40px !important;padding:0 11px !important;}
+    [data-testid="stVerticalBlockBorderWrapper"]:has(.tk) {padding:9px !important;}
   }
+  @media (prefers-reduced-motion:reduce) {.bb-menu-open,.st-key-nav_pages button,.st-key-nav_views button {transition:none !important;}}
 
 </style>
 """
