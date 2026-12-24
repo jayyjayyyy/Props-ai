@@ -84,3 +84,27 @@ def test_no_shift_control_can_never_pass_role_promotion_gate():
     assert report["groups"]
     assert report["groups"][0]["meaningful"] is True
     assert report["groups"][0]["promotion_gate"] is False
+
+def test_promotion_confidence_weights_independent_games_not_prop_rows():
+    rows = []
+    # One game has many props, all showing a modest improvement.
+    for _ in range(20):
+        rows.append({"event": "busy-game", "outcome": 1,
+                     "base": 0.50, "adjusted": 0.52})
+    # A second independent game moves in the opposite direction.
+    rows.append({"event": "single-game", "outcome": 0,
+                 "base": 0.50, "adjusted": 0.48})
+    result = rs._event_brier_improvement(rows, "base")
+    assert result["events"] == 2
+    # Equal event weighting makes the two opposing games cancel,
+    # instead of allowing 20 correlated props to dominate one game.
+    assert abs(result["mean_pp"]) < 1e-9
+    assert result["lower_95_pp"] <= 0
+
+
+def test_single_event_cannot_supply_promotion_confidence():
+    rows = [{"event": "only-game", "outcome": 1,
+             "base": 0.50, "adjusted": 0.40}]
+    result = rs._event_brier_improvement(rows, "base")
+    assert result["events"] == 1
+    assert result["lower_95_pp"] is None
