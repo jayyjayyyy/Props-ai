@@ -4949,14 +4949,14 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         query=st.session_state.get(_search_key, ""),
         show=st.session_state.get(_filter_key, "All"),
         sort=st.session_state.get(_sort_key, "Start time"))
-    _plays_total = sum(x["plays"] for x in slate_status.values())
-    _high_total = sum(x["high"] for x in slate_status.values())
-    _pulled_total = sum(bool(x["pulled"]) for x in slate_status.values())
+    _plays_total = sum(x[2] for x in _visible)
+    _high_total = sum(x[3] for x in _visible)
+    _pulled_total = sum(bool(x[1].get("pulled")) for x in _visible)
     st.html(
-        '<div class="slate-resultbar"><span><b>{}</b> games shown · {} on slate</span>'
-        '<span><i class="play">{}</i> PLAY <i class="high">{}</i> HIGH · {}/{} pulled</span></div>'.format(
+        '<div class="slate-resultbar"><span><b>{}</b> matches · {} total games</span>'
+        '<span>In view: <i class="play">{}</i> PLAY · <i class="high">{}</i> HIGH · {}/{} pulled</span></div>'.format(
             len(_visible), total_games, _plays_total, _high_total,
-            _pulled_total, len(shown_games)))
+            _pulled_total, len(_visible)))
     if not _visible:
         st.info("No games match those filters. Try a different team or switch back to All.")
         st.button("Clear slate filters", key=f"slate_clear_{sport}",
