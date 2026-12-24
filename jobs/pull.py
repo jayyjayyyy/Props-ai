@@ -307,6 +307,27 @@ def _heartbeat_gap():
         return float("inf")  # corrupt stamp is not a healthy heartbeat
     return gap if gap >= -5 else float("inf")  # far-future stamp likewise
 
+# The pull is scheduled every 30 minutes from 13:00 to 05:30 UTC
+# (.github/workflows/pull-odds.yml), so nothing is due in between.
+QUIET_UTC = (5.5, 13.0)
+
+
+def _due_gap(gap, now):
+    """The part of the last `gap` minutes when a pull was due. The planned
+    overnight pause used to count, so every morning's first run pushed a false
+    "missed a run"."""
+    if gap is None or gap == float("inf") or gap <= 0:
+        return gap
+    start = now - timedelta(minutes=gap)
+    day = start.replace(hour=0, minute=0, second=0, microsecond=0)
+    quiet = 0.0
+    while day <= now:
+        a, b = (day + timedelta(hours=h) for h in QUIET_UTC)
+        quiet += max(0.0, (min(b, now) - max(a, start)).total_seconds() / 60)
+        day += timedelta(days=1)
+    return gap - quiet
+
+
 def only_tracked(sport, events, tracked, watch_only=None):
     """(events to pull, how many were skipped). A watch-only sport keeps only
     games on the watchlist or with a saved bet; other sports keep them all."""
@@ -456,12 +477,14 @@ def main():
         print("Missing ODDS_API_KEY / SUPABASE_URL / SUPABASE_KEY secrets — nothing to do.")
         core.notify("Odds pull did not run", "Missing ODDS_API_KEY or Supabase secrets.", tags="warning")
         return 1
-    gap = _heartbeat_gap()
-    if gap is not None and gap > 75:
-        core.notify("Odds pull missed a run",
-                    f"The last successful pull was {gap:.0f} minutes ago. The schedule is every 30 minutes.",
-                    tags="warning")
     now = datetime.now(timezone.utc)
+    gap = _due_gap(_heartbeat_gap(), now)
+    if gap is not None and gap > 75:
+        core.notify("No clean odds pull lately",
+                    "There is no readable time for the last clean pull." if gap == float("inf") else
+                    f"No pull has finished without errors for {gap:.0f} minutes of scheduled time. "
+                    "One is due every 30 minutes.",
+                    tags="warning")
     try:
         clicked, watched = watchlist.tracked_event_id_sets(core.sb)
     except Exception as e:
@@ -733,6 +756,8 @@ def main():
         prefs = ease.parse_alert_prefs(
             core.setting(ease.ALERT_SETTING_KEY),
             default_level="high" if ALERT_HIGH else "play")
+        if core.active_profile().get("id") == "justin":
+            core.cap_day_units(_alert_rows, fresh=True)  # push the stake the app will show
         hits = watchlist.pending_hits(core.sb, _watch_rows, now=now)
         ledger = load_alert_ledger()
         alert_rows = filter_unalerted(

@@ -110,7 +110,7 @@ def card_png(*, title, pick, prob, odds, book, game, when, verdict="", verdict_c
     d.text((100, top + 46), game, font=_fit(d, game, "Barlow-SemiBold", 36, 620), fill=FOG)
     verdict = "".join(ch for ch in verdict if ord(ch) < 0x2000).strip()  # emoji aren't in the font
     if units and verdict:
-        verdict += f"  {units:g}U"
+        verdict += f"  {units:g}% STAKE"
     if verdict:
         vf = FONT("BigShoulders-ExtraBold", 44)
         tw = d.textlength(verdict, font=vf)

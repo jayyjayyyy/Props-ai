@@ -83,7 +83,7 @@ def alert_line(row):
         _u = float(row.get("units"))
     except (TypeError, ValueError):
         _u = 0.0
-    units = f" · {_u:g}u" if row.get("verdict") == "PLAY" and math.isfinite(_u) and _u else ""
+    units = f" · {_u:g}% stake" if row.get("verdict") == "PLAY" and math.isfinite(_u) and _u else ""
     try:
         ev = f" · {float(row['ev']):+.1f}% EV"
     except (KeyError, TypeError, ValueError):

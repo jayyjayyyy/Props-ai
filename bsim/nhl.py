@@ -537,11 +537,13 @@ DEFAULTS = {"a0": 0.05, "a1": 0.2, "hfa": 0.06, "kShrink": 150, "toiSd": 0.13, "
 def _cat(rng, W, mask):
     """For runs where mask is set, pick a column of W (runs x players) in proportion to its weights."""
     idx = np.flatnonzero(mask)
-    Wm = W[idx]
-    c = np.cumsum(Wm, axis=1)
-    u = rng.random(len(idx)) * c[:, -1]
-    j = (c < u[:, None]).sum(axis=1)
-    return idx, np.minimum(j, W.shape[1] - 1)
+    return idx, _pick(rng, np.cumsum(W[idx], axis=1))
+
+
+def _pick(rng, c):
+    """One column per row of the running totals c, in proportion to the weights."""
+    u = rng.random(len(c)) * c[:, -1]
+    return np.minimum((c < u[:, None]).sum(axis=1), c.shape[1] - 1)
 
 
 def blowout_toi(mj, m_exp, lead, rate):
@@ -850,24 +852,22 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
     for s in sides:
         P = len(s["act"])
         ha = np.zeros((P, N), dtype=np.int64)
-        W = s["sw"]
+        C = np.cumsum(s["sw"], axis=1) if P else None      # each run's running assist weights
         for j in range(P):
             gj = s["hg"][j]
             for q in range(int(gj.max()) if P else 0):
-                has = gj > q
                 u1, u2 = rng.random(N), rng.random(N)
-                na = np.where(u1 < o["a0"], 0, np.where(u2 < o["a1"], 1, 2))
+                g_ = np.flatnonzero(gj > q)                 # only the runs where he scored
+                na = np.where(u1[g_] < o["a0"], 0, np.where(u2[g_] < o["a1"], 1, 2))
                 used = np.full(N, -1)
                 for a in range(2):
-                    want = has & (na > a)
-                    if not want.any():
+                    idx = g_[na > a]
+                    if not len(idx):
                         continue
-                    idx, x = _cat(rng, W, want)
+                    x = _pick(rng, C[idx])
                     bad = (x == j) | (x == used[idx])
                     if bad.any():
-                        idx2, x2 = _cat(rng, W, np.isin(np.arange(N), idx[bad]))
-                        x = x.copy()
-                        x[bad] = x2
+                        x[bad] = _pick(rng, C[idx[bad]])
                     ok = (x != j) & (x != used[idx])
                     np.add.at(ha, (x[ok], idx[ok]), 1)
                     used[idx[ok]] = x[ok]

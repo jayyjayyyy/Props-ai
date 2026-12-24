@@ -31,6 +31,7 @@ VERSION = 1
 OUT = ["K", "BB", "HBP", "1B", "2B", "3B", "HR", "ROE", "OUT"]
 K_, BB_, HBP_, S1, S2, S3, HR_, ROE_, OUT_ = range(9)
 HIT = {S1: 1, S2: 2, S3: 3, HR_: 4}
+_BASES = np.array([HIT.get(i, 0) for i in range(9)], dtype=np.int16)
 TABLES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mlb_tables.json")
 
 DEFAULTS = {
@@ -378,18 +379,18 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
                 dd = dst[key, m]
                 # batter's line (a late substitute's plate appearances are not his)
                 b = st[k]
-                own = (inn < sub_at[k, slot, a]).astype(np.int16)
-                np.add.at(b["PA"], (slot, a), own)
+                own = inn < sub_at[k, slot, a]
                 hit = (oc >= S1) & (oc <= HR_)
-                tb = np.select([oc == S1, oc == S2, oc == S3, oc == HR_], [1, 2, 3, 4], 0)
-                np.add.at(b["H"], (slot, a), hit.astype(np.int16) * own)
-                np.add.at(b["TB"], (slot, a), tb.astype(np.int16) * own)
-                np.add.at(b["HR"], (slot, a), (oc == HR_).astype(np.int16) * own)
-                np.add.at(b["BB"], (slot, a), (oc == BB_).astype(np.int16) * own)
-                np.add.at(b["K"], (slot, a), (oc == K_).astype(np.int16) * own)
-                np.add.at(b["1B"], (slot, a), (oc == S1).astype(np.int16) * own)
-                np.add.at(b["2B"], (slot, a), (oc == S2).astype(np.int16) * own)
-                np.add.at(b["RBI"], (slot, a), dd[:, 4].astype(np.int16) * own)
+                # each run has one batter up, so (slot, a) never repeats
+                b["PA"][slot[own], a[own]] += 1
+                on = hit & own
+                b["H"][slot[on], a[on]] += 1
+                b["TB"][slot[on], a[on]] += _BASES[oc[on]]
+                for name, code in (("HR", HR_), ("BB", BB_), ("K", K_), ("1B", S1), ("2B", S2)):
+                    on = (oc == code) & own
+                    b[name][slot[on], a[on]] += 1
+                on = (dd[:, 4] != 0) & own
+                b["RBI"][slot[on], a[on]] += dd[on, 4]
                 # pitcher's line (the starter's, while he is in)
                 p = ps[1 - k]
                 sp_now = sp_in[1 - k, a]
@@ -451,8 +452,7 @@ def _move(occ, a, d3, slot, bdest, runs_k, bst, outs, p, sp_in_def, sp_runs_def,
         home = present & (dd == 4)
         if home.any():
             who, wa = old[i, home], a[home]
-            mine = (inn < sub_k[who, wa]).astype(np.int16) if sub_k is not None else 1
-            np.add.at(bst["R"], (who, wa), mine)
+            bst["R"][who, wa] += (inn < sub_k[who, wa]) if sub_k is not None else 1
         scored += home
         outs_add += (present & (dd == 0)).astype(np.int8)
     if slot is not None:
@@ -462,8 +462,7 @@ def _move(occ, a, d3, slot, bdest, runs_k, bst, outs, p, sp_in_def, sp_runs_def,
         home = bdest == 4
         if home.any():
             who, wa = slot[home], a[home]
-            mine = (inn < sub_k[who, wa]).astype(np.int16) if sub_k is not None else 1
-            np.add.at(bst["R"], (who, wa), mine)
+            bst["R"][who, wa] += (inn < sub_k[who, wa]) if sub_k is not None else 1
         scored += home
         outs_add += (bdest == 0).astype(np.int8)
     occ[:, a] = new

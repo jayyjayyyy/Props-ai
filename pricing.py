@@ -9,6 +9,7 @@ probability every consumer (gates, Kelly, parlays, watchlist, grading,
 learning) reads. It lives here so no consumer needs its own copy that can
 drift from the others.
 """
+import functools
 import math
 from datetime import datetime, timezone
 
@@ -91,6 +92,17 @@ def fmt_odds(odds):
 
 
 def devig(prices):
+    """Fair chances for one market's prices (see _devig). A board asks for the
+    same few hundred price pairs thousands of times, so answers are kept."""
+    prices = tuple(prices)
+    try:
+        return list(_devig(prices))
+    except TypeError:            # an unhashable junk price
+        return list(_devig.__wrapped__(prices))
+
+
+@functools.lru_cache(maxsize=8192)
+def _devig(prices):
     """Power method: raise both implied probs to the power k that makes them sum to 1.
 
     Unlike splitting the vig evenly, this takes more of it from the longshot, which is

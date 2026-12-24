@@ -1116,7 +1116,6 @@ def fit_safest(rows):
     then judge it on the newest 30%: adopted only if it still picks
     SAFE_MIN_HOLD bets there and their ROI at their own prices is >= 0.
     Rows: graded Over/Under props, oldest first. Returns the rule or {}."""
-    import itertools
     xs = []
     for r in rows or []:
         if not isinstance(r, dict) or r.get("result") not in ("win", "loss") or r.get("side") not in OU_SIDES:
@@ -1135,18 +1134,30 @@ def fit_safest(rows):
     tr = [(f, y) for d, f, y in xs if d < cut]
     ho = [(f, y) for d, f, y in xs if d >= cut]
 
-    def score(rule, sample):
-        hits = [(f, y) for f, y in sample if _safe_ok(rule, f)]
+    def score(hits):
         n = len(hits)
         if not n:
             return 0, None, None
         loss = 1 - sum(y for _, y in hits) / n
         roi = sum((f["dec"] if y else -1.0) for f, y in hits) / n
         return n, loss, roi
+    keys = list(SAFE_GRID)
+
+    def rules(sample, rule, depth=0):
+        """Every rule in the grid with the bets it picks. Each setting only ever
+        removes bets, so a rule starts from what the settings before it kept
+        instead of from the whole history."""
+        if depth == len(keys):
+            yield rule, sample
+            return
+        for v in SAFE_GRID[keys[depth]]:
+            nxt = {**rule, keys[depth]: v}
+            # None / False: this setting is off, nothing to remove
+            kept = sample if v is None or v is False else [x for x in sample if _safe_ok(nxt, x[0])]
+            yield from rules(kept, nxt, depth + 1)
     best = None
-    for vals in itertools.product(*SAFE_GRID.values()):
-        rule = dict(zip(SAFE_GRID, vals))
-        n, loss, roi = score(rule, tr)
+    for rule, hits in rules(tr, {"minp": 0.0, "lean": None, "agree": False, "minprice": -math.inf, "l10": None}):
+        n, loss, roi = score(hits)
         if n < SAFE_MIN_TRAIN or roi < 0:
             continue
         if best is None or (loss, -roi) < (best[1], -best[2]):
@@ -1156,7 +1167,7 @@ def fit_safest(rows):
         SAFE_RULE.clear()
         return {}
     rule, loss, roi, n = best
-    n2, loss2, roi2 = score(rule, ho)
+    n2, loss2, roi2 = score([(f, y) for f, y in ho if _safe_ok(rule, f)])
     report.update({"rule": rule, "train": {"n": n, "loss": round(loss, 4), "roi": round(roi, 4)},
                    "holdout": {"n": n2, "loss": round(loss2, 4) if loss2 is not None else None,
                                "roi": round(roi2, 4) if roi2 is not None else None}})
@@ -2484,6 +2495,33 @@ def size_rows(rows, profile, headline_keys=None):
                     "key": "size", "label": "Stake", "status": "pass", "blocks": True,
                     "detail": f"{r['units']:g}u · same-game legs share one Kelly budget "
                               f"(max {game_cap:g}u/game, {day_cap:g}u/day)"})
+
+
+def day_limits(plays, cap, now):
+    """{pick_key: units} once one day's PLAYs share a single day cap.
+
+    size_rows runs one game at a time, so its day cap restarted with each game
+    and never bit. plays: the day's saved PLAY picks from every league
+    (pick_key, units, ev, commence_time). Games already started keep their
+    stake first (that money is committed), then the largest Kelly sizes."""
+    from pricing import instant
+    cap = _finite(cap)
+    if cap is None or cap < 0:
+        return {}
+    best = {}
+    for p in plays or []:
+        if isinstance(p, dict) and p.get("pick_key") and (_finite(p.get("units")) or 0) > 0:
+            best[p["pick_key"]] = p
+
+    def order(p):
+        at = instant(p.get("commence_time"))
+        return (at is None or at > now, -_finite(p["units"]), -(_finite(p.get("ev")) or 0.0), str(p["pick_key"]))
+    left, out = cap, {}
+    for p in sorted(best.values(), key=order):
+        u = math.floor(min(_finite(p["units"]), max(0.0, left)) * 4 + 1e-9) / 4
+        out[p["pick_key"]] = u
+        left -= u
+    return out
 
 
 def _cents(v):

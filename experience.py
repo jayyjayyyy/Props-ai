@@ -923,10 +923,10 @@ def _sent(t):
     return t if t.endswith(("…", ".", "!", "?")) else t + "."
 
 
-def bottom_line(r, unit_dollars=None):
+def bottom_line(r, stake_dollars=None):
     """One plain-English sentence: what to do with this bet and the one reason why.
 
-    PLAY  -> "Bet it: 71% to hit, and this price only needs 48%. Every check passed. 1.5 units ($15)."
+    PLAY  -> "Bet it: 71% to hit, and this price only needs 48%. Every check passed. Suggested stake: $15 (1.5% of bankroll)."
     HIGH  -> "Likely (66%), but not at this price: it needs 68%. Worth it at -150 or better."
     NO    -> "Skip: <the first check it failed>."
     PENDING -> "Wait: <the news it's waiting on>."
@@ -940,13 +940,19 @@ def bottom_line(r, unit_dollars=None):
     prob_s = f"{p:.0f}%" if p is not None else "this"
     problem = _first_problem(r)
     if v == "PLAY":
-        units = _num(r.get("units") or r.get("tier_units"))
+        # units is quarter-Kelly as a PERCENT of bankroll, never "1u" bets.
+        # stake_dollars comes from the caller (bankroll.stake_for_kelly), the
+        # same number the save form fills in.
+        pct, usd = _num(r.get("units")), _num(stake_dollars)
         stake = ""
-        if units:
-            ud = _num(unit_dollars)
-            usd = units * ud if ud else None
-            money = "" if usd is None else (f" (${usd:,.0f})" if usd >= 10 or usd == int(usd) else f" (${usd:,.2f})")
-            stake = f" {units:g} unit{'s' if units != 1 else ''}{money}."
+        if pct and usd:
+            stake = f" Suggested stake: ${usd:,.{0 if usd >= 10 or usd == int(usd) else 2}f} ({pct:g}% of bankroll)."
+        elif pct and stake_dollars is not None:
+            stake = " Your open bets already fill your daily limit, so no stake is suggested."
+        elif pct:
+            stake = f" Suggested stake: {pct:g}% of bankroll."
+        elif r.get("day_capped"):
+            stake = " Stronger plays already use today's stake limit, so no stake is suggested."
         need = f", and this price only needs {be:.0f}%" if be is not None else ""
         return f"Bet it: {prob_s} to hit{need}. Every check passed.{stake}"
     if v == "HIGH":

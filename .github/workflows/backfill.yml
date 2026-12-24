@@ -1,9 +1,13 @@
 name: Stats backfill (manual)
 on:
   workflow_dispatch:
+concurrency:
+  group: stats-backfill
+  cancel-in-progress: false
 jobs:
   backfill:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

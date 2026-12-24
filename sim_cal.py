@@ -169,18 +169,27 @@ def _old_generation(row, bp):
         return False
 
 
+# Markets the light sim read low until its VERSION 2 (Dec 24 2026): 4-5 points on NBA
+# points with a 3PM line listed, 8 on MLB hits with a Total Bases line. Only these moved.
+LIGHT_FIXED = {("NBA", m) for m in ("Points", "Pts+Reb+Ast", "Pts+Reb", "Pts+Ast")}
+LIGHT_FIXED |= {("NCAAB", m) for _s, m in LIGHT_FIXED} | {("MLB", "Hits")}
+LIGHT_MIN_V = 2
+
+
 def keep_for_sim_lean(row):
-    """False for a full-roster sim row priced by an older generation of its sport's sim.
+    """False for a sim row priced by an older generation of the sim that priced it.
 
     learn.fit_sim_lean learns how far the sim's own Over chance runs from what happened and
     moves the next sim number by that much. Learned on the old NBA/NHL sims (which ran a few
-    points Under) it would lift the fixed sims' Overs that no longer need lifting. Light-sim
-    rows are a different simulator that did not change, so they stay."""
+    points Under) it would lift the fixed sims' Overs that no longer need lifting. The light
+    sim is a different simulator: its rows stay, except the markets in LIGHT_FIXED."""
     if not isinstance(row, dict):
         return False
     bp = row.get("book_probs") if isinstance(row.get("book_probs"), dict) else {}
     if learn_mod._finite(bp.get("_meta_raw_sim_prob")) is None:
-        return True
+        if (row.get("sport"), row.get("market")) not in LIGHT_FIXED:
+            return True
+        return (learn_mod._finite(bp.get("_meta_sim_lv")) or 0) >= LIGHT_MIN_V
     return not _old_generation(row, bp)
 
 
