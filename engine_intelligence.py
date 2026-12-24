@@ -63,6 +63,29 @@ def _market_key(row):
             _number(row.get("point")) )
 
 
+def _contract_key(row):
+    return (str(row.get("sport") or "Unknown"),
+            str(row.get("event_id") or ""),
+            str(row.get("market") or "Unknown"),
+            str(row.get("selection") or "").strip().casefold(),
+            str(row.get("side") or "").strip().casefold())
+
+
+def _movement_index(snapshots):
+    indexed = defaultdict(list)
+    for row in snapshots or ():
+        if not isinstance(row, dict):
+            continue
+        when = _timestamp(row.get("taken_at"))
+        point = _number(row.get("point"))
+        key = _contract_key(row)
+        if when and point is not None and key[1] and key[3]:
+            indexed[key].append((when, point))
+    for values in indexed.values():
+        values.sort(key=lambda x: x[0])
+    return indexed
+
+
 def _snapshot_index(snapshots):
     indexed = defaultdict(list)
     for row in snapshots or ():
@@ -105,8 +128,9 @@ def _ece(pairs, bins=10):
     return error
 
 
-def _metrics(rows, snapshots):
-    pairs, profit, returns, clv = [], [], [], []
+def _metrics(rows, snapshots, movement=None):
+    pairs, profit, returns, clv, line_moves = [], [], [], [], []
+    seen_moves = set()
     games = set()
     wins = losses = pushes = 0
     miss_over = miss_under = 0
@@ -157,6 +181,13 @@ def _metrics(rows, snapshots):
             if eligible:
                 closing = eligible[-1][1]
                 clv.append(closing - initial)
+        if movement is not None and commence:
+            contract = _contract_key(row)
+            if contract not in seen_moves:
+                seen_moves.add(contract)
+                history = [v for v in movement.get(contract, ()) if v[0] < commence]
+                if len(history) >= 2:
+                    line_moves.append(history[-1][1] - history[0][1])
     n = len(pairs)
     brier = sum((p-y) ** 2 for p, y in pairs) / n if n else None
     logloss = (-sum(y * math.log(max(.005, min(.995, p)))
@@ -173,6 +204,10 @@ def _metrics(rows, snapshots):
         "roi": total_profit / len(returns) if returns else None,
         "clv_pp": sum(clv) * 100 / len(clv) if clv else None,
         "clv_n": len(clv),
+        "line_move_avg": (sum(line_moves) / len(line_moves) if line_moves else None),
+        "line_move_n": len(line_moves),
+        "line_move_up_pct": (sum(1 for v in line_moves if v > 0) / len(line_moves)
+                             if line_moves else None),
         "avg_model_sim_gap_pp": (sum(disagreement) * 100 / len(disagreement)
                                   if disagreement else None),
         "over_misses": miss_over, "under_misses": miss_under,
@@ -192,11 +227,12 @@ def analyze(outcomes, snapshots=(), sport=None, min_rows=1):
         rows = [r for r in rows if str(r.get("sport") or "").upper()
                 == str(sport).upper()]
     index = _snapshot_index(snapshots)
+    movement = _movement_index(snapshots)
     grouped = defaultdict(list)
     for row in rows:
         grouped[(str(row.get("sport") or "Unknown"),
                  str(row.get("market") or "Unknown"))].append(row)
-    overall = _metrics(rows, index)
+    overall = _metrics(rows, index, movement)
     markets = []
     component_pairs = defaultdict(list)
     for row in rows:
@@ -229,7 +265,7 @@ def analyze(outcomes, snapshots=(), sport=None, min_rows=1):
                                    -r["n"], r["sport"], r["market"],
                                    r["component"]))
     for (league, market), items in sorted(grouped.items()):
-        stats = _metrics(items, index)
+        stats = _metrics(items, index, movement)
         if stats["n"] >= min_rows:
             markets.append({"sport": league, "market": market, **stats})
     markets.sort(key=lambda r: (r["sample"] != "meaningful", -r["n"],
@@ -275,6 +311,7 @@ def line_range_report(outcomes, snapshots=(), sport=None, min_rows=25):
         grouped[(str(row.get("sport") or "Unknown"),
                  str(row.get("market") or "Unknown"))].append(row)
     index = _snapshot_index(snapshots)
+    movement = _movement_index(snapshots)
     reports = []
     for (league, market), items in grouped.items():
         points = sorted(_number(r.get("point")) for r in items)
@@ -288,7 +325,7 @@ def line_range_report(outcomes, snapshots=(), sport=None, min_rows=25):
             band = "low" if point <= q1 else "high" if point > q2 else "middle"
             bands[band].append(row)
         for band, band_rows in bands.items():
-            stats = _metrics(band_rows, index)
+            stats = _metrics(band_rows, index, movement)
             if stats["n"] >= min_rows:
                 reports.append({"sport": league, "market": market,
                                 "line_band": band, "from_line": min(
