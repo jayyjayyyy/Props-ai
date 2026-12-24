@@ -4488,8 +4488,8 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                         odds = ui_guard.text(candidate.get("best odds") or
                                              candidate.get("price"), 12)
                         st.markdown(
-                            f"- **{name}** · {pick}  \\n"
-                            f"  Edge **{edge:+.1f} pp** · EV **{ev:+.1f}% / unit** · {odds}")
+                            f"- **{name}** · {pick} · Edge **{edge:+.1f} pp** · "
+                            f"EV **{ev:+.1f}% / unit** · {odds}")
                 with right:
                     st.markdown("**Longshot Radar**")
                     if not longshots:
@@ -4505,8 +4505,8 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                         odds = ui_guard.text(candidate.get("best odds") or
                                              candidate.get("price"), 12)
                         st.markdown(
-                            f"- **{name}** · {pick}  \\n"
-                            f"  {prob:.1%} model chance · {edge:+.1f} pp edge · "
+                            f"- **{name}** · {pick} · {prob:.1%} model chance · "
+                            f"{edge:+.1f} pp edge · {ev:+.1f}% EV / unit · {odds}")
                             f"{ev:+.1f}% EV / unit · {odds}")
         st.caption("Open the game for the full breakdown: charts, every book's price, every line.")
         n_legs = ui_guard.int_slider(ui_prefs().get("parlay_legs"), 2, 6, 4)
