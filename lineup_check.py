@@ -464,6 +464,30 @@ def merge_ctx(old, new):
     return out
 
 
+def _row_team(row, ctx):
+    """The row's team as a full name, for matching the injury report.
+
+    Saved boards keep ESPN's abbreviation ("PHI") and the report says
+    "Philadelphia Eagles". An abbreviation that can't be resolved returns "",
+    which matches on the player's name alone: the report only holds this
+    game's two teams.
+    """
+    team = _side_name(row.get("team"))
+    home, away = _sides(row)
+    if not team or not home or not away:
+        return team
+    for full in (home, away):
+        if _same_team(full, team):
+            return full
+    abbrs = ctx.get("abbr") if isinstance(ctx, dict) and isinstance(ctx.get("abbr"), dict) else {}
+    for nick, short in abbrs.items():
+        if str(short or "").strip().upper() == team.upper():
+            for full in (home, away):
+                if _same_team(full, nick):
+                    return full
+    return ""
+
+
 def stamp_rows(rows, ctx, *, runs=0):
     """Copy rows, attach the fresh context, and sit anyone who is out. Does not mutate inputs."""
     ctx = ctx if isinstance(ctx, dict) else {}
@@ -483,7 +507,7 @@ def stamp_rows(rows, ctx, *, runs=0):
                 fresh[key] = copy.deepcopy(ctx.get(key))
         copied["ctx"] = fresh
         copied["lineup_posted"] = bool(lineup)
-        team = _side_name(copied.get("team"))
+        team = _row_team(copied, fresh)
         name = copied.get("selection") or copied.get("player/team") or ""
         bucket, label = classify_player(name, team, injuries, lineup)
         alert = _alert_for(bucket, label)
@@ -656,6 +680,45 @@ def _mean(arr):
         return None
 
 
+def with_game_lines(rows, board_rows, home):
+    """Rows carrying the board's total, spread and moneyline for the sim.
+
+    Explore shows player props only, so without this a reprice never sees the
+    board's own lines and leans on whatever the schedule feed lists. Inputs are
+    not changed.
+    """
+    try:
+        from bsim import engine
+        lines = engine.lines_from_rows([r for r in board_rows or [] if isinstance(r, dict)
+                                        and r.get("market") in ("Game Total", "Spread", "Moneyline")], home)
+    except Exception:
+        lines = {}
+    if not lines:
+        return list(rows or [])
+    out = []
+    for row in rows or []:
+        ctx = row.get("ctx") if isinstance(row.get("ctx"), dict) else {}
+        out.append({**row, "ctx": {**ctx, "sim_lines": lines}})
+    return out
+
+
+def _saved_weather(rows):
+    """The board's saved forecast in the shape the NFL sim reads, or None."""
+    for row in rows or []:
+        w = (row.get("ctx") or {}).get("weather") if isinstance(row.get("ctx"), dict) else None
+        if not isinstance(w, dict) or w.get("wind_mph") is None:
+            continue
+        try:
+            rain = float(w.get("precip_in") or 0) * 25.4 * 4  # an hourly rate over a 4-hour game
+            return {"wind": float(w["wind_mph"]), "gust": float(w.get("gust_mph") or w["wind_mph"]),
+                    "temp": float(w["temp_f"]) if w.get("temp_f") is not None else 40.0,
+                    "rain_mm": round(rain, 2), "precip": "rain" if rain >= 1.5 else "none",
+                    "src": "saved forecast"}
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 def reprice(sport, rows, home, away, ctx, runs=DEFAULT_RUNS, D=None):
     """Copy the rows and price them with the posted lineup and injury rules.
 
@@ -687,8 +750,26 @@ def reprice(sport, rows, home, away, ctx, runs=DEFAULT_RUNS, D=None):
             from bsim import nhl
             goalie = nhl.starters_from_context(D, g, ctx, home, away) or g.get("goalie_ids")
         L = engine.lines_from_rows(copies, home)
+        if not L:
+            L = dict(next(((r.get("ctx") or {}).get("sim_lines") for r in copies
+                           if (r.get("ctx") or {}).get("sim_lines")), None) or {})
+        extra = {}
+        if sport == "NFL":
+            wx = data.nfl_weather(g)
+            # No "src" means the forecast didn't load and a mild day was assumed.
+            if isinstance(wx, dict) and not wx.get("src"):
+                wx = _saved_weather(copies) or wx
+            if wx is not None:
+                extra["weather"] = wx
+        try:
+            # The board is priced with the saved calibration, so this has to be too.
+            import core
+            import sim_cal
+            sim_cal.load_from_setting(core.setting)
+        except Exception:
+            pass
         R = engine.run(sport, D, g, L, n=runs, out=line_out, goalie=goalie,
-                       starters=starters, benched=benched)
+                       starters=starters, benched=benched, **extra)
         ph = R.get("ph")
         pa = R.get("pa")
         if ph is not None and pa is not None:

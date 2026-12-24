@@ -107,6 +107,20 @@ def test_live_shaped_row_names_each_team_correctly():
     assert "58%" in html and "chance" in html  # no sim saved, so the ring says so
 
 
+def test_a_player_ruled_out_gets_no_chance_bars():
+    row = dict(_row("Jayson Tatum"), sim={"prob": 0.0, "void": True, "sat": True})
+    html = pm.chance_html(row, 0.0)
+    assert "Listed out" in html and "Final" not in html and "%" not in html
+
+
+def test_live_board_wording_and_opponents():
+    row = dict(_row("Jayson Tatum"), agreement="Medium")
+    assert "Medium" not in pm.chance_html(row, 60)
+    assert "5 of 6 books agree" in pm.chance_html(dict(row, agreement="5 of 6"), 60)
+    chart = pm.chart_html([{"opp": "vs SEA", "value": 70}, {"opp": "@ ARI", "value": 40}], 55.5, "Over", "Rec Yds")
+    assert ">SEA</text>" in chart and ">ARI</text>" in chart
+
+
 def test_user_text_is_escaped():
     row = dict(_row("Jayson Tatum"), selection='<img src=x onerror=1>', agreement="<b>5</b>")
     card = pm.prepare(row)

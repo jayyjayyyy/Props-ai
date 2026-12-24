@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery"))
+freshen.freshen(("teams", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -9338,12 +9338,34 @@ def _pm_seed_stars(sample):
         st.session_state["pm_stars"] = ["Jayson Tatum", "Connor McDavid"]
 
 
+def _pm_auto_lineup(event_id, pulled, rows):
+    """This game's rows with the scheduled lineup check on them, when it's newer
+    than the board. Copying a board is slow on a phone rerun, so it's kept until
+    the check or the board changes."""
+    import lineup_auto
+    entry = lineup_auto.unpack_cached(core.setting(lineup_auto.SETTING_KEY)).get(event_id)
+    if not lineup_auto.is_newer(entry, pulled):
+        return rows
+    seen = st.session_state.setdefault("pm_auto_lineup", {})
+    seen[event_id] = {k: entry.get(k) for k in ("checked_at", "changes")}
+    cache = st.session_state.setdefault("pm_auto_rows", {})
+    stamp = (entry.get("checked_at"), str(pulled), len(rows))
+    hit = cache.get(event_id)
+    if not hit or hit[0] != stamp:
+        hit = cache[event_id] = (stamp, lineup_auto.apply(rows, entry, pulled))
+        while len(cache) > 30:
+            cache.pop(next(iter(cache)))
+    return hit[1]
+
+
 def _pm_live_rows():
     """Player props already on a saved board. No new odds pull.
 
     Each league keeps its own cap, so a full NBA slate cannot hide NHL, NFL, or MLB.
     """
+    import lineup_check
     found = []
+    st.session_state["pm_auto_lineup"], games = {}, 0
     sports = [s for s in ("NBA", "NHL", "NFL", "MLB") if s in SPORTS]
     extra = st.session_state.get("sport")
     if extra in SPORTS and extra not in sports:
@@ -9361,16 +9383,25 @@ def _pm_live_rows():
             if got >= cap or not isinstance(gv, dict):
                 break
             board_ctx = gv.get("ctx") if isinstance(gv.get("ctx"), dict) else None
-            for row in ui_guard.dict_rows(gv.get("rows")):
-                if row.get("market") in TEAM_MARKETS or row.get("alt"):
-                    continue
-                if not ui_guard.text(row.get("selection"), 120):
-                    continue
+            props = [row for row in ui_guard.dict_rows(gv.get("rows"))
+                     if row.get("market") not in TEAM_MARKETS and not row.get("alt")
+                     and ui_guard.text(row.get("selection"), 120)]
+            # Context goes on first: the check adds to it.
+            props = [pm_ui.attach_board_context(row, board_ctx) for row in props[:cap - got]]
+            # A lineup reprice needs this game's total and spread, which aren't props.
+            props = lineup_check.with_game_lines(
+                props, gv.get("rows"), (gv.get("game") or {}).get("home_team"))
+            if props:
+                games += 1
+                try:
+                    props = _pm_auto_lineup(gv.get("id"), gv.get("pulled"), props)
+                except Exception as exc:
+                    core.log_fail("app.auto_lineup", exc)  # the board still shows as pulled
+            for row in props:
                 # Context lives on the board, not the row. Copy so a shared cache stays put.
-                found.append(pm_ui.attach_board_context(row, board_ctx))
+                found.append(row)
                 got += 1
-                if got >= cap:
-                    break
+    st.session_state["pm_auto_games"] = games
     return pm_ui.dedupe_rows(found)
 
 
@@ -9691,7 +9722,14 @@ def _pm_card_actions(card, sample, back="board"):
 def _pm_apply_lineup(rows):
     """Session copies from the last lineup check. Cached board rows stay put."""
     import lineup_check as lc
-    return lc.overlay_rows(rows, st.session_state.get("pm_lineup_overlay"))
+    overlay = st.session_state.get("pm_lineup_overlay")
+    # A tap on the button and the scheduled check can both cover a game: newest wins.
+    newer = {pm_ui.row_id(r): str(r.get("_lineup_at") or "") for r in rows
+             if isinstance(r, dict) and r.get("_lineup_at")}
+    if newer and isinstance(overlay, dict):
+        overlay = {rid: hit for rid, hit in overlay.items()
+                   if str(((hit or {}).get("ctx") or {}).get("feeds_at") or "") >= newer.get(rid, "")}
+    return lc.overlay_rows(rows, overlay)
 
 
 def _pm_lineup_bar(rows, sample, scope):
@@ -9703,6 +9741,17 @@ def _pm_lineup_bar(rows, sample, scope):
         clicked = st.button(
             lc.BUTTON_LABEL, key=key, width="stretch",
             help="Refresh who's starting, questionable, or out, then reprice these props.")
+        if not sample:
+            import lineup_auto
+            checks = st.session_state.get("pm_auto_lineup") or {}
+            if scope == "research":
+                eid = rows[0].get("event_id") if rows else None
+                line = lineup_auto.status_line([checks[eid]] if eid in checks else [], 1)
+            else:
+                line = lineup_auto.status_line(list(checks.values()),
+                                               int(st.session_state.get("pm_auto_games") or 0))
+            if line:
+                st.caption(line)
     if clicked:
         with st.spinner("Checking lineups and repricing props…"):
             try:

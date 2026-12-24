@@ -790,6 +790,13 @@ def main():
         print("alert/watchlist check failed:", redact(e))
         failures.append(f"alerts: {redact(e)}")  # a silent alert outage kept heartbeat green
 
+    # Lineup check for games about an hour out. The live monitor does this every
+    # 10 minutes in the evening; this covers weekday afternoons.
+    try:
+        import lineup_auto
+        print("auto lineup check:", lineup_auto.run(core, sports=[s for s in SPORTS if s in core.SPORTS]))
+    except Exception as e:
+        print("auto lineup check failed (non-fatal):", redact(e))
     # 4. Grading.
     try:
         print("graded picks:", core.grade_pending(300), "graded bets:", core.grade_bets(),

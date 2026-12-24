@@ -1846,6 +1846,12 @@ def chance_html(row, sim_prob=None, line=None, posted=True):
     number, so they leave the panel instead of being shown against a new one.
     """
     row = row if isinstance(row, dict) else {}
+    saved_sim = row.get("sim") if isinstance(row.get("sim"), dict) else {}
+    if saved_sim.get("sat"):
+        # Priced before he was ruled out, so every number here is stale.
+        return ('<section class="pm-block pm-chance"><h3>Listed out</h3>'
+                '<div class="pm-muted">These odds were set before he was ruled out, so there is no chance '
+                'to show. Most books void a prop when the player doesn\'t play.</div></section>')
     model = row.get("model") if isinstance(row.get("model"), dict) else {}
     market = row.get("market_prob") if row.get("market_prob") is not None else row.get("prob_market")
     pairs = [("Sim", as_percent(sim_prob), "cy")]
@@ -1864,7 +1870,8 @@ def chance_html(row, sim_prob=None, line=None, posted=True):
     side = str(row.get("side") or "Over").lower()
     at = fmt_line(line if line is not None else row.get("point"))
     agree = str(row.get("agreement") or "").strip()
-    if why and agree:
+    # Sample rows say "5 of 6"; live rows say High / Medium / Low.
+    if why and " of " in agree:
         why += f" {agree} books agree on the side."
     note = f'<div class="pm-muted">{esc(why)}</div>' if why else ""
     return (f'<section class="pm-block pm-chance"><div class="hd"><h3>Chance of {esc(side)} {esc(at)}</h3>'
@@ -1936,7 +1943,10 @@ def chart_html(games, line, side, market):
         base = 0 if lo <= 0 else lo
         y0, y1 = sorted((y(base), y(val)))
         lab = f"{val:.0f}" if abs(val - round(val)) < 0.05 else f"{val:.1f}"
-        opp = str(g.get("opp") or "")[:4]
+        opp = str(g.get("opp") or "").strip()
+        for lead in ("vs ", "@ "):
+            opp = opp.removeprefix(lead)
+        opp = opp[:4]
         date = str(g.get("date") or "")
         num_size, opp_size, inside = 9, 8, False
         if roomy:
