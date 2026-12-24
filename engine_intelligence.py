@@ -351,18 +351,24 @@ def failure_profile(rows):
     for row in rows or ():
         if not isinstance(row, dict):
             continue
-        result = str(row.get("result") or "").lower()
+        result = str(row.get("result") or "").strip().lower()
         if result == "push":
             out["pushes"] += 1
         elif result in ("win", "hit", "over", "loss", "miss", "under"):
             out["graded"] += 1
             if result in ("loss", "miss", "under"):
-                side = str(row.get("side") or "").lower()
+                side = str(row.get("side") or "").strip().lower()
                 if side == "over":
                     out["over_misses"] += 1
                 elif side == "under":
                     out["under_misses"] += 1
-        if probability(row.get("model_prob")) is None and probability(row.get("p_cal")) is None:
+        # Match the probability fallback order used by _metrics.
+        p = probability(row.get("model_prob"))
+        if p is None:
+            p = probability(row.get("p_cal"))
+        if p is None:
+            p = probability(row.get("prob"))
+        if p is None:
             out["missing_probability"] += 1
     return out
 
