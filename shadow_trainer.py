@@ -963,7 +963,7 @@ def board_shadow_rows(sb, now, deadline, clock=time.monotonic):
     BOARD_SHADOW_DAYS days, in the history_backtest row shape."""
     since = (now - timedelta(days=BOARD_SHADOW_DAYS)).isoformat()
     rows = _paged(sb, "props_outcomes", {
-        "select": "pick_key,sport,event_id,market,commence_time,prob,"
+        "select": "pick_key,sport,event_id,market,selection,side,point,commence_time,prob,"
                   "market_prob,result,board_pulled_at,"
                   "shadow:book_probs->>_meta_shadow_prob,"
                   "role_shift:book_probs->>_meta_role_shift",
@@ -986,6 +986,9 @@ def board_shadow_rows(sb, now, deadline, clock=time.monotonic):
                 feature = None
         out.append({
             "league": r.get("sport"), "market": r.get("market"),
+            "pick_key": r.get("pick_key"),
+            "selection": r.get("selection"), "side": r.get("side"),
+            "point": r.get("point"),
             "commence_time": r.get("commence_time"),
             "event_id": r.get("event_id"),
             "outcome": 1 if r.get("result") == "win" else 0,
@@ -1664,8 +1667,11 @@ def build_status(state, grade, board_rows=None):
         seasons = state.get("seasons", {}).get(league) or []
         graded = [{
             "league": league, "market": r.get("market"),
+            "pick_key": r.get("pick_key"),
             "commence_time": r.get("commence_time"),
             "event_id": r.get("event_id"),
+            "selection": r.get("selection") or r.get("player"),
+            "side": r.get("side"), "point": r.get("point"),
             "outcome": 1 if r["result"] == "win" else 0,
             "current_prob": r.get("current_prob"),
             "market_prob": r.get("market_prob"),
@@ -1674,11 +1680,20 @@ def build_status(state, grade, board_rows=None):
         } for r in live_rows if r.get("sport") == league]
         board = [r for r in board_rows if r.get("league") == league]
         # A board row and a highlighted pick can be the same bet; the
-        # board copy wins so one bet counts once.
-        seen = {(r.get("event_id"), r.get("market"), r.get("commence_time"),
-                 r.get("challenger_prob")) for r in board}
-        graded = board + [r for r in graded if (r.get("event_id"), r.get("market"),
-                          r.get("commence_time"), r.get("challenger_prob")) not in seen]
+        # board copy wins so one bet counts once. Include the actual
+        # selection/side/line: several players can share an event, market,
+        # timestamp, and even an identical rounded challenger probability.
+        def _bet_identity(r):
+            # pick_key is the canonical cross-table identity. Fall back to
+            # the full prop tuple for older saved shadow rows without it.
+            key = r.get("pick_key")
+            if key not in (None, ""):
+                return ("pick_key", str(key))
+            return ("prop", r.get("event_id"), r.get("market"),
+                    r.get("selection") or r.get("player"),
+                    r.get("side"), r.get("point"), r.get("commence_time"))
+        seen = {_bet_identity(r) for r in board}
+        graded = board + [r for r in graded if _bet_identity(r) not in seen]
         entry = {
             "seasons": len(seasons),
             "seasons_loaded": len(grade.get(league) or []),
