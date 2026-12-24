@@ -210,3 +210,36 @@ def test_db_size_unknown_warns_and_never_pauses():
     assert learn.default_cap("NHL", "Game Total") == learn.GUARD_CAP
     assert learn.default_cap("NHL", "Moneyline") == 0.01
     assert learn.default_cap("NHL", "Team Total") == 0.01
+
+
+
+# ---------- event-weight identities must be sport-scoped and nonblank ----------
+
+def test_group_weights_do_not_cluster_whitespace_event_ids():
+    rows = [
+        {"sport": "NBA", "market": "Points", "side": "Over",
+         "selection": "Player A", "event_id": "   "},
+        {"sport": "NBA", "market": "Points", "side": "Over",
+         "selection": "Player A", "event_id": ""},
+    ]
+    assert learn.group_weights(rows) == [1.0, 1.0]
+
+
+def test_group_weights_scope_event_ids_by_sport():
+    rows = [
+        {"sport": "NBA", "market": "Points", "side": "Over",
+         "selection": "Player A", "event_id": "123"},
+        {"sport": "NFL", "market": "Points", "side": "Over",
+         "selection": "Player A", "event_id": "123"},
+    ]
+    assert learn.group_weights(rows) == [1.0, 1.0]
+
+
+def test_group_weights_normalize_same_sport_event_and_prop_identity():
+    rows = [
+        {"sport": "NBA", "market": "Points", "side": "Over",
+         "selection": " Player A ", "event_id": " G-1 "},
+        {"sport": "nba", "market": " points ", "side": "over",
+         "selection": "player a", "event_id": "g-1"},
+    ]
+    assert learn.group_weights(rows) == [0.5, 0.5]
