@@ -194,6 +194,33 @@ def test_gate_needs_200_rows_and_beating_both():
     assert not loses_to_market["promotion_gate"]["passed"]
 
 
+def test_build_status_keeps_promotion_gates_independent_by_market():
+    # Points has enough distinct games and a real challenger win; Rebounds
+    # is deliberately thin. The large Points sample must not rescue it.
+    rows = []
+    for market, n in (("Points", 600), ("Rebounds", 100)):
+        for i in range(n):
+            y = i % 2
+            rows.append({
+                "league": "NBA", "market": market,
+                "commence_time": f"2026-01-{(i % 28) + 1:02d}T18:00:00Z",
+                "event_id": f"{market}-{i}", "outcome": y,
+                "challenger_prob": 0.99 if y else 0.01,
+                "current_prob": 0.50, "market_prob": 0.50,
+                "feature_cutoff": "2025-12-01T00:00:00Z",
+            })
+    status = st.build_status(
+        {"seasons": {"NBA": [2024, 2025]}, "shadow_picks": [],
+         "history_metrics": {}, "current": {}},
+        {"NBA": [2024, 2025]}, rows)
+    nba = status["per_league"]["NBA"]
+    assert nba["market_reports"]["Points"]["promotion_gate"]["passed"]
+    assert not nba["market_reports"]["Rebounds"]["promotion_gate"]["passed"]
+    assert nba["promotion_ready_markets"] == ["Points"]
+    assert nba["market_reports"]["Points"]["test_games"] == 600
+    assert nba["market_reports"]["Rebounds"]["test_rows"] == 100
+
+
 def test_shadow_lines_plain_english():
     assert shadow_lines(None) == []
     lines = shadow_lines({"per_league": {
