@@ -99,6 +99,20 @@ def filter_games(games, status="All"):
     return rows
 
 
+def search_games(games, query=""):
+    """Case-insensitive team search across names and abbreviations."""
+    rows = [g for g in (games or []) if isinstance(g, dict)]
+    needle = str(query or "").strip().casefold()
+    if not needle:
+        return rows
+    return [
+        g for g in rows
+        if any(needle in str(side.get(field) or "").casefold()
+               for side in (g.get("away") or {}, g.get("home") or {})
+               for field in ("name", "abbr"))
+    ]
+
+
 def filter_counts(games):
     rows = [g for g in (games or []) if isinstance(g, dict)]
     return {
