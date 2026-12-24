@@ -346,3 +346,24 @@ def test_build_status_deduplicates_exact_bets_not_same_market_teammates():
                                                live("Player B", "b")]},
                              {"NBA": []}, [board])
     assert status["per_league"]["NBA"]["graded_shadow"] == 2
+
+
+def test_board_shadow_rows_retains_exact_pick_identity():
+    from datetime import datetime, timezone
+    import time
+    now = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
+    def fake_sb(method, table, params):
+        assert method == "GET" and table == "props_outcomes"
+        assert "selection,side,point" in params["select"]
+        return [{
+            "sport": "NBA", "event_id": "game-1", "market": "Points",
+            "selection": "Player A", "side": "Over", "point": 20.5,
+            "commence_time": "2026-12-23T19:00:00Z",
+            "prob": 0.58, "market_prob": 0.55, "result": "win",
+            "shadow": "0.6123", "board_pulled_at": "2026-12-23T18:00:00Z",
+        }]
+    rows = st.board_shadow_rows(fake_sb, now, time.monotonic() + 30)
+    assert len(rows) == 1
+    assert rows[0]["selection"] == "Player A"
+    assert rows[0]["side"] == "Over"
+    assert rows[0]["point"] == 20.5
