@@ -39,7 +39,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 
 import learn as learn_mod
-from pricing import post_tip, time_key
+from pricing import instant, time_key
 
 SETTING_KEY = "sim_cal_v1"
 MIN_TRAIN_EFF = 250.0     # effective (group-weighted) rows to fit a bucket
@@ -215,6 +215,18 @@ def bucket_of(row):
     return None
 
 
+def _pre_tip_row(row):
+    """True only when both source timestamps parse and the pull predates tip.
+
+    post_tip() intentionally returns False for missing/unreadable timestamps
+    for legacy callers. A training pipeline must not interpret that as proof
+    that a row is pregame: unknown timing is excluded from calibration.
+    """
+    pulled = instant(row.get("board_pulled_at"))
+    start = instant(row.get("commence_time"))
+    return pulled is not None and start is not None and pulled < start
+
+
 def samples(rows):
     """Eligible current-sim rows in Over space, oldest first.
 
@@ -242,7 +254,7 @@ def samples(rows):
             p = _prob(r.get("sim_prob"))
         b = bucket_of(r)
         start = r.get("commence_time")
-        if p is None or not b or post_tip(r.get("board_pulled_at"), start):
+        if p is None or not b or not _pre_tip_row(r):
             continue
         y = 1.0 if r["result"] in ("win", "hit") else 0.0
         candidates.append((r, b, over_side, p, start, y))
@@ -280,7 +292,7 @@ def over_samples(rows):
             if raw_side is not None:
                 raw_over = raw_side if over_side else 1.0 - raw_side
         start = r.get("commence_time")
-        if raw_over is None or not b or post_tip(r.get("board_pulled_at"), start):
+        if raw_over is None or not b or not _pre_tip_row(r):
             continue
         y_side = 1.0 if r["result"] in ("win", "hit") else 0.0
         candidates.append((r, b, over_side, raw_over, start, y_side))
