@@ -6,6 +6,40 @@ from __future__ import annotations
 
 FILTERS = ("All", "PLAY", "HIGH", "Unpulled")
 SORTS = ("Start time", "Most PLAYs", "Most props")
+PICK_SORTS = ("Engine order", "Highest hit chance", "Best EV", "Biggest edge")
+
+
+def _number(value):
+    try:
+        number = float(value)
+        return number if number == number and abs(number) != float("inf") else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def sort_props(rows, mode="Engine order"):
+    """Presentation-only sort of already-ranked props; never changes engine rank.
+
+    Missing/malformed metrics sort last. Python's stable sort preserves the
+    engine's original order for ties and for the default Engine order view.
+    """
+    items = list(rows or [])
+    fields = {
+        "Highest hit chance": "prob",
+        "Best EV": "ev",
+        "Biggest edge": "edge_pp",
+    }
+    field = fields.get(mode)
+    if not field:
+        return items
+    return sorted(
+        items,
+        key=lambda row: (
+            _number(row.get(field)) is not None,
+            _number(row.get(field)) if _number(row.get(field)) is not None else 0,
+        ),
+        reverse=True,
+    )
 
 
 def filter_counts(games, statuses):
