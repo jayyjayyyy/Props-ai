@@ -522,9 +522,10 @@ def _opportunity_value(stats, opp_key):
         return 1.0
     keys = opp_key if isinstance(opp_key, (tuple, list)) else (opp_key,)
     values = [_num((stats or {}).get(key)) for key in keys]
-    if any(value is None for value in values):
-        return None
-    return sum(values)
+    known = [value for value in values if value is not None]
+    # Some box-score feeds omit zero-valued stat columns (e.g. no targets).
+    # Use available components, but don't turn an entirely absent row into 0.
+    return sum(known) if known else None
 
 
 def fit_player_model(league, player_rows, ref_date=None,
