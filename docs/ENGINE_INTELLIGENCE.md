@@ -17,7 +17,8 @@ The Engine Health page reads these existing tables. It does not duplicate them i
 - Stored model-check component probabilities are scored independently so weak components can be identified without changing the live blend.
 - ROI uses a one-unit flat stake only where American odds are present. Pushes and unpriced rows are excluded from the denominator.
 - Effective sample status counts distinct games, not alternate lines: fewer than 50 games is thin, 50–199 is early, and at least 200 games plus 200 predictions is meaningful.
-- Same-line CLV compares the saved market probability with the latest matching no-vig market snapshot strictly before tip. It requires the same sport, event, market, player/team, side, and line. Missing closes are omitted, never imputed.
+- Same-line CLV compares the saved market probability with the latest matching no-vig market snapshot strictly before tip.
+- Pre-game line movement compares the first and last timestamped line for the same event/player/market/side contract. It is reported in stat points and never treated as a probability adjustment. It requires the same sport, event, market, player/team, side, and line. Missing closes are omitted, never imputed.
 - Low/middle/high line bands are quantiles within each sport-market; unlike stat units are never mixed.
 - Miss review reports observed over/under misses and missing probabilities. It does not invent injury, matchup, or role explanations.
 
