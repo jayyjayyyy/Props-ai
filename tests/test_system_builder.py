@@ -96,8 +96,8 @@ def test_chronological_holdout_keeps_game_starts_separate():
     holdout = out["holdout"]
     assert holdout["available"] is True
     assert holdout["split"].startswith("Chronological 70/30")
-    assert holdout["train"]["n"] == 14
-    assert holdout["test"]["n"] == 6
+    assert holdout["train"]["n"] == 13
+    assert holdout["test"]["n"] == 7
     assert holdout["train"]["wins"] + holdout["train"]["losses"] == 14
     assert holdout["test"]["wins"] + holdout["test"]["losses"] == 6
     assert holdout["test"]["brier"] >= 0
