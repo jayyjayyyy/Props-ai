@@ -263,10 +263,16 @@ def feature_for_pick(rows, league, selection, commence_time, market=None):
 
     relevant = _MARKET_METRICS.get(league, {}).get(str(market or ""))
     cache_key = (id(rows), league, target_date)
-    base_index = _FEATURE_CACHE.get(cache_key)
-    if base_index is not None:
+    cached = _FEATURE_CACHE.get(cache_key)
+    base_index = None
+    if cached is not None and cached[0] is rows[0] and cached[1] == len(rows):
+        base_index = cached[2]
         _FEATURE_CACHE.pop(cache_key, None)
-        _FEATURE_CACHE[cache_key] = base_index
+        _FEATURE_CACHE[cache_key] = cached
+    elif cached is not None:
+        # CPython may reuse a list id after a prior board is released. The
+        # first-row identity token prevents stale cross-slate feature reuse.
+        _FEATURE_CACHE.pop(cache_key, None)
     if base_index is None:
         eligible_rows = []
         events, latest, metric_coverage = {}, {}, {}
@@ -312,7 +318,7 @@ def feature_for_pick(rows, league, selection, commence_time, market=None):
                               "change_pct": x["change_pct"]}
                              for x in signal["signals"]] if signal else []),
             }
-        _FEATURE_CACHE[cache_key] = base_index
+        _FEATURE_CACHE[cache_key] = (rows[0], len(rows), base_index)
         while len(_FEATURE_CACHE) > 4:
             _FEATURE_CACHE.pop(next(iter(_FEATURE_CACHE)))
 
