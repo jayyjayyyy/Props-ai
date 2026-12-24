@@ -115,3 +115,38 @@ def test_validation_market_tables_show_game_count_not_only_row_count():
     assert '"Games": item.get("games", 0)' in app_source
     assert 'item.get("games", 0) < 30' in app_source
     assert "intervals are clustered by game" in app_source
+
+
+def test_market_comparison_event_clusters_do_not_merge_same_kickoff_games():
+    rows = []
+    for game, event_id, sport in (
+        ("Alpha @ Beta", "shared-provider-id", "NBA"),
+        ("Gamma @ Delta", "other-id", "NBA"),
+        ("Alpha @ Beta", "shared-provider-id", "NHL"),
+    ):
+        rows.append({
+            "sport": sport, "game": game, "event_id": event_id,
+            "commence_time": "2026-12-23T19:00:00Z",
+            "_p": 0.7, "_y": 1.0, "market_prob": 0.6,
+        })
+    result = validation.market_comparison(rows)
+    # Same kickoff does not collapse distinct games; event IDs are sport-scoped.
+    assert result["n"] == 3
+    assert result["games"] == 3
+
+
+def test_event_cluster_fallback_requires_matchup_not_kickoff_alone():
+    rows = [
+        {"sport": "NBA", "game": "A @ B", "commence_time": "2026-12-23T19:00:00Z",
+         "_p": 0.7, "_y": 1.0, "market_prob": 0.6},
+        {"sport": "NBA", "game": "A @ B", "commence_time": "2026-12-23T14:00:00-05:00",
+         "_p": 0.6, "_y": 0.0, "market_prob": 0.5},
+        {"sport": "NBA", "commence_time": "2026-12-23T19:00:00Z",
+         "_p": 0.7, "_y": 1.0, "market_prob": 0.6},
+        {"sport": "NBA", "commence_time": "2026-12-23T19:00:00Z",
+         "_p": 0.7, "_y": 1.0, "market_prob": 0.6},
+    ]
+    result = validation.market_comparison(rows)
+    # First two rows are one game despite different offset spellings;
+    # the two rows with no matchup identity remain separate.
+    assert result["games"] == 3
