@@ -574,6 +574,9 @@ def bust_live(sports, espn_ids=None, session=None, row_ids=None):
         if paths and hasattr(core, "_injuries_raw"):
             core._injuries_raw.clear_matching(
                 lambda key: bool(key and key[0] and key[0][0] in paths))
+            if hasattr(core, "_roster_injuries"):
+                core._roster_injuries.clear_matching(
+                    lambda key: bool(key and key[0] and key[0][0] in paths))
         if paths and hasattr(core, "summary_context"):
             def _sum(key):
                 try:
@@ -593,7 +596,7 @@ def bust_live(sports, espn_ids=None, session=None, row_ids=None):
                     return False
                 if not any(p in url for p in paths):
                     return False
-                if "/injuries" in url or "/scoreboard" in url:
+                if "/injuries" in url or "/scoreboard" in url or url.endswith("/roster"):
                     return True
                 if "/summary" in url:
                     if not ids:
