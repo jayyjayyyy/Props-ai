@@ -4875,6 +4875,15 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         st.caption(f"Showing the first {len(shown_games)} of {total_games} "
                    "games so this page stays fast on your phone. Best "
                    "bets above still scan the full slate.")
+    matchup_query = st.text_input(
+        "Find a matchup", key=f"tonight_game_search_{sport}",
+        placeholder="Search either team…", label_visibility="collapsed")
+    if matchup_query.strip():
+        _q = matchup_query.strip().casefold()
+        shown_games = [g for g in shown_games
+                       if _q in str(g.get("away_team") or "").casefold()
+                       or _q in str(g.get("home_team") or "").casefold()]
+        st.caption(f"{len(shown_games)} matching matchup(s) · best bets above still scan the full slate.")
     look = team_look(sport, [{"commence_time": g["commence_time"]}
                              for g in shown_games])
     scores = scores_for_games(sport, shown_games)
