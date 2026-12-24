@@ -25,6 +25,18 @@ def test_slate_search_matches_either_team_case_insensitively():
     assert [x[0]["id"] for x in rows] == ["late"]
 
 
+def test_slate_filter_counts_show_games_not_raw_prop_totals():
+    counts = slate_ui.filter_counts(_games(), _status())
+    assert counts == {"All": 3, "PLAY": 1, "HIGH": 2, "Unpulled": 1}
+
+
+def test_slate_filter_counts_handle_missing_and_malformed_status_rows():
+    games = [{"id": "x"}, {"id": "y"}]
+    counts = slate_ui.filter_counts(
+        games, {"x": {"pulled": True, "plays": "bad", "high": None}})
+    assert counts == {"All": 2, "PLAY": 0, "HIGH": 0, "Unpulled": 1}
+
+
 def test_slate_filters_keep_only_requested_verdict_or_unpulled_games():
     assert [x[0]["id"] for x in slate_ui.filter_games(
         _games(), _status(), show="PLAY")] == ["late"]
