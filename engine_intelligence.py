@@ -204,20 +204,30 @@ def analyze(outcomes, snapshots=(), sport=None, min_rows=1):
         checks = row.get("model_checks")
         if y is None or not isinstance(checks, dict):
             continue
+        group = (str(row.get("sport") or "Unknown"),
+                 str(row.get("market") or "Unknown"))
         for name, value in checks.items():
             p = probability(value)
             if p is not None:
-                component_pairs[str(name)].append((p, y))
+                component_pairs[group + (str(name),)].append(
+                    (p, y, str(row.get("event_id") or "")))
     components = []
-    for name, pairs in component_pairs.items():
+    for (league, market, name), values in component_pairs.items():
+        pairs = [(p, y) for p, y, _ in values]
         wins = sum(y for _, y in pairs)
         n = len(pairs)
-        components.append({"component": name, "n": n,
+        games = len({event for _, _, event in values if event})
+        components.append({"sport": league, "market": market,
+                           "component": name, "n": n, "games": games,
+                           "sample": ("meaningful" if games >= 200 and n >= 200 else
+                                      "early" if games >= 50 and n >= 50 else "thin"),
                            "hit_rate": wins / n if n else None,
                            "hit_rate_ci95": _wilson(wins, n),
                            "brier": sum((p-y) ** 2 for p, y in pairs) / n,
                            "ece": _ece(pairs)})
-    components.sort(key=lambda r: (r["brier"], -r["n"], r["component"]))
+    components.sort(key=lambda r: (r["sample"] != "meaningful", r["brier"],
+                                   -r["n"], r["sport"], r["market"],
+                                   r["component"]))
     for (league, market), items in sorted(grouped.items()):
         stats = _metrics(items, index)
         if stats["n"] >= min_rows:
