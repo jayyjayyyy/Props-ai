@@ -8812,8 +8812,7 @@ def shadow_trainer_tab(sport):
                        int(role.get("eligible_groups") or 0)))
     st.caption("Promotion is evaluated independently by market on paired out-of-sample "
                "predictions. The event-weighted 95% lower confidence bound must be positive "
-               "against the baseline, current model, and market. A result from one market "
-               "cannot supply another market's sample size, and passing this research gate "
+               "against the baseline, current model, and market. A result from one market cannot supply another market's sample size, and passing this research gate "
                "never silently switches the live model.")
 
 
