@@ -357,7 +357,14 @@ def failure_profile(rows):
                     out["over_misses"] += 1
                 elif side == "under":
                     out["under_misses"] += 1
-        if probability(row.get("model_prob")) is None and probability(row.get("p_cal")) is None:
+        # Match the same fallback order used by _metrics so the failure
+        # profile does not label usable calibrated/legacy probabilities missing.
+        p = probability(row.get("model_prob"))
+        if p is None:
+            p = probability(row.get("p_cal"))
+        if p is None:
+            p = probability(row.get("prob"))
+        if p is None:
             out["missing_probability"] += 1
     return out
 
