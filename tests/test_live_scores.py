@@ -275,3 +275,21 @@ if __name__ == "__main__":
     test_parse_box_nba_and_nfl_groups()
     test_period_labels_and_sports_day()
     print("test_live_scores ok")
+
+
+def test_live_box_score_player_search_keeps_team_totals():
+    group = {
+        "rows": [
+            ["Jayson Tatum F", "30", "22"],
+            ["Jaylen Brown G", "28", "18"],
+            ["Bench Guy", "0:00", "0"],
+        ],
+        "totals": ["Team", "", "60"],
+    }
+    assert ls.search_box_rows(group, "tatum") == [["Jayson Tatum F", "30", "22"]]
+    assert ls.search_box_rows(group, "JAY") == [
+        ["Jayson Tatum F", "30", "22"], ["Jaylen Brown G", "28", "18"]]
+    assert ls.search_box_rows(group, "not found") == []
+    assert ls.search_box_rows(group, "") == group["rows"]
+    assert ls.search_box_rows(group, "bench") == [["Bench Guy", "0:00", "0"]]
+    assert ls.search_box_rows(None, "tatum") == []
