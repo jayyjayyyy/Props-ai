@@ -70,6 +70,29 @@ def test_player_model_opportunity_shrinkage_and_prob():
     assert st.fit_player_model("NBA", _players(4)) is None
 
 
+def test_nfl_rush_rec_uses_carries_plus_targets_as_opportunities():
+    # nflverse can omit a zero-valued stat column for a player who had no
+    # opportunities in that group; retain the known rushing opportunities.
+    assert st._opportunity_value({"carries": 10}, ("carries", "targets")) == 10
+    assert st._opportunity_value({}, ("carries", "targets")) is None
+    rows = []
+    for i in range(60):
+        rows.append({
+            "league": "NFL", "game_date": f"2025-09-{(i % 28) + 1:02d}",
+            "player_id": "rb-1", "player_key": "lead back",
+            "player_name": "Lead Back", "played": True,
+            "stats": {"carries": 10, "targets": 5,
+                      "rushing_yards": 40, "receiving_yards": 20},
+        })
+    model = st.fit_player_model("NFL", rows)
+    proj = model["Rush+Rec Yds"]["players"]["lead back"]
+    # The combined market rate is 60 yards / 15 touches = 4.0,
+    # not 12.0 yards per target; projected opportunity is also 15.
+    assert model["Rush+Rec Yds"]["prior_rate"] == 4.0
+    assert proj["opp_mu"] == 15.0
+    assert proj["mean"] < 70
+
+
 def test_walk_forward_uses_only_earlier_seasons():
     games = _games(60, 2023) + _games(60, 2024)
     players = _players(30, 2023) + _players(30, 2024)
