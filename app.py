@@ -8433,7 +8433,7 @@ def engine_health_tab(sport):
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Graded picks", f'{overall["n"]:,}', f'{overall["games"]:,} games')
     ci = overall.get("hit_rate_ci95")
-    ci_label = ("95% CI " + _pct(ci[0]) + "–" + _pct(ci[1])) if ci else "95% CI unavailable"
+    ci_label = ("95% game-adjusted CI " + _pct(ci[0]) + "–" + _pct(ci[1])) if ci else "95% game-adjusted CI unavailable"
     c2.metric("Hit rate", _pct(overall["hit_rate"]), ci_label)
     c3.metric("Brier score", _num(overall["brier"]), "Lower is better")
     c4.metric("Calibration error", _pct(overall["ece"]), "Lower is better")
@@ -8471,7 +8471,7 @@ def engine_health_tab(sport):
                 "Component": r["component"], "Picks": r["n"], "Games": r["games"],
                 "Sample": r["sample"].title(),
                 "Hit rate": _pct(r["hit_rate"]),
-                "95% hit-rate interval": (_pct(r["hit_rate_ci95"][0]) + "–" + _pct(r["hit_rate_ci95"][1])
+                "95% game-adjusted interval": (_pct(r["hit_rate_ci95"][0]) + "–" + _pct(r["hit_rate_ci95"][1])
                                           if r["hit_rate_ci95"] else "—"),
                 "Brier": _num(r["brier"]), "ECE": _pct(r["ece"]),
             } for r in report["components"]], use_container_width=True, hide_index=True)
