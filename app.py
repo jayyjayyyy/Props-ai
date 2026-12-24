@@ -8393,6 +8393,33 @@ def diamond_finder_tab(sport, min_prob):
     st.subheader("💎 Diamond Finder")
     st.caption("Overlooked plus-money props with a real price edge — not just high odds. "
                "Uses the board's shipped probability and saved odds; it does not create a new model.")
+    # Make the research layer visible without allowing it to alter live picks.
+    try:
+        _shadow_raw = core.setting("shadow_trainer")
+        _shadow_status = json.loads(_shadow_raw) if isinstance(_shadow_raw, str) else _shadow_raw
+        _shadow_status = _shadow_status if isinstance(_shadow_status, dict) else {}
+    except Exception:
+        _shadow_status = {}
+    _shadow_leagues = _shadow_status.get("per_league") if isinstance(
+        _shadow_status.get("per_league"), dict) else {}
+    _shadow = _shadow_leagues.get(sport) if isinstance(_shadow_leagues.get(sport), dict) else {}
+    with st.expander("🧠 Shadow Trainer · independent challenger research", expanded=False):
+        if _shadow:
+            _sc1, _sc2, _sc3 = st.columns(3)
+            _sc1.metric("History seasons", str(_shadow.get("seasons_loaded", 0)))
+            _sc2.metric("Shadow games graded", str(_shadow.get("graded_shadow_games", 0)))
+            _sc3.metric("Historical test rows", str(_shadow.get("history_test_rows", 0)))
+            if _shadow.get("this_season_games") is not None:
+                st.caption("Current-season feed: {} games · last refresh {}".format(
+                    _shadow.get("this_season_games"), _shadow.get("this_season_at") or "not recorded"))
+            if _shadow.get("this_season_error"):
+                st.warning("Current-season refresh issue: {}".format(
+                    _esc(str(_shadow["this_season_error"]))))
+        else:
+            st.caption("No league-specific shadow report is available yet. The challenger remains "
+                       "separate from live probabilities while it gathers evidence.")
+        st.caption("Shadow results are research only. A challenger must beat the live model and "
+                   "market out of sample before any production change is considered.")
     boards = boards_cached(sport, limit=30)
     boards = boards if isinstance(boards, dict) else {}
     rows = []
