@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -132,6 +132,7 @@ import appearance  # noqa: E402
 import demo_board  # noqa: E402
 import ui_propsmadness as pm_ui  # noqa: E402
 import prop_slider  # noqa: E402
+import diamond_finder  # noqa: E402
 import polymarket_combos  # noqa: E402
 import prop_chat  # noqa: E402
 for _mod in (ui_auth, ui_panels, demo_board):
@@ -8387,6 +8388,109 @@ def sim_game(sport, D):
                             f"{median:g} (calibrated on past seasons' stat lines)")
 
 
+def diamond_finder_tab(sport, min_prob):
+    """Find overlooked longshots from saved boards without spending odds credits."""
+    st.subheader("💎 Diamond Finder")
+    st.caption("Overlooked plus-money props with a real price edge — not just high odds. "
+               "Uses the board's shipped probability and saved odds; it does not create a new model.")
+    # Make the research layer visible without allowing it to alter live picks.
+    try:
+        _shadow_raw = core.setting("shadow_trainer")
+        _shadow_status = json.loads(_shadow_raw) if isinstance(_shadow_raw, str) else _shadow_raw
+        _shadow_status = _shadow_status if isinstance(_shadow_status, dict) else {}
+    except Exception:
+        _shadow_status = {}
+    _shadow_leagues = _shadow_status.get("per_league") if isinstance(
+        _shadow_status.get("per_league"), dict) else {}
+    _shadow = _shadow_leagues.get(sport) if isinstance(_shadow_leagues.get(sport), dict) else {}
+    with st.expander("🧠 Shadow Trainer · independent challenger research", expanded=False):
+        if _shadow:
+            _sc1, _sc2, _sc3 = st.columns(3)
+            _sc1.metric("History seasons", str(_shadow.get("seasons_loaded", 0)))
+            _sc2.metric("Shadow games graded", str(_shadow.get("graded_shadow_games", 0)))
+            _sc3.metric("Historical test rows", str(_shadow.get("history_test_rows", 0)))
+            if _shadow.get("this_season_games") is not None:
+                st.caption("Current-season feed: {} games · last refresh {}".format(
+                    _shadow.get("this_season_games"), _shadow.get("this_season_at") or "not recorded"))
+            if _shadow.get("this_season_error"):
+                st.warning("Current-season refresh issue: {}".format(
+                    _esc(str(_shadow["this_season_error"]))))
+        else:
+            st.caption("No league-specific shadow report is available yet. The challenger remains "
+                       "separate from live probabilities while it gathers evidence.")
+        st.caption("Shadow results are research only. A challenger must beat the live model and "
+                   "market out of sample before any production change is considered.")
+    boards = boards_cached(sport, limit=30)
+    boards = boards if isinstance(boards, dict) else {}
+    rows = []
+    for gv in boards.values():
+        if not isinstance(gv, dict):
+            continue
+        game = gv.get("game") if isinstance(gv.get("game"), dict) else {}
+        age = board_age_min(gv)
+        judged = rejudge(gv, min_prob)
+        judged = judged if isinstance(judged, dict) else {}
+        for raw in ui_guard.dict_rows(judged.get("rows")):
+            row = dict(raw)
+            row["_diamond_game"] = (
+                f"{game.get('away_team', 'Away')} @ {game.get('home_team', 'Home')}"
+                if game else "Saved game")
+            row["_diamond_age"] = age
+            rows.append(row)
+    if not rows:
+        st.info("No saved prop boards for this league yet. Open Upcoming, pull the slate, "
+                "then return here. Diamond Finder reads saved boards and uses no extra odds credits.")
+        return
+
+    sort_key = f"diamond_sort_{sport}"
+    sort_opts = ["Best value", "Most likely"]
+    ui_guard.repair_choice_state(st.session_state, sort_key, sort_opts, sort_opts[0])
+    sort_label = st.segmented_control("Rank candidates", sort_opts, key=sort_key,
+                                      label_visibility="collapsed")
+    candidates = diamond_finder.rank_candidates(
+        rows,
+        sort_by="probability" if sort_label == "Most likely" else "value")
+    st.caption(f"{len(candidates)} qualifying longshot candidates from {len(rows)} saved prop rows. "
+               "Candidates require plus-money odds, a model edge, and positive expected value.")
+    if not candidates:
+        st.markdown(ui_panels.empty_html(
+            "No diamonds on this board",
+            "No saved prop currently clears the value and price checks. That is a valid result — "
+            "we won't manufacture longshots to fill the page."),
+            unsafe_allow_html=True)
+        return
+
+    for item in candidates[:30]:
+        r = item["row"]
+        player = r.get("selection") or r.get("player") or "Player"
+        market = r.get("market") or "Prop"
+        point = r.get("point")
+        line = f" · {point:g}" if isinstance(point, (int, float)) else ""
+        age = r.get("_diamond_age")
+        stale = age is None or age > 60
+        book = r.get("book") or r.get("best_book") or "listed book"
+        with st.container(border=True):
+            st.markdown(f"**{_esc(str(player))} · {_esc(str(market))}{_esc(line)}**")
+            st.caption(f"{_esc(str(r.get('_diamond_game') or 'Saved game'))} · "
+                       f"{_esc(str(r.get('side') or 'Over'))} · {item['odds_label']} at {_esc(str(book))} · "
+                       + (f"board {age_words(age)} old" if age is not None else "board age unknown"))
+            if stale:
+                st.warning("Stale or unknown board age — verify current availability and price before relying on this.")
+            a, b, c = st.columns(3)
+            a.metric("Model chance", f"{item['probability']:.1%}")
+            b.metric("Price break-even", f"{item['listed_implied']:.1%}")
+            c.metric("Model edge", f"{item['edge_pp']:+.1f} pp")
+            st.markdown(f"**Estimated EV:** {item['ev_pct']:+.1f}% per unit staked · "
+                        f"**{item['tier']}**")
+            st.caption(diamond_finder.explain(item))
+            if item["evidence_checks"]:
+                st.caption(f"{item['evidence_checks']} non-trial model checks have usable probabilities.")
+            else:
+                st.caption("No separate model-check sample count is available; treat this as a price-screen candidate, not a validated edge.")
+    st.caption("Price-implied break-even includes sportsbook vig. EV is a model estimate, not a guaranteed return. "
+               "Longshots lose more often; use the current line and price, not the saved snapshot, when deciding.")
+
+
 def sim_tab(sport):
     _load_bsim()
     st.subheader(f"🎲 {sport} game simulator" if sport in SIM_SPORTS else "🎲 Game simulator")
@@ -10629,6 +10733,7 @@ def show_sport_nav(section):
         "🎯 Close shots",
         "🎰 Parlay",
         "🔍 Scan",
+        "💎 Diamond Finder",
         "🧮 Check a prop",
         "🧾 Analyze a bet",
         "🎲 Sim",
@@ -10641,13 +10746,13 @@ def show_sport_nav(section):
 PAGES = {
     "🏟️ Games": ["🧭 Explore", "🏟️ Tonight", "📺 Live", "🎯 Close shots"],
     "🎟️ My bets": ["⭐ Favorites", "📊 Tracker", "🎰 Parlay", "📡 Live bets", "🏁 Recap", "📈 Record"],
-    "🧰 Tools": ["🔍 Scan", "🧮 Check a prop", "🧾 Analyze a bet", "🧪 Systems", "🎲 Sim"],
+    "🧰 Tools": ["🔍 Scan", "💎 Diamond Finder", "🧮 Check a prop", "🧾 Analyze a bet", "🧪 Systems", "🎲 Sim"],
     "⚙️": ["⚙️ Settings"],
 }
 VIEW_LABEL = {"🧭 Explore": "Explore", "🏟️ Tonight": "Upcoming", "📺 Live": "Live & final",
               "🎯 Close shots": "Close calls", "⭐ Favorites": "Favorites", "📊 Tracker": "Tracker",
               "🎰 Parlay": "Slip & parlay", "📡 Live bets": "Live bets", "🏁 Recap": "Recap",
-              "📈 Record": "Record", "🔍 Scan": "Scan", "🧮 Check a prop": "Check a prop",
+              "📈 Record": "Record", "🔍 Scan": "Scan", "💎 Diamond Finder": "Diamond Finder", "🧮 Check a prop": "Check a prop",
               "🧾 Analyze a bet": "Analyze a bet", "🧪 Systems": "Systems", "🎲 Sim": "Sim", "⚙️ Settings": "Settings"}
 PAGE_LABEL = {"🏟️ Games": "Games", "🎟️ My bets": "My bets", "🧰 Tools": "Tools", "⚙️": "Settings"}
 SECTIONS = [v for vs in PAGES.values() for v in vs]
@@ -10773,6 +10878,8 @@ elif section == "🧾 Analyze a bet":
     analyze_tab(sport)
 elif section == "🧮 Check a prop":
     check_tab(sport)
+elif section == "💎 Diamond Finder":
+    diamond_finder_tab(sport, min_prob)
 elif section == "🔍 Scan":
     pools[(sport, "scan")] = ui_guard.render_rows(
         scan_tab(sport, max_games, min_prob, min_ev, sharp, exchanges,
