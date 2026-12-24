@@ -59,8 +59,10 @@ def seasons(today=None):
     return nfl, end
 
 
-def _fetch(url, ttl, binary=False):
-    """GET with a disk cache, so a rerun or a second user doesn't download 30 MB again."""
+def _fetch(url, ttl, binary=False, max_stale=None):
+    """GET with a disk cache, so a rerun or a second user doesn't download 30 MB again.
+    max_stale (seconds): how old a cached copy may be when the download fails;
+    None keeps any age (box-score files)."""
     os.makedirs(CACHE, exist_ok=True)
     path = os.path.join(CACHE, hashlib.md5(url.encode()).hexdigest())
     if os.path.exists(path) and time.time() - os.path.getmtime(path) < ttl:
@@ -71,8 +73,9 @@ def _fetch(url, ttl, binary=False):
         r.raise_for_status()
         txt = r.text
     except Exception:
-        if os.path.exists(path):          # stale beats nothing
-            with open(path, "r", encoding="utf-8") as f:
+        if os.path.exists(path) and (max_stale is None
+                                     or time.time() - os.path.getmtime(path) < max_stale):
+            with open(path, "r", encoding="utf-8") as f:   # stale beats nothing
                 return f.read()
         raise
     tmp = path + ".tmp"
@@ -92,7 +95,9 @@ def _try(url, ttl):
 def _injuries(sport):
     """ESPN's injury report: {name key: (status, comment)}."""
     try:
-        j = json.loads(_fetch(ESPN_INJ.format(path=ESPN_PATH[sport]), INJ_TTL))
+        # A days-old report is worse than none: past 2 hours the fallback below
+        # ("couldn't load the report") applies instead (Dec 24 2026 review).
+        j = json.loads(_fetch(ESPN_INJ.format(path=ESPN_PATH[sport]), INJ_TTL, max_stale=2 * 3600))
     except Exception:
         return None
     if not isinstance(j, dict):     # an odd reply from ESPN: no injury report, not a failed Sim tab

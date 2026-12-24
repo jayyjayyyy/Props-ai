@@ -118,19 +118,37 @@ def _wilson(wins, n, z=1.96):
     return (max(0.0, center - margin), min(1.0, center + margin))
 
 
-def _effective_n(cluster_ids):
-    """Kish effective sample size when multiple observations share a game.
+def _effective_n(cluster_ids, outcomes=None):
+    """Effective sample size when several observations share a game.
 
-    Rows without an event id are treated as independent observations. This is
-    a conservative descriptive adjustment, not a full cluster bootstrap.
+    With outcomes (0/1, same order): cluster-robust (CR1) variance of the hit
+    rate, n_eff = p(1-p) / var, capped at n. Without them: Kish n^2 / sum(m^2),
+    which assumes every prop in a game lands the same way, so 13,916 independent
+    picks over 500 games read as 232 and the interval was ~8x too wide
+    (Dec 24 2026 review). Rows without an event id are their own cluster.
     """
+    keys = [cid if cid else ("__row__", i) for i, cid in enumerate(cluster_ids)]
+    n = len(keys)
+    if not n:
+        return 0.0
+    if outcomes is not None and len(outcomes) == n:
+        p = sum(outcomes) / n
+        if 0 < p < 1:
+            resid = defaultdict(float)
+            for k, y in zip(keys, outcomes):
+                resid[k] += y - p
+            G = len(resid)
+            if G > 1:
+                var = sum(r * r for r in resid.values()) / (n * n) * G / (G - 1)
+                if var > 0:
+                    return min(float(n), max(1.0, p * (1 - p) / var))
+        # all wins or all losses: no spread to read the clustering from, so
+        # keep the conservative Kish figure below
     counts = defaultdict(int)
-    for index, cluster_id in enumerate(cluster_ids):
-        key = cluster_id if cluster_id else ("__row__", index)
-        counts[key] += 1
-    total = sum(counts.values())
-    squared = sum(count * count for count in counts.values())
-    return (total * total / squared) if squared else 0.0
+    for k in keys:
+        counts[k] += 1
+    squared = sum(c * c for c in counts.values())
+    return (n * n / squared) if squared else 0.0
 
 
 def _ece(pairs, bins=10):
@@ -214,7 +232,7 @@ def _metrics(rows, snapshots, movement=None):
                 if len(history) >= 2:
                     line_moves.append(history[-1][1] - history[0][1])
     n = len(pairs)
-    effective_n = _effective_n(cluster_ids)
+    effective_n = _effective_n(cluster_ids, [y for _, y in pairs])
     hit_rate = wins / n if n else None
     brier = sum((p-y) ** 2 for p, y in pairs) / n if n else None
     logloss = (-sum(y * math.log(max(.005, min(.995, p)))
@@ -285,7 +303,7 @@ def analyze(outcomes, snapshots=(), sport=None, min_rows=1):
         event_ids = [(league, event) if event else None
                      for _, _, event in values]
         games = len({event for _, _, event in values if event})
-        effective_n = _effective_n(event_ids)
+        effective_n = _effective_n(event_ids, [y for _, y in pairs])
         components.append({"sport": league, "market": market,
                            "component": name, "n": n, "games": games,
                            "effective_n": effective_n,

@@ -103,6 +103,16 @@ def _same_team(a, b):
             return True
         if len(bb.split()) == 1 and bb in a_keys:
             return True
+        # Same nickname and one city written as the other's initials:
+        # "NY Knicks" / "New York Knicks", "OKC Thunder", "GS Warriors".
+        wa, wb = aa.split(), bb.split()
+        if len(wa) >= 2 and len(wb) >= 2 and wa[-1] == wb[-1]:
+            ca, cb = wa[:-1], wb[:-1]
+            ini = lambda ws: "".join(w[0] for w in ws)
+            extra = {"oklahoma city": {"okc"}, "golden state": {"gsw"}, "new orleans": {"nola"}}
+            short = lambda x, full: x == ini(full) or x in extra.get(" ".join(full), ())
+            if (len(ca) == 1 and short(ca[0], cb)) or (len(cb) == 1 and short(cb[0], ca)):
+                return True
         return False
     except Exception:
         return False

@@ -383,7 +383,10 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
     sides = [{"t": g["home"], "o": g["away"], "home": 1}, {"t": g["away"], "o": g["home"], "home": 0}]
     for s in sides:
         T, O = D["teams"][s["t"]], D["teams"][s["o"]]
-        roster = [p for p in D["players"].get(s["t"], []) if p["missed"] <= 6]
+        # A long absence drops a player, unless the posted lineup has him active
+        # (out[id] is False): his first game back was never simulated before.
+        roster = [p for p in D["players"].get(s["t"], [])
+                  if p["missed"] <= 6 or out.get(p["id"]) is False]
         s["act"] = [p for p in roster if not is_out(p)]
         prod = lambda p: p["min"] * (p["rate"]["pts"] + 0.5 * p["rate"]["reb"] + 0.7 * p["rate"]["ast"])
         fresh = [p for p in roster if p["missed"] <= o["freshN"]]
@@ -563,6 +566,10 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
         x = x - (blow > 0) * (mexp > 26) * (o["blow"] * blow * (mexp - 20) / 15)
         # Rotation players do not gain minutes in blowouts; only a thin garbage-time bump.
         x = x + (blow > 0) * (mexp < 16) * (o["benchBlow"] * blow * 0.5)
+        # ...but not to a player who sat that night (the bump came after the sit mask)
+        for j, on_ in enumerate(played):
+            if on_ is not None:
+                x[j] = np.where(on_, x[j], 0.0)
         ex = rng.random((P, N)) < o["exitP"]
         x = np.where(ex, x * rng.random((P, N)), x)
         mm = np.maximum(0, x)
