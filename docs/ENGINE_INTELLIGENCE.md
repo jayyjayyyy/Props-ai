@@ -57,3 +57,41 @@ probability, rating, recommendation, stake, or alert reads the role snapshot
 or adjusted shadow probability. A passing report is only evidence for a
 separate review; explicit approval and independent validation are still
 required before any production change.
+
+
+## Price-aware value and long-shot discovery
+
+The pure `value_discovery.py` helper evaluates a candidate only when its model
+probability and executable American price are valid. It reports the price's
+break-even probability and expected net return per one-unit stake. A market
+edge is reported only when the caller supplies a same-contract, no-vig market
+probability; candidates without that comparison are not admitted to the value
+ranking. Long-shot value is a separate label for positive-odds candidates with
+model probability at or below 35%, positive expected value, and positive
+no-vig market edge. It is not a hit-rate ranking or a promise of profitability.
+
+A caller may supply a conservative lower probability bound from a validated
+uncertainty model; the helper reports its implied conservative expected value
+without manufacturing a confidence interval. Missing, stale, malformed, or
+non-comparable prices/probabilities are omitted rather than guessed. This
+helper is research/presentation-only and does not alter production probabilities,
+existing five gates, verdicts, stakes, or parlay selection.
+
+## Opportunity-first challenger
+
+The history-trained Shadow Trainer already models player opportunity before
+per-opportunity production (minutes, time on ice, targets/carries/attempts,
+plate appearances or batters faced), with league-prior shrinkage and
+walk-forward grading. This is the preferred research path for opportunity
+intelligence. Keep it shadow-only until it beats the shipped model and
+same-contract market on identical, time-ordered, event-blocked test rows.
+
+## Model tournament and promotion
+
+Compare the production model, history-trained challenger, role-shift challenger,
+and market baseline on identical held-out events. Report Brier score, log loss,
+calibration error, distinct-game sample size, and market-relative performance.
+Do not promote on hit rate or ROI alone, and do not tune thresholds on the test
+fold. A challenger remains research-only until the existing promotion criteria
+and explicit approval are satisfied. Paid feeds are optional inputs, not a
+substitute for point-in-time timestamps, source reconciliation, and validation.
