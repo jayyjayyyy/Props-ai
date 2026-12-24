@@ -4985,7 +4985,10 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             len(_visible), total_games, _plays_total, _high_total,
             _pulled_total, len(_visible)))
     if not _visible:
-        st.info("No games match these filters. Choose All or reset the search and filters.")
+        if matchup_query.strip() and not shown_games:
+            st.info("No matchups found. Try a shorter team name or clear the search.")
+        else:
+            st.info("No games match these filters. Choose All or reset the search and filters.")
         st.button("Clear search & filters", key=f"slate_clear_{sport}",
                   width="stretch", on_click=clear_slate_filters, args=(sport,))
     look = team_look(sport, [{"commence_time": g["commence_time"]}
