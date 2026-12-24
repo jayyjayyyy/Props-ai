@@ -284,3 +284,30 @@ def test_board_shadow_rows_preserves_timestamped_role_feature():
     assert rows[0]["challenger_prob"] == 0.59
     assert rows[0]["role_shift"]["direction"] == "up"
     assert rows[0]["role_shift"]["feature_cutoff"] == "2026-12-21"
+
+
+
+def test_role_shift_archive_read_is_bounded_and_filters_to_saved_features():
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
+    feature = {
+        "v": 1, "eligible": True, "direction": "up",
+        "feature_cutoff": "2026-12-21", "strength_pct": 22.0,
+        "games_seen": 9, "signals": [],
+    }
+    seen = {}
+
+    def sb(method, table, params=None, json=None, prefer=None):
+        seen.update(params or {})
+        return [{
+            "sport": "NBA", "event_id": "e1", "market": "Points",
+            "commence_time": "2026-12-22T23:00:00+00:00",
+            "prob": 0.55, "market_prob": 0.52, "result": "loss",
+            "shadow": "0.57", "role_shift": json_module.dumps(feature),
+        }]
+
+    import json as json_module
+    rows = st.role_shift_board_rows(sb, now, 1000)
+    assert rows[0]["role_shift"]["direction"] == "up"
+    assert seen["book_probs->>_meta_role_shift"] == "not.is.null"
+    assert "gte." in seen["commence_time"]
