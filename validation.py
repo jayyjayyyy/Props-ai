@@ -107,15 +107,24 @@ def _finite_prob_y(y):
     return y in (0.0, 1.0)
 
 
-def metrics(pairs):
-    """pairs: [(p, y)]. Reliability/ECE/log-loss/Brier."""
-    clean = []
-    for pair in pairs or []:
+def metrics(pairs, groups=None):
+    """Reliability/ECE/log-loss/Brier; optionally cluster CIs by event.
+
+    Point estimates remain row-weighted for compatibility. When event
+    groups are supplied, uncertainty intervals use event-level means so
+    multiple player props/alternate lines from one game are not independent.
+    """
+    clean, clean_groups = [], []
+    supplied_groups = list(groups) if groups is not None else None
+    for i, pair in enumerate(pairs or []):
         if not isinstance(pair, (tuple, list)) or len(pair) < 2:
             continue
         p, y = _finite_prob(pair[0]), pair[1]
         if p is not None and _finite_prob_y(y):
             clean.append((min(0.995, max(0.005, p)), float(y)))
+            if supplied_groups is not None:
+                clean_groups.append(supplied_groups[i] if i < len(supplied_groups)
+                                    else ("__row__", i))
     pairs = clean
     n = len(pairs)
     if not n:
@@ -137,29 +146,41 @@ def metrics(pairs):
     br = sum((p - y) ** 2 for p, y in pairs) / n
     pred = sum(p for p, _ in pairs) / n
     actual = sum(y for _, y in pairs) / n
-    # 95% CIs: Wilson for hit rate, normal approx on per-row terms for
-    # Brier and the calibration gap (actual - predicted). Rows from one
-    # game are correlated, so treat widths as a floor, not exact.
     z = 1.96
-    den = 1 + z * z / n
-    centre = (actual + z * z / (2 * n)) / den
-    half = z * math.sqrt(actual * (1 - actual) / n + z * z / (4 * n * n)) / den
-    def _ci(vals):
+    def _ci(vals, lower, upper):
+        if groups is not None:
+            ci, _count = _cluster_mean_ci(vals, clean_groups)
+            if ci is None:
+                return None
+            return [round(max(lower, ci[0]), 4),
+                    round(min(upper, ci[1]), 4)]
         if n < 2:
             return None
         mean = sum(vals) / n
         se = math.sqrt(sum((v - mean) ** 2 for v in vals) / (n - 1) / n)
-        return [round(max(-1.0, mean - z * se), 4),
-                round(min(1.0, mean + z * se), 4)]
+        return [round(max(lower, mean - z * se), 4),
+                round(min(upper, mean + z * se), 4)]
+    if groups is not None:
+        # Keep the clustered Wald interval symmetric around the same
+        # row-weighted estimand reported above. Clipping at 0/1 would shift
+        # its midpoint for highly imbalanced outcomes and unequal game sizes.
+        actual_ci = _ci([y for _, y in pairs], float("-inf"), float("inf"))
+        ci_unit = "game"
+    else:
+        den = 1 + z * z / n
+        centre = (actual + z * z / (2 * n)) / den
+        half = z * math.sqrt(actual * (1 - actual) / n + z * z / (4 * n * n)) / den
+        actual_ci = [round(max(0.0, centre - half), 4),
+                     round(min(1.0, centre + half), 4)]
+        ci_unit = "row"
     return {"n": n, "ece": round(ece, 4), "log_loss": round(ll, 4),
             "brier": round(br, 4), "reliability": bins,
             "predicted": round(pred, 4), "actual": round(actual, 4),
             "gap": round(actual - pred, 4),
-            "actual_ci95": [round(max(0.0, centre - half), 4),
-                            round(min(1.0, centre + half), 4)],
-            "gap_ci95": _ci([y - p for p, y in pairs]),
-            "brier_ci95": ([max(0.0, c[0]), min(1.0, c[1])]
-                           if (c := _ci([(p - y) ** 2 for p, y in pairs])) else None)}
+            "actual_ci95": actual_ci,
+            "gap_ci95": _ci([y - p for p, y in pairs], -1.0, 1.0),
+            "brier_ci95": _ci([(p - y) ** 2 for p, y in pairs], 0.0, 1.0),
+            "ci_unit": ci_unit}
 
 
 def edge_realization(rows, min_n=100):
@@ -215,15 +236,27 @@ def _mean_ci(values):
 
 
 def _cluster_mean_ci(values, groups):
-    """95% CI over event-level mean differences, not correlated prop rows."""
+    """Cluster-robust 95% CI centered on the row-weighted point estimate.
+
+    The sandwich variance sums within-event residual totals, preserving the
+    reported row-weighted estimand while treating each game as independent.
+    """
     buckets = defaultdict(list)
     for i, (value, group) in enumerate(zip(values or [], groups or [])):
         if not isinstance(value, (int, float)) or not math.isfinite(value):
             continue
         key = group if group not in (None, "") else ("__row__", i)
         buckets[key].append(float(value))
-    means = [sum(xs) / len(xs) for xs in buckets.values() if xs]
-    return _mean_ci(means), len(means)
+    clean = [value for bucket in buckets.values() for value in bucket]
+    n, games = len(clean), len(buckets)
+    if n == 0 or games < 2:
+        return None, games
+    mean = sum(clean) / n
+    cluster_sums = [sum(value - mean for value in bucket)
+                    for bucket in buckets.values()]
+    variance = (games / (games - 1)) * sum(x * x for x in cluster_sums) / (n * n)
+    half = 1.96 * math.sqrt(max(0.0, variance))
+    return [round(mean - half, 4), round(mean + half, 4)], games
 
 
 def market_comparison(rows):
@@ -256,11 +289,11 @@ def market_comparison(rows):
                 "delta_log_loss": None, "delta_brier": None,
                 "delta_log_loss_ci95": None, "delta_brier_ci95": None,
                 "ci_unit": "game", "evidence": "no paired market prices"}
-    app = metrics([(x[0], x[2]) for x in pairs])
-    market = metrics([(x[1], x[2]) for x in pairs])
+    groups = [x[5] for x in pairs]
+    app = metrics([(x[0], x[2]) for x in pairs], groups)
+    market = metrics([(x[1], x[2]) for x in pairs], groups)
     delta_ll = sum(x[3] for x in pairs) / len(pairs)
     delta_br = sum(x[4] for x in pairs) / len(pairs)
-    groups = [x[5] for x in pairs]
     ll_ci, games = _cluster_mean_ci([x[3] for x in pairs], groups)
     br_ci, _ = _cluster_mean_ci([x[4] for x in pairs], groups)
     evidence = "inconclusive"
@@ -277,8 +310,12 @@ def market_comparison(rows):
 def _group_metrics(rows, key_fn):
     groups = defaultdict(list)
     for r in rows:
-        groups[key_fn(r)].append((r["_p"], r["_y"]))
-    return {str(k): metrics(v) for k, v in sorted(groups.items(), key=lambda kv: str(kv[0]))}
+        groups[key_fn(r)].append(r)
+    return {
+        str(k): metrics([(r["_p"], r["_y"]) for r in grouped],
+                        [_event_group_key(r, i) for i, r in enumerate(grouped)])
+        for k, grouped in sorted(groups.items(), key=lambda kv: str(kv[0]))
+    }
 
 
 def _by(rows, key_fn):
@@ -365,7 +402,8 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
                     continue
                 learn_mod.fit(train)
                 fold_pairs = []
-                for r in test:
+                fold_groups = []
+                for row_index, r in enumerate(test):
                     p = r["_p"]
                     mp = _finite_prob(r.get("model_prob"))
                     mk = _finite_prob(r.get("market_prob"))
@@ -379,8 +417,10 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
                     rr = {**r, "_p": p}
                     scored.append(rr)
                     fold_pairs.append((p, r["_y"]))
+                    fold_groups.append(_event_group_key(r, row_index))
                 fold_reports.append({"fold": i + 1, "train_n": len(train),
-                                     "test_n": len(test), **metrics(fold_pairs)})
+                                     "test_n": len(test),
+                                     **metrics(fold_pairs, fold_groups)})
         finally:
             (learn_mod.STATE["models"], learn_mod.STATE["sport_models"],
              learn_mod.STATE["global_model"],
@@ -412,9 +452,11 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
         "frozen_events": len({_event_group_key(r, i)
                               for i, r in enumerate(frozen)}),
         "frozen_split": "event-blocked",
-        "frozen": metrics([(r["_p"], r["_y"]) for r in frozen]),
+        "frozen": metrics([(r["_p"], r["_y"]) for r in frozen],
+                          [_event_group_key(r, i) for i, r in enumerate(frozen)]),
         "frozen_market_comparison": market_comparison(frozen),
-        "overall": metrics([(r["_p"], r["_y"]) for r in scored]),
+        "overall": metrics([(r["_p"], r["_y"]) for r in scored],
+                           [_event_group_key(r, i) for i, r in enumerate(scored)]),
         "folds": fold_reports,
         "by_sport": _group_metrics(scored, lambda r: r.get("sport") or "?"),
         "by_market": _group_metrics(scored, lambda r: r.get("market") or "?"),

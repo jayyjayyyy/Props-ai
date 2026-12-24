@@ -59,6 +59,28 @@ def test_paired_market_comparison_reports_uncertainty_and_evidence():
     assert result["ci_unit"] == "game"
     assert "game-clustered" in result["evidence"]
 
+def test_metrics_uses_event_clustered_intervals_when_groups_are_supplied():
+    pairs = [(0.9, 1.0)] * 10 + [(0.1, 0.0)]
+    groups = ["game-a"] * 10 + ["game-b"]
+    row_metrics = validation.metrics(pairs)
+    game_metrics = validation.metrics(pairs, groups)
+    assert game_metrics["n"] == 11
+    assert game_metrics["ci_unit"] == "game"
+    assert abs(sum(game_metrics["actual_ci95"]) / 2 - game_metrics["actual"]) < 0.0001
+    assert abs(sum(game_metrics["gap_ci95"]) / 2 - game_metrics["gap"]) < 0.0001
+    assert game_metrics["gap_ci95"] != row_metrics["gap_ci95"]
+
+
+def test_clustered_interval_stays_centered_on_row_weighted_estimate():
+    pairs = [(0.9, 1.0)] * 10 + [(0.1, 0.0)]
+    groups = ["game-a"] * 10 + ["game-b"]
+    result = validation.metrics(pairs, groups)
+    # The point estimate is row weighted (10/11), and the clustered CI
+    # must be centered on that same estimand despite unequal cluster sizes.
+    lo, hi = result["actual_ci95"]
+    assert abs((lo + hi) / 2 - result["actual"]) < 0.0001
+
+
 def test_metrics_reliability():
     m = validation.metrics([(0.9, 1), (0.9, 1), (0.1, 0), (0.1, 0)])
     assert m["n"] == 4 and m["ece"] < 0.11 and m["brier"] < 0.02
@@ -107,6 +129,8 @@ def test_market_comparison_confidence_intervals_cluster_correlated_props_by_game
     assert result["delta_brier"] > 0  # row-weighted point estimate favors market
     assert result["delta_brier_ci95"][0] < 0 < result["delta_brier_ci95"][1]
     assert result["ci_unit"] == "game"
+    assert result["app"]["ci_unit"] == "game"
+    assert result["market"]["ci_unit"] == "game"
 
 
 def test_validation_market_tables_show_game_count_not_only_row_count():
