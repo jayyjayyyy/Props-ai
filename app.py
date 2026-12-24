@@ -11358,8 +11358,18 @@ except Exception:
     pass
 if section == "🏟️ Tonight":
     # Auto-load only on Tonight: opening Record/Settings/Sim must not
-    # block on (or spend credits for) a board pull.
-    auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
+    # block on (or spend credits for) a board pull. Keep this failure
+    # boundary separate from tonight_tab(): a failed refresh must never
+    # prevent the saved slate, matchup search, and board cards rendering.
+    try:
+        auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
+    except Exception as _auto_pull_error:
+        core.log_fail(f"{sport} auto-pull orchestration", _auto_pull_error)
+        st.session_state["auto_msg"] = (
+            sport,
+            "⚠️ Automatic refresh hit an unexpected error. "
+            "Showing any available saved boards; use Refresh to retry."
+        )
 # The parlay builder uses the bets from Tonight's open game and the last scan, saved when those
 # sections were shown, since the hidden sections no longer run.
 pools = st.session_state.get("parlay_pools")
