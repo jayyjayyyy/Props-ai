@@ -107,3 +107,30 @@ def test_chronological_holdout_requires_enough_distinct_games():
     out = sb.evaluate([row(i) for i in range(1, 7)], now=NOW)
     assert out["holdout"]["available"] is False
     assert "10 distinct game start times" in out["holdout"]["reason"]
+
+
+def test_cutoff_accepts_naive_and_offset_aware_timestamps():
+    rows = [
+        row(21, commence_time="2026-12-21T18:00:00",
+            board_pulled_at="2026-12-21T17:00:00"),
+        row(22, commence_time="2026-12-21T13:00:00-05:00",
+            board_pulled_at="2026-12-21T12:00:00-05:00"),
+    ]
+    out = sb.evaluate(rows, days=2, now=NOW)
+    assert out["n"] == 2
+    assert sb._parse_time("2026-12-21T18:00:00Z") == sb._parse_time(
+        "2026-12-21T13:00:00-05:00")
+
+
+def test_holdout_collapses_equivalent_timezone_spellings():
+    rows = [row(i, "win" if i % 2 else "loss") for i in range(1, 21)]
+    # These are the same kickoff instant, despite different string spellings.
+    rows[1]["commence_time"] = "2026-12-01T13:00:00-05:00"
+    rows[1]["board_pulled_at"] = "2026-12-01T12:00:00-05:00"
+    out = sb.evaluate(rows, now=NOW)
+    holdout = out["holdout"]
+    assert holdout["available"] is True
+    assert holdout["distinct_start_times"] == 19
+    assert holdout["train"]["n"] == 14
+    assert holdout["test"]["n"] == 6
+    assert holdout["test_start"].endswith("+00:00")
