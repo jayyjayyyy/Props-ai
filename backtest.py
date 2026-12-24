@@ -28,7 +28,7 @@ from collections import defaultdict
 import learn as learn_mod
 import signals as signals_mod
 import sim_cal
-from pricing import canonical_prob, post_tip, time_key
+from pricing import canonical_prob, instant, time_key
 
 FOLDS = 4
 
@@ -59,22 +59,30 @@ def _sim_p(row):
 
 
 def point_in_time(rows):
-    """(usable oldest-first, stats). Excludes post-tip pulls."""
-    usable, leaked, unstamped = [], 0, 0
+    """(verifiable pregame rows oldest-first, stats).
+
+    A row is usable only when both the board-pull and event-start timestamps
+    parse and the pull is strictly before tip. Missing or malformed timestamps
+    cannot prove that features were available pregame, so they are excluded.
+    """
+    usable, leaked, unverifiable = [], 0, 0
     for r in rows or []:
         if not isinstance(r, dict) or _y(r) is None:
             continue
-        pulled = r.get("board_pulled_at")
-        if post_tip(pulled, r.get("commence_time")):
+        pulled_at = instant(r.get("board_pulled_at"))
+        commence_at = instant(r.get("commence_time"))
+        if pulled_at is None or commence_at is None:
+            unverifiable += 1
+            continue
+        if pulled_at >= commence_at:
             leaked += 1
             continue
-        if not pulled:
-            unstamped += 1
         usable.append(r)
     usable.sort(key=lambda r: (time_key(r.get("commence_time")),
                                str(r.get("pick_key") or "")))
     return usable, {"rows": len(usable), "leaked_excluded": leaked,
-                    "unstamped": unstamped}
+                    "unstamped": unverifiable,
+                    "unverifiable_excluded": unverifiable}
 
 
 def metrics(pairs):
