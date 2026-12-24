@@ -59,6 +59,18 @@ def test_paired_market_comparison_reports_uncertainty_and_evidence():
     assert result["ci_unit"] == "game"
     assert "game-clustered" in result["evidence"]
 
+def test_metrics_uses_event_clustered_intervals_when_groups_are_supplied():
+    pairs = [(0.9, 1.0)] * 10 + [(0.1, 0.0)]
+    groups = ["game-a"] * 10 + ["game-b"]
+    row_metrics = validation.metrics(pairs)
+    game_metrics = validation.metrics(pairs, groups)
+    assert game_metrics["n"] == 11
+    assert game_metrics["ci_unit"] == "game"
+    assert game_metrics["actual_ci95"] == [0.5, 1.0]
+    assert game_metrics["gap_ci95"] == [-0.4, 0.4]
+    assert game_metrics["gap_ci95"] != row_metrics["gap_ci95"]
+
+
 def test_metrics_reliability():
     m = validation.metrics([(0.9, 1), (0.9, 1), (0.1, 0), (0.1, 0)])
     assert m["n"] == 4 and m["ece"] < 0.11 and m["brier"] < 0.02
