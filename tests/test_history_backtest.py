@@ -146,3 +146,30 @@ def test_promotion_requires_one_candidate_to_beat_both_baselines():
                               hb.MIN_GAMES)
     assert gate["passed"]
     assert gate["qualifying_models"] == ["challenger"]
+
+
+def test_timestamp_offsets_are_sorted_and_leakage_checked_as_instants():
+    rows = [
+        {"league": "NBA", "commence_time": "2026-12-23T15:00:00-05:00",
+         "event_id": "later", "outcome": 1, "current_prob": 0.6},
+        {"league": "NBA", "commence_time": "2026-12-23T19:30:00Z",
+         "event_id": "earlier", "outcome": 0, "current_prob": 0.4},
+        {"league": "NBA", "commence_time": "2026-12-23T20:00:00Z",
+         "feature_cutoff": "2026-12-23T15:30:00-05:00",
+         "event_id": "leaked", "outcome": 1, "current_prob": 0.7},
+    ]
+    usable, leakage, dropped = hb.prepare(rows)
+    assert dropped == 0 and leakage == 1
+    assert [r["event_id"] for r in usable] == ["earlier", "later"]
+
+
+def test_pricing_instant_normalizes_naive_and_aware_datetime_objects():
+    from datetime import datetime, timezone, timedelta
+    from pricing import instant, post_tip
+    naive = datetime(2026, 12, 23, 20, 0)
+    offset = datetime(2026, 12, 23, 15, 0, tzinfo=timezone(timedelta(hours=-5)))
+    assert instant(naive).tzinfo == timezone.utc
+    assert instant(offset).tzinfo == timezone.utc
+    assert instant(naive) == instant(offset)
+    assert post_tip(datetime(2026, 12, 23, 15, 30,
+                             tzinfo=timezone(timedelta(hours=-5))), naive)
