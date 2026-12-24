@@ -1017,6 +1017,7 @@ BIG_SETTING_KEYS = frozenset({
     # the app never reads them, so they must not ride the per-minute bulk read
     "shadow_trainer_v1", "alert_ledger",
     "history_warehouse_v1", "auto_backfill_5wk_v1",
+    "lineup_auto_v1",  # lineup_auto.py: read on Explore only
 })
 _BIG_SETTINGS = {}  # name -> (fetched_at, value)
 

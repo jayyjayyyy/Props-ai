@@ -6,6 +6,8 @@ app open and no odds credits:
 0. Before tip (2 hours out): when a player is newly ruled OUT and it touches
    your bets or tonight's PLAY/HIGH picks, one push: his bets void, his
    teammates were priced with him playing (re-pull with Update lines).
+   About an hour out, and again each run until tip, the lineup check runs by
+   itself (lineup_auto.py) and Explore shows the result.
 1. Bets you placed: each run reads the live box score. The moment one is
    settled mid-game (an Over already cleared, an Under already passed, a
    player ruled out) you get a phone push. One push per bet, ever.
@@ -241,6 +243,18 @@ def maybe_refit(now):
         return False
 
 
+def auto_lineups(now):
+    """Lineup check for games about an hour out (lineup_auto.py). Never stops the run."""
+    try:
+        import lineup_auto
+        got = lineup_auto.run(core, now, _sports())
+        print("auto lineup check:", got)
+        return got
+    except Exception as e:
+        print("auto lineup check failed:", core.redact(e))
+        return {}
+
+
 def main(now=None):
     if not core.SB_ON:
         print("Supabase isn't set up (SUPABASE_URL / SUPABASE_KEY); nothing to monitor.")
@@ -258,6 +272,8 @@ def main(now=None):
     print(f"live games: {live_n}, finished in the last {RECENT_FINAL_H}h: {final_n}, "
           f"starting within {SCRATCH_WINDOW_MIN} min: {soon_n}")
     out = {"live": live_n, "final": final_n, "soon": soon_n, "pushes": 0, "scratches": 0, "boards": 0}
+    # Its own window and board read, so it runs even when ESPN's slate didn't load.
+    out["lineups"] = auto_lineups(now)
     if not live_n and not final_n and not soon_n:
         return out
     ledger = load_ledger(now)
