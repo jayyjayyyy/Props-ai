@@ -4411,8 +4411,38 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                      if due else
                      "🔄 Refresh tonight's board (already fresh — reload saved boards)")
     if best:
-        show(best, "gate", "b", limit=6, compact=True,
-             adjust_lines=True, adjust_rows=pool)
+        # These controls narrow only the visible shortlist. The full ranked
+        # pool remains intact for parlay construction and all engine logic.
+        _filter_a, _filter_b = st.columns([1.35, 1], gap="small")
+        with _filter_a:
+            _best_query = st.text_input(
+                "Search best props", key=f"best_prop_search_{sport}",
+                placeholder="Player, team or market…",
+                label_visibility="collapsed")
+        with _filter_b:
+            _best_tier = st.segmented_control(
+                "Verdict", ["All", "PLAY", "HIGH", "Pending"],
+                default="All", key=f"best_prop_tier_{sport}",
+                label_visibility="collapsed")
+        visible_best = best
+        if _best_query.strip():
+            _q = _best_query.strip().casefold()
+            visible_best = [r for r in visible_best if _q in " ".join((
+                str(r.get("selection") or ""), str(r.get("player/team") or ""),
+                str(r.get("market") or ""), str(r.get("pick") or ""),
+                str(r.get("team") or ""))).casefold()]
+        _tier_map = {"PLAY": "PLAY", "HIGH": "HIGH", "Pending": "PENDING"}
+        if _best_tier in _tier_map:
+            _wanted = _tier_map[_best_tier]
+            visible_best = [r for r in visible_best
+                            if signals.effective_verdict(r) == _wanted]
+        st.caption(f"Showing {len(visible_best)} of {len(best)} top-ranked props · "
+                   "filters affect this list only, not parlay building or engine rankings.")
+        if visible_best:
+            show(visible_best, "gate", "b", limit=6, compact=True,
+                 adjust_lines=True, adjust_rows=pool)
+        else:
+            st.info("No top-ranked props match those filters. Clear the search or choose All.")
         st.caption("Open the game for the full breakdown: charts, every book's price, every line.")
         n_legs = ui_guard.int_slider(ui_prefs().get("parlay_legs"), 2, 6, 4)
         c1, c2, c3 = button_row("best_parlay", spec=[3, 3, 2])
