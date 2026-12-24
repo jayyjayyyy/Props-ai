@@ -179,11 +179,18 @@ def rank_candidates(rows, sort_by="value", **thresholds):
         r = item["row"]
         # Feed casing/whitespace differences should not create duplicate
         # cards for the same exact selection. Keep the displayed source row.
-        key = (_event_identity(r, row_index),
-               _identity_text(r.get("selection") or r.get("player")),
-               _identity_text(r.get("market")),
-               _identity_text(r.get("side")),
-               _finite(r.get("point")))
+        selection = r.get("selection") or r.get("player")
+        market = r.get("market")
+        side = r.get("side")
+        # Do not collapse incomplete records: without all three identity
+        # fields, two rows may be different props that happen to share blanks.
+        prop_identity = (
+            (_identity_text(selection), _identity_text(market),
+             _identity_text(side), _finite(r.get("point")))
+            if selection and market and side
+            else ("incomplete", row_index)
+        )
+        key = (_event_identity(r, row_index), prop_identity)
         prior = best.get(key)
         if prior is None or (item["ev_pct"], item["edge_pp"]) > (
                 prior["ev_pct"], prior["edge_pp"]):
