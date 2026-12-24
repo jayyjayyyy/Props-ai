@@ -137,8 +137,13 @@ def analyze(rows, league, *, recent_games=3, baseline_games=8,
             change_pct = delta / baseline_avg
             if abs(delta) < min_abs or abs(change_pct) < min_pct:
                 continue
-            # Require the majority of recent games to point in the same direction.
-            aligned = sum(v > baseline_avg if delta > 0 else v < baseline_avg for v in recent)
+            # Require the majority of recent games to show a meaningful move,
+            # not merely sit a fraction above/below the baseline after one spike.
+            aligned_margin = max(min_abs * 0.35, baseline_avg * min_pct * 0.35)
+            aligned = sum(
+                v >= baseline_avg + aligned_margin if delta > 0
+                else v <= baseline_avg - aligned_margin
+                for v in recent)
             if aligned < 2:
                 continue
             signals.append({
