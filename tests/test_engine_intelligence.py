@@ -253,3 +253,14 @@ def test_failure_profile_uses_same_probability_fallbacks_as_metrics():
     profile = ei.failure_profile(rows)
     assert profile["graded"] == 3
     assert profile["missing_probability"] == 1
+
+
+
+def test_failure_profile_normalizes_result_and_side_whitespace():
+    profile = ei.failure_profile([
+        {"result": " loss ", "side": " OVER ", "model_prob": 0.6},
+        {"result": " PUSH "},
+    ])
+    assert profile["graded"] == 1
+    assert profile["over_misses"] == 1
+    assert profile["pushes"] == 1
