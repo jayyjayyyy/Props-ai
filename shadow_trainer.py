@@ -1019,7 +1019,7 @@ def role_shift_board_rows(sb, now, deadline, clock=time.monotonic):
         "book_probs->>_meta_shadow_prob": "not.is.null",
         "result": "in.(win,loss)",
         "commence_time": f"gte.{since}",
-        "order": "commence_time.asc",
+        "order": "commence_time.desc",
     }, cap=ROLE_SHIFT_SHADOW_CAP, deadline=deadline, clock=clock)
     out = []
     for row in rows:
