@@ -965,7 +965,8 @@ def board_shadow_rows(sb, now, deadline, clock=time.monotonic):
     rows = _paged(sb, "props_outcomes", {
         "select": "pick_key,sport,event_id,market,commence_time,prob,"
                   "market_prob,result,board_pulled_at,"
-                  "shadow:book_probs->>_meta_shadow_prob",
+                  "shadow:book_probs->>_meta_shadow_prob,"
+                  "role_shift:book_probs->>_meta_role_shift",
         "book_probs->>_meta_shadow_prob": "not.is.null",
         "result": "in.(win,loss)",
         "commence_time": f"gte.{since}",
@@ -977,6 +978,12 @@ def board_shadow_rows(sb, now, deadline, clock=time.monotonic):
         cur = _num(r.get("prob"))
         if ch is None or not 0 < ch < 1 or cur is None:
             continue
+        feature = r.get("role_shift")
+        if isinstance(feature, str):
+            try:
+                feature = json.loads(feature)
+            except (TypeError, ValueError):
+                feature = None
         out.append({
             "league": r.get("sport"), "market": r.get("market"),
             "commence_time": r.get("commence_time"),
@@ -986,6 +993,58 @@ def board_shadow_rows(sb, now, deadline, clock=time.monotonic):
             "market_prob": _num(r.get("market_prob")),
             "challenger_prob": ch,
             "feature_cutoff": r.get("board_pulled_at"),
+            "role_shift": feature if isinstance(feature, dict) else None,
+        })
+    return out
+
+
+ROLE_SHIFT_SHADOW_DAYS = 120
+ROLE_SHIFT_SHADOW_CAP = 30000
+
+
+def role_shift_board_rows(sb, now, deadline, clock=time.monotonic):
+    """Point-in-time role snapshots from the existing graded outcome archive.
+
+    Separate from the shorter general shadow report window so the role
+    experiment can accumulate enough distinct games without widening every
+    other challenger query. No new table or odds API request is involved.
+    """
+    since = (now - timedelta(days=ROLE_SHIFT_SHADOW_DAYS)).isoformat()
+    rows = _paged(sb, "props_outcomes", {
+        "select": "pick_key,sport,event_id,market,commence_time,prob,"
+                  "market_prob,result,board_pulled_at,"
+                  "shadow:book_probs->>_meta_shadow_prob,"
+                  "role_shift:book_probs->>_meta_role_shift",
+        "book_probs->>_meta_role_shift": "not.is.null",
+        "book_probs->>_meta_shadow_prob": "not.is.null",
+        "result": "in.(win,loss)",
+        "commence_time": f"gte.{since}",
+        "order": "commence_time.desc",
+    }, cap=ROLE_SHIFT_SHADOW_CAP, deadline=deadline, clock=clock)
+    out = []
+    for row in rows:
+        feature = row.get("role_shift")
+        if isinstance(feature, str):
+            try:
+                feature = json.loads(feature)
+            except (TypeError, ValueError):
+                continue
+        if not isinstance(feature, dict):
+            continue
+        challenger = _num(row.get("shadow"))
+        current = _num(row.get("prob"))
+        if challenger is None or not 0 < challenger < 1 or current is None:
+            continue
+        out.append({
+            "league": row.get("sport"), "market": row.get("market"),
+            "commence_time": row.get("commence_time"),
+            "event_id": row.get("event_id"),
+            "outcome": 1 if row.get("result") == "win" else 0,
+            "current_prob": current if current <= 1 else current / 100.0,
+            "market_prob": _num(row.get("market_prob")),
+            "challenger_prob": challenger,
+            "feature_cutoff": row.get("board_pulled_at"),
+            "role_shift": feature,
         })
     return out
 
@@ -1514,12 +1573,75 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
             except Exception as e:
                 log(f"shadow trainer: board shadow read skipped ({e})")
         summary["board_graded"] = len(board_rows)
+        role_rows = []
         status = build_status(state, grade, board_rows)
+        # Independent expanding-window role-shift experiment. Every
+        # correction is trained on earlier days and scored on later days.
+        # The report is status-only: no learned adjustment is applied live.
+        try:
+            import role_shift_shadow
+            old_status = get_setting(STATUS_KEY)
+            if isinstance(old_status, str):
+                try:
+                    old_status = json.loads(old_status)
+                except (TypeError, ValueError):
+                    old_status = {}
+            old_status = old_status if isinstance(old_status, dict) else {}
+            old_report = old_status.get("role_shift_shadow")
+            old_at = old_status.get("role_shift_last_at")
+            cached_at = None
+            try:
+                cached_at = datetime.fromisoformat(
+                    str(old_at).replace("Z", "+00:00"))
+                if cached_at.tzinfo is None:
+                    cached_at = cached_at.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                cached_at = None
+            cache_age = now - cached_at if cached_at else None
+            if (isinstance(old_report, dict) and cache_age is not None
+                    and timedelta(0) <= cache_age < timedelta(hours=6)):
+                role_report = old_report
+                status["role_shift_shadow"] = role_report
+                status["role_shift_last_at"] = old_at
+                status["role_shift_snapshot_rows"] = old_status.get(
+                    "role_shift_snapshot_rows", 0)
+                summary["role_shift_shadow"] = {
+                    "cached": True,
+                    "snapshot_rows": old_status.get("role_shift_snapshot_rows", 0),
+                    "groups": role_report.get("groups_n", 0),
+                    "evaluated_rows": role_report.get("evaluated_rows", 0),
+                    "promotion_ready": sum(
+                        1 for x in role_report.get("groups", [])
+                        if x.get("promotion_gate")),
+                }
+            else:
+                role_rows = role_shift_board_rows(sb, now, deadline, clock=clock)
+                role_report = role_shift_shadow.evaluate(role_rows)
+                status["role_shift_shadow"] = role_report
+                status["role_shift_last_at"] = now.isoformat()
+                status["role_shift_snapshot_rows"] = len(role_rows)
+                summary["role_shift_shadow"] = {
+                    "cached": False, "snapshot_rows": len(role_rows),
+                    "groups": role_report.get("groups_n", 0),
+                    "evaluated_rows": role_report.get("evaluated_rows", 0),
+                    "promotion_ready": sum(
+                        1 for x in role_report.get("groups", [])
+                        if x.get("promotion_gate")),
+                }
+        except Exception as _role_exc:
+            if isinstance(status.get("role_shift_shadow"), dict):
+                status["role_shift_shadow"]["last_error"] = str(_role_exc)[:180]
+            else:
+                status["role_shift_shadow"] = {
+                    "error": str(_role_exc)[:180], "groups": []}
+            log(f"shadow trainer: role-shift experiment skipped ({_role_exc})")
         if summary["retrained"] or summary["shadow_made"] \
                 or summary["shadow_graded"] or summary["this_season"]:
             save_setting(STATE_KEY, json.dumps(state))
         if summary["retrained"] or summary["shadow_made"] \
-                or summary["shadow_graded"] or board_rows \
+                or summary["shadow_graded"] or board_rows or role_rows \
+                or (summary.get("role_shift_shadow") and
+                    not summary["role_shift_shadow"].get("cached")) \
                 or summary["this_season"] \
                 or not get_setting(STATUS_KEY):
             save_setting(STATUS_KEY, json.dumps(status))

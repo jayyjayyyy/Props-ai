@@ -29,3 +29,31 @@ The existing Shadow Trainer remains isolated from live probabilities. Market-spe
 ## Role-Shift Radar
 
 Role-Shift Radar remains a research signal. It uses already cached game logs and is not applied as a live probability multiplier. A future role-shift challenger should persist a point-in-time feature snapshot at prediction time, then be tested on later outcomes only. Never reconstruct a pregame role signal from postgame stats.
+
+
+## Role-Shift Shadow experiment
+
+At board-pricing time, player props receive a compact `_meta_role_shift`
+snapshot in the existing `props_outcomes.book_probs` metadata. The snapshot
+uses the already-cached `props_player_game_logs` rows, includes only games
+whose calendar date is strictly before the target event date, and records
+whether the player had a sustained opportunity increase/decrease, mixed
+signals, or adequate history without a detected shift. The signal direction is
+market-specific (for example, NFL receiving yards follow targets, not carries). Same-day games are excluded conservatively, timestamps are normalized to UTC,
+and date-only log rows are rejected because they cannot prove final-before-tip ordering.
+
+The scheduled Shadow Trainer reads only graded rows with these saved features
+from a bounded 120-day window, with the report cached for six hours to avoid repeatedly scanning the archive. It groups by sport, market, and role direction,
+holds out all events on each calendar day together, and learns a shrunk,
+maximum-three-percentage-point residual correction from earlier days only.
+It then compares the adjusted challenger with the unadjusted challenger, live
+model, and market on identical later test rows. A role-direction group needs
+at least 50 prior distinct games to begin testing and at least 200 distinct
+test games to be meaningful. The no-shift group is a control and cannot pass
+the promotion gate.
+
+This is a research experiment, not an automatic model change. No live
+probability, rating, recommendation, stake, or alert reads the role snapshot
+or adjusted shadow probability. A passing report is only evidence for a
+separate review; explicit approval and independent validation are still
+required before any production change.

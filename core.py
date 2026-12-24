@@ -669,6 +669,9 @@ def prob_meta(r):
         "_meta_p_pre_nudge": _finite_prob(r.get("p_pre_nudge")),
         # The test model's pre-game chance (shadow_trainer.board_shadow_prob).
         "_meta_shadow_prob": _finite_prob(r.get("shadow_prob")),
+        # Point-in-time opportunity signal; evaluated in Shadow Trainer only.
+        "_meta_role_shift": (r.get("role_shift_feature")
+                             if isinstance(r.get("role_shift_feature"), dict) else None),
         # Post-CAL sim prob (the refit learns a residual on this; see sim_cal.py).
         "_meta_raw_sim_prob": round(sim_p, 4) if sim_p is not None else None,
         # True pre-CAL raw + dfs bucket (stamped by bsim.engine.prop_checks;
@@ -4123,6 +4126,22 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
     except Exception as _exc:
         r["shadow_prob"] = None
         log_fail("shadow board price", _exc, optional=True)
+    # Capture role context from the already-cached player-game logs. The
+    # feature builder excludes all games on or after this event's date.
+    # This snapshot is stored for shadow evaluation only; live probability
+    # and recommendation fields are deliberately not modified.
+    r["role_shift_feature"] = None
+    try:
+        if r.get("market") not in TEAM_MARKETS and r.get("selection"):
+            import model as _role_model
+            import role_shift as _role_shift
+            _role_rows = _role_model._dvp_rows(sport)
+            r["role_shift_feature"] = _role_shift.feature_for_pick(
+                _role_rows, sport, r.get("selection"), r.get("commence_time"),
+                r.get("market"))
+    except Exception as _exc:
+        r["role_shift_feature"] = None
+        log_fail("role-shift feature", _exc, optional=True)
     stamp_canonical(r)
     _refresh_price_risk(r)
     kq = r.get("kalshi")

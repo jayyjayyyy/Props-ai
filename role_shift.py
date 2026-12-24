@@ -6,6 +6,7 @@ not scoring streaks. It never returns a probability or changes a live projection
 """
 import math
 import statistics
+from datetime import datetime, timezone
 
 from names import player_key
 
@@ -44,6 +45,54 @@ _METRICS = {
         ("Batters faced", ("battersFaced",), 2.0, 0.15),
     ),
 }
+
+# Keep opportunity features market-relevant: a receiver's target increase
+# should not be cancelled by fewer carries when evaluating receiving yards.
+_MARKET_METRICS = {
+    "NBA": {
+        "Points": ("Minutes", "Field-goal attempts", "Free-throw attempts",
+                   "Three-point attempts"),
+        "3PM": ("Minutes", "Three-point attempts"),
+        "Pts+Reb+Ast": ("Minutes", "Field-goal attempts",
+                        "Free-throw attempts"),
+        "Pts+Reb": ("Minutes", "Field-goal attempts"),
+        "Pts+Ast": ("Minutes", "Field-goal attempts"),
+        "Reb+Ast": ("Minutes",),
+        "Rebounds": ("Minutes",), "Assists": ("Minutes",),
+        "Blocks": ("Minutes",), "Steals": ("Minutes",),
+        "Turnovers": ("Minutes", "Field-goal attempts"),
+    },
+    "NCAAB": {
+        "Points": ("Minutes", "Field-goal attempts", "Free-throw attempts"),
+        "3PM": ("Minutes", "Field-goal attempts"),
+        "Rebounds": ("Minutes",), "Assists": ("Minutes",),
+    },
+    "NFL": {
+        "Pass Yds": ("Pass attempts",), "Pass TDs": ("Pass attempts",),
+        "Completions": ("Pass attempts",),
+        "Rush Yds": ("Carries",),
+        "Rec Yds": ("Targets",), "Receptions": ("Targets",),
+        "Rush+Rec Yds": ("Carries", "Targets"),
+        "Anytime TD": ("Carries", "Targets"),
+    },
+    "NCAAF": {
+        "Pass Yds": ("Pass attempts",), "Rush Yds": ("Carries",),
+        "Rec Yds": ("Targets",),
+    },
+    "NHL": {
+        "Shots on Goal": ("Time on ice", "Shots on goal"),
+        "Points": ("Time on ice", "Shots on goal"),
+        "Assists": ("Time on ice", "Shots on goal"),
+        "Goals": ("Time on ice", "Shots on goal"),
+        "Blocked Shots": ("Time on ice",), "Saves": ("Time on ice",),
+    },
+    "MLB": {
+        "Hits": ("Plate appearances", "At-bats"),
+        "Total Bases": ("Plate appearances", "At-bats"),
+        "Strikeouts": ("Batters faced",),
+    },
+}
+
 
 
 def _number(value):
@@ -171,3 +220,125 @@ def analyze(rows, league, *, recent_games=3, baseline_games=8,
                             -max(abs(s["change_pct"]) for s in x["signals"]),
                             x["player"].lower()))
     return out
+
+
+
+# One compact per-league / slate-date feature index. model._dvp_rows already
+# owns the six-hour database cache; this layer only avoids re-analyzing those
+# same rows once for every prop on the board.
+_FEATURE_CACHE = {}
+
+
+def _utc_date(value):
+    """Calendar date in UTC; naive stored timestamps are treated as UTC."""
+    try:
+        raw = str(value)
+        # Date-only rows cannot prove when the game finished relative to tip.
+        if len(raw) <= 10:
+            return None
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        else:
+            parsed = parsed.astimezone(timezone.utc)
+        return parsed.date().isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
+def feature_for_pick(rows, league, selection, commence_time, market=None):
+    """Point-in-time, market-specific role snapshot for one player prop.
+
+    Only timestamped games whose UTC calendar date is strictly before the
+    target event's UTC date are eligible. Same-day and date-only logs are
+    excluded because they cannot prove final-before-tip ordering.
+    """
+    league = str(league or "").upper()
+    if league not in _METRICS or not isinstance(rows, list) or not rows:
+        return None
+    target_date = _utc_date(commence_time)
+    key = player_key(selection or "")
+    if not target_date or not key:
+        return None
+
+    relevant = _MARKET_METRICS.get(league, {}).get(str(market or ""))
+    cache_key = (id(rows), league, target_date)
+    cached = _FEATURE_CACHE.get(cache_key)
+    base_index = None
+    if cached is not None and cached[0] is rows[0] and cached[1] == len(rows):
+        base_index = cached[2]
+        _FEATURE_CACHE.pop(cache_key, None)
+        _FEATURE_CACHE[cache_key] = cached
+    elif cached is not None:
+        # CPython may reuse a list id after a prior board is released. The
+        # first-row identity token prevents stale cross-slate feature reuse.
+        _FEATURE_CACHE.pop(cache_key, None)
+    if base_index is None:
+        eligible_rows = []
+        events, latest, metric_coverage = {}, {}, {}
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("stats"), dict):
+                continue
+            if row.get("played") is False or row.get("did_not_play") is True:
+                continue
+            game_date = _utc_date(row.get("game_date") or row.get("date"))
+            if not game_date or game_date >= target_date:
+                continue
+            name = str(row.get("player_name") or row.get("name") or "").strip()
+            pkey = str(row.get("player_key") or player_key(name) or "").strip()
+            if not pkey or not name:
+                continue
+            event = _event_key(row) or game_date
+            seen = events.setdefault(pkey, set())
+            if event in seen:
+                continue
+            seen.add(event)
+            prepared = dict(row)
+            prepared["game_date"] = game_date
+            eligible_rows.append(prepared)
+            latest[pkey] = max(latest.get(pkey, ""), game_date)
+            covered = metric_coverage.setdefault(pkey, {})
+            for label, aliases, _abs, _pct in _METRICS[league]:
+                if _metric(row["stats"], aliases) is not None:
+                    covered[label] = covered.get(label, 0) + 1
+        detected = {item["player_key"]: item for item in analyze(
+            eligible_rows, league)}
+        base_index = {}
+        for pkey, seen in events.items():
+            n = len(seen)
+            covered = metric_coverage.get(pkey, {})
+            if n < 6 or max(covered.values() or [0]) < 6:
+                continue
+            signal = detected.get(pkey)
+            base_index[pkey] = {
+                "games_seen": n, "feature_cutoff": latest.get(pkey),
+                "coverage": covered,
+                "signals": ([{"metric": x["metric"],
+                              "direction": x["direction"],
+                              "change_pct": x["change_pct"]}
+                             for x in signal["signals"]] if signal else []),
+            }
+        _FEATURE_CACHE[cache_key] = (rows[0], len(rows), base_index)
+        while len(_FEATURE_CACHE) > 4:
+            _FEATURE_CACHE.pop(next(iter(_FEATURE_CACHE)))
+
+    base = base_index.get(key)
+    if not base:
+        return None
+    covered = base.get("coverage") or {}
+    coverage_values = ([covered.get(label, 0) for label in relevant]
+                       if relevant else list(covered.values()))
+    if max(coverage_values or [0]) < 6:
+        return None
+    signals = [x for x in base.get("signals", [])
+               if not relevant or x["metric"] in relevant]
+    directions = {x["direction"] for x in signals}
+    direction = ("mixed" if len(directions) > 1 else
+                 next(iter(directions)) if directions else "none")
+    return {
+        "v": 1, "eligible": True, "direction": direction,
+        "strength_pct": (max(abs(x["change_pct"]) for x in signals)
+                         if signals else 0.0),
+        "games_seen": base["games_seen"],
+        "feature_cutoff": base["feature_cutoff"],
+    }
