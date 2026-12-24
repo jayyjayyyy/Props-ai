@@ -2142,5 +2142,42 @@ BASE_CSS = """
   }
 
 
+/* Tonight verdict filters: grouped, compact and thumb-friendly. */
+  .st-key-slate_controls {
+    margin:8px 0 10px; padding:10px 12px;
+    border:1px solid var(--bb-border); border-radius:15px;
+    background:linear-gradient(145deg,rgba(18,31,51,.86),rgba(9,17,30,.84));
+  }
+  .st-key-slate_controls [data-testid="stSelectbox"] > div > div {
+    min-height:42px; border-radius:10px !important;
+    background:rgba(4,10,18,.58) !important;
+    border-color:var(--bb-border-strong) !important;
+  }
+  .st-key-slate_controls [data-testid="stButtonGroup"] button {
+    min-height:40px !important; border-radius:10px !important;
+    padding-left:8px !important; padding-right:8px !important;
+    font-size:.8rem !important;
+  }
+  .slate-resultbar {
+    display:flex; align-items:center; justify-content:space-between; gap:9px;
+    flex-wrap:wrap; margin:0 1px 11px; padding:8px 11px;
+    border:1px solid var(--bb-border); border-radius:11px;
+    background:rgba(255,255,255,.025); color:var(--fog); font-size:.76rem;
+    font-variant-numeric:tabular-nums;
+  }
+  .slate-resultbar b {color:var(--chalk); font-size:.9rem;}
+  .slate-resultbar i {font-style:normal; font-weight:800; margin-left:4px;}
+  .slate-resultbar i.play {color:var(--hit);}
+  .slate-resultbar i.high {color:var(--gold);}
+  @media (max-width:639.98px) {
+    .st-key-slate_controls {padding:8px; border-radius:13px;}
+    .st-key-slate_controls [data-testid="stButtonGroup"] {gap:3px !important;}
+    .st-key-slate_controls [data-testid="stButtonGroup"] button {
+      min-width:0 !important; padding-left:4px !important; padding-right:4px !important;
+      font-size:.74rem !important;
+    }
+    .slate-resultbar {font-size:.7rem; padding:7px 9px;}
+  }
+
 </style>
 """
