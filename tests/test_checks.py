@@ -616,7 +616,9 @@ def test_app_refreshes_every_engine_helper_after_an_update():
     import re as _re
     local = {f[:-3] for f in os.listdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) if f.endswith(".py")}
     used = set(_re.findall(r"^import (\w+)", core_src, _re.M)) & local
-    listed = set(_re.findall(r'"(\w+)"', src[src.index("freshen.freshen(("):src.index("freshen.freshen((") + 200]))
+    start = src.index("freshen.freshen((")
+    end = src.index("changed_only=True", start)
+    listed = set(_re.findall(r'"([^"]+)"', src[start:end]))
     assert used <= listed | {"logutil"}, used - listed
 
 

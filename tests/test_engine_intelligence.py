@@ -1,0 +1,114 @@
+"""Tests for point-in-time engine health diagnostics."""
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import engine_intelligence as ei
+
+
+def test_calibration_metrics_and_sample_uses_distinct_games():
+    rows = []
+    for i in range(60):
+        rows.append({"sport": "NBA", "market": "Points",
+                     "event_id": f"g{i}", "model_prob": 0.6,
+                     "result": "win" if i < 36 else "loss",
+                     "price": -110, "side": "Over",
+                     "model_checks": {"minutes": 0.58, "usage": 0.62}})
+    report = ei.analyze(rows)
+    overall = report["overall"]
+    assert overall["n"] == 60 and overall["games"] == 60
+    assert overall["hit_rate"] == 0.6
+    assert overall["sample"] == "early"
+    assert overall["brier"] is not None and overall["log_loss"] is not None
+    assert overall["hit_rate_ci95"][0] < 0.6 < overall["hit_rate_ci95"][1]
+    assert {x["component"] for x in report["components"]} == {"minutes", "usage"}
+    assert len(report["markets"]) == 1
+
+
+def test_alt_lines_do_not_inflate_game_sample():
+    rows = []
+    for i in range(40):
+        for line in (20.5, 21.5, 22.5):
+            rows.append({"sport": "NBA", "market": "Points",
+                         "event_id": f"g{i}", "point": line,
+                         "model_prob": 0.55, "result": "win",
+                         "price": 100, "side": "Over"})
+    result = ei.analyze(rows)["overall"]
+    assert result["n"] == 120
+    assert result["games"] == 40
+    assert result["sample"] == "thin"
+    # Confidence interval uses game count, not the 3 alternate lines per game.
+    assert result["hit_rate_ci95"][0] < 0.93
+
+
+def test_clv_requires_matching_same_line_pre_game_snapshot():
+    outcomes = [{
+        "sport": "NBA", "market": "Points", "selection": "Player A",
+        "side": "Over", "point": 20.5, "event_id": "g1",
+        "commence_time": "2026-12-23T20:00:00Z",
+        "market_prob": 0.50, "model_prob": 0.60,
+        "result": "win", "price": -110,
+    }]
+    snapshots = [
+        {"sport": "NBA", "market": "Points", "selection": "Player A",
+         "side": "Over", "point": 20.5, "event_id": "g1",
+         "taken_at": "2026-12-23T18:00:00Z", "fair_prob": 0.56},
+        # Post-tip snapshots must never be treated as closing pregame data.
+        {"sport": "NBA", "market": "Points", "selection": "Player A",
+         "side": "Over", "point": 20.5, "event_id": "g1",
+         "taken_at": "2026-12-23T20:01:00Z", "fair_prob": 0.80},
+        # A snapshot from another event must not be reused for this player.
+        {"sport": "NBA", "market": "Points", "selection": "Player A",
+         "side": "Over", "point": 20.5, "event_id": "g2",
+         "taken_at": "2026-12-23T19:30:00Z", "fair_prob": 0.95},
+        # A different line is not a same-line CLV match.
+        {"sport": "NBA", "market": "Points", "selection": "Player A",
+         "side": "Over", "point": 21.5, "event_id": "g1",
+         "taken_at": "2026-12-23T19:00:00Z", "fair_prob": 0.70},
+    ]
+    result = ei.analyze(outcomes, snapshots)["overall"]
+    assert result["clv_n"] == 1
+    assert abs(result["clv_pp"] - 6.0) < 1e-9
+    assert result["line_move_n"] == 1
+    assert result["line_move_avg"] == 1.0
+
+
+def test_invalid_data_and_unknown_prices_are_not_guessed():
+    rows = [
+        {"sport": "NFL", "market": "Rush Yds", "event_id": "g1",
+         "model_prob": float("nan"), "p_cal": 0.65,
+         "result": "win", "price": None},
+        {"sport": "NFL", "market": "Rush Yds", "event_id": "g2",
+         "model_prob": 150.0, "result": "loss", "price": -110},
+        {"sport": "NFL", "market": "Rush Yds", "event_id": "g3",
+         "model_prob": 0.6, "result": "push", "price": -110},
+    ]
+    result = ei.analyze(rows)["overall"]
+    assert result["n"] == 1
+    assert result["pushes"] == 1
+    assert result["profit_units"] is None
+
+
+def test_failure_profile_reports_only_observed_direction():
+    rows = [
+        {"result": "loss", "side": "Over", "model_prob": 0.7},
+        {"result": "loss", "side": "Under", "model_prob": 0.6},
+        {"result": "push", "side": "Over"},
+        {"result": "win", "side": "Over"},
+    ]
+    profile = ei.failure_profile(rows)
+    assert profile == {"over_misses": 1, "under_misses": 1,
+                       "pushes": 1, "missing_probability": 2,
+                       "graded": 3}
+
+def test_market_relative_line_ranges_are_separate():
+    rows = []
+    for i in range(90):
+        rows.append({"sport": "NBA", "market": "Points", "event_id": f"g{i}",
+                     "selection": f"Player {i}", "side": "Over",
+                     "point": float(i % 30) + 0.5, "model_prob": 0.55,
+                     "result": "win" if i % 2 else "loss", "price": -110})
+    bands = ei.line_range_report(rows, min_rows=10)
+    assert {r["line_band"] for r in bands} == {"low", "middle", "high"}
+    assert all(r["sport"] == "NBA" and r["market"] == "Points" for r in bands)
