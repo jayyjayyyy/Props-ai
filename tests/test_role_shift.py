@@ -71,3 +71,38 @@ def test_radar_is_wired_as_a_sport_aware_tools_view():
     assert 'elif section == "📡 Role-Shift Radar"' in app
     assert 'role_shift.analyze(rows or [], sport)' in app
     assert "never changes live probabilities or recommendations" in app
+
+
+
+def test_pregame_feature_snapshot_excludes_same_day_games():
+    rows = _rows([29, 28, 30], [28, 29, 27, 30, 28, 29])
+    # A same-day spike must not enter the snapshot for an event on that date.
+    rows.append({
+        "player_name": "Test Player", "player_key": "test_player",
+        "espn_event_id": "same-day", "game_date": "2026-12-23T18:00:00Z",
+        "played": True, "stats": {"minutes": 48},
+    })
+    feature = role_shift.feature_for_pick(
+        rows, "NBA", "Test Player", "2026-12-23T23:00:00Z")
+    assert feature and feature["eligible"] is True
+    assert feature["direction"] == "none"
+    assert feature["feature_cutoff"] < "2026-12-23"
+    assert feature["games_seen"] == 9
+
+
+def test_pregame_feature_snapshot_captures_sustained_signal_and_is_compact():
+    rows = _rows([36, 35, 37], [28, 29, 27, 30, 28, 29])
+    feature = role_shift.feature_for_pick(
+        rows, "NBA", "Test Player", "2026-12-23T23:00:00Z")
+    assert feature and feature["eligible"] is True
+    assert feature["direction"] == "up"
+    assert feature["signals"][0]["metric"] == "Minutes"
+    assert feature["feature_cutoff"] < "2026-12-23"
+    assert feature["v"] == 1
+
+
+def test_pregame_feature_snapshot_rejects_same_day_only_history():
+    rows = _rows([36, 35, 37], [28, 29, 27, 30, 28, 29])
+    same_day = [dict(r, game_date="2026-12-23T08:00:00Z") for r in rows]
+    assert role_shift.feature_for_pick(
+        same_day, "NBA", "Test Player", "2026-12-23T23:00:00Z") is None
