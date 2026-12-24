@@ -71,6 +71,16 @@ def test_metrics_uses_event_clustered_intervals_when_groups_are_supplied():
     assert game_metrics["gap_ci95"] != row_metrics["gap_ci95"]
 
 
+def test_clustered_interval_stays_centered_on_row_weighted_estimate():
+    pairs = [(0.9, 1.0)] * 10 + [(0.1, 0.0)]
+    groups = ["game-a"] * 10 + ["game-b"]
+    result = validation.metrics(pairs, groups)
+    # The point estimate is row weighted (10/11), and the clustered CI
+    # must be centered on that same estimand despite unequal cluster sizes.
+    lo, hi = result["actual_ci95"]
+    assert abs((lo + hi) / 2 - result["actual"]) < 0.0001
+
+
 def test_metrics_reliability():
     m = validation.metrics([(0.9, 1), (0.9, 1), (0.1, 0), (0.1, 0)])
     assert m["n"] == 4 and m["ece"] < 0.11 and m["brier"] < 0.02
