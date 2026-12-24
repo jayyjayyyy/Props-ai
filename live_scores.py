@@ -113,6 +113,22 @@ def search_games(games, query=""):
     ]
 
 
+
+def search_box_rows(group, query=""):
+    """Return matching player rows while retaining a team's totals row."""
+    if not isinstance(group, dict):
+        return []
+    rows = group.get("rows") or []
+    needle = str(query or "").strip().casefold()
+    if not needle:
+        return list(rows)
+    return [
+        row for row in rows
+        if isinstance(row, (list, tuple))
+        and row
+        and needle in str(row[0] or "").casefold()
+    ]
+
 def filter_counts(games):
     rows = [g for g in (games or []) if isinstance(g, dict)]
     return {
