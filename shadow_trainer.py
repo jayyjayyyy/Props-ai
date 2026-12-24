@@ -842,9 +842,12 @@ def walk_forward_history(league, games, player_rows, seasons):
                 line = round(proj["mean"] * 2) / 2
                 if line == proj["mean"]:
                     line += 0.5
-                actual = sum(_num((r.get("stats") or {}).get(k)) or 0.0
-                             for k in stat_keys)
-                if actual == line:
+                # Missing stat fields are not zero performances. Only
+                # treat an absent component as zero when its matching
+                # opportunity count is explicitly zero; otherwise exclude
+                # this observation from the historical distribution grade.
+                actual = _market_stat_value(r.get("stats"), stat_keys, opp_key)
+                if actual is None or actual == line:
                     continue
                 p = player_prob(player, market, r["player_key"],
                                 "over", line)

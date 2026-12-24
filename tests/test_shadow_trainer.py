@@ -152,6 +152,35 @@ def test_training_grade_seasons_and_fingerprint():
         st.fingerprint("NBA", [2026, 2025])
 
 
+
+def test_walk_forward_skips_missing_stats_but_keeps_verified_zero_opportunity():
+    train = _players(60, 2022)
+    base_stats = {"minutes": 30, "points": 24, "rebounds": 5,
+                  "assists": 4, "threePointFieldGoalsMade": 2}
+    test_rows = []
+    for event_id, stats in (
+        ("valid", dict(base_stats)),
+        ("missing", {k: v for k, v in base_stats.items() if k != "points"}),
+        ("zero-opportunity", {"minutes": 0, "rebounds": 0, "assists": 0,
+                              "threePointFieldGoalsMade": 0}),
+    ):
+        test_rows.append({
+            "league": "NBA", "espn_event_id": event_id,
+            "game_date": "2023-11-10T12:00:00+00:00",
+            "player_id": "10", "player_key": "a star",
+            "player_name": "A Star", "position": "G", "team": "Strong",
+            "played": True, "starter": True, "stats": stats,
+            "source": "history_sdv_nba_box",
+        })
+
+    rows = st.walk_forward_history("NBA", [], train + test_rows, [2023, 2024])
+    points = [row for row in rows if row["market"] == "Points"]
+    # The missing points field with 30 minutes is incomplete, not a zero.
+    # The absent points field with zero minutes is a verified zero.
+    assert len(points) == 2
+    assert {row["event_id"] for row in points} == {"valid", "zero-opportunity"}
+
+
 class _FakeDB:
     """In-memory settings + table reads for maybe_run."""
 
