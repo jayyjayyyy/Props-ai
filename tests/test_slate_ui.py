@@ -88,6 +88,19 @@ def test_slate_filter_handles_missing_and_malformed_status_rows():
 
 
 
+def test_individual_game_filters_show_counts_from_combined_cards():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    app = (root / "app.py").read_text(encoding="utf-8")
+    start = app.index("def game_view(")
+    end = app.index("def night_pool(", start)
+    block = app[start:end]
+    assert '"All": len(cards)' in block
+    assert '"🔥 + ✅": sum(r.get("verdict") in ("PLAY", "HIGH") for r in cards)' in block
+    assert '"✅ only": count("PLAY")' in block
+    assert "format_func=_view_labels.get" in block
+
+
 def test_tonight_ui_wires_search_filter_sort_and_stable_game_actions():
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
