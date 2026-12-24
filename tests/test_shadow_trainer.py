@@ -271,6 +271,29 @@ def test_gate_needs_200_rows_and_beating_both():
     assert not loses_to_market["promotion_gate"]["passed"]
 
 
+def test_build_status_surfaces_current_season_fit_coverage():
+    state = {
+        "seasons": {}, "shadow_picks": [], "history_metrics": {},
+        "current": {"NBA": {
+            "season": 2027, "games": 120, "player_rows": 2400,
+            "at": "2026-12-24T12:00:00+00:00",
+            "team_markets": ["Moneyline", "Spread", "Game Total", "Team Total"],
+            "player_markets": {
+                "Points": {"players": 180, "player_games": 7200},
+                "Assists": {"players": 95, "player_games": 2400},
+            },
+        }},
+    }
+    status = st.build_status(state, {}, [])
+    nba = status["per_league"]["NBA"]
+    assert nba["this_season_games"] == 120
+    assert nba["this_season_player_rows"] == 2400
+    assert nba["this_season_team_markets"] == [
+        "Moneyline", "Spread", "Game Total", "Team Total"]
+    assert nba["this_season_player_markets"]["Points"] == {
+        "players": 180, "player_games": 7200}
+
+
 def test_build_status_keeps_promotion_gates_independent_by_market():
     # Points has enough distinct games and a real challenger win; Rebounds
     # is deliberately thin. The large Points sample must not rescue it.
