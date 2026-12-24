@@ -161,7 +161,10 @@ def metrics(pairs, groups=None):
         return [round(max(lower, mean - z * se), 4),
                 round(min(upper, mean + z * se), 4)]
     if groups is not None:
-        actual_ci = _ci([y for _, y in pairs], 0.0, 1.0)
+        # Keep the clustered Wald interval symmetric around the same
+        # row-weighted estimand reported above. Clipping at 0/1 would shift
+        # its midpoint for highly imbalanced outcomes and unequal game sizes.
+        actual_ci = _ci([y for _, y in pairs], float("-inf"), float("inf"))
         ci_unit = "game"
     else:
         den = 1 + z * z / n
