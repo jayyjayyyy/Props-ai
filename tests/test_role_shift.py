@@ -135,3 +135,19 @@ def test_role_snapshot_is_saved_in_existing_book_probability_metadata():
     }
     meta = core.prob_meta({"role_shift_feature": feature})
     assert meta["_meta_role_shift"] == feature
+
+
+
+def test_utc_offset_cannot_make_a_future_game_look_pregame():
+    rows = _rows([29, 28, 30], [28, 29, 27, 30, 28, 29])
+    rows.append({
+        "player_name": "Test Player",
+        "player_key": role_shift.player_key("Test Player"),
+        "espn_event_id": "offset-future", "game_date": "2026-12-23T23:30:00-05:00",
+        "played": True, "stats": {"minutes": 48},
+    })
+    feature = role_shift.feature_for_pick(
+        rows, "NBA", "Test Player", "2026-12-24T01:00:00Z")
+    assert feature and feature["direction"] == "none"
+    assert feature["games_seen"] == 9
+    assert feature["feature_cutoff"] < "2026-12-24"
