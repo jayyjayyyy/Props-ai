@@ -184,7 +184,11 @@ _FEATURE_CACHE = {}
 def _utc_date(value):
     """Calendar date in UTC; naive stored timestamps are treated as UTC."""
     try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        raw = str(value)
+        # Date-only rows cannot prove when the game finished relative to tip.
+        if len(raw) <= 10:
+            return None
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
         else:
