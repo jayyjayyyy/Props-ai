@@ -43,7 +43,7 @@ excluded conservatively because stored game timestamps do not consistently
 prove their final-before-tip ordering.
 
 The scheduled Shadow Trainer reads only graded rows with these saved features
-from a bounded 120-day window. It groups by sport, market, and role direction,
+from a bounded 120-day window, with the report cached for six hours to avoid repeatedly scanning the archive. It groups by sport, market, and role direction,
 holds out all events on each calendar day together, and learns a shrunk,
 maximum-three-percentage-point residual correction from earlier days only.
 It then compares the adjusted challenger with the unadjusted challenger, live
