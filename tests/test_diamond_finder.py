@@ -1,0 +1,54 @@
+"""Diamond Finder price math and fail-closed candidate tests."""
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+import diamond_finder as df
+
+
+def _row(prob, odds, **extra):
+    return {"sport": "NFL", "event_id": "game-1", "selection": "Player A",
+            "market": "Anytime TD", "side": "Yes", "point": None,
+            "prob": prob * 100, "price": odds, **extra}
+
+
+def test_longshot_requires_positive_price_edge_and_ev():
+    out = df.candidate(_row(0.40, 200))
+    assert out is not None
+    assert round(out["probability"], 3) == 0.40
+    assert round(out["listed_implied"], 3) == 1 / 3
+    assert round(out["ev_pct"], 2) == 20.0
+    assert out["tier"] == "Stronger candidate"
+
+
+def test_rejects_missing_invalid_or_non_longshot_inputs():
+    assert df.candidate(_row(0.40, None)) is None
+    assert df.candidate(_row(0.40, -110)) is None
+    assert df.candidate(_row(0.40, 5000)) is None
+    assert df.candidate(_row(0.70, 200)) is None
+    assert df.candidate(_row(0.20, 200)) is None  # negative EV / edge
+    assert df.candidate({"price": 200, "prob": 0}) is None
+    assert df.candidate({"price": 200, "prob": float("nan")}) is None
+
+
+def test_rank_deduplicates_and_supports_likelihood_sort():
+    a = _row(0.40, 200)
+    b = _row(0.45, 150, event_id="game-2", selection="Player B")
+    rows = [a, dict(a), b]
+    value = df.rank_candidates(rows)
+    likely = df.rank_candidates(rows, sort_by="probability")
+    assert len(value) == 2
+    assert value[0]["ev_pct"] > value[1]["ev_pct"]
+    assert likely[0]["probability"] > likely[1]["probability"]
+
+
+def test_trial_checks_do_not_inflate_evidence_count():
+    r = _row(0.40, 200, model={"checks": [
+        {"label": "Season", "prob": 0.4},
+        {"label": "Trial", "prob": 0.8, "trial": True},
+        {"label": "No data", "prob": None},
+    ]})
+    out = df.candidate(r)
+    assert out["evidence_checks"] == 1
