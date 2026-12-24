@@ -1573,11 +1573,30 @@ def build_status(state, grade, board_rows=None):
             if cur.get("error"):
                 entry["this_season_error"] = cur["error"]
         if graded:
-            rep = history_backtest.walk_forward(graded)
-            entry["gate_passed"] = rep["promotion_gate"]["passed"]
-            entry["gate_reasons"] = rep["promotion_gate"]["reasons"]
-            entry["pooled"] = rep["pooled"]
-            entry["test_games"] = rep.get("test_games")
+            # Keep the pooled league summary for continuity, but calculate
+            # promotion evidence independently for each league/market. A
+            # strong Points sample must never lend its sample size to TDs.
+            rep = history_backtest.walk_forward_by_group(graded)
+            overall = rep["overall"]
+            entry["gate_passed"] = overall["promotion_gate"]["passed"]
+            entry["gate_reasons"] = overall["promotion_gate"]["reasons"]
+            entry["pooled"] = overall["pooled"]
+            entry["test_games"] = overall.get("test_games")
+            market_reports = {}
+            for group, market_rep in (rep.get("by_league_market") or {}).items():
+                market_name = group.split("/", 1)[1] if "/" in group else group
+                market_reports[market_name] = {
+                    "test_rows": market_rep.get("test_rows", 0),
+                    "test_games": market_rep.get("test_games", 0),
+                    "sample_strength": market_rep.get("sample_strength"),
+                    "promotion_gate": market_rep.get("promotion_gate") or {
+                        "passed": False, "reasons": ["No promotion report"]},
+                    "pooled": market_rep.get("pooled") or {},
+                }
+            entry["market_reports"] = market_reports
+            entry["promotion_ready_markets"] = sorted(
+                market for market, report in market_reports.items()
+                if (report.get("promotion_gate") or {}).get("passed"))
         per_league[league] = entry
     return {"at": datetime.now(timezone.utc).isoformat(),
             "per_league": per_league,
