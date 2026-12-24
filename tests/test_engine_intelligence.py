@@ -241,3 +241,15 @@ def test_snapshot_matching_normalizes_feed_label_whitespace_and_case():
     assert result["clv_n"] == 1
     assert abs(result["clv_pp"] - 8.0) < 1e-9
     assert result["line_move_n"] == 1
+
+
+
+def test_failure_profile_uses_same_probability_fallbacks_as_metrics():
+    rows = [
+        {"result": "win", "model_prob": None, "p_cal": None, "prob": 0.63},
+        {"result": "loss", "model_prob": float("nan"), "p_cal": 0.58},
+        {"result": "win", "model_prob": None, "p_cal": None, "prob": None},
+    ]
+    profile = ei.failure_profile(rows)
+    assert profile["graded"] == 3
+    assert profile["missing_probability"] == 1
