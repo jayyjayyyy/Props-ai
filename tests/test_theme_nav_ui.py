@@ -187,3 +187,14 @@ def test_tonight_board_pulse_explains_saved_board_counts_and_line_adjustment():
     assert "full evidence" in best
     css = _src("app_style.py")
     assert ".bb-pulse-head" in css and ".bb-board-pulse .status-strip" in css
+
+
+
+def test_tonight_matchup_search_does_not_filter_best_prop_pool():
+    app = _src("app.py")
+    tonight = app[app.index("def tonight_tab("):app.index("def toggle_leg(")]
+    assert 'key=f"tonight_game_search_{sport}"' in tonight
+    assert 'away_team' in tonight and 'home_team' in tonight
+    assert "best bets above still scan the full slate" in tonight
+    best = app[app.index("def best_tonight("):app.index("def toggle_leg(")]
+    assert "pool = rows" in best
