@@ -11114,8 +11114,13 @@ def _live_fragment(sport, espn_path, day, cfg=None):
         width="stretch", required=True)
     games = live_scores.filter_games(
         games, st.session_state.get(_live_filter_key, "All"))
+    _live_search = st.text_input(
+        "Find a team", key=f"live_team_search_{sport}",
+        placeholder="Search team name or abbreviation…",
+        label_visibility="collapsed")
+    games = live_scores.search_games(games, _live_search)
     if not games:
-        st.info("No games in this group right now. Choose All to see the full scoreboard.")
+        st.info("No matching games. Try another team or choose All to broaden the list.")
         return
     by_id = {g["id"]: g for g in games if g["id"]}
     ids = list(by_id)
