@@ -82,8 +82,9 @@ def test_nfl_rush_rec_uses_carries_plus_targets_as_opportunities():
         })
     model = st.fit_player_model("NFL", rows)
     proj = model["Rush+Rec Yds"]["players"]["lead back"]
-    # A receiving-only denominator would inflate 60 yards per game into
-    # 12 yards per target; the correct opportunity base is 15 touches.
+    # The combined market rate is 60 yards / 15 touches = 4.0,
+    # not 12.0 yards per target; projected opportunity is also 15.
+    assert model["Rush+Rec Yds"]["prior_rate"] == 4.0
     assert proj["opp_mu"] == 15.0
     assert proj["mean"] < 70
 
