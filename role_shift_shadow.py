@@ -6,7 +6,7 @@ later calendar days. It never writes live probabilities or settings.
 """
 import math
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 MIN_TRAIN_GAMES = 50
@@ -29,7 +29,9 @@ def _prob(value):
 
 def _when(value):
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return (parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None
+                else parsed.astimezone(timezone.utc))
     except (TypeError, ValueError):
         return None
 
@@ -167,7 +169,7 @@ def evaluate(rows, *, min_train_games=MIN_TRAIN_GAMES,
                                    if adjustments else 0.0),
             "beats_base": beats_base, "beats_current": beats_current,
             "beats_market": beats_market, "meaningful": meaningful,
-            "promotion_gate": bool(meaningful and beats_base
+            "promotion_gate": bool(direction != "none" and meaningful and beats_base
                                    and beats_current and beats_market),
         })
         total_test += n
