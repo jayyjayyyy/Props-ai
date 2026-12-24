@@ -78,3 +78,13 @@ def test_aurora_visual_refresh_is_responsive_and_accessible():
                   "details.pl[open]"):
         assert token in block, token
     assert ".bb-slate-hero" in css
+
+def test_shadow_trainer_displays_event_weighted_promotion_confidence():
+    app = _src("app.py")
+    tab = app[app.index("def shadow_trainer_tab"):app.index("def role_shift_shadow_panel")]
+    panel = app[app.index("def role_shift_shadow_panel"):app.index("def role_shift_radar_tab")]
+    for section in (tab, panel):
+        assert "Base 95% LCB" in section
+        assert "Current 95% LCB" in section
+        assert "Market 95% LCB" in section
+        assert "event-weighted 95% lower confidence" in section
