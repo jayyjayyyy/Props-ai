@@ -77,8 +77,9 @@ def test_tonight_filter_surface_is_responsive_and_keeps_touch_targets():
     css = (root / "app_style.py").read_text(encoding="utf-8")
     assert ".st-key-slate_controls" in css
     assert ".slate-resultbar" in css
-    assert "@media (max-width: 640px)" in css
-    assert "min-height: 42px" in css
+    assert "@media (max-width:639.98px)" in css
+    assert "min-height:42px" in css
+    # The Aurora shell already makes the view row swipeable on phones.
     assert '.st-key-nav_views [data-testid="stButtonGroup"]' in css
-    assert "overflow-x:auto !important" in css
-    assert "min-width:max-content !important" in css
+    assert "overflow-x:auto" in css
+    assert "flex:0 0 auto" in css
