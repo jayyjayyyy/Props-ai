@@ -203,10 +203,13 @@ def feature_for_pick(rows, league, selection, commence_time):
         _FEATURE_CACHE[cache_key] = indexed
     if indexed is None:
         eligible_rows = []
-        counts = {}
+        events = {}
         latest = {}
+        metric_coverage = {}
         for row in rows:
-            if not isinstance(row, dict):
+            if not isinstance(row, dict) or not isinstance(row.get("stats"), dict):
+                continue
+            if row.get("played") is False or row.get("did_not_play") is True:
                 continue
             game_date = str(row.get("game_date") or row.get("date") or "")
             if len(game_date) < 10 or game_date[:10] >= target_date:
@@ -215,14 +218,25 @@ def feature_for_pick(rows, league, selection, commence_time):
             pkey = str(row.get("player_key") or player_key(name) or "").strip()
             if not pkey or not name:
                 continue
+            event = _event_key(row) or game_date[:10]
+            seen = events.setdefault(pkey, set())
+            if event in seen:
+                continue
+            seen.add(event)
             eligible_rows.append(row)
-            counts[pkey] = counts.get(pkey, 0) + 1
             latest[pkey] = max(latest.get(pkey, ""), game_date[:10])
+            covered = metric_coverage.setdefault(pkey, {})
+            for _label, aliases, _abs, _pct in _METRICS[league]:
+                if _metric(row["stats"], aliases) is not None:
+                    covered[_label] = covered.get(_label, 0) + 1
         detected = {item["player_key"]: item for item in analyze(
             eligible_rows, league)}
         indexed = {}
-        for pkey, n in counts.items():
-            if n < 6:
+        for pkey, seen in events.items():
+            n = len(seen)
+            # A no-shift control is valid only when at least one repeatable
+            # opportunity metric has six real, distinct-game observations.
+            if n < 6 or max(metric_coverage.get(pkey, {}).values() or [0]) < 6:
                 continue
             signal = detected.get(pkey)
             indexed[pkey] = {
