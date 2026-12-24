@@ -150,7 +150,10 @@ def metrics(pairs, groups=None):
     def _ci(vals, lower, upper):
         if groups is not None:
             ci, _count = _cluster_mean_ci(vals, clean_groups)
-            return ci
+            if ci is None:
+                return None
+            return [round(max(lower, ci[0]), 4),
+                    round(min(upper, ci[1]), 4)]
         if n < 2:
             return None
         mean = sum(vals) / n
