@@ -1745,6 +1745,29 @@ BASE_CSS = """
   .slate-resultbar i {font-style:normal; font-weight:800; margin-left:5px;}
   .slate-resultbar i.play {color:var(--hit);}
   .slate-resultbar i.high {color:var(--gold);}
+  div[data-testid="stElementContainer"]:has(.mu) {margin-top:7px;}
+  .mu {
+    background:
+      radial-gradient(75% 120% at 0% 0%,rgba(54,227,163,.075),transparent 65%),
+      linear-gradient(145deg,rgba(24,36,55,.98),rgba(12,20,32,.98)) !important;
+    border-color:rgba(148,163,184,.2) !important;
+    border-radius:15px 15px 0 0 !important;
+    padding:14px 15px 12px !important;
+    transition:border-color .16s ease, background .16s ease;
+  }
+  .mu .mid .t {font-variant-numeric:tabular-nums; letter-spacing:-.025em;}
+  .mu .mid .s {font-size:.74rem; font-weight:600;}
+  div[data-testid="stElementContainer"]:has(.mu) + div[data-testid="stElementContainer"] .stButton button {
+    min-height:43px; margin-top:-13px !important; border-radius:0 0 15px 15px !important;
+    background:linear-gradient(100deg,rgba(27,48,66,.98),rgba(17,31,45,.98)) !important;
+    border:1px solid rgba(148,163,184,.2) !important;
+    border-top:1px solid rgba(148,163,184,.1) !important;
+    color:#8CF0C2 !important; font-weight:700 !important;
+    letter-spacing:.01em; transition:background .16s ease,border-color .16s ease;
+  }
+  div[data-testid="stElementContainer"]:has(.mu) + div[data-testid="stElementContainer"] .stButton button:hover {
+    background:rgba(25,70,59,.9) !important; border-color:rgba(54,227,163,.42) !important;
+  }
   .st-key-slate_controls + div [data-testid="stButton"] button {
     min-height:42px; border-radius:11px !important; font-weight:700;
   }
