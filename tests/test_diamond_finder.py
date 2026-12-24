@@ -20,7 +20,7 @@ def test_longshot_requires_positive_price_edge_and_ev():
     assert round(out["probability"], 3) == 0.40
     assert abs(out["listed_implied"] - 1 / 3) < 0.001
     assert round(out["ev_pct"], 2) == 20.0
-    assert out["tier"] == "Stronger candidate"
+    assert out["tier"] == "Higher modeled edge"
 
 
 def test_rejects_missing_invalid_or_non_longshot_inputs():
