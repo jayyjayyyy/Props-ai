@@ -171,3 +171,75 @@ def analyze(rows, league, *, recent_games=3, baseline_games=8,
                             -max(abs(s["change_pct"]) for s in x["signals"]),
                             x["player"].lower()))
     return out
+
+
+
+# One compact per-league / slate-date feature index. model._dvp_rows already
+# owns the six-hour database cache; this layer only avoids re-analyzing those
+# same rows once for every prop on the board.
+_FEATURE_CACHE = {}
+
+
+def feature_for_pick(rows, league, selection, commence_time):
+    """Point-in-time role snapshot for one player prop, or None if unavailable.
+
+    Only completed games with game_date strictly before the target event's
+    calendar date are eligible. Same-day games are excluded conservatively
+    because stored game_date values are not consistently precise enough to
+    prove that an earlier game had finished before the target's tip.
+    """
+    league = str(league or "").upper()
+    if league not in _METRICS or not isinstance(rows, list) or not rows:
+        return None
+    target_date = str(commence_time or "")[:10]
+    key = player_key(selection or "")
+    if not target_date or len(target_date) != 10 or not key:
+        return None
+
+    cache_key = (id(rows), league, target_date)
+    indexed = _FEATURE_CACHE.get(cache_key)
+    if indexed is None:
+        eligible_rows = []
+        counts = {}
+        latest = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            game_date = str(row.get("game_date") or row.get("date") or "")
+            if len(game_date) < 10 or game_date[:10] >= target_date:
+                continue
+            name = str(row.get("player_name") or row.get("name") or "").strip()
+            pkey = str(row.get("player_key") or player_key(name) or "").strip()
+            if not pkey or not name:
+                continue
+            eligible_rows.append(row)
+            counts[pkey] = counts.get(pkey, 0) + 1
+            latest[pkey] = max(latest.get(pkey, ""), game_date[:10])
+        detected = {item["player_key"]: item for item in analyze(
+            eligible_rows, league)}
+        indexed = {}
+        for pkey, n in counts.items():
+            if n < 6:
+                continue
+            signal = detected.get(pkey)
+            indexed[pkey] = {
+                "v": 1, "eligible": True,
+                "direction": signal.get("direction") if signal else "none",
+                "strength_pct": (max(abs(x["change_pct"])
+                                     for x in signal["signals"])
+                                 if signal else 0.0),
+                "signals": ([{
+                    "metric": x["metric"], "direction": x["direction"],
+                    "change_pct": x["change_pct"],
+                    "recent_avg": x["recent_avg"],
+                    "baseline_avg": x["baseline_avg"],
+                    "recent_n": x["recent_n"],
+                    "baseline_n": x["baseline_n"],
+                } for x in signal["signals"][:4]] if signal else []),
+                "games_seen": n,
+                "feature_cutoff": latest.get(pkey),
+            }
+        _FEATURE_CACHE.clear()
+        _FEATURE_CACHE[cache_key] = indexed
+    snapshot = indexed.get(key)
+    return dict(snapshot) if snapshot else None
