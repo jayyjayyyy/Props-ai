@@ -1836,7 +1836,7 @@ BASE_CSS = """
     transform: translateX(-50%) !important;
     width: min(760px,calc(100% - 20px)) !important;
     bottom: calc(8px + max(env(safe-area-inset-bottom,0px),var(--bb-vv-bottom,0px))) !important;
-    padding: 5px 9px calc(5px + max(env(safe-area-inset-bottom,0px),var(--bb-vv-bottom,0px))) !important;
+    padding: 5px 9px !important;
     border: 1px solid rgba(151,174,207,.22) !important;
     border-radius: 19px !important;
     background: rgba(14,23,38,.94) !important;
@@ -1962,7 +1962,7 @@ BASE_CSS = """
     .st-key-nav_views [data-testid="stButtonGroup"] button {flex:0 0 auto !important; min-height:38px !important; padding:0 10px !important;}
     .st-key-nav_views button p {font-size:.8rem !important; white-space:nowrap !important;}
     .st-key-nav_pages {width:calc(100% - 14px) !important; bottom:calc(5px + max(env(safe-area-inset-bottom,0px),var(--bb-vv-bottom,0px))) !important;
-      padding:4px 4px calc(4px + max(env(safe-area-inset-bottom,0px),var(--bb-vv-bottom,0px))) !important; border-radius:16px !important;}
+      padding:4px !important; border-radius:16px !important;}
     .st-key-nav_pages button {min-height:47px !important; padding:0 2px !important;}
     .st-key-nav_pages button p {font-size:.72rem !important;}
     .st-key-sport_nav [data-testid="stButtonGroup"] button {min-height:35px !important; padding:0 10px !important;}
