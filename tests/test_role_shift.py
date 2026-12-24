@@ -62,3 +62,12 @@ def test_mixed_usage_is_not_flattened_into_one_direction():
 
 def test_unsupported_league_and_malformed_rows_are_safe():
     assert role_shift.analyze([None, {"player_name": "x", "stats": []}], "MLS") == []
+
+
+def test_radar_is_wired_as_a_sport_aware_tools_view():
+    root = os.path.join(os.path.dirname(__file__), "..")
+    app = open(os.path.join(root, "app.py"), encoding="utf-8").read()
+    assert '"📡 Role-Shift Radar"' in app
+    assert 'elif section == "📡 Role-Shift Radar"' in app
+    assert 'role_shift.analyze(rows or [], sport)' in app
+    assert "never changes live probabilities or recommendations" in app
