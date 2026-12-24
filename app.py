@@ -8716,6 +8716,9 @@ def sim_game(sport, D):
 
 
 
+ENGINE_HEALTH_ROWS = 5000  # newest graded predictions the page reviews
+
+
 @core.cache(300, max_entries=4, max_bytes=12 * 1024 * 1024)
 def _engine_health_data(sport):
     """Bounded, cached read of existing prediction and market archives."""
@@ -8723,11 +8726,11 @@ def _engine_health_data(sport):
     outcomes = core._paged("props_outcomes", {
         "select": "sport,event_id,commence_time,market,selection,side,point,prob,market_prob,true_prob,price,model_prob,sim_prob,result,actual,graded_at,board_pulled_at",
         "sport": f"eq.{sport}", "graded_at": f"gte.{since}",
-        "order": "graded_at.desc"}, cap=5000)
+        "order": "graded_at.desc"}, cap=ENGINE_HEALTH_ROWS, window=True)
     snapshots = core._paged("props_snapshots", {
         "select": "sport,event_id,market,selection,side,point,fair_prob,best_price,best_book,taken_at",
         "sport": f"eq.{sport}", "taken_at": f"gte.{since}",
-        "order": "taken_at.desc"}, cap=10000)
+        "order": "taken_at.desc"}, cap=10000, window=True)
     return (outcomes or []), (snapshots or [])
 
 
@@ -8812,6 +8815,8 @@ def engine_health_tab(sport):
     st.caption(f'Sample status: **{overall["sample"].title()}**. '
                "Meaningful requires at least 200 distinct games and 200 graded predictions. "
                "Hit rate alone does not establish value or profitability.")
+    if len(outcomes) >= ENGINE_HEALTH_ROWS:
+        st.caption(f"Covers the newest {ENGINE_HEALTH_ROWS:,} graded predictions for {sport}.")
     if report["markets"]:
         st.markdown("**Performance by sport and prop market**")
         display = []

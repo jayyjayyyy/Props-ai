@@ -3787,6 +3787,9 @@ def fit_player_bias(rows, source="shipped"):
     for sport, its in by.items():
         groups = [it[2].get("event_id") or None for it in its]
         tr_i, ho_i = blocked_split(groups)
+        # Built once: inside the counts below, a set per row made this fit
+        # four times slower each time the graded history doubled.
+        tr_set, ho_set = set(tr_i), set(ho_i)
         gw = group_weights([it[2] for it in its])
         n_tr = n_eff([gw[i] for i in tr_i])
         n_ho = n_eff([gw[i] for i in ho_i])
@@ -3804,7 +3807,7 @@ def fit_player_bias(rows, source="shipped"):
 
         stamped = [i for i in range(len(its)) if its[i][3] is not None]
         out_offs = {}
-        if n_eff([gw[i] for i in stamped if i in set(tr_i)]) >= OUT_MIN_ROWS and \
+        if n_eff([gw[i] for i in stamped if i in tr_set]) >= OUT_MIN_ROWS and \
                 n_eff([gw[i] for i in ho_i if its[i][3] is not None]) >= 50:
             ok, info = _gate(its, tr_i, ho_i, fit_out, apply_out)
             rep["out"] = {**info, "adopted": ok}
@@ -3831,8 +3834,8 @@ def fit_player_bias(rows, source="shipped"):
         with_keys = [i for i in range(len(its)) if its[i][4]]
         # Effective (game-weighted) counts, not raw rows: alt lines of
         # one player's prop are one bet's worth of evidence, not twenty.
-        if n_eff([gw[i] for i in with_keys if i in set(tr_i)]) >= 200 and \
-                n_eff([gw[i] for i in with_keys if i in set(ho_i)]) >= 60:
+        if n_eff([gw[i] for i in with_keys if i in tr_set]) >= 200 and \
+                n_eff([gw[i] for i in with_keys if i in ho_set]) >= 60:
             ok, info = _gate(its, tr_i, ho_i, fit_ab, apply_ab, base_fn=lambda it: apply_out(it, out_offs))
             rep["absent"] = {**info, "adopted": ok}
             if ok:
@@ -3858,8 +3861,8 @@ def fit_player_bias(rows, source="shipped"):
         with_opp = [i for i in range(len(its)) if its[i][5]]
         # Effective (game-weighted) counts, not raw rows: alt lines of
         # one player's prop are one bet's worth of evidence, not twenty.
-        if n_eff([gw[i] for i in with_opp if i in set(tr_i)]) >= 200 and \
-                n_eff([gw[i] for i in with_opp if i in set(ho_i)]) >= 60:
+        if n_eff([gw[i] for i in with_opp if i in tr_set]) >= 200 and \
+                n_eff([gw[i] for i in with_opp if i in ho_set]) >= 60:
             ok, info = _gate(its, tr_i, ho_i, fit_op, apply_op, base_fn=lambda it: apply_ab(it, ab_offs))
             rep["opp"] = {**info, "adopted": ok}
             if ok:
