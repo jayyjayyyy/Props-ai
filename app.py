@@ -4970,13 +4970,19 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                                  list(slate_ui.FILTERS), "All")
     ui_guard.repair_choice_state(st.session_state, _sort_key,
                                  list(slate_ui.SORTS), "Start time")
+    _filter_counts = slate_ui.filter_counts(shown_games, slate_status)
+    _filter_labels = {
+        name: f"{name} · {_filter_counts.get(name, 0)}"
+        for name in slate_ui.FILTERS
+    }
     with st.container(key="slate_controls"):
-        _sort_col, _filter_col = st.columns([1, 1.55])
+        _sort_col, _filter_col = st.columns([1, 1.7])
         _sort_col.selectbox("Sort games", list(slate_ui.SORTS), key=_sort_key,
                             label_visibility="collapsed")
-        _filter_col.segmented_control("Show games", list(slate_ui.FILTERS),
-                                      key=_filter_key, label_visibility="collapsed",
-                                      width="stretch", required=True)
+        _filter_col.segmented_control(
+            "Show games", list(slate_ui.FILTERS), key=_filter_key,
+            format_func=_filter_labels.get, label_visibility="collapsed",
+            width="stretch", required=True)
     _visible = slate_ui.filter_games(
         shown_games, slate_status,
         show=st.session_state.get(_filter_key, "All"),
