@@ -1772,6 +1772,20 @@ BASE_CSS = """
     min-height:42px; border-radius:11px !important; font-weight:700;
   }
   @media (max-width: 639.98px) {
+    /* The Tools page has eight views: keep labels readable and let the row swipe. */
+    .st-key-nav_views [data-testid="stButtonGroup"] {
+      width:100% !important; overflow-x:auto !important; overflow-y:hidden !important;
+      scrollbar-width:none; -webkit-overflow-scrolling:touch;
+    }
+    .st-key-nav_views [data-testid="stButtonGroup"]::-webkit-scrollbar {display:none;}
+    .st-key-nav_views [data-testid="stButtonGroup"] > div {
+      display:flex !important; width:max-content !important; min-width:100% !important;
+      flex-wrap:nowrap !important; overflow:visible !important;
+    }
+    .st-key-nav_views [data-testid="stButtonGroup"] button {
+      flex:0 0 auto !important; width:auto !important; min-width:max-content !important;
+      padding-left:13px !important; padding-right:13px !important; scroll-snap-align:center;
+    }
     .st-key-slate_controls {padding:9px; margin-top:7px; border-radius:13px;}
     .st-key-slate_controls [data-testid="stButtonGroup"] {gap:4px !important;}
     .st-key-slate_controls [data-testid="stButtonGroup"] button {
