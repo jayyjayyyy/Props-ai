@@ -85,6 +85,13 @@ def _contract_key(row):
             _identity_text(row.get("side")))
 
 
+def _event_cluster_key(row):
+    """Stable game identity for sample-size calculations across feed variants."""
+    sport = _identity_text(row.get("sport"), "unknown")
+    event = _identity_text(row.get("event_id"))
+    return (sport, event) if event else None
+
+
 def _movement_index(snapshots):
     indexed = defaultdict(list)
     for row in snapshots or ():
@@ -197,12 +204,9 @@ def _metrics(rows, snapshots, movement=None):
         if p is None:
             continue
         pairs.append((p, y))
-        event = str(row.get("event_id") or "").strip()
-        if event:
-            cluster_id = (str(row.get("sport") or "Unknown"), event)
+        cluster_id = _event_cluster_key(row)
+        if cluster_id is not None:
             games.add(cluster_id)
-        else:
-            cluster_id = None
         cluster_ids.append(cluster_id)
         price_profit = _price_profit(row.get("price"))
         if y:
@@ -302,8 +306,9 @@ def analyze(outcomes, snapshots=(), sport=None, min_rows=1):
         for name, value in checks.items():
             p = probability(value)
             if p is not None:
+                event_key = _event_cluster_key(row)
                 component_pairs[group + (str(name),)].append(
-                    (p, y, str(row.get("event_id") or "").strip()))
+                    (p, y, event_key[1] if event_key is not None else ""))
     components = []
     for (league, market, name), values in component_pairs.items():
         pairs = [(p, y) for p, y, _ in values]
