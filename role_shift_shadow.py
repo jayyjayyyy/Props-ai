@@ -84,7 +84,16 @@ def _score(rows, field):
     loss = -sum(y * math.log(max(.005, min(.995, p)))
                 + (1-y) * math.log(max(.005, min(.995, 1-p)))
                 for p, y in pairs) / n
-    return {"n": n, "brier": brier, "log_loss": loss}
+    ece = 0.0
+    for bucket in range(10):
+        low, high = bucket / 10, (bucket + 1) / 10
+        selected = [(p, y) for p, y in pairs
+                    if low <= p < high or (bucket == 9 and p == 1)]
+        if selected:
+            ece += len(selected) / n * abs(
+                sum(p for p, _ in selected) / len(selected)
+                - sum(y for _, y in selected) / len(selected))
+    return {"n": n, "brier": brier, "log_loss": loss, "ece": ece}
 
 
 def evaluate(rows, *, min_train_games=MIN_TRAIN_GAMES,
@@ -160,14 +169,16 @@ def evaluate(rows, *, min_train_games=MIN_TRAIN_GAMES,
         market_score = _score(scored, "market_prob")
         test_games = len({r["event"] for r in scored})
         n = len(scored)
-        beats_base = (adjusted["brier"] is not None and base["brier"] is not None
-                      and adjusted["brier"] < base["brier"]
-                      and adjusted["log_loss"] < base["log_loss"])
+        beats_base = (adjusted["brier"] < base["brier"]
+                      and adjusted["log_loss"] < base["log_loss"]
+                      and adjusted["ece"] <= base["ece"] + 0.01)
         beats_current = (current["n"] == n and adjusted["brier"] < current["brier"]
-                         and adjusted["log_loss"] < current["log_loss"])
+                         and adjusted["log_loss"] < current["log_loss"]
+                         and adjusted["ece"] <= current["ece"] + 0.01)
         beats_market = (market_score["n"] == n
                         and adjusted["brier"] < market_score["brier"]
-                        and adjusted["log_loss"] < market_score["log_loss"])
+                        and adjusted["log_loss"] < market_score["log_loss"]
+                        and adjusted["ece"] <= market_score["ece"] + 0.01)
         meaningful = n >= min_test_games and test_games >= min_test_games
         reports.append({
             "sport": sport, "market": market, "direction": direction,
@@ -176,8 +187,10 @@ def evaluate(rows, *, min_train_games=MIN_TRAIN_GAMES,
             "base_brier": base["brier"], "adjusted_brier": adjusted["brier"],
             "base_log_loss": base["log_loss"],
             "adjusted_log_loss": adjusted["log_loss"],
-            "current_brier": current["brier"], "current_n": current["n"],
-            "market_brier": market_score["brier"],
+            "base_ece": base["ece"], "adjusted_ece": adjusted["ece"],
+            "current_brier": current["brier"], "current_ece": current["ece"],
+            "current_n": current["n"],
+            "market_brier": market_score["brier"], "market_ece": market_score["ece"],
             "market_n": market_score["n"],
             "mean_adjustment_pp": (sum(adjustments) / len(adjustments) * 100
                                    if adjustments else 0.0),
