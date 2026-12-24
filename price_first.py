@@ -1,0 +1,171 @@
+"""Price-first test: a paper-only record of picks chosen on price alone.
+
+No projection, sim or check is used. A line qualifies when the price at one of
+the regular US books beats the no-vig chance from the OTHER books by a set
+margin. Nothing here changes a verdict, a stake or a chance.
+
+The rule was fixed on Dec 24 2026. core.grade_boards stamps a qualifying line
+with RULE as it grades the game, from the last board saved before the start, so
+the record only holds games graded after the rule was written down. If the rule
+changes, change RULE too: results under different rules must not be pooled.
+"""
+import math
+
+import pricing
+
+RULE = "v1"
+STAMP = "_meta_price_first"          # book_probs key holding the rule version
+STAMP_EV = "_meta_price_first_ev"    # the edge, in percent
+START = "2026-12-24T00:00:00Z"       # the rule did not exist before this
+MIN_EV, MAX_EV = 2.5, 10.0           # percent; bigger gaps are usually an old price
+MIN_OTHERS = 4                       # other books needed to judge a price
+MAX_PRICE = 250                      # skip long shots and heavy favourites
+MIN_BETS, MIN_GAMES = 300, 100       # below this the page says "too early"
+
+# Odds feed title -> key. The key is needed to leave the book's own price out
+# of the chance it is judged against; a title not listed here never qualifies.
+BOOKS = {"DraftKings": "draftkings", "FanDuel": "fanduel", "BetMGM": "betmgm",
+         "Caesars": "williamhill_us", "BetRivers": "betrivers", "Fanatics": "fanatics",
+         "ESPN BET": "espnbet", "theScore Bet": "espnbet", "Bally Bet": "ballybet",
+         "Hard Rock Bet": "hardrockbet"}
+# Kalshi is left out, as in the engine's own anchor. Underdog is a line source,
+# so it counts toward the chance but not toward MIN_OTHERS.
+SKIP = {"kalshi"}
+NOT_A_BOOK = {"underdog"}
+
+
+def _num(v):
+    if isinstance(v, bool):
+        return None
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def edge(row, weight):
+    """Percent edge of a board row under the rule, or None when it doesn't qualify.
+    weight: book key -> its weight in the consensus (core.BOOK_WEIGHT)."""
+    if not isinstance(row, dict) or row.get("book_bettable") is False or row.get("one_sided"):
+        return None
+    own = BOOKS.get(row.get("book"))
+    price = _num(row.get("price"))
+    probs = row.get("book_probs")
+    if own is None or price is None or not 100 <= abs(price) <= MAX_PRICE or not isinstance(probs, dict):
+        return None
+    num = den = 0.0
+    n = 0
+    for book, p in probs.items():
+        if not isinstance(book, str) or book == own or book in SKIP \
+                or book.startswith(("_meta", "kalshi_")):
+            continue
+        p = _num(p)
+        if p is None or not 0 < p < 1:
+            continue
+        w = weight.get(book, 1.0)
+        num, den = num + p * w, den + w
+        n += book not in NOT_A_BOOK
+    if n < MIN_OTHERS or den <= 0:
+        return None
+    ev = (num / den * pricing.decimal(price) - 1) * 100
+    return round(ev, 2) if MIN_EV <= ev < MAX_EV else None
+
+
+def stamp(row, weight, stale=False, before_start=True):
+    """book_probs keys to save on a graded row: the rule version and edge, or {}."""
+    if stale or not before_start:
+        return {}
+    ev = edge(row, weight)
+    return {} if ev is None else {STAMP: RULE, STAMP_EV: ev}
+
+
+def _bet_key(r):
+    """One bet per player and market in a game; both teams share one side bet."""
+    market = str(r.get("market") or "")
+    team_side = "Spread" in market or "Moneyline" in market
+    return r.get("event_id"), market, None if team_side else r.get("selection")
+
+
+def one_per_bet(rows):
+    """Keep the biggest edge per bet, so a ladder of lines counts once. The
+    result is never looked at; ties go to the lower pick_key."""
+    best = {}
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        ev = _num(r.get("ev_price"))
+        if ev is None:
+            continue
+        rank = (-ev, str(r.get("pick_key") or ""))
+        k = _bet_key(r)
+        if k not in best or rank < best[k][0]:
+            best[k] = (rank, r)
+    return [r for _, r in best.values()]
+
+
+def upcoming(boards, weight, stale_flag):
+    """Lines that qualify on saved boards for games still to start, best edge first."""
+    out = []
+    for eid, gv in (boards or {}).items():
+        game = gv.get("game") if isinstance(gv, dict) and isinstance(gv.get("game"), dict) else {}
+        for r in (gv.get("rows") if isinstance(gv, dict) else None) or []:
+            ev = None if not isinstance(r, dict) or stale_flag(r) else edge(r, weight)
+            if ev is not None:
+                out.append({"event_id": eid, "commence_time": game.get("commence_time"),
+                            "game": f"{game.get('away_team') or ''} @ {game.get('home_team') or ''}",
+                            "market": r.get("market"), "selection": r.get("selection"),
+                            "side": r.get("side"), "point": r.get("point"), "price": r.get("price"),
+                            "book": r.get("book"), "ev_price": ev,
+                            "pick_key": f"{eid}|{r.get('market')}|{r.get('selection')}|{r.get('side')}|{r.get('point')}"})
+    return sorted(one_per_bet(out), key=lambda x: (-x["ev_price"], x["pick_key"]))
+
+
+def report(rows):
+    """Flat one-unit results. The range is a 95% interval that treats each game
+    as one observation, because bets in a game tend to win or lose together."""
+    bets, games = [], {}
+    for r in one_per_bet(rows):
+        price, result = _num(r.get("price")), r.get("result")
+        if price is None or abs(price) < 100 or result not in ("win", "loss", "push"):
+            continue
+        profit = {"win": pricing.decimal(price) - 1, "loss": -1.0, "push": 0.0}[result]
+        bets.append((result, pricing.implied(price), profit))
+        g = games.setdefault(r.get("event_id"), [0, 0.0])
+        g[0] += 1
+        g[1] += profit
+    n = len(bets)
+    settled = [b for b in bets if b[0] != "push"]
+    out = {"n": n, "games": len(games), "wins": sum(b[0] == "win" for b in bets),
+           "losses": sum(b[0] == "loss" for b in bets), "pushes": n - len(settled),
+           "units": sum(b[2] for b in bets), "hit": None, "breakeven": None,
+           "roi": None, "low": None, "high": None}
+    if settled:
+        out["hit"] = out["wins"] / len(settled)
+        out["breakeven"] = sum(b[1] for b in settled) / len(settled)
+    if n:
+        out["roi"] = roi = out["units"] / n
+        k = len(games)
+        if k >= 2:
+            se = math.sqrt(k / (k - 1) * sum((p - roi * c) ** 2 for c, p in games.values())) / n
+            out["low"], out["high"] = roi - 1.96 * se, roi + 1.96 * se
+    out["status"] = status(out)
+    return out
+
+
+def status(rep):
+    if rep["n"] < MIN_BETS or rep["games"] < MIN_GAMES:
+        return "early"
+    if rep["low"] is not None and rep["low"] > 0:
+        return "ahead"
+    if rep["high"] is not None and rep["high"] < 0:
+        return "behind"
+    return "unclear"
+
+
+STATUS_TEXT = {
+    "early": f"Too early to judge. Wait for at least {MIN_BETS} picks across {MIN_GAMES} games.",
+    "ahead": "Ahead by more than luck usually explains. That is still no promise about future games.",
+    "behind": "Behind by more than luck usually explains. Picking on price alone is not working.",
+    "unclear": "Enough picks, but the result could still be luck either way.",
+}

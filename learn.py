@@ -587,8 +587,9 @@ LAST_SHARP = {}
 
 
 # Mirrors core.BOOK_WEIGHT / EXCHANGES for the sharp set (learn cannot import core).
-SHARP_BOOKS = {"pinnacle": 3.0, "betonlineag": 1.5, "lowvig": 1.5, "kalshi": 2.0, "novig": 2.0,
-               "prophetx": 2.0, "betopenly": 1.5, "limitless": 1.5, "polymarket": 1.0}
+SHARP_BOOKS = {"pinnacle": 3.0, "betonlineag": 1.5, "lowvig": 1.5, "kalshi": 2.0,
+               "betopenly": 1.5, "limitless": 1.5, "polymarket": 1.0}
+LIGHT_BOOKS = {"underdog": 0.5, "novig": 0.5, "prophetx": 0.5}  # count half, never sharp
 
 
 def sharp_from_books(book_probs):
@@ -621,7 +622,7 @@ def consensus_from_books(book_probs, min_books=3):
         p = _prob(v)
         if p is None:
             continue
-        w = SHARP_BOOKS.get(b, 0.5 if b == "underdog" else 1.0)
+        w = SHARP_BOOKS.get(b, LIGHT_BOOKS.get(b, 1.0))
         num += p * w
         den += w
         n += 0 if b == "underdog" else 1

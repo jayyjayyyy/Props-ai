@@ -26,6 +26,7 @@ import gates as gate_rules  # apply_checks has a local dict named gates
 import grading
 import kalshi_client
 import learn as learn_mod
+import price_first
 import pricing
 import profiles
 import signals as signals_mod
@@ -521,8 +522,12 @@ SIGMA_FIXED = {
 }
 
 # Sharp books and exchanges set the most accurate lines, so they count more.
+# Novig and ProphetX are the exception: on graded props Dec 13-23 2026 (27,000
+# rows each) both were less accurate than the plain consensus, before and after
+# Dec 20, so they count half and stay out of the sharp number (NOT_SHARP).
 BOOK_WEIGHT = {"pinnacle": 3.0, "betonlineag": 1.5, "lowvig": 1.5,
-               "kalshi": 2.0, "novig": 2.0, "prophetx": 2.0, "betopenly": 1.5, "limitless": 1.5}
+               "kalshi": 2.0, "novig": 0.5, "prophetx": 0.5, "betopenly": 1.5, "limitless": 1.5}
+NOT_SHARP = {"novig", "prophetx"}
 # Exchanges charge fees on top of the price, so they feed the fair odds but aren't
 # shown as the "best price".
 EXCHANGES = {"kalshi", "novig", "prophetx", "betopenly", "limitless", "polymarket"}
@@ -1485,11 +1490,12 @@ def analyze(event, sport, stale_min):
             no_kalshi = {b: v for b, v in per_book.items() if b != "kalshi"}
             fair = wavg(no_kalshi) if justin and len(no_kalshi) >= 2 else fair_all
             # Sharp consensus: Pinnacle, the other sharp books and the exchanges
-            # only (Justin: still no Kalshi, same rule as the anchor). The full
+            # (minus NOT_SHARP) only (Justin: still no Kalshi, same rule as the anchor). The full
             # consensus already weights them; this is the number without the
             # soft books in it, for the anchor tilt and the game script.
             sharp_bk = {b: v for b, v in per_book.items()
-                        if (BOOK_WEIGHT.get(b, 1) > 1 or b in EXCHANGES) and not (justin and b == "kalshi")}
+                        if (BOOK_WEIGHT.get(b, 1) > 1 or b in EXCHANGES) and b not in NOT_SHARP
+                        and not (justin and b == "kalshi")}
             prob_sharp = wavg(sharp_bk) if sharp_bk else None
             quote_at = max((v[3].get("stamp") for v in per_book.values() if v[3].get("stamp")), default=None)
             # Headline price: the best at a book you can bet at; the best anywhere
@@ -2798,6 +2804,10 @@ def grade_boards(max_games=20, event_id=None, min_age_h=4):
         boxes, out, seen = {}, [], set()
         game = f"{b['away_team']} @ {b['home_team']}"
         espn_down = False
+        try:
+            pregame = ts(b["pulled_at"]) <= ts(b["commence_time"])
+        except Exception:
+            pregame = False  # no proof the prices were from before the start
         _brows = b.get("rows") if isinstance(b.get("rows"), list) else []
         # The board shows one headline per player/market/side (combine_cards);
         # its alt lines are options on that card, and props_picks already
@@ -2848,7 +2858,10 @@ def grade_boards(max_games=20, event_id=None, min_age_h=4):
                 "market_prob": _num(r.get("market_prob", r.get("prob_market")), 100),
                 "true_prob": _num(r.get("true_prob"), 100), "edge_pp": _num(r.get("edge_pp")),
                 "price": price_v, "book": r.get("book"),
-                "book_probs": {**(r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}), **prob_meta(r)},
+                "book_probs": {**(r.get("book_probs") if isinstance(r.get("book_probs"), dict) else {}), **prob_meta(r),
+                               # Paper-only price-first test (price_first.py); no verdict reads it.
+                               **price_first.stamp({**r, "price": price_v}, BOOK_WEIGHT,
+                                                   stale=signals_mod.stale_flag(r), before_start=pregame)},
                 "model_prob": _num(m.get("prob"), 100) if m else None,
                 "model_checks": {c["key"]: round(float(c["prob"]), 4) for c in m.get("checks") or []
                                  if c.get("key") and _finite_prob(c.get("prob")) is not None} if m else None,
@@ -5511,6 +5524,30 @@ def _graded_picks():
     return graded_rows("sport,prob,result,book_probs,model_prob,model_checks,"
                        "event_id,commence_time,market,selection,side,point,price,verdict",
                        optional=("market_prob", "board_pulled_at", "sim_prob"))
+
+
+@cache(3600, max_entries=1, max_bytes=4*1024*1024)
+def price_first_rows():
+    """Graded lines stamped by the price-first paper test, every sport. Raises
+    on a failed read: half the record would show a wrong result."""
+    if not SB_ON:
+        return []
+    # A week at a time, plain columns before the JSON one: the stamp sits in
+    # book_probs, and one scan of every row took 3.7 s at 45,000 rows.
+    out, at, now = [], ts(price_first.START), datetime.now(timezone.utc)
+    titles = ",".join(f'"{b}"' for b in price_first.BOOKS)
+    while at < now:
+        end = at + timedelta(days=7)
+        out += _paged("props_outcomes", {
+            "select": "pick_key,sport,event_id,game,commence_time,market,selection,side,point,price,book,"
+                      f"result,ev_price:book_probs->{price_first.STAMP_EV}",
+            "and": f"(commence_time.gte.{_pgrst_quote(at.isoformat())},"
+                   f"commence_time.lt.{_pgrst_quote(end.isoformat())},"
+                   f"price.gte.{-price_first.MAX_PRICE},price.lte.{price_first.MAX_PRICE},book.in.({titles}))",
+            f"book_probs->>{price_first.STAMP}": f"eq.{price_first.RULE}",
+            "order": "commence_time.desc,pick_key.asc"}, strict=True)
+        at = end
+    return out
 
 
 @cache(3600, max_entries=2, max_bytes=12*1024*1024)
