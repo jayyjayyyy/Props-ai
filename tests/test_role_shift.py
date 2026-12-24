@@ -71,6 +71,8 @@ def test_radar_is_wired_as_a_sport_aware_tools_view():
     assert 'elif section == "📡 Role-Shift Radar"' in app
     assert 'role_shift.analyze(rows or [], sport)' in app
     assert "never changes live probabilities or recommendations" in app
+    assert "role_shift_shadow_panel(sport)" in app
+    assert "role-feature validation" in app
 
 
 
