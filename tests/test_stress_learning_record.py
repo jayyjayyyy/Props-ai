@@ -60,7 +60,9 @@ def test_backtest_folds_partition_and_metrics_sanitized():
                           (55, 1, 1, 9), (0.5, 2, 1, None)])
     assert m["n"] == 1 and m["clv_pp"] == 100.0
     assert backtest._clv({"close_prob": 0.55, "price": -50}) is None
-    assert backtest.point_in_time([None, "x", {"result": "win"}])[1]["rows"] == 1
+    _usable, _timing = backtest.point_in_time([None, "x", {"result": "win"}])
+    assert _usable == [] and _timing["rows"] == 0
+    assert _timing["unverifiable_excluded"] == 1
 
 
 def test_bankroll_roi_drawdown_and_invalid_prices():
