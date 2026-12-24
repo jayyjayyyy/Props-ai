@@ -183,7 +183,7 @@ def test_game_page_misses_point_to_every_player_instead_of_a_long_table():
     gv = app[app.index("def game_view("):app.index("def _boards_fetch(")]
     assert 'rest_note="{n} more below, under each player in Every player."' in gv
     sh = app[app.index("def show(picks"):app.index("def _has_leg_links(")]
-    assert sh.index("if len(picks) > limit and rest_note:") < sh.index("st.dataframe(")
+    assert sh.index("if len(picks) > limit and rest_note:") < sh.index("ui_board.more_html(")
 
 
 def test_headshots_fall_back_to_initials():
