@@ -209,7 +209,7 @@ def test_app_source_wires_guards_and_visible_caps():
         "repair_slider_state(st.session_state, \"f_min_prob\"",
         "repair_choices_state(\n        st.session_state, f\"mk_{sport}_{profile_name}\"",
         "MAX_GAMES",
-        "Showing the first {len(shown_games)} of {total_games}",
+        "Showing the first {len(_visible)} of {_n_match}",
         "MAX_NEWS",
         "clean_parsed",
         "repair_choice_state(st.session_state, \"section\"",

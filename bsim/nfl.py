@@ -198,7 +198,7 @@ DEFAULTS = {"othT": 0.13, "othC": 0.085, "othTd": 0.135, "othRtd": 0.05, "tgtRat
             "recentW": 0.2, "tgtPowPos": {"WR": 1.15, "TE": 1.1, "RB": 0.85}, "othYpr": 0.70, "recScale": 1.02,
             "qbExit": 0.055, "catchSd": 0.6, "anchorPrice": True, "shareFix": True, "idleVoid": True}
 OTH_YPR = 0.92          # an unlisted receiver's yards per catch next to the listed ones' (pre-Dec 20; DEFAULTS["othYpr"])
-VERSION = 8             # bumped when the level changes enough that old graded results no longer describe it (7: Dec 20 2026, unlisted yards; 8: Dec 23 2026, anchors to the books' price)
+VERSION = 9             # bumped when the level changes enough that old graded results no longer describe it (7: Dec 20 2026, unlisted yards; 8: Dec 23 2026, anchors to the books' price; 9: Dec 24 2026, TDs follow touches)
 
 def _mean_keeping(share, noise, rounds=3):
     """Weights that keep each player's average share where it was set.
@@ -513,6 +513,19 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
         pass_share = min(0.85, c["passTdShare"] * wx["pass"])
         ptdA = (s["ptdW"][:, None] * avail).T            # N x P
         rtdA = (s["rtdW"][:, None] * avail).T
+        # Tie each run's touchdowns to that run's touches: a receiving TD goes in
+        # proportion to his TD weight times his catches this run against his
+        # average, a rushing TD to his carries the same way. Static weights gave
+        # depth players 20-48% of their TDs on nights with no catch or carry and
+        # left TD and yards nearly uncorrelated (Dec 24 2026 review). Runs where
+        # no listed player touched the ball keep the static weights.
+        def _touch_w(static, touches):
+            avg = touches.mean(axis=1, keepdims=True)
+            rel = np.where(avg > 0, touches / np.where(avg > 0, avg, 1.0), 0.0)
+            w = static * rel.T
+            return np.where(w.sum(axis=1, keepdims=True) > 0, w, static)
+        ptdA = _touch_w(ptdA, st["rec"])
+        rtdA = _touch_w(rtdA, st["car"])
         td = tds[t] + ot_td[t].astype(int)
         for q in range(int(td.max())):
             # Returns and defensive scores are touchdowns no passer, runner or receiver gets.

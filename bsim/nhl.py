@@ -604,7 +604,8 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         s["pGoal"] = min(0.2, T["sh"] * (1 - svp) / L["sh"])
         s["pGoalParts"] = [(min(0.2, T["sh"] * (1 - x["svp"]) / L["sh"]), w) for x, w in opp_mix] if s["gkMix"] else None
         s["eGoals"] = s["shots"] * s["pGoal"]
-        roster = [p for p in D["players"].get(s["t"], []) if p["missed"] <= 5]
+        roster = [p for p in D["players"].get(s["t"], [])
+                  if p["missed"] <= 5 or (out or {}).get(p["id"]) is False]   # lineup says he's back
         s["act"] = [p for p in roster if not is_out(p)][:(DRESS_LIST if o.get("dress", True) else 18)]
         # Skater injury shot impact: teammates do not absorb 100% of lost
         # shots. Team shot total falls by ~35% of the lost shot share;
@@ -795,12 +796,24 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
             s["score"] = s["score"] + extra
             return
         wts = np.array([s["rate"][j]["sog"] * float(s["mExp"][j]) for j in range(len(s["act"]))])
-        W = np.broadcast_to(np.maximum(wts, 1e-6), (N, len(wts)))
+        W0 = np.broadcast_to(np.maximum(wts, 1e-6), (N, len(wts)))
+        # Weight by that run's ice time, so a skater who didn't dress (TOI 0)
+        # can't score the empty-net or OT goal (Dec 24 2026 review).
+        rates = np.array([s["rate"][j]["sog"] for j in range(len(s["act"]))])
+        toi = s.get("toi")
+        if toi is not None and np.shape(toi) == (len(wts), N):
+            W = (np.maximum(rates, 1e-6)[:, None] * np.asarray(toi, dtype=float)).T
+            W = np.where(W.sum(axis=1, keepdims=True) > 0, W, W0)
+        else:
+            W = W0
         for q in range(int(np.max(extra)) if len(extra) else 0):
             mask = extra > q
             if mask.any():
                 idx, j = _cat(rng, W, mask)
                 np.add.at(s["hg"], (j, idx), 1)
+                # the scoring shot counts in his shots on goal (empty net and OT included);
+                # goalie saves come from shotsI, not from these
+                np.add.at(s["hsog"], (j, idx), 1)
         s["score"] = s["hg"].sum(axis=0) + s.get("unl", 0)
     # Empty-net goals count for the total, the team total, the puck line and player goals.
     for s in sides:

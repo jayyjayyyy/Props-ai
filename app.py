@@ -4933,11 +4933,10 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     am = st.session_state.get("auto_msg")
     if isinstance(am, (list, tuple)) and len(am) == 2 and am[0] == sport:
         st.caption("⚡ " + str(am[1]))
-    shown_games, total_games = ui_guard.cap_rows(games, ui_guard.MAX_GAMES)
-    if total_games > len(shown_games):
-        st.caption(f"Showing the first {len(shown_games)} of {total_games} "
-                   "games so this page stays fast on your phone. Best "
-                   "bets above still scan the full slate.")
+    # Search, filter and sort the whole slate, then cap what's drawn: capping
+    # first hid every game past #60 from the search and the PLAY filter on big
+    # college nights (Dec 24 2026 review).
+    shown_games, total_games = list(games), len(games)
     matchup_query = st.text_input(
         "Find a matchup", key=f"tonight_game_search_{sport}",
         placeholder="Search either team…", label_visibility="collapsed")
@@ -4990,6 +4989,12 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         '<span>In view: <i class="play">{}</i> PLAY · <i class="high">{}</i> HIGH · {}/{} pulled</span></div>'.format(
             len(_visible), total_games, _plays_total, _high_total,
             _pulled_total, len(_visible)))
+    _n_match = len(_visible)
+    _visible, _ = ui_guard.cap_rows(_visible, ui_guard.MAX_GAMES)
+    if _n_match > len(_visible):
+        st.caption(f"Showing the first {len(_visible)} of {_n_match} matching games "
+                   "so this page stays fast on your phone. Best bets above still "
+                   "scan the full slate.")
     if not _visible:
         if matchup_query.strip() and not shown_games:
             st.info("No matchups found. Try a shorter team name or clear the search.")
