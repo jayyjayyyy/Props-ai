@@ -528,6 +528,34 @@ def _opportunity_value(stats, opp_key):
     return sum(known) if known else None
 
 
+def _market_stat_value(stats, stat_keys, opp_key):
+    """Read market output without confusing a missing stat with a true zero.
+
+    A missing component is only safely zero when its matching opportunity
+    count is explicitly zero. If the player had opportunities but the result
+    stat is absent, the row is incomplete and must not train the rate/model.
+    Composite stat/opportunity definitions are paired by position.
+    """
+    stats = stats or {}
+    stat_keys = tuple(stat_keys or ())
+    opp_keys = (tuple(opp_key) if isinstance(opp_key, (tuple, list))
+                else (opp_key,) if opp_key is not None else ())
+    total = 0.0
+    for index, key in enumerate(stat_keys):
+        value = _num(stats.get(key))
+        if value is not None:
+            total += value
+            continue
+        matching_opp = (opp_keys[index] if len(opp_keys) == len(stat_keys)
+                        else opp_keys[0] if len(stat_keys) == 1 and opp_keys
+                        else None)
+        opportunity = _num(stats.get(matching_opp)) if matching_opp else None
+        if opportunity == 0:
+            continue
+        return None
+    return total
+
+
 def fit_player_model(league, player_rows, ref_date=None,
                      min_games=MIN_PLAYER_GAMES, keep=MAX_PLAYERS_STORED,
                      by_opportunity=False):
@@ -575,7 +603,12 @@ def fit_player_model(league, player_rows, ref_date=None,
             opp = _opportunity_value(stats, opp_key)
             if opp is None or opp < 0:
                 continue
-            val = sum(_num(stats.get(k)) or 0.0 for k in stat_keys)
+            val = _market_stat_value(stats, stat_keys, opp_key)
+            # Missing result stats with nonzero/unknown opportunity are not
+            # zeros. Exclude the row for this market instead of biasing its
+            # league prior and player projection downward.
+            if val is None:
+                continue
             w = _weight(league, r["game_date"], ref)
             # A played game with an explicit zero-opportunity stat is still
             # part of the player's workload distribution. Excluding it makes
@@ -603,10 +636,14 @@ def fit_player_model(league, player_rows, ref_date=None,
                                    for w, o, _, _ in games) / wsum)
             opp_sd = max(opp_sd, 0.12 * opp_mu)
             eff_games = wsum  # recency-weighted sample size
-            rate = (sum(w * v for w, _, v, _ in games)
-                    + SHRINK_GAMES * prior_rate * opp_mu) \
-                / (sum(w * o for w, o, _, _ in games)
-                   + SHRINK_GAMES * opp_mu)
+            rate_num = (sum(w * v for w, _, v, _ in games)
+                        + SHRINK_GAMES * prior_rate * opp_mu)
+            rate_den = (sum(w * o for w, o, _, _ in games)
+                        + SHRINK_GAMES * opp_mu)
+            # A player with zero recorded opportunities in every game has
+            # no personal per-opportunity denominator. Retain the league
+            # prior as the neutral rate; the zero workload still projects 0.
+            rate = rate_num / rate_den if rate_den > 0 else prior_rate
             mean = rate * opp_mu
             # Dispersion: weighted variance of the stat around its
             # per-game expectation, floored at Poisson-like variance.
