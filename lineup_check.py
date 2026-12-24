@@ -79,17 +79,31 @@ def _pkey(name):
 
 
 def _same_team(a, b):
+    """Match team names without treating shared one-word nicknames as identity.
+
+    Full names and multi-word aliases are safe matches. A one-word alias is
+    accepted only when one input is itself that exact nickname; two full team
+    names such as Boston Red Sox and Chicago White Sox must never collide.
+    """
     aa = " ".join(str(a or "").strip().lower().replace(".", "").split())
     bb = " ".join(str(b or "").strip().lower().replace(".", "").split())
     if not aa or not bb:
         return False
     if aa == bb:
         return True
-    if aa.split()[-1:] == bb.split()[-1:] and aa.split()[-1:]:
-        return True
     try:
         from names import team_match_keys
-        return bool(set(team_match_keys(aa)) & set(team_match_keys(bb)))
+        a_keys = set(team_match_keys(aa))
+        b_keys = set(team_match_keys(bb))
+        if any(" " in key for key in a_keys & b_keys):
+            return True
+        # A bare nickname can match its full team name, but two full names
+        # sharing that nickname are deliberately not considered equivalent.
+        if len(aa.split()) == 1 and aa in b_keys:
+            return True
+        if len(bb.split()) == 1 and bb in a_keys:
+            return True
+        return False
     except Exception:
         return False
 
