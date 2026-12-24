@@ -258,11 +258,13 @@ def test_blank_question_and_broken_gates_do_not_raise():
     assert prop_chat.history({}, "missing") == []
 
 
-def test_ask_ai_is_under_the_card_and_the_research_prop():
+def test_ask_ai_is_on_research_and_off_the_board_cards():
     app = open(os.path.join(os.path.dirname(__file__), "..", "app.py"), encoding="utf-8").read()
     card = app[app.index("def _pm_card_actions"):app.index("def _pm_board")]
-    assert card.index("card_html") < card.index("prop_chat.render")
-    assert card.index("pm_go_") < card.index("prop_chat.render")
+    # The board shows compact rows; a row opens Research, where Ask AI lives.
+    assert "prop_chat.render" not in card
+    rows = app[app.index("def _pm_card_row"):app.index("def _pm_card_actions")]
+    assert "prop_chat.render" not in rows and "_pm_open_row" in rows
     research = app[app.index("def _pm_research"):app.index("def _pm_tracker")]
     assert research.index("research_head") < research.index("prop_chat.render")
     assert research.index("prop_chat.render") < research.index("chart_html")

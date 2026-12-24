@@ -9450,8 +9450,7 @@ def _pm_hit_min(hit_pick):
 
 
 def _pm_filter_fields(fav_only):
-    """League, form, matchup context, price, and starred-player filters."""
-    league = _pm_choice("pm_league", pm_ui.LEAGUES, "All")
+    """Form, matchup context, price, and starred-player filters. League has its own chips."""
     window = _pm_choice("pm_window", pm_ui.BOARD_WINDOWS, "L10")
     hit_pick = _pm_choice("pm_minhit", list(_PM_HIT_MIN), "Any")
     grade = _pm_choice("pm_grade", pm_ui.GRADE_FILTERS, "Any")
@@ -9464,7 +9463,6 @@ def _pm_filter_fields(fav_only):
         ui_guard.repair_bool_state(st.session_state, "pm_star_only", False)
         star_only = st.toggle("Starred only", key="pm_star_only")
     return {
-        "league": league or "All",
         "window": window or "L10",
         "min_hit": _pm_hit_min(hit_pick),
         "grade": grade or "Any",
@@ -9479,8 +9477,8 @@ def _pm_filter_fields(fav_only):
 def _pm_filters(fav_only=False):
     """Board filters. Phones get search plus a Filters popover; desktop stays expanded."""
     narrow = _pm_is_narrow()
+    # League sits on the board as chips, so it isn't counted on the Filters button.
     active = pm_ui.active_filter_count(
-        league=st.session_state.get("pm_league") or "All",
         window=st.session_state.get("pm_window") or "L10",
         min_hit=_pm_hit_min(st.session_state.get("pm_minhit") or "Any"),
         grade=st.session_state.get("pm_grade") or "Any",
@@ -9509,7 +9507,10 @@ def _pm_filters(fav_only=False):
             query = st.text_input("Search", key="pm_q", placeholder="Player or team",
                                   label_visibility="collapsed")
             chosen = _pm_filter_fields(fav_only)
+        with st.container(key="pm_leaguebar"):
+            league = _pm_choice("pm_league", pm_ui.LEAGUES, "All")
     chosen = dict(chosen)
+    chosen["league"] = league or "All"
     chosen["query"] = query or ""
     chosen["names"] = _pm_star_names()
     return chosen
@@ -9646,14 +9647,26 @@ def polymarket_combo_panel(legs):
         unsafe_allow_html=True)
 
 
+def _pm_card_row(card, back="board"):
+    """One compact prop. The whole card is a single button that opens Research,
+    where starring, tracking, the parlay and Ask AI live."""
+    rid = card["id"]
+    kid = hashlib.sha1(rid.encode()).hexdigest()[:10]
+    with st.container(key=f"pmrow_{kid}"):
+        st.markdown(pm_ui.card_html(card), unsafe_allow_html=True)
+        st.button(f"Research {pm_ui.research_bar_title(card['row'])}", key=f"pm_go_{kid}",
+                  width="stretch", on_click=_pm_open_row, args=(rid, back))
+
+
 def _pm_card_actions(card, sample, back="board"):
+    """The featured pick, with its own row of actions."""
     row = card["row"]
     rid = card["id"]
     kid = hashlib.sha1(rid.encode()).hexdigest()[:10]
     who = str(row.get("selection") or "")
     persist = (not sample) and (not DEMO)
     on_slip, leg_key = _pm_in_slip(row)
-    st.markdown(pm_ui.card_html(card), unsafe_allow_html=True)
+    st.markdown(pm_ui.hero_html(card), unsafe_allow_html=True)
     with st.container(key=f"btnrow_pm_{kid}"):
         a, b, c, d = st.columns(4)
         a.button("★" if card.get("starred") else "☆", key=f"pm_star_{kid}", width="content",
@@ -9673,8 +9686,6 @@ def _pm_card_actions(card, sample, back="board"):
         d.button("✓ Parlay" if on_slip else "+ Parlay", key=f"pm_parlay_{kid}",
                  type="primary" if on_slip else "secondary", width="content",
                  on_click=_pm_toggle_parlay, args=(leg_key, row))
-    # One quiet button until opened, so the feed stays a list of props.
-    prop_chat.render(row, allow_live=not DEMO)
 
 
 def _pm_apply_lineup(rows):
@@ -9690,7 +9701,7 @@ def _pm_lineup_bar(rows, sample, scope):
     bar = "pm_lineup_bar_research" if scope == "research" else "pm_lineup_bar_explore"
     with st.container(key=bar):
         clicked = st.button(
-            lc.BUTTON_LABEL, key=key, type="primary", width="stretch",
+            lc.BUTTON_LABEL, key=key, width="stretch",
             help="Refresh who's starting, questionable, or out, then reprice these props.")
     if clicked:
         with st.spinner("Checking lineups and repricing props…"):
@@ -9742,7 +9753,8 @@ def _pm_board(rows, sample, fav_only=False, back="board"):
         kalshi_ev=quick["kalshi_ev"], positive_ev=quick["positive_ev"], **filt)
     _pm_lineup_bar([c["row"] for c in cards], sample, "explore")
     _pm_parlay_bar()
-    st.caption(f"{len(cards)} prop{'s' if len(cards) != 1 else ''}")
+    if cards:
+        st.markdown(pm_ui.board_summary_html(cards), unsafe_allow_html=True)
     if not cards:
         if not rows:
             title = "No prop data loaded"
@@ -9755,16 +9767,25 @@ def _pm_board(rows, sample, fav_only=False, back="board"):
         st.markdown(pm_ui.empty_html(title, body), unsafe_allow_html=True)
         return
     shown = cards[:24]
-    if len(cards) > len(shown):
-        st.caption(f"Showing {len(shown)} of {len(cards)}. Search to narrow it.")
+    # Picked from every match, not just the ones on screen, so sorting or a long
+    # slate can't change which prop is called the top pick.
+    top = pm_ui.top_card(cards)
+    if top:
+        _pm_card_actions(top, sample, back=back)
+        shown = [c for c in cards if c["id"] != top["id"]][:23]
+    if shown:
+        total = len(cards) - (1 if top else 0)
+        count = f"Showing {len(shown)} of {total}" if total > len(shown) else ""
+        st.markdown(f'<div class="pm-more"><h3>{"More props" if top else "Props"}</h3>'
+                    f'<span>{count}</span></div>', unsafe_allow_html=True)
     with st.container(key="pm_grid"):
         for i in range(0, len(shown), 2):
             c1, c2 = st.columns(2)
             with c1:
-                _pm_card_actions(shown[i], sample, back=back)
+                _pm_card_row(shown[i], back=back)
             if i + 1 < len(shown):
                 with c2:
-                    _pm_card_actions(shown[i + 1], sample, back=back)
+                    _pm_card_row(shown[i + 1], back=back)
 
 
 def _pm_nudge_line(step):
@@ -10148,7 +10169,6 @@ def _pm_research(rows, row, sample, back=None):
         tcol.markdown(
             f'<div class="pm-back-title">{pm_ui.esc(pm_ui.research_bar_title(row, shown))}</div>',
             unsafe_allow_html=True)
-    _pm_lineup_bar(sibs or [row], sample, "research")
     if labels:
         pick = st.segmented_control("Market", labels, key="pm_mkt", required=True)
         if pick in labels:
@@ -10159,28 +10179,38 @@ def _pm_research(rows, row, sample, back=None):
     base = pm_ui._num(row.get("point")) or 0.0
     shown_off = pm_ui._num(st.session_state.get("pm_line_off")) or 0.0
     shown_line = max(0.0, round(base + float(shown_off), 2))
-    st.markdown(f'<div class="line-now">Line <b>{shown_line:g}</b></div>', unsafe_allow_html=True)
-    with st.container(key="pm_line_slider"):
-        off = st.slider("Line adjust", -8.0, 8.0, 0.0, 0.5, key="pm_line_off",
-                        label_visibility="collapsed")
-    a_line, b_line = button_row("pm_line_step")
-    a_line.button("− 0.5", key="pm_dn", on_click=_pm_nudge_line, args=(-0.5,), width="stretch")
-    b_line.button("+ 0.5", key="pm_up", on_click=_pm_nudge_line, args=(0.5,), width="stretch")
-    line = max(0.0, round(base + float(off or 0), 2))
-    window = _pm_choice("pm_r_window", pm_ui.WINDOWS, "L10") or "L10"
-    games_all = pm_ui.games_of(row)
-    rich = any(g.get("home") is not None for g in games_all)
-    venue, rest, mate, h2h = "All", "All", "All", False
-    if rich:
-        venue = _pm_choice("pm_venue", pm_ui.VENUES, "All") or "All"
-        rest = _pm_choice("pm_rest", pm_ui.RESTS, "All") or "All"
-        ui_guard.repair_bool_state(st.session_state, "pm_h2h", False)
-        h2h = st.toggle("Head-to-head vs opponent", key="pm_h2h")
-        if any(g.get("mate") for g in games_all):
-            mate = _pm_choice("pm_mate", ("All", "On", "Off"), "All") or "All"
-    else:
-        st.caption("Home, rest, and teammate splits show up when the saved log has them. "
-                   "The chart still uses every result on the card.")
+    # The header and chart need the line, window and splits, which are widgets
+    # below them, so their spots are held first and filled once those are read.
+    split = st.container(key="pm_split")
+    left, right = split.columns([1.25, 1])
+    with left:
+        head_slot = st.container()
+        a_line, mid, b_line = button_row("pm_line_step", 3)
+        a_line.button("− 0.5", key="pm_dn", on_click=_pm_nudge_line, args=(-0.5,), width="stretch")
+        mid.markdown(
+            f'<div class="line-now"><b>{pm_ui.esc(str(row.get("side") or "Over"))} {shown_line:g}</b>'
+            f'{pm_ui.esc(row.get("market") or "")}</div>', unsafe_allow_html=True)
+        b_line.button("+ 0.5", key="pm_up", on_click=_pm_nudge_line, args=(0.5,), width="stretch")
+        with st.container(key="pm_line_slider"):
+            off = st.slider("Line adjust", -8.0, 8.0, 0.0, 0.5, key="pm_line_off",
+                            label_visibility="collapsed")
+        line = max(0.0, round(base + float(off or 0), 2))
+        window = _pm_choice("pm_r_window", pm_ui.WINDOWS, "L10") or "L10"
+        chart_slot = st.container()
+        games_all = pm_ui.games_of(row)
+        rich = any(g.get("home") is not None for g in games_all)
+        venue, rest, mate, h2h = "All", "All", "All", False
+        if rich:
+            with st.expander("Home / away, rest and teammate splits", expanded=False):
+                venue = _pm_choice("pm_venue", pm_ui.VENUES, "All") or "All"
+                rest = _pm_choice("pm_rest", pm_ui.RESTS, "All") or "All"
+                ui_guard.repair_bool_state(st.session_state, "pm_h2h", False)
+                h2h = st.toggle("Head-to-head vs opponent", key="pm_h2h")
+                if any(g.get("mate") for g in games_all):
+                    mate = _pm_choice("pm_mate", ("All", "On", "Off"), "All") or "All"
+        else:
+            st.caption("Home, rest, and teammate splits show up when the saved log has them. "
+                       "The chart still uses every result on the card.")
     opp = pm_ui._opp_abbr(row)
     picked = pm_ui.filter_games(games_all, window=window, venue=venue, h2h=h2h,
                                 rest=rest, mate=mate, opp=opp)
@@ -10192,6 +10222,7 @@ def _pm_research(rows, row, sample, back=None):
     scratch["point"] = line
     graded = pm_ui.matchup_grade(scratch, window=window or "L10", line=line,
                                  use_form=not splits)
+    rid = pm_ui.row_id(row)
     cache_key = pm_ui.sim_cache_key(rid, line)
     cached = (st.session_state.get("pm_sim_cache") or {}).get(cache_key) or {}
     posted = pm_ui.same_line(line, row.get("point"))
@@ -10207,11 +10238,67 @@ def _pm_research(rows, row, sample, back=None):
     elif not posted:
         note = "Run the 100k sim to price this adjusted line."
     sim_p = pm_ui.as_percent(sim.get("prob")) if compare else None
-    st.markdown(pm_ui.research_head(row, line, summary), unsafe_allow_html=True)
-    # Right under the prop the research page is showing, above the chart.
-    prop_chat.render(
-        row, line=line, window=window, summary=summary,
-        sim=sim if compare else None, graded=graded, allow_live=not DEMO)
+    head_slot.markdown(pm_ui.research_head(row, line, summary, grade=graded.get("grade")),
+                       unsafe_allow_html=True)
+    who = str(row.get("selection") or "")
+    slip_row = dict(row)
+    slip_row["point"] = line
+    on_slip, leg_key = _pm_in_slip(slip_row)
+    with right:
+        st.markdown(pm_ui.chance_html(row, sim_p, line=line, posted=posted)
+                    + pm_ui.gates_html(row), unsafe_allow_html=True)
+        _pm_parlay_bar()
+        with st.container(key="btnrow_pm_research"):
+            a, b, c = st.columns(3)
+            starred = any(x.lower() == who.lower() for x in _pm_star_names())
+            a.button("★ Starred" if starred else "☆ Star",
+                     key="pm_star_research", on_click=_pm_star_on,
+                     args=(who, (not sample) and (not DEMO)), width="stretch")
+            if sample or not SB_ON:
+                slim = {k: row.get(k) for k in (
+                    "sport", "market", "selection", "player/team", "side", "point",
+                    "price", "book", "game", "best odds", "event_id", "team",
+                    "home_team", "away_team", "prob")}
+                slim["point"] = line
+                b.button("Track", key="pm_track_research", on_click=_pm_track_row, args=(slim,),
+                         width="stretch")
+            else:
+                with b:
+                    placed_it(row, "pm_research")
+            c.button("✓ Parlay" if on_slip else "+ Parlay", key="pm_parlay_research",
+                     type="primary", width="stretch",
+                     on_click=_pm_toggle_parlay, args=(leg_key, slip_row))
+        prop_chat.render(
+            row, line=line, window=window, summary=summary,
+            sim=sim if compare else None, graded=graded, allow_live=not DEMO)
+    with chart_slot:
+        st.markdown(pm_ui.chart_html(picked, line, row.get("side"), row.get("market") or ""),
+                    unsafe_allow_html=True)
+        if splits:
+            # The split controls sit in a closed drawer, so say when one is on.
+            on = [x for x in (
+                venue if venue != "All" else "", f"{rest} rest" if rest != "All" else "",
+                f"teammate {mate.lower()}" if mate != "All" else "",
+                "head-to-head" if h2h else "") if x]
+            st.caption(f"Split on: {', '.join(on)}.")
+    with st.container(key="pm_deep"):
+        price_col, sim_col = st.columns(2)
+        with price_col:
+            st.markdown(pm_ui.prices_html(row, sim_p, compare=compare and posted),
+                        unsafe_allow_html=True)
+        with sim_col:
+            st.markdown(pm_ui.sim_html(sim, line, note), unsafe_allow_html=True)
+            if st.button("Run 100k sim", key=f"pm_run_{hashlib.sha1(cache_key.encode()).hexdigest()[:8]}",
+                         type="primary"):
+                with st.spinner("Playing the game 100,000 times…"):
+                    out = _pm_run_sim(row, line)
+                _remember_trials(row, out.get("dists") if isinstance(out, dict) else None)
+                bag = dict(st.session_state.get("pm_sim_cache") or {})
+                bag[cache_key] = out
+                st.session_state["pm_sim_cache"] = bag
+                st.rerun()
+            st.markdown(pm_ui.grade_html(graded), unsafe_allow_html=True)
+
     def _dist(stat_id):
         return _dist_for_stat(rows, row, stat_id, sim if compare else None, line, posted)
 
@@ -10233,52 +10320,7 @@ def _pm_research(rows, row, sample, back=None):
         with st.expander("👥 Compare other players in this game", expanded=False):
             st.caption("Same game, market, and side. Each player is shown against their own posted line; these are historical comparisons, not shared-line predictions.")
             st.markdown(pm_ui.peer_compare_html(_peers), unsafe_allow_html=True)
-    with st.container(key="pm_split"):
-        left, right = st.columns([1.25, 1])
-        with left:
-            st.markdown(pm_ui.chart_html(picked, line, row.get("side"), row.get("market") or ""),
-                        unsafe_allow_html=True)
-        with right:
-            st.markdown(
-                pm_ui.grade_html(graded)
-                + pm_ui.sim_html(sim, line, note)
-                + pm_ui.prices_html(row, sim_p, compare=compare and posted),
-                unsafe_allow_html=True)
-            if st.button("Run 100k sim", key=f"pm_run_{hashlib.sha1(cache_key.encode()).hexdigest()[:8]}",
-                         type="primary"):
-                with st.spinner("Playing the game 100,000 times…"):
-                    out = _pm_run_sim(row, line)
-                _remember_trials(row, out.get("dists") if isinstance(out, dict) else None)
-                bag = dict(st.session_state.get("pm_sim_cache") or {})
-                bag[cache_key] = out
-                st.session_state["pm_sim_cache"] = bag
-                st.rerun()
-            st.markdown(pm_ui.gates_html(row), unsafe_allow_html=True)
-    who = str(row.get("selection") or "")
-    slip_row = dict(row)
-    slip_row["point"] = line
-    on_slip, leg_key = _pm_in_slip(slip_row)
-    _pm_parlay_bar()
-    with st.container(key="btnrow_pm_research"):
-        a, b, c = st.columns(3)
-        starred = any(x.lower() == who.lower() for x in _pm_star_names())
-        a.button("★ Starred" if starred else "☆ Star",
-                 key="pm_star_research", on_click=_pm_star_on,
-                 args=(who, (not sample) and (not DEMO)), width="content")
-        b.button("✓ Parlay" if on_slip else "+ Parlay", key="pm_parlay_research",
-                 type="primary" if on_slip else "secondary", width="content",
-                 on_click=_pm_toggle_parlay, args=(leg_key, slip_row))
-        if sample or not SB_ON:
-            slim = {k: row.get(k) for k in (
-                "sport", "market", "selection", "player/team", "side", "point",
-                "price", "book", "game", "best odds", "event_id", "team",
-                "home_team", "away_team", "prob")}
-            slim["point"] = line
-            c.button("Track", key="pm_track_research", on_click=_pm_track_row, args=(slim,),
-                     width="content")
-        else:
-            with c:
-                placed_it(row, "pm_research")
+    _pm_lineup_bar(sibs or [row], sample, "research")
 
 
 def _pm_tracker(sample):
