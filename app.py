@@ -108,7 +108,7 @@ for _mod in (core,):
 freshen.freshen(("teams", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_board", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
-                  load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
+                  load_game, load_boards, board_age_min, place_bet, my_bets,
                   grade_bets, closing_line_value)
 
 from page_text import (  # noqa: E402  (moved out of this file; same names here)
@@ -4118,6 +4118,47 @@ def boards_cached(sport, event_ids=None, limit=None):
     return _session_memo(("boards", sport, scope), 90, fetch)
 
 
+def lineup_checks():
+    """{event id: saved lineup check}. One read a minute at most, even when it fails."""
+    import lineup_auto
+    return _session_memo(("lineup_checks",), 60, lambda: lineup_auto.unpack_cached(
+        core.setting(lineup_auto.SETTING_KEY)))
+
+
+def rejudge(gv, min_prob):  # noqa: F811  (core's, with the newest lineup news on the board first)
+    """Every page that judges a saved board comes through here, so Upcoming, the
+    game page, Close calls and the parlay builders can't disagree about who's out."""
+    try:
+        import lineup_auto
+        gv["_lineup_news"] = lineup_auto.hold(gv, lineup_checks().get(gv.get("id")), TEAM_MARKETS)
+    except Exception as exc:
+        core.log_fail("app.lineup_hold", exc)  # judged as pulled
+    return core.rejudge(gv, min_prob)
+
+
+def lineup_news_line(boards):
+    """When the scheduled check last ran for these games and what it changed; "" before it has."""
+    try:
+        import lineup_auto
+        checks, entries, news, moved = lineup_checks(), [], [], 0
+        for gv in boards.values():
+            entry = checks.get(gv.get("id")) if isinstance(gv, dict) else None
+            if entry and lineup_auto.is_newer(entry, gv.get("pulled")):
+                entries.append({"checked_at": entry.get("checked_at")})
+                got = list((gv.get("_lineup_news") or {}).values())
+                news, moved = news + got, moved + bool(got)
+        if not entries:
+            return ""
+        line = lineup_auto.status_line(entries, len(boards))
+        if news:
+            line += (" " + "; ".join(news[:3]) + (f" and {len(news) - 3} more" if len(news) > 3 else "")
+                     + f". Picks in {'that game' if moved == 1 else 'those games'} wait for fresh prices.")
+        return line
+    except Exception as exc:
+        core.log_fail("app.lineup_news_line", exc)
+        return ""
+
+
 def judged(gv, min_prob):
     """rejudge(), at most every 45 seconds per board. Every tap re-ran every check
     on every saved line (thousands a slate) to reach the same verdicts. Changing
@@ -4126,7 +4167,8 @@ def judged(gv, min_prob):
     if not isinstance(gv, dict):
         return gv
     key = (core.ACTIVE_PROFILE, core.H2H_MIN, min_prob, core._SETTINGS.get("gen"),
-           core._LEARN_MEMO.get("t"), gv.get("pulled"), id(gv.get("rows")))
+           core._LEARN_MEMO.get("t"), gv.get("pulled"), id(gv.get("rows")),
+           (lineup_checks().get(gv.get("id")) or {}).get("checked_at"))
     now = datetime.now(timezone.utc).timestamp()
     stamp = gv.get("_judged")
     if stamp and stamp[0] == key and 0 <= now - stamp[1] < 45:
@@ -4169,7 +4211,7 @@ def warm_up(sport):
         if ids:
             core.prefetch_boards([(sport, ids, None)])
 
-    jobs = [slate]
+    jobs = [slate, lambda: core.setting("lineup_auto_v1")]
     if first:
         jobs += [lambda sp=sp: list_events(sp) for sp in SPORTS if sp != sport]
         if key:
@@ -4538,6 +4580,11 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
             st.segmented_control("Leagues", scope_opts, default=scope_opts[0],
                                  key="best_scope")
         visible_best = best
+        if _best_tier == "Pending":
+            # The ranked list only holds plays and high-chance picks, so this
+            # filter was always empty. Read the bets on hold from the board.
+            visible_best = sorted((r for r in pool if signals.effective_verdict(r) == "PENDING"),
+                                  key=lambda r: ui_guard.finite(core.edge_of(r), -1e9), reverse=True)
         if _best_query.strip():
             _q = _best_query.strip().casefold()
             visible_best = [r for r in visible_best if _q in " ".join((
@@ -5090,6 +5137,10 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             boards[g["id"]] = judged(boards[g["id"]], min_prob)
     tonight_slate_header(sport, day, games, boards)
     tonight_digest(boards, total_games=len(games), game_ids=[g["id"] for g in games])
+    _lineup_line = lineup_news_line({g["id"]: boards[g["id"]] for g in games
+                                     if isinstance(boards.get(g["id"]), dict)})
+    if _lineup_line:
+        st.caption(_lineup_line)
     rows = best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min)
     today = datetime.now(LOCAL_TZ).date()
     _games_head = st.container(key="games_head", horizontal=True, vertical_alignment="center",

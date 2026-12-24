@@ -168,6 +168,102 @@ def test_unreadable_saves_and_status_lines():
     assert "1 of 3 games" in line and "7:20 PM ET" in line and "Jaylen Brown out" in line
 
 
+def _lineup(rows):
+    return [(r["gates"]["Lineup"][0]) for r in rows]
+
+
+def _held(inj, gv=None, lineup=None):
+    gv = gv or _gv()
+    entry = la.check_board(gv, TEAMS, now=NOW, check=_check(inj, lineup), reprice=_reprice([]))
+    return gv, la.hold(gv, entry, TEAMS), entry
+
+
+def test_a_new_scratch_fails_him_and_holds_the_rest_of_the_game():
+    gv, news, _ = _held([BROWN])
+    assert list(news.values()) == ["Jaylen Brown out"]
+    # Tatum, Brown, the moneyline and Tatum's alternate line.
+    assert _lineup(gv["rows"]) == ["pending", "fail", "pending", "pending"]
+    assert "Jaylen Brown out since these odds" in gv["rows"][0]["gates"]["Lineup"][1]
+    assert [r["sim"]["prob"] for r in gv["rows"]] == [55.0] * 4  # chances are left alone
+
+
+def test_holding_is_undone_by_newer_news_and_never_stacks():
+    before = _gv()
+    gv, _, entry = _held([BROWN])
+    la.hold(gv, entry, TEAMS)
+    clear = la.check_board(before, TEAMS, now=NOW + timedelta(minutes=10), check=_check([]), reprice=_reprice([]))
+    assert la.hold(gv, clear, TEAMS) == {} and gv == before
+    # A fresh pull beats the check, and so does having no check.
+    for pulled, got in (((NOW + timedelta(minutes=5)).isoformat(), entry), (before["pulled"], None)):
+        gv = _gv(pulled=pulled)
+        assert la.hold(gv, got, TEAMS) == {} and gv == _gv(pulled=pulled)
+
+
+def test_good_news_waits_for_fresh_prices():
+    # Out when the odds were pulled, off the report now: nothing becomes a play.
+    gv = _gv([BROWN])
+    gv["rows"][1]["gates"] = {"Lineup": ["fail", "Listed Out"]}
+    gv, news, _ = _held([], gv)
+    assert news and "pass" not in _lineup(gv["rows"])
+    # Questionable then, starting now: still waiting.
+    gv = _gv()
+    gv["rows"][0]["gates"] = {"Lineup": ["pending", "Questionable"]}
+    gv, news, _ = _held([], gv, {"jayson tatum": {"name": "Jayson Tatum", "active": True, "starter": True}})
+    assert news == {} and _lineup(gv["rows"]) == ["pending", "pass", "pass", "pass"]
+
+
+def test_only_news_that_matters_holds_a_game():
+    bench = {"player": "Deep Bench", "team": HOME, "status": "Out"}
+    gv, news, _ = _held([bench])
+    assert news == {} and gv == _gv()
+    # A new question mark holds that player only.
+    gv, news, _ = _held([{**BROWN, "status": "Questionable"}])
+    assert news == {} and _lineup(gv["rows"]) == ["pass", "pending", "pass", "pass"]
+
+
+def test_only_a_different_goalie_is_news():
+    gv = _gv()
+    gv["ctx"]["e1"].update(probables={HOME: "Joe McOld"})
+    entry = {"pulled": gv["pulled"], "checked_at": NOW.isoformat(),
+             "ctx": {"probables": {HOME: "Al McNew"}},
+             "material": {**la.material(la._board_states(gv)), f"goalie:{lc._pkey(HOME)}": "al mcnew"}}
+    assert list(la.news_since(gv, entry).values()) == ["Al McNew now in goal"]
+    assert la.news_since(_gv(), entry) == {}  # nobody was named before
+
+
+def test_no_rule_set_can_turn_a_held_or_failed_bet_into_a_play():
+    import core
+    import signals
+    for gates in ({"Lineup": ["pass", ""], "Price": ["pass", ""], "Matchup": ["pass", ""],
+                   "Situation": ["pass", ""], "Risk": ["pass", ""]}, None):
+        gv = _gv()
+        for r in gv["rows"]:
+            r.update(verdict="PLAY", prob=58.0, price=110, book="X", ev=5.0)
+            r["gates"] = dict(gates) if gates else None
+        gv, _, _ = _held([BROWN], gv)
+        old = core.active_profile
+        core.active_profile = lambda: {"id": "standard"}
+        try:
+            core.rejudge(gv, 60)
+        finally:
+            core.active_profile = old
+        assert [signals.effective_verdict(r) for r in gv["rows"]] == ["PENDING", "OUT", "PENDING", "PENDING"]
+
+
+def test_every_page_judges_with_the_news_on():
+    root = os.path.join(os.path.dirname(__file__), "..")
+    src = open(os.path.join(root, "app.py"), encoding="utf-8").read()
+    assert src.count("core.rejudge(") == 1 and "board_age_min, rejudge" not in src
+    fn = src[src.index("def rejudge("):src.index("def lineup_news_line(")]
+    assert "lineup_auto.hold(" in fn and "log_fail" in fn
+    judged = src[src.index("def judged("):src.index("def board_cards(")]
+    assert "lineup_checks()" in judged  # a new check re-judges the board at once
+    assert "lineup_news_line(" in src[src.index("def tonight_tab("):]
+    # A held pick leaves the ranked list, so Waiting has to look at the whole board.
+    waiting = src[src.index('if _best_tier == "Pending":'):][:500]
+    assert "for r in pool" in waiting and '"PENDING"' in waiting
+
+
 def test_both_jobs_and_the_app_are_wired():
     root = os.path.join(os.path.dirname(__file__), "..")
     src = {n: open(os.path.join(root, n), encoding="utf-8").read()
