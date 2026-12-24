@@ -4941,9 +4941,6 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                        if _q in str(g.get("away_team") or "").casefold()
                        or _q in str(g.get("home_team") or "").casefold()]
         st.caption(f"{len(shown_games)} matching matchup(s) · best bets above still scan the full slate.")
-    if matchup_query.strip() and not shown_games:
-        st.info("No matchups found. Try a shorter team name or clear the search.")
-
     # Build status counts once from the already-loaded boards. Controls below
     # only filter and sort this in-memory slate; they do not pull more data.
     slate_status = {}
