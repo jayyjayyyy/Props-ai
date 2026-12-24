@@ -4409,8 +4409,38 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                      if due else
                      "🔄 Refresh tonight's board (already fresh — reload saved boards)")
     if best:
-        show(best, "gate", "b", limit=6, compact=True,
-             adjust_lines=True, adjust_rows=pool)
+        # Search and verdict filters only narrow what is displayed. The
+        # complete ranked pool remains untouched for parlays and engine logic.
+        _filter_a, _filter_b = st.columns([1.35, 1], gap="small")
+        with _filter_a:
+            _best_query = st.text_input(
+                "Search best props", key=f"best_prop_search_{sport}",
+                placeholder="Player, team or market…",
+                label_visibility="collapsed")
+        with _filter_b:
+            _best_tier = st.segmented_control(
+                "Verdict", ["All", "PLAY", "HIGH", "Pending"],
+                default="All", key=f"best_prop_tier_{sport}",
+                label_visibility="collapsed")
+        visible_best = best
+        if _best_query.strip():
+            _q = _best_query.strip().casefold()
+            visible_best = [r for r in visible_best if _q in " ".join((
+                str(r.get("selection") or ""), str(r.get("player/team") or ""),
+                str(r.get("market") or ""), str(r.get("pick") or ""),
+                str(r.get("team") or ""))).casefold()]
+        _tier_map = {"PLAY": "PLAY", "HIGH": "HIGH", "Pending": "PENDING"}
+        if _best_tier in _tier_map:
+            _wanted = _tier_map[_best_tier]
+            visible_best = [r for r in visible_best
+                            if signals.effective_verdict(r) == _wanted]
+        st.caption(f"Showing {len(visible_best)} of {len(best)} top-ranked props · "
+                   "filters affect this list only, not parlay building or engine rankings.")
+        if visible_best:
+            show(visible_best, "gate", "b", limit=6, compact=True,
+                 adjust_lines=True, adjust_rows=pool)
+        else:
+            st.info("No top-ranked props match those filters. Clear the search or choose All.")
         st.caption("Open the game for the full breakdown: charts, every book's price, every line.")
         n_legs = ui_guard.int_slider(ui_prefs().get("parlay_legs"), 2, 6, 4)
         c1, c2, c3 = button_row("best_parlay", spec=[3, 3, 2])
@@ -4894,6 +4924,17 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         st.caption(f"Showing the first {len(shown_games)} of {total_games} "
                    "games so this page stays fast on your phone. Best "
                    "bets above still scan the full slate.")
+    matchup_query = st.text_input(
+        "Find a matchup", key=f"tonight_game_search_{sport}",
+        placeholder="Search either team…", label_visibility="collapsed")
+    if matchup_query.strip():
+        _q = matchup_query.strip().casefold()
+        shown_games = [g for g in shown_games
+                       if _q in str(g.get("away_team") or "").casefold()
+                       or _q in str(g.get("home_team") or "").casefold()]
+        st.caption(f"{len(shown_games)} matching matchup(s) · best bets above still scan the full slate.")
+    if matchup_query.strip() and not shown_games:
+        st.info("No matchups found. Try a shorter team name or clear the search.")
     look = team_look(sport, [{"commence_time": g["commence_time"]}
                              for g in shown_games])
     scores = scores_for_games(sport, shown_games)
@@ -11130,6 +11171,10 @@ _sport_context = (SPORT_LABEL.get(sport, sport).upper()
 _context_line = " / ".join(x for x in (_page_context, _sport_context) if x)
 _topbar.html(
     '<div class="bb-topbar">'
+    '<div class="bb-brand" aria-label="Better Bets AI">'
+    '<span class="bb-brand-mark">BB</span>'
+    '<span class="bb-brand-copy"><b>BETTER BETS <i>AI</i></b>'
+    '<small>SPORTS INTELLIGENCE</small></span></div>'
     '<button type="button" class="bb-menu-open"><span class="bb-menu-icon">☰</span> Menu</button>'
     '<div class="bb-location"><span class="bb-context">' + _esc(_context_line) + '</span>'
     f'<span class="bb-where">{_esc(VIEW_LABEL.get(section, section))}</span></div>'
