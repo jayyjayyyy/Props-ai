@@ -385,18 +385,25 @@ def line_range_report(outcomes, snapshots=(), sport=None, min_rows=25):
     """Market-relative low/mid/high line bands; never compare unlike stat units."""
     rows = [r for r in outcomes or () if isinstance(r, dict)
             and _number(r.get("point")) is not None]
-    if sport and str(sport).lower() not in ("all", ""):
-        rows = [r for r in rows if str(r.get("sport") or "").upper()
-                == str(sport).upper()]
+    sport_filter = _identity_text(sport)
+    if sport_filter and sport_filter != "all":
+        rows = [r for r in rows
+                if _identity_text(r.get("sport")) == sport_filter]
     grouped = defaultdict(list)
+    group_labels = {}
     for row in rows:
-        grouped[(str(row.get("sport") or "Unknown"),
-                 str(row.get("market") or "Unknown"))].append(row)
+        key = (_identity_text(row.get("sport"), "unknown"),
+               _identity_text(row.get("market"), "unknown"))
+        grouped[key].append(row)
+        group_labels.setdefault(key, (
+            " ".join(str(row.get("sport") or "Unknown").split()),
+            " ".join(str(row.get("market") or "Unknown").split())))
     index = _snapshot_index(snapshots)
     movement = _movement_index(snapshots)
     reports = []
-    for (league, market), items in grouped.items():
+    for group, items in grouped.items():
         points = sorted(_number(r.get("point")) for r in items)
+        league, market = group_labels[group]
         if len(points) < min_rows or len(set(points)) < 3:
             continue
         q1 = points[int((len(points) - 1) * 0.33)]
