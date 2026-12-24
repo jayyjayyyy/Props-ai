@@ -106,3 +106,17 @@ def test_pregame_feature_snapshot_rejects_same_day_only_history():
     same_day = [dict(r, game_date="2026-12-23T08:00:00Z") for r in rows]
     assert role_shift.feature_for_pick(
         same_day, "NBA", "Test Player", "2026-12-23T23:00:00Z") is None
+
+
+
+def test_duplicate_rows_do_not_inflate_role_history_sample():
+    rows = _rows([36, 35, 37], [28, 29, 27, 30, 28, 29])
+    rows.extend(dict(rows[0]) for _ in range(5))
+    feature = role_shift.feature_for_pick(
+        rows, "NBA", "Test Player", "2026-12-23T23:00:00Z")
+    assert feature["games_seen"] == 9
+
+    short = rows[:5]
+    short.extend(dict(short[0]) for _ in range(5))
+    assert role_shift.feature_for_pick(
+        short, "NBA", "Test Player", "2026-12-23T23:00:00Z") is None
