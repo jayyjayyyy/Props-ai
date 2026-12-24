@@ -123,7 +123,7 @@ def _event_key(row, index=None):
         # The same fixture can be supplied as either "Away @ Home" or
         # "Home @ Away" by different archives. Canonicalize the pair so
         # duplicate rows cannot straddle walk-forward train/test boundaries.
-        teams = re.split(r"\\s+(?:@|vs?\\.?)\\s+", normalized)
+        teams = re.split(r"\s+(?:@|vs?\.?)\s+", normalized)
         if len(teams) == 2 and all(teams):
             normalized = " vs ".join(sorted(
                 " ".join(team.split()) for team in teams))
