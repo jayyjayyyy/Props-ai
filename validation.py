@@ -17,7 +17,7 @@ from collections import defaultdict
 
 import learn as learn_mod
 import signals as signals_mod
-from pricing import canonical_prob, post_tip, time_key
+from pricing import canonical_prob, instant, post_tip, time_key
 
 FROZEN_FRACTION = 0.15
 PRICE_BUCKETS = ((0.0, 0.40), (0.40, 0.50), (0.50, 0.60), (0.60, 0.70),
@@ -55,6 +55,33 @@ def _y(row):
 
 def _when(row):
     return time_key(row.get("commence_time") or row.get("date"))
+
+
+def _event_group_key(row, index=0):
+    """Stable event identity for folds and uncertainty clusters.
+
+    Event IDs are scoped by sport. If an ID is unavailable, use a parsed
+    start instant plus an explicit matchup. A kickoff timestamp alone is
+    not a game identity: many unrelated games share slate start times.
+    Without enough identity, keep the row independent rather than merging
+    unrelated games into one artificial cluster.
+    """
+    sport = str(row.get("sport") or row.get("league") or "?").strip().casefold()
+    event_id = row.get("event_id")
+    if event_id not in (None, ""):
+        return (sport, "id", str(event_id).strip().casefold())
+    matchup = row.get("game") or row.get("matchup") or row.get("event_name")
+    if not matchup:
+        away = row.get("away_team") or row.get("away")
+        home = row.get("home_team") or row.get("home")
+        if away and home:
+            matchup = f"{away} @ {home}"
+    start = row.get("commence_time") or row.get("date")
+    if start and matchup:
+        parsed = instant(start)
+        when = parsed.isoformat() if parsed is not None else str(start).strip()
+        return (sport, "time_matchup", when, " ".join(str(matchup).casefold().split()))
+    return (sport, "row", index)
 
 
 def usable(rows):
@@ -205,7 +232,7 @@ def market_comparison(rows):
     event as one independent cluster so alternate lines do not inflate n.
     """
     pairs = []
-    for r in rows or []:
+    for row_index, r in enumerate(rows or []):
         app_p = _finite_prob(r.get("_p"))
         market_p = _finite_prob(r.get("market_prob"))
         if market_p is None:
@@ -222,7 +249,7 @@ def market_comparison(rows):
         market_loss = -(y * math.log(market_p) + (1 - y) * math.log(1 - market_p))
         app_brier = (app_p - y) ** 2
         market_brier = (market_p - y) ** 2
-        group = r.get("event_id") or r.get("commence_time") or ("__row__", len(pairs))
+        group = _event_group_key(r, row_index)
         pairs.append((app_p, market_p, y, app_loss - market_loss, app_brier - market_brier, group))
     if not pairs:
         return {"n": 0, "games": 0, "app": metrics([]), "market": metrics([]),
@@ -292,10 +319,7 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
         # Nearest boundary to the target size; ties take the larger frozen
         # slice. Rows without an event id fall back to commence_time, then
         # to their own row (no blocking).
-        def _grp(i, r):
-            return (r.get("event_id") or r.get("commence_time")
-                    or ("__row__", i))
-        keys = [_grp(i, r) for i, r in enumerate(data)]
+        keys = [_event_group_key(r, i) for i, r in enumerate(data)]
         target_cut = n - frozen_n
         last_pos = {}
         for i, k in enumerate(keys):
@@ -318,8 +342,7 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
         # First fold is training-only; remaining body split into test folds.
         first_test = max(20, len(body) // (folds + 1))
         def _grp_key(r, i):
-            g = r.get("event_id") or r.get("commence_time")
-            return str(g) if g not in (None, "") else ("__row__", i)
+            return _event_group_key(r, i)
         def _snap(i):
             # Snap forward only while the SAME event continues; rows with
             # no event/time are their own group, not one giant "None" game.
@@ -386,8 +409,8 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
             "PLAY/HIGH; the rest are unhighlighted board outcomes."),
         "body_n": len(body),
         "frozen_n": len(frozen),
-        "frozen_events": len({str(r.get("event_id") or r.get("commence_time") or id(r))
-                              for r in frozen}),
+        "frozen_events": len({_event_group_key(r, i)
+                              for i, r in enumerate(frozen)}),
         "frozen_split": "event-blocked",
         "frozen": metrics([(r["_p"], r["_y"]) for r in frozen]),
         "frozen_market_comparison": market_comparison(frozen),
