@@ -8432,7 +8432,9 @@ def engine_health_tab(sport):
         return "—" if v is None else f"{v:.{digits}f}"
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Graded picks", f'{overall["n"]:,}', f'{overall["games"]:,} games')
-    c2.metric("Hit rate", _pct(overall["hit_rate"]), f'Avg model {_pct(overall["avg_probability"])}')
+    ci = overall.get("hit_rate_ci95")
+    ci_label = ("95% CI " + _pct(ci[0]) + "–" + _pct(ci[1])) if ci else "95% CI unavailable"
+    c2.metric("Hit rate", _pct(overall["hit_rate"]), ci_label)
     c3.metric("Brier score", _num(overall["brier"]), "Lower is better")
     c4.metric("Calibration error", _pct(overall["ece"]), "Lower is better")
     c5, c6, c7 = st.columns(3)
@@ -8460,6 +8462,16 @@ def engine_health_tab(sport):
                 "CLV": "—" if row["clv_pp"] is None else f'{row["clv_pp"]:+.2f} pp',
             })
         st.dataframe(display, use_container_width=True, hide_index=True)
+    if report.get("components"):
+        with st.expander("Model component diagnostics"):
+            st.caption("Independently stored component probabilities evaluated against the same graded outcomes. Small samples are descriptive only.")
+            st.dataframe([{
+                "Component": r["component"], "Picks": r["n"],
+                "Hit rate": _pct(r["hit_rate"]),
+                "95% hit-rate interval": (_pct(r["hit_rate_ci95"][0]) + "–" + _pct(r["hit_rate_ci95"][1])
+                                          if r["hit_rate_ci95"] else "—"),
+                "Brier": _num(r["brier"]), "ECE": _pct(r["ece"]),
+            } for r in report["components"]], use_container_width=True, hide_index=True)
     bands = engine_intelligence.line_range_report(outcomes, snapshots, sport=sport)
     if bands:
         with st.expander("Line-range performance (within each market)"):
