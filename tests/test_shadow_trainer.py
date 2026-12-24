@@ -71,6 +71,10 @@ def test_player_model_opportunity_shrinkage_and_prob():
 
 
 def test_nfl_rush_rec_uses_carries_plus_targets_as_opportunities():
+    # nflverse can omit a zero-valued stat column for a player who had no
+    # opportunities in that group; retain the known rushing opportunities.
+    assert st._opportunity_value({"carries": 10}, ("carries", "targets")) == 10
+    assert st._opportunity_value({}, ("carries", "targets")) is None
     rows = []
     for i in range(60):
         rows.append({
