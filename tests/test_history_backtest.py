@@ -168,6 +168,19 @@ def test_event_grouping_never_uses_kickoff_time_alone():
     assert hb._event_key(c, 12) == hb._event_key(d, 13)
 
 
+
+
+def test_matchup_grouping_is_independent_of_home_away_order():
+    away_home = {
+        "league": "NBA", "commence_time": "2026-12-24T19:00:00Z",
+        "matchup": "Boston Celtics @ New York Knicks",
+    }
+    home_away = {
+        "league": "NBA", "commence_time": "2026-12-24T14:00:00-05:00",
+        "matchup": "New York Knicks vs Boston Celtics",
+    }
+    assert hb._event_key(away_home, 1) == hb._event_key(home_away, 2)
+
 def test_timestamp_offsets_are_sorted_and_leakage_checked_as_instants():
     rows = [
         {"league": "NBA", "commence_time": "2026-12-23T15:00:00-05:00",
