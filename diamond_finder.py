@@ -156,4 +156,11 @@ def explain(candidate_row):
     """Short, factual explanation for a surfaced candidate."""
     if not isinstance(candidate_row, dict):
         return ""
-    return str(candidate_row.get("reason") or "")
+    lines = [str(candidate_row.get("reason") or "")]
+    quality = str(candidate_row.get("price_quality") or "")
+    if quality:
+        lines.append(f"Price quality: {quality.lower()}.")
+    warnings = candidate_row.get("price_warnings")
+    if isinstance(warnings, list):
+        lines.extend(str(w) for w in warnings if w)
+    return " ".join(line for line in lines if line)
