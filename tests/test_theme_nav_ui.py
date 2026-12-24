@@ -159,3 +159,71 @@ def test_desktop_dashboard_uses_wide_canvas_without_widening_phones():
     assert "@media (max-width: 640px)" in shell
     assert ".block-container {padding-left: .72rem !important; padding-right: .72rem !important;}" in shell
 
+
+
+def test_command_center_header_has_brand_sport_and_active_view():
+    app = _src("app.py")
+    assert 'class="bb-brand"' in app
+    assert 'class="bb-context-sport"' in app
+    assert 'SPORT_LABEL.get(sport, sport)' in app
+    assert 'VIEW_LABEL.get(section, section)' in app
+    css = _src("app_style.py")
+    start = css.index("Command-center header")
+    shell = css[start:css.index("</style>", start)]
+    assert "grid-template-columns" in shell
+    assert "@media (max-width:639.98px)" in shell
+    assert ".bb-brand-mark" in shell and ".bb-menu-open" in shell
+
+
+
+def test_tonight_board_pulse_explains_saved_board_counts_and_line_adjustment():
+    app = _src("app.py")
+    digest = app[app.index("def tonight_digest("):app.index("def tonight_tab(")]
+    assert "bb-board-pulse" in digest and "SLATE PULSE" in digest
+    assert "rejudged saved odds" in digest.lower()
+    best = app[app.index("def best_tonight("):app.index("def toggle_leg(")]
+    assert "Adjust a card's line" in best
+    assert "full evidence" in best
+    css = _src("app_style.py")
+    assert ".bb-pulse-head" in css and ".bb-board-pulse .status-strip" in css
+
+
+
+def test_tonight_matchup_search_does_not_filter_best_prop_pool():
+    app = _src("app.py")
+    tonight = app[app.index("def tonight_tab("):app.index("def toggle_leg(")]
+    assert 'key=f"tonight_game_search_{sport}"' in tonight
+    assert 'away_team' in tonight and 'home_team' in tonight
+    assert "best bets above still scan the full slate" in tonight
+    best = app[app.index("def best_tonight("):app.index("def toggle_leg(")]
+    assert "pool, pool_games = rows, games" in best
+
+
+
+def test_phone_secondary_navigation_scrolls_instead_of_compressing_labels():
+    css = _src("app_style.py")
+    start = css.index("Long secondary nav rows")
+    mobile = css[start:css.index("/* Slate pulse", start)]
+    assert "overflow-x:auto !important" in mobile
+    assert "flex:0 0 auto !important" in mobile
+    assert "min-width:max-content !important" in mobile
+    assert "scrollbar-width:none" in mobile
+
+
+
+def test_best_prop_filters_are_display_only_and_do_not_change_parlay_pool():
+    app = _src("app.py")
+    best = app[app.index("def best_tonight("):app.index("def toggle_leg(")]
+    assert 'key=f"best_prop_search_{sport}"' in best
+    assert 'key=f"best_prop_tier_{sport}"' in best
+    assert "visible_best = best" in best
+    assert "show(visible_best" in best
+    assert 'auto_parlay(pool' in best
+    assert "filters affect this list only" in best
+
+
+def test_matchup_search_has_a_clear_no_results_state():
+    app = _src("app.py")
+    tonight = app[app.index("def tonight_tab("):app.index("def toggle_leg(")]
+    assert 'if matchup_query.strip() and not shown_games:' in tonight
+    assert "No matchups found" in tonight
