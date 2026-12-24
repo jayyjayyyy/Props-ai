@@ -38,7 +38,9 @@ def instant(value):
             dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
         except (TypeError, ValueError):
             return None
-    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def post_tip(pulled, start):
