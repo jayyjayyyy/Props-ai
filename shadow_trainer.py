@@ -963,7 +963,7 @@ def board_shadow_rows(sb, now, deadline, clock=time.monotonic):
     BOARD_SHADOW_DAYS days, in the history_backtest row shape."""
     since = (now - timedelta(days=BOARD_SHADOW_DAYS)).isoformat()
     rows = _paged(sb, "props_outcomes", {
-        "select": "pick_key,sport,event_id,market,commence_time,prob,"
+        "select": "pick_key,sport,event_id,market,selection,side,point,commence_time,prob,"
                   "market_prob,result,board_pulled_at,"
                   "shadow:book_probs->>_meta_shadow_prob,"
                   "role_shift:book_probs->>_meta_role_shift",
@@ -986,6 +986,8 @@ def board_shadow_rows(sb, now, deadline, clock=time.monotonic):
                 feature = None
         out.append({
             "league": r.get("sport"), "market": r.get("market"),
+            "selection": r.get("selection"), "side": r.get("side"),
+            "point": r.get("point"),
             "commence_time": r.get("commence_time"),
             "event_id": r.get("event_id"),
             "outcome": 1 if r.get("result") == "win" else 0,
