@@ -209,3 +209,22 @@ def test_phone_secondary_navigation_scrolls_instead_of_compressing_labels():
     assert "flex:0 0 auto !important" in mobile
     assert "min-width:max-content !important" in mobile
     assert "scrollbar-width:none" in mobile
+
+
+
+def test_best_prop_filters_are_display_only_and_do_not_change_parlay_pool():
+    app = _src("app.py")
+    best = app[app.index("def best_tonight("):app.index("def toggle_leg(")]
+    assert 'key=f"best_prop_search_{sport}"' in best
+    assert 'key=f"best_prop_tier_{sport}"' in best
+    assert "visible_best = best" in best
+    assert "show(visible_best" in best
+    assert 'auto_parlay(pool' in best
+    assert "filters affect this list only" in best
+
+
+def test_matchup_search_has_a_clear_no_results_state():
+    app = _src("app.py")
+    tonight = app[app.index("def tonight_tab("):app.index("def toggle_leg(")]
+    assert 'if matchup_query.strip() and not shown_games:' in tonight
+    assert "No matchups found" in tonight
