@@ -53,6 +53,10 @@ def test_clv_requires_matching_same_line_pre_game_snapshot():
         {"sport": "NBA", "market": "Points", "selection": "Player A",
          "side": "Over", "point": 20.5, "event_id": "g1",
          "taken_at": "2026-12-23T20:01:00Z", "fair_prob": 0.80},
+        # A snapshot from another event must not be reused for this player.
+        {"sport": "NBA", "market": "Points", "selection": "Player A",
+         "side": "Over", "point": 20.5, "event_id": "g2",
+         "taken_at": "2026-12-23T19:30:00Z", "fair_prob": 0.95},
         # A different line is not a same-line CLV match.
         {"sport": "NBA", "market": "Points", "selection": "Player A",
          "side": "Over", "point": 21.5, "event_id": "g1",
@@ -69,7 +73,7 @@ def test_invalid_data_and_unknown_prices_are_not_guessed():
          "model_prob": float("nan"), "p_cal": 0.65,
          "result": "win", "price": None},
         {"sport": "NFL", "market": "Rush Yds", "event_id": "g2",
-         "model_prob": 1.5, "result": "loss", "price": -110},
+         "model_prob": 150.0, "result": "loss", "price": -110},
         {"sport": "NFL", "market": "Rush Yds", "event_id": "g3",
          "model_prob": 0.6, "result": "push", "price": -110},
     ]
