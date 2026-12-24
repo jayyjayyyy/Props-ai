@@ -8624,6 +8624,10 @@ def diamond_finder_tab(sport, min_prob):
                                    if x.get("base_brier") is not None else "—"),
                     "Adjusted Brier": (round(x["adjusted_brier"], 4)
                                        if x.get("adjusted_brier") is not None else "—"),
+                    "Base Log Loss": (round(x["base_log_loss"], 4)
+                                      if x.get("base_log_loss") is not None else "—"),
+                    "Adjusted Log Loss": (round(x["adjusted_log_loss"], 4)
+                                          if x.get("adjusted_log_loss") is not None else "—"),
                     "Adjusted ECE": (round(x["adjusted_ece"], 4)
                                      if x.get("adjusted_ece") is not None else "—"),
                     "Adjustment": "{:+.2f} pp".format(
@@ -8632,9 +8636,13 @@ def diamond_finder_tab(sport, min_prob):
                                       else "not passed"),
                 } for x in _role_groups], use_container_width=True, hide_index=True)
             else:
-                st.caption("Collecting timestamped pregame role snapshots. "
-                           "The feature needs at least 50 earlier games per market/direction "
-                           "before it can be tested on later games.")
+                _snapshot_n = _shadow_status.get("role_shift_snapshot_rows", 0)
+                _eligible_n = (_role_report.get("eligible_groups", 0)
+                               if isinstance(_role_report, dict) else 0)
+                st.caption("Collecting timestamped pregame role snapshots · "
+                           "{} eligible snapshots · {} sport/market/direction groups. "
+                           "Each group needs 50 earlier games before later-game testing begins.".format(
+                               _snapshot_n, _eligible_n))
             st.caption("Role corrections are capped at 3 percentage points and learned only "
                        "from earlier dates. They are shadow-only; live probabilities are unchanged.")
         else:
