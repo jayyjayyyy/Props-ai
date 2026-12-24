@@ -25,6 +25,26 @@ def test_slate_search_matches_either_team_case_insensitively():
     assert [x[0]["id"] for x in rows] == ["late"]
 
 
+def test_pick_sort_options_are_presentation_only_and_stable():
+    rows = [
+        {"id": "engine-first", "prob": 0.61, "ev": 4.0, "edge_pp": 2.0},
+        {"id": "ev-best", "prob": 0.55, "ev": 8.0, "edge_pp": 3.0},
+        {"id": "hit-best", "prob": 0.75, "ev": 1.0, "edge_pp": 1.0},
+        {"id": "missing", "prob": None, "ev": "bad", "edge_pp": None},
+    ]
+    assert [r["id"] for r in slate_ui.sort_props(rows)] == [
+        "engine-first", "ev-best", "hit-best", "missing"]
+    assert [r["id"] for r in slate_ui.sort_props(
+        rows, "Highest hit chance")] == [
+        "hit-best", "engine-first", "ev-best", "missing"]
+    assert [r["id"] for r in slate_ui.sort_props(rows, "Best EV")] == [
+        "ev-best", "engine-first", "hit-best", "missing"]
+    assert [r["id"] for r in slate_ui.sort_props(rows, "Biggest edge")] == [
+        "ev-best", "engine-first", "hit-best", "missing"]
+    assert [r["id"] for r in rows] == [
+        "engine-first", "ev-best", "hit-best", "missing"]
+
+
 def test_slate_filter_counts_show_games_not_raw_prop_totals():
     counts = slate_ui.filter_counts(_games(), _status())
     assert counts == {"All": 3, "PLAY": 1, "HIGH": 2, "Unpulled": 1}
