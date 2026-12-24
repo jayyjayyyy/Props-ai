@@ -8466,7 +8466,9 @@ def engine_health_tab(sport):
         with st.expander("Model component diagnostics"):
             st.caption("Independently stored component probabilities evaluated against the same graded outcomes. Small samples are descriptive only.")
             st.dataframe([{
-                "Component": r["component"], "Picks": r["n"],
+                "Sport": r["sport"], "Market": r["market"],
+                "Component": r["component"], "Picks": r["n"], "Games": r["games"],
+                "Sample": r["sample"].title(),
                 "Hit rate": _pct(r["hit_rate"]),
                 "95% hit-rate interval": (_pct(r["hit_rate_ci95"][0]) + "–" + _pct(r["hit_rate_ci95"][1])
                                           if r["hit_rate_ci95"] else "—"),
