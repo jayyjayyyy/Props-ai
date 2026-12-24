@@ -139,6 +139,17 @@ def test_blank_event_ids_do_not_collapse_unrelated_candidates():
     assert len(df.rank_candidates([first, second])) == 2
 
 
+
+
+def test_reversed_matchup_orientation_deduplicates_same_prop():
+    first = _row(0.40, 120, event_id=None, game="Alpha @ Beta",
+                 commence_time="2026-12-24T19:00:00Z")
+    second = _row(0.40, 200, event_id=None, game="Beta vs Alpha",
+                  commence_time="2026-12-24T14:00:00-05:00")
+    result = df.rank_candidates([first, second])
+    assert len(result) == 1
+    assert result[0]["odds"] == 200
+
 def test_blank_event_ids_fall_back_to_normalized_matchup_identity():
     first = _row(0.40, 120, event_id=" ", game="Alpha @ Beta",
                  commence_time="2026-12-23T19:00:00Z",
