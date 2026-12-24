@@ -241,3 +241,17 @@ def test_snapshot_matching_normalizes_feed_label_whitespace_and_case():
     assert result["clv_n"] == 1
     assert abs(result["clv_pp"] - 8.0) < 1e-9
     assert result["line_move_n"] == 1
+
+
+
+def test_cluster_sample_size_normalizes_sport_and_event_id_variants():
+    rows = [
+        {"sport": "NBA", "market": "Points", "event_id": "Game-1",
+         "point": 20.5, "model_prob": 0.6, "result": "win", "price": -110},
+        {"sport": " nba ", "market": "Points", "event_id": " game-1 ",
+         "point": 21.5, "model_prob": 0.6, "result": "loss", "price": -110},
+    ]
+    result = ei.analyze(rows)["overall"]
+    assert result["n"] == 2
+    assert result["games"] == 1
+    assert result["effective_n"] == 1
