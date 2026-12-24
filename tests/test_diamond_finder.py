@@ -98,3 +98,33 @@ def test_explanation_surfaces_price_risks_to_the_user():
 
 def test_explanation_remains_compatible_with_legacy_candidate_shape():
     assert df.explain({"reason": "Legacy explanation"}) == "Legacy explanation"
+
+
+def test_same_player_props_on_different_games_are_not_deduplicated():
+    first = _row(0.40, 200, event_id=None, game="Alpha @ Beta",
+                 commence_time="2026-12-23T19:00:00Z")
+    second = _row(0.40, 200, event_id=None, game="Gamma @ Delta",
+                  commence_time="2026-12-23T19:00:00Z")
+    assert len(df.rank_candidates([first, second])) == 2
+
+
+def test_event_ids_are_scoped_by_sport_in_diamond_deduplication():
+    nba = _row(0.40, 200, sport="NBA", event_id="shared-id")
+    nhl = _row(0.40, 200, sport="NHL", event_id="shared-id")
+    assert len(df.rank_candidates([nba, nhl])) == 2
+
+
+def test_missing_event_and_matchup_identity_does_not_collapse_rows():
+    first = _row(0.40, 200, event_id=None, game=None, commence_time=None)
+    second = _row(0.40, 200, event_id=None, game=None, commence_time=None)
+    assert len(df.rank_candidates([first, second])) == 2
+
+
+def test_equivalent_offset_timestamps_still_deduplicate_same_matchup():
+    first = _row(0.40, 120, event_id=None, game="Alpha @ Beta",
+                 commence_time="2026-12-23T19:00:00Z")
+    second = _row(0.40, 200, event_id=None, game="Alpha @ Beta",
+                  commence_time="2026-12-23T14:00:00-05:00")
+    result = df.rank_candidates([first, second])
+    assert len(result) == 1
+    assert result[0]["odds"] == 200
