@@ -8415,6 +8415,19 @@ def diamond_finder_tab(sport, min_prob):
             if _shadow.get("this_season_error"):
                 st.warning("Current-season refresh issue: {}".format(
                     _esc(str(_shadow["this_season_error"]))))
+            _market_reports = _shadow.get("market_reports") if isinstance(
+                _shadow.get("market_reports"), dict) else {}
+            if _market_reports:
+                st.markdown("**Market-by-market shadow validation**")
+                for _market, _report in sorted(_market_reports.items()):
+                    _gate = _report.get("promotion_gate") if isinstance(
+                        _report.get("promotion_gate"), dict) else {}
+                    _gate_label = "passed research gate" if _gate.get("passed") else "still gathering evidence"
+                    st.caption("{} · {} out-of-sample rows across {} games · {}".format(
+                        _esc(str(_market)), _report.get("test_rows", 0),
+                        _report.get("test_games", 0), _gate_label))
+                    if not _gate.get("passed") and _gate.get("reasons"):
+                        st.caption("   " + _esc("; ".join(str(x) for x in _gate["reasons"][:2])))
         else:
             st.caption("No league-specific shadow report is available yet. The challenger remains "
                        "separate from live probabilities while it gathers evidence.")
@@ -8483,6 +8496,12 @@ def diamond_finder_tab(sport, min_prob):
             st.markdown(f"**Estimated EV:** {item['ev_pct']:+.1f}% per unit staked · "
                         f"**{item['tier']}**")
             st.caption(diamond_finder.explain(item))
+            _why = experience.why_pick(r, limit=3)
+            if _why.get("reasons"):
+                st.markdown("**Supporting evidence** · " + " · ".join(
+                    _esc(str(x)) for x in _why["reasons"]))
+            if _why.get("risk"):
+                st.caption("Risk / counterpoint: " + _esc(str(_why["risk"])))
             if item["evidence_checks"]:
                 st.caption(f"{item['evidence_checks']} non-trial model checks have usable probabilities.")
             else:
