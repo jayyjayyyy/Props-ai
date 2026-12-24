@@ -74,7 +74,7 @@ def price_quality(row):
             "quote_lag_min": None if lag is None else round(lag, 1)}
 
 
-def candidate(row, *, min_odds=100, max_odds=1200,
+def candidate(row, *, min_odds=100, max_odds=3000,
               min_edge_pp=2.0, min_ev_pct=3.0,
               min_prob=0.08, max_prob=0.50):
     """Return an auditable candidate record, or None when evidence is insufficient.
