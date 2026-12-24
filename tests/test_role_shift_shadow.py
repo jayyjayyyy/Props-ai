@@ -76,3 +76,11 @@ def test_report_is_explicitly_shadow_only():
     report = rs.evaluate(_rows(80))
     assert report["policy"]["live_probabilities_changed"] is False
     assert report["policy"]["same_day_events_are_held_out_together"] is True
+
+
+
+def test_no_shift_control_can_never_pass_role_promotion_gate():
+    report = rs.evaluate(_rows(320, direction="none"))
+    assert report["groups"]
+    assert report["groups"][0]["meaningful"] is True
+    assert report["groups"][0]["promotion_gate"] is False
