@@ -160,3 +160,25 @@ def test_blank_event_ids_fall_back_to_normalized_matchup_identity():
     result = df.rank_candidates([first, second])
     assert len(result) == 1
     assert result[0]["odds"] == 200
+
+
+
+def test_evidence_checks_count_only_valid_non_trial_probabilities():
+    row = _row(0.40, 200, model={"checks": [
+        {"label": "Valid", "prob": 0.62},
+        {"label": "Negative", "prob": -0.2},
+        {"label": "Above range", "prob": 1.2},
+        {"label": "NaN", "prob": float("nan")},
+        {"label": "Named trial", "prob": 0.9},
+        {"label": "Explicit trial", "prob": 0.8, "trial": True},
+    ]})
+    out = df.candidate(row)
+    assert out["evidence_checks"] == 1
+
+
+def test_evidence_check_fraction_validation_does_not_rescale_percent_values():
+    row = _row(0.40, 200, model={"checks": [
+        {"label": "Percent-like invalid value", "prob": 62},
+    ]})
+    out = df.candidate(row)
+    assert out["evidence_checks"] == 0
