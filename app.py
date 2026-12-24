@@ -11356,20 +11356,8 @@ try:
         st.html(_GATE_JS, unsafe_allow_javascript=True)
 except Exception:
     pass
-if section == "🏟️ Tonight":
-    # Auto-load only on Tonight: opening Record/Settings/Sim must not
-    # block on (or spend credits for) a board pull. Keep this failure
-    # boundary separate from tonight_tab(): a failed refresh must never
-    # prevent the saved slate, matchup search, and board cards rendering.
-    try:
-        auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
-    except Exception as _auto_pull_error:
-        core.log_fail(f"{sport} auto-pull orchestration", _auto_pull_error)
-        st.session_state["auto_msg"] = (
-            sport,
-            "⚠️ Automatic refresh hit an unexpected error. "
-            "Showing any available saved boards; use Refresh to retry."
-        )
+# Auto-pull runs after Tonight has rendered its saved slate below. This
+# keeps a slow multi-game refresh from holding the entire first paint hostage.
 # The parlay builder uses the bets from Tonight's open game and the last scan, saved when those
 # sections were shown, since the hidden sections no longer run.
 pools = st.session_state.get("parlay_pools")
@@ -11400,9 +11388,35 @@ elif section == "🏟️ Tonight":
     if _live_n:
         st.button(f"● {_live_n} {sport} game{'s' if _live_n > 1 else ''} live now: scores and live props",
                   key="goto_live", on_click=_go_section, args=("📺 Live",), width="stretch")
-    pools[(sport, "tonight")] = ui_guard.render_rows(
-        tonight_tab(sport, markets, sharp, exchanges, stale_min,
-                    min_prob, alts))[:300]
+    _tonight_rows = tonight_tab(
+        sport, markets, sharp, exchanges, stale_min, min_prob, alts)
+    pools[(sport, "tonight")] = ui_guard.render_rows(_tonight_rows)[:300]
+
+    # Stale-while-revalidate: render any saved games/props first, then
+    # refresh in this Streamlit run. A successful pull reruns once so the
+    # just-saved prices appear; auto_at prevents a repeated pull loop.
+    _auto_msg_before = st.session_state.get("auto_msg")
+    try:
+        auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
+    except Exception as _auto_pull_error:
+        core.log_fail(f"{sport} auto-pull orchestration", _auto_pull_error)
+        st.session_state["auto_msg"] = (
+            sport,
+            "⚠️ Automatic refresh hit an unexpected error. "
+            "Showing any available saved boards; use Refresh to retry."
+        )
+    _auto_msg_after = st.session_state.get("auto_msg")
+    if (isinstance(_auto_msg_after, (list, tuple))
+            and len(_auto_msg_after) == 2
+            and _auto_msg_after[0] == sport
+            and _auto_msg_after != _auto_msg_before):
+        _auto_text = str(_auto_msg_after[1])
+        if _auto_text.startswith("Pulled ") and not _auto_text.startswith("Pulled 0 of "):
+            st.rerun()
+        elif "⚠️" in _auto_text or _auto_text.startswith("Pulled 0 of "):
+            st.warning(_auto_text)
+        else:
+            st.caption(_auto_text)
 elif section == "📺 Live":
     live_tab(sport, {"markets": markets, "sharp": sharp, "exchanges": exchanges,
                      "stale_min": stale_min, "min_prob": min_prob, "alts": alts})
