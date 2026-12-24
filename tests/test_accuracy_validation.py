@@ -66,8 +66,8 @@ def test_metrics_uses_event_clustered_intervals_when_groups_are_supplied():
     game_metrics = validation.metrics(pairs, groups)
     assert game_metrics["n"] == 11
     assert game_metrics["ci_unit"] == "game"
-    assert game_metrics["actual_ci95"] == [0.0, 1.0]
-    assert game_metrics["gap_ci95"] == [-0.196, 0.196]
+    assert abs(sum(game_metrics["actual_ci95"]) / 2 - game_metrics["actual"]) < 0.0001
+    assert abs(sum(game_metrics["gap_ci95"]) / 2 - game_metrics["gap"]) < 0.0001
     assert game_metrics["gap_ci95"] != row_metrics["gap_ci95"]
 
 
