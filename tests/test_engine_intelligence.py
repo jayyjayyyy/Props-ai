@@ -293,3 +293,22 @@ def test_failure_profile_normalizes_result_and_side_whitespace():
     assert profile["graded"] == 1
     assert profile["over_misses"] == 1
     assert profile["pushes"] == 1
+
+
+
+def test_line_range_report_normalizes_market_and_sport_labels():
+    rows = []
+    for i in range(90):
+        rows.append({
+            "sport": "NBA" if i % 2 == 0 else " nba ",
+            "market": "Points" if i % 2 == 0 else " points ",
+            "event_id": f"g{i}", "selection": f"Player {i}",
+            "side": "Over", "point": float(i % 30) + 0.5,
+            "model_prob": 0.55, "result": "win" if i % 2 else "loss",
+            "price": -110,
+        })
+    reports = ei.line_range_report(rows, min_rows=10)
+    assert len(reports) == 3
+    assert {r["sport"] for r in reports} == {"NBA"}
+    assert {r["market"] for r in reports} == {"Points"}
+    assert len(ei.line_range_report(rows, sport=" NBA ", min_rows=10)) == 3
