@@ -90,3 +90,14 @@ def test_failure_profile_reports_only_observed_direction():
     assert profile == {"over_misses": 1, "under_misses": 1,
                        "pushes": 1, "missing_probability": 2,
                        "graded": 3}
+
+def test_market_relative_line_ranges_are_separate():
+    rows = []
+    for i in range(90):
+        rows.append({"sport": "NBA", "market": "Points", "event_id": f"g{i}",
+                     "selection": f"Player {i}", "side": "Over",
+                     "point": float(i % 30) + 0.5, "model_prob": 0.55,
+                     "result": "win" if i % 2 else "loss", "price": -110})
+    bands = ei.line_range_report(rows, min_rows=10)
+    assert {r["line_band"] for r in bands} == {"low", "middle", "high"}
+    assert all(r["sport"] == "NBA" and r["market"] == "Points" for r in bands)
