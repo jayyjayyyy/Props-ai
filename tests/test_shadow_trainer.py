@@ -332,7 +332,7 @@ def test_build_status_deduplicates_exact_bets_not_same_market_teammates():
         "commence_time": "2026-12-23T19:00:00Z",
         "market": "Points", "selection": "Player A",
         "side": "over", "point": 20.5,
-        "challenger_prob": 0.6123, "outcome": 1,
+        "challenger_prob": 0.6110, "outcome": 1,
         "current_prob": 0.58, "market_prob": 0.55,
         "feature_cutoff": "2026-12-23T18:00:00Z",
     }
