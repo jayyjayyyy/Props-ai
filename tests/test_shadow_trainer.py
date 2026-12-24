@@ -206,7 +206,8 @@ def test_build_status_keeps_promotion_gates_independent_by_market():
                 "commence_time": f"2026-01-{(i % 28) + 1:02d}T18:00:00Z",
                 "event_id": f"{market}-{i}", "outcome": y,
                 "challenger_prob": 0.99 if y else 0.01,
-                "current_prob": 0.70 if y else 0.30,\n                "market_prob": 0.65 if y else 0.35,
+                "current_prob": 0.70 if y else 0.30,
+                "market_prob": 0.65 if y else 0.35,
                 "feature_cutoff": "2025-12-01T00:00:00Z",
             })
     status = st.build_status(
