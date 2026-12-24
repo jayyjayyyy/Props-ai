@@ -18,7 +18,7 @@ def test_longshot_requires_positive_price_edge_and_ev():
     out = df.candidate(_row(0.40, 200))
     assert out is not None
     assert round(out["probability"], 3) == 0.40
-    assert round(out["listed_implied"], 3) == 1 / 3
+    assert abs(out["listed_implied"] - 1 / 3) < 0.001
     assert round(out["ev_pct"], 2) == 20.0
     assert out["tier"] == "Stronger candidate"
 
