@@ -8,6 +8,7 @@ import sim_cal, sim_dist, feeds, validation
 def test_samples_require_cal_bucket():
     row = {"sport": "NBA", "market": "Points", "result": "win", "side": "Over",
            "event_id": "e1", "commence_time": "2026-12-01T00:00:00Z",
+           "board_pulled_at": "2026-11-30T22:00:00Z",
            "selection": "A", "book_probs": {"_meta_raw_sim_prob": 0.6}}
     assert sim_cal.samples([row]) == []  # light-sim row, no bucket
     row["book_probs"]["_meta_cal_bucket"] = "pts"
