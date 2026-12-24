@@ -6953,8 +6953,12 @@ def refresh_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=
     raw, pulled_at = saved
     since = ts(pulled_at) - timedelta(minutes=1)
     info, credits = get(f"{BASE}/{key}/events/{g['id']}/markets", apiKey=odds_key(), **scope_params(regions))
-    if not isinstance(info, dict):
-        info = {}
+    if not isinstance(info, dict) or not any(b.get("markets") for b in info.get("bookmakers") or []):
+        # An empty reply is not "nothing moved": it would stamp the old prices
+        # as a new pull, and the age limit would then drop every one of them.
+        gv = load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=alts, team_props=team_props)
+        gv["refresh"] = {"full": True, "changed": mk, "kept": []}
+        return gv
     moved = {m["key"] for b in (info or {}).get("bookmakers", []) for m in b.get("markets", [])
              if m.get("last_update") and ts(m["last_update"]) > since}
     have = {m["key"] for b in raw["bookmakers"] for m in b["markets"]}
@@ -7076,6 +7080,10 @@ def save_board(gv):
         # must not overwrite a newer board another run already saved.
         if old_pulled is not None and new_pulled is not None \
                 and old_pulled >= new_pulled:
+            return True
+        # No prices came back (books paused, or an empty reply): keep the last
+        # board that had some. Its own pull time still shows how old it is.
+        if old and not gv.get("rows"):
             return True
         if new_pulled is not None and pricing.instant(g.get("commence_time")) is not None \
                 and new_pulled >= pricing.instant(g["commence_time"]) \

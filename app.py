@@ -5055,6 +5055,12 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                 else:
                     st.toast("No prices moved since your last pull — used the saved odds (1 credit to check). "
                              "Injuries and stats were refreshed.")
+            if refresh and not gv.get("rows"):
+                kept = boards_cached(sport, [sel["id"]]).get(sel["id"])
+                if isinstance(kept, dict) and kept.get("rows"):
+                    gv = kept  # core.save_board kept it too
+                    st.warning("The odds service sent no prices for this game just now, so this is "
+                               "your last saved board. Try again in a few minutes.")
         gv = rejudge(gv, min_prob)
         gv = gv if isinstance(gv, dict) else {"rows": []}
         st.session_state.gv = gv
