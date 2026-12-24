@@ -94,7 +94,7 @@ def _snapshot_index(snapshots):
         key = _market_key(row)
         when = _timestamp(row.get("taken_at"))
         p = probability(row.get("fair_prob"))
-        if when and p is not None and key[2]:
+        if when and p is not None and key[1] and key[3]:
             indexed[key].append((when, p))
     for values in indexed.values():
         values.sort(key=lambda x: x[0])
