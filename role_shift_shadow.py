@@ -96,6 +96,42 @@ def _score(rows, field):
     return {"n": n, "brier": brier, "log_loss": loss, "ece": ece}
 
 
+
+def _event_brier_improvement(rows, baseline_field):
+    """Paired Brier improvement, averaged once per independent event.
+
+    Positive values mean the adjusted forecast is better. A normal-approximation
+    95% lower confidence bound is reported only with at least two events; the
+    promotion gate requires that bound to be positive for every comparator.
+    """
+    by_event = defaultdict(list)
+    for row in rows:
+        baseline = row.get(baseline_field)
+        adjusted = row.get("adjusted")
+        if baseline is None or adjusted is None:
+            continue
+        outcome = row["outcome"]
+        by_event[row["event"]].append(
+            (baseline - outcome) ** 2 - (adjusted - outcome) ** 2)
+    event_deltas = [sum(values) / len(values)
+                    for values in by_event.values() if values]
+    n = len(event_deltas)
+    if not n:
+        return {"events": 0, "mean_pp": None, "lower_95_pp": None}
+    mean = sum(event_deltas) / n
+    if n < 2:
+        lower = None
+    else:
+        variance = sum((value - mean) ** 2 for value in event_deltas) / (n - 1)
+        standard_error = math.sqrt(variance / n)
+        lower = mean - 1.96 * standard_error
+    return {
+        "events": n,
+        "mean_pp": round(mean * 100, 4),
+        "lower_95_pp": round(lower * 100, 4) if lower is not None else None,
+    }
+
+
 def evaluate(rows, *, min_train_games=MIN_TRAIN_GAMES,
              min_test_games=MIN_TEST_GAMES,
              shrink_games=SHRINK_GAMES,
@@ -179,6 +215,14 @@ def evaluate(rows, *, min_train_games=MIN_TRAIN_GAMES,
                         and adjusted["brier"] < market_score["brier"]
                         and adjusted["log_loss"] < market_score["log_loss"]
                         and adjusted["ece"] <= market_score["ece"] + 0.01)
+        event_brier = {
+            "base": _event_brier_improvement(scored, "base"),
+            "current": _event_brier_improvement(scored, "current"),
+            "market": _event_brier_improvement(scored, "market_prob"),
+        }
+        statistically_supported = all(
+            item["lower_95_pp"] is not None and item["lower_95_pp"] > 0
+            for item in event_brier.values())
         meaningful = n >= min_test_games and test_games >= min_test_games
         reports.append({
             "sport": sport, "market": market, "direction": direction,
@@ -196,8 +240,11 @@ def evaluate(rows, *, min_train_games=MIN_TRAIN_GAMES,
                                    if adjustments else 0.0),
             "beats_base": beats_base, "beats_current": beats_current,
             "beats_market": beats_market, "meaningful": meaningful,
+            "event_weighted_brier_improvement": event_brier,
+            "event_weighted_confidence_pass": statistically_supported,
             "promotion_gate": bool(direction != "none" and meaningful and beats_base
-                                   and beats_current and beats_market),
+                                   and beats_current and beats_market
+                                   and statistically_supported),
         })
         total_test += n
 
