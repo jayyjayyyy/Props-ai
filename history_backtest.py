@@ -298,7 +298,7 @@ def walk_forward(rows, folds=4):
             continue
         # Leakage guard, asserted not assumed: every train game starts
         # strictly before every test game in this fold.
-        assert not train or train[-1]["_when"] <= test[0]["_when"], \
+        assert not train or _time_sort_key(train[-1]["_when"]) <= _time_sort_key(test[0]["_when"]), \
             "train/test time order violated"
         weight = fit_blend_weight(train)
         fold_scored = {m: [] for m in _MODELS}
