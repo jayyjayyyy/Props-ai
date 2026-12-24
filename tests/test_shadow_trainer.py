@@ -453,7 +453,10 @@ def test_missing_result_stat_can_be_zero_when_matching_opportunity_is_zero():
     model = st.fit_player_model("NFL", rows)
     # All 60 zero-opportunity games are still usable for workload; the
     # omitted rushing-yards field corresponds to explicitly zero carries.
-    assert model["Rush+Rec Yds"]["players"]["zero touch back"]["games"] == 60
+    zero_proj = model["Rush+Rec Yds"]["players"]["zero touch back"]
+    assert zero_proj["games"] == 60
+    assert zero_proj["opp_mu"] == 0
+    assert zero_proj["mean"] == 0
 
 
 def test_missing_component_with_positive_opportunity_excludes_combo_row():
