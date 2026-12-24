@@ -105,7 +105,7 @@ PLAYER_MARKETS = {
         "Rush Yds": (("rushing_yards",), "carries"),
         "Rec Yds": (("receiving_yards",), "targets"),
         "Receptions": (("receptions",), "targets"),
-        "Rush+Rec Yds": (("rushing_yards", "receiving_yards"), "targets"),
+        "Rush+Rec Yds": (("rushing_yards", "receiving_yards"), ("carries", "targets")),
         "Pass TDs": (("passing_tds",), "attempts"),
         "Completions": (("completions",), "attempts"),
         "Anytime TD": (("touchdowns",), None),  # per-game rate
@@ -516,6 +516,17 @@ def team_prob(params, home, away, market, side, point=None, neutral=False):
 
 # ---------- player model ----------
 
+def _opportunity_value(stats, opp_key):
+    """Read one opportunity stat or sum a composite opportunity definition."""
+    if opp_key is None:
+        return 1.0
+    keys = opp_key if isinstance(opp_key, (tuple, list)) else (opp_key,)
+    values = [_num((stats or {}).get(key)) for key in keys]
+    if any(value is None for value in values):
+        return None
+    return sum(values)
+
+
 def fit_player_model(league, player_rows, ref_date=None,
                      min_games=MIN_PLAYER_GAMES, keep=MAX_PLAYERS_STORED,
                      by_opportunity=False):
@@ -542,7 +553,7 @@ def fit_player_model(league, player_rows, ref_date=None,
         counts = defaultdict(lambda: defaultdict(int))
         for r in rows:
             if r.get("player_id"):
-                o = 1.0 if opp_key is None else _num(r["stats"].get(opp_key))
+                o = _opportunity_value(r["stats"], opp_key)
                 if o is not None and o > 0:
                     counts[r["player_key"]][str(r["player_id"])] += 1
         owner, ambiguous = {}, set()
@@ -560,7 +571,7 @@ def fit_player_model(league, player_rows, ref_date=None,
                                    and str(r["player_id"]) != owner[pk]):
                 continue
             stats = r["stats"]
-            opp = 1.0 if opp_key is None else _num(stats.get(opp_key))
+            opp = _opportunity_value(stats, opp_key)
             if opp is None or opp <= 0:
                 continue
             val = sum(_num(stats.get(k)) or 0.0 for k in stat_keys)
