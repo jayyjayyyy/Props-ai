@@ -4728,6 +4728,32 @@ def tonight_digest(boards, total_games=None, game_ids=None):
         bits.append(f"<span>⚠️ {d['stale']} possible stale book — verify price</span>")
     st.markdown(H(f'<div class="status-strip">{"".join(bits)}</div>'),
                 unsafe_allow_html=True)
+def tonight_slate_header(sport, day, games, boards):
+    """A compact, honest slate overview above ranked picks and matchups."""
+    games = ui_guard.dict_rows(games)
+    boards = boards if isinstance(boards, dict) else {}
+    pulled = sum(1 for g in games if isinstance(boards.get(g.get("id")), dict))
+    try:
+        date_label = day.strftime("%A · %b %-d")
+    except Exception:
+        date_label = "Upcoming slate"
+    sport_label = SPORT_LABEL.get(sport, sport)
+    st.markdown(H(
+        '<section class="bb-slate-hero">'
+        '<div class="bb-slate-copy">'
+        '<div class="bb-slate-kicker">YOUR MATCHUP CENTER · '
+        + _esc(date_label.upper()) + '</div>'
+        '<div class="bb-slate-title">' + _esc(sport_label)
+        + ' <span>board</span></div>'
+        '<p>Ranked opportunities first. Open any matchup for every priced prop, '
+        'book comparison, line movement and the full five-gate breakdown.</p>'
+        '</div><div class="bb-slate-stats">'
+        '<div><b>' + str(len(games)) + '</b><small>MATCHUPS</small></div>'
+        '<div><b>' + str(pulled) + '<i>/' + str(len(games)) + '</i></b>'
+        '<small>BOARDS PULLED</small></div>'
+        '</div></section>'), unsafe_allow_html=True)
+
+
 def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     sel = st.session_state.get("game")
     if not isinstance(sel, dict) or not sel.get("id"):
@@ -4850,12 +4876,12 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         st.warning("📴 Couldn't reach your saved boards — showing the "
                    "last ones loaded this session. Prices may have "
                    "moved since.")
-    # Rejudge ONCE before digest/best/games so every count on screen
-    # agrees (digest used to count raw stored PLAYs that freshness
-    # rejudge then downgraded below it).
+    # Rejudge ONCE before the overview/digest/best/games so every count
+    # on screen agrees with the cards below.
     for g in games:
         if isinstance(boards.get(g["id"]), dict):
             boards[g["id"]] = rejudge(boards[g["id"]], min_prob)
+    tonight_slate_header(sport, day, games, boards)
     tonight_digest(boards, total_games=len(games), game_ids=[g["id"] for g in games])
     rows = best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min)
     today = datetime.now(LOCAL_TZ).date()
