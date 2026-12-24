@@ -636,10 +636,14 @@ def fit_player_model(league, player_rows, ref_date=None,
                                    for w, o, _, _ in games) / wsum)
             opp_sd = max(opp_sd, 0.12 * opp_mu)
             eff_games = wsum  # recency-weighted sample size
-            rate = (sum(w * v for w, _, v, _ in games)
-                    + SHRINK_GAMES * prior_rate * opp_mu) \
-                / (sum(w * o for w, o, _, _ in games)
-                   + SHRINK_GAMES * opp_mu)
+            rate_num = (sum(w * v for w, _, v, _ in games)
+                        + SHRINK_GAMES * prior_rate * opp_mu)
+            rate_den = (sum(w * o for w, o, _, _ in games)
+                        + SHRINK_GAMES * opp_mu)
+            # A player with zero recorded opportunities in every game has
+            # no personal per-opportunity denominator. Retain the league
+            # prior as the neutral rate; the zero workload still projects 0.
+            rate = rate_num / rate_den if rate_den > 0 else prior_rate
             mean = rate * opp_mu
             # Dispersion: weighted variance of the stat around its
             # per-game expectation, floored at Poisson-like variance.
