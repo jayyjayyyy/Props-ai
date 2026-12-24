@@ -573,14 +573,21 @@ def fit_player_model(league, player_rows, ref_date=None,
                 continue
             stats = r["stats"]
             opp = _opportunity_value(stats, opp_key)
-            if opp is None or opp <= 0:
+            if opp is None or opp < 0:
                 continue
             val = sum(_num(stats.get(k)) or 0.0 for k in stat_keys)
             w = _weight(league, r["game_date"], ref)
+            # A played game with an explicit zero-opportunity stat is still
+            # part of the player's workload distribution. Excluding it makes
+            # projected minutes/targets conditional on getting an opportunity
+            # and systematically inflates low-usage players' next-game means.
             per_player[r["player_key"]].append(
                 (w, opp, val, r.get("player_name") or ""))
-            league_num += w * val
-            league_den += w * opp
+            # Rate estimation has no denominator at zero opportunity; keep
+            # those games in workload/variance, not in the rate numerator.
+            if opp > 0:
+                league_num += w * val
+                league_den += w * opp
         if league_den <= 0:
             continue
         prior_rate = league_num / league_den
