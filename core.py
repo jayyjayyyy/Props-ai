@@ -1121,11 +1121,14 @@ def setting(name):
 
 
 def save_setting(name, value):
+    # A cached value is not proof that the database still contains it:
+    # another app instance/device may have written a newer value since
+    # this process loaded its cache. Never suppress an explicit save on
+    # that basis. We still update the local cache after a successful
+    # write, avoiding the old forced full-settings reread.
     sb("POST", "props_settings", params={"on_conflict": "key"},
        prefer="resolution=merge-duplicates,return=minimal",
        json=[{"key": name, "value": value, "updated_at": datetime.now(timezone.utc).isoformat()}])
-    # Update the cache in place: the old t=0 forced the NEXT setting()
-    # call to re-download every setting, so each save cost a full read.
     with _SETTINGS_LOCK:
         _SETTINGS["v"][name] = value
         _SETTINGS["local"][name] = value

@@ -1639,5 +1639,82 @@ BASE_CSS = """
     }
   }
 
+  /* Better Bets visual refresh: stronger hierarchy without adding heavy assets. */
+  :root {
+    --bb-accent: #36E3A3;
+    --bb-accent-soft: rgba(54,227,163,.13);
+    --bb-panel: #111D2D;
+    --bb-panel-raised: #17263A;
+  }
+  [data-testid="stAppViewContainer"] {
+    background:
+      radial-gradient(55rem 24rem at 12% -8%, rgba(54,227,163,.105), transparent 68%),
+      radial-gradient(42rem 22rem at 95% 5%, rgba(107,139,255,.075), transparent 72%),
+      var(--night) !important;
+  }
+  .mast {
+    position: relative;
+    border-bottom: 1px solid rgba(54,227,163,.32) !important;
+  }
+  .mast:after {
+    content: "";
+    position: absolute; left: 0; bottom: -2px; width: 92px; height: 3px;
+    border-radius: 3px; background: linear-gradient(90deg,var(--bb-accent),#FFD166);
+    box-shadow: 0 0 18px rgba(54,227,163,.28);
+  }
+  .mast .wm {text-shadow: 0 8px 28px rgba(0,0,0,.22);}
+  [data-testid="stVerticalBlockBorderWrapper"] {
+    transition: border-color .16s ease, box-shadow .16s ease;
+  }
+  [data-testid="stVerticalBlockBorderWrapper"]:has(.tk),
+  details.pl {
+    background-image: linear-gradient(145deg,rgba(255,255,255,.035),transparent 48%) !important;
+  }
+  [data-testid="stVerticalBlockBorderWrapper"]:has(.tk):hover,
+  details.pl:hover {
+    border-color: rgba(54,227,163,.34) !important;
+    box-shadow: 0 12px 30px rgba(0,0,0,.22), 0 0 0 1px rgba(54,227,163,.045) !important;
+  }
+  .tk-pick, .pn b {text-wrap: balance;}
+  .p-good, .g-pass {box-shadow: inset 0 0 0 1px rgba(54,227,163,.08);}
+  [data-testid="stProgress"] > div > div {background: linear-gradient(90deg,#27C98B,#B8F5D8) !important;}
+  [data-testid="stTabs"] [data-baseweb="tab-list"] {
+    padding: 5px; border: 1px solid var(--line); border-radius: 14px;
+    background: rgba(7,13,22,.42);
+  }
+  [data-testid="stTabs"] [data-baseweb="tab"] {
+    border-radius: 10px; transition: background .15s ease;
+  }
+  [data-testid="stTabs"] [aria-selected="true"] {
+    background: rgba(54,227,163,.105) !important;
+  }
+  [data-testid="stExpander"] {
+    border: 1px solid var(--line) !important; border-radius: 13px !important;
+    background: rgba(255,255,255,.018) !important;
+  }
+  [data-testid="stExpander"] summary {font-weight: 700;}
+  [data-testid="stMetric"] {
+    padding: 12px 14px; border: 1px solid var(--line);
+    border-radius: 13px; background: linear-gradient(150deg,rgba(255,255,255,.045),rgba(255,255,255,.012));
+  }
+  [data-testid="stMetricValue"] {font-variant-numeric: tabular-nums; letter-spacing: -.035em;}
+  .stButton button[kind="primary"] {
+    background: linear-gradient(105deg,#25C98D,#55E7B0) !important;
+    box-shadow: 0 6px 18px rgba(37,201,141,.16);
+  }
+  @media (max-width: 640px) {
+    /* Keep the compact rating ring sized correctly in the final phone cascade. */
+    .tk.tk-compact .sb.rg, .tk.tk-compact .sb.rg .ring {
+      width: 72px !important; height: 72px !important;
+    }
+    .mast {padding-bottom: 15px !important;}
+    [data-testid="stTabs"] [data-baseweb="tab-list"] {gap: 2px; overflow-x: auto;}
+    [data-testid="stTabs"] [data-baseweb="tab"] {padding-left: 10px; padding-right: 10px;}
+    [data-testid="stMetric"] {padding: 9px 10px;}
+  }
+  @media (prefers-reduced-motion: reduce) {
+    [data-testid="stVerticalBlockBorderWrapper"], details.pl, [data-baseweb="tab"] {transition: none !important;}
+  }
+
 </style>
 """

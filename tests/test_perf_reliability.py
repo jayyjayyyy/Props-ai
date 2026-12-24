@@ -89,6 +89,24 @@ def test_save_setting_updates_cache_without_full_reread():
         _restore(old)
 
 
+def test_save_setting_writes_even_when_local_cache_matches():
+    # A different app instance may have changed the remote value after
+    # this process loaded it. The local cache must never veto an explicit
+    # save based on stale data.
+    store = {"ui_prefs": '{"sport":"NBA"}'}
+    calls, old = _with_fake_sb(store)
+    try:
+        assert core.setting("ui_prefs") == '{"sport":"NBA"}'
+        store["ui_prefs"] = '{"sport":"NFL"}'  # simulate another worker/device
+        core.save_setting("ui_prefs", '{"sport":"NBA"}')
+        posts = [c for c in calls if c[0] == "POST" and c[1] == "props_settings"]
+        assert len(posts) == 1
+        assert store["ui_prefs"] == '{"sport":"NBA"}'
+        assert core.setting("ui_prefs") == '{"sport":"NBA"}'
+    finally:
+        _restore(old)
+
+
 def test_clv_snapshots_memoized_and_failure_not_cached():
     calls = []
     old_paged = core._paged_snapshots
