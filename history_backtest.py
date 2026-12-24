@@ -211,20 +211,23 @@ def walk_forward(rows, folds=4):
     data, leakage, dropped = prepare(rows)
     edges = fold_edges(data, folds)
     scored = {m: [] for m in _MODELS}
+    # Promotion comparisons use identical rows for every model; per-model
+    # coverage remains visible separately in ``pooled``.
+    paired_scored = {m: [] for m in _MODELS}
     fold_reports = []
-    test_games = set()
+    paired_games = set()
     for i in range(len(edges) - 1):
         train, test = data[:edges[i]], data[edges[i]:edges[i + 1]]
         if not test:
             continue
-        test_games.update(_event_key(r, j) for j, r in enumerate(test))
         # Leakage guard, asserted not assumed: every train game starts
         # strictly before every test game in this fold.
         assert not train or train[-1]["_when"] <= test[0]["_when"], \
             "train/test time order violated"
         weight = fit_blend_weight(train)
         fold_scored = {m: [] for m in _MODELS}
-        for r in test:
+        fold_paired = {m: [] for m in _MODELS}
+        for j, r in enumerate(test):
             p = r["_probs"]
             if p["challenger"] is not None and p["market"] is not None:
                 fold_scored["blend"].append(
@@ -232,52 +235,63 @@ def walk_forward(rows, folds=4):
             for m in _MODELS[:3]:
                 if p[m] is not None:
                     fold_scored[m].append((p[m], r["_y"]))
+            # A row only enters the promotion gate when all three source
+            # probabilities exist; blend is then defined on that same row.
+            if all(p[m] is not None for m in _MODELS[:3]):
+                values = {
+                    "current": p["current"],
+                    "market": p["market"],
+                    "challenger": p["challenger"],
+                    "blend": blend_prob(p["challenger"], p["market"], weight),
+                }
+                for m in _MODELS:
+                    fold_paired[m].append((values[m], r["_y"]))
+                paired_games.add(_event_key(r, edges[i] + j))
         for m in _MODELS:
             scored[m] += fold_scored[m]
+            paired_scored[m] += fold_paired[m]
         fold_reports.append({
             "train_n": len(train), "test_n": len(test),
+            "paired_test_n": len(fold_paired["current"]),
             "train_until": train[-1]["_when"] if train else None,
             "test_from": test[0]["_when"], "blend_weight": weight,
             "metrics": {m: metrics(fold_scored[m]) for m in _MODELS},
+            "paired_metrics": {m: metrics(fold_paired[m]) for m in _MODELS},
         })
     pooled = {m: metrics(scored[m]) for m in _MODELS}
-    test_n = max((pooled[m]["n"] for m in _MODELS), default=0)
+    paired = {m: metrics(paired_scored[m]) for m in _MODELS}
+    test_n = paired["current"]["n"]
     gate = {"passed": False, "reasons": []}
     if test_n < MIN_MEANINGFUL:
         gate["reasons"].append(
-            f"only {test_n} out-of-sample rows; need {MIN_MEANINGFUL}+ "
-            "before this means anything")
-    elif len(test_games) < MIN_GAMES:
+            f"only {test_n} complete out-of-sample rows shared by current, market, and challenger; need {MIN_MEANINGFUL}+ before this means anything")
+    elif len(paired_games) < MIN_GAMES:
         gate["reasons"].append(
-            f"only {len(test_games)} out-of-sample games; need {MIN_GAMES}+ "
-            "different games before this means anything")
+            f"only {len(paired_games)} complete out-of-sample games shared by all models; need {MIN_GAMES}+ different games")
     else:
-        best_new = min((pooled[m]["log_loss"] for m in ("challenger", "blend")
-                        if pooled[m]["log_loss"] is not None), default=None)
+        best_new = min((paired[m]["log_loss"] for m in ("challenger", "blend")
+                        if paired[m]["log_loss"] is not None), default=None)
         for rival in ("current", "market"):
-            if pooled[rival]["log_loss"] is None:
-                gate["reasons"].append(f"no {rival} probabilities to beat")
-            elif best_new is None or best_new >= pooled[rival]["log_loss"]:
+            if paired[rival]["log_loss"] is None:
+                gate["reasons"].append(f"no paired {rival} probabilities to beat")
+            elif best_new is None or best_new >= paired[rival]["log_loss"]:
                 gate["reasons"].append(
-                    f"challenger/blend log loss {best_new} does not beat "
-                    f"{rival} {pooled[rival]['log_loss']}")
-        cur_ece = pooled["current"]["ece"]
-        new_ece = min((pooled[m]["ece"] for m in ("challenger", "blend")
-                       if pooled[m]["ece"] is not None), default=None)
-        if cur_ece is not None and new_ece is not None \
-                and new_ece > cur_ece + 0.01:
+                    f"challenger/blend paired log loss {best_new} does not beat {rival} {paired[rival]["log_loss"]}")
+        cur_ece = paired["current"]["ece"]
+        new_ece = min((paired[m]["ece"] for m in ("challenger", "blend")
+                       if paired[m]["ece"] is not None), default=None)
+        if cur_ece is not None and new_ece is not None and new_ece > cur_ece + 0.01:
             gate["reasons"].append(
-                f"calibration error {new_ece} worse than current "
-                f"{cur_ece} + 0.01")
+                f"paired calibration error {new_ece} worse than current {cur_ece} + 0.01")
         gate["passed"] = not gate["reasons"]
     return {
         "rows_in": len(rows or []), "usable": len(data),
         "leakage_dropped": leakage, "unusable_dropped": dropped,
         "folds": fold_reports, "pooled": pooled,
-        "test_rows": test_n,
-        "test_games": len(test_games),
-        "sample_strength": ("not meaningful" if test_n < MIN_MEANINGFUL
-                            or len(test_games) < MIN_GAMES
+        "promotion_comparison": paired,
+        "scored_rows": max((pooled[m]["n"] for m in _MODELS), default=0),
+        "test_rows": test_n, "test_games": len(paired_games),
+        "sample_strength": ("not meaningful" if test_n < MIN_MEANINGFUL or len(paired_games) < MIN_GAMES
                             else "weak" if test_n < WEAK_SAMPLE else "ok"),
         "promotion_gate": gate,
     }
