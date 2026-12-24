@@ -102,7 +102,8 @@ def candidate(row, *, min_odds=100, max_odds=1200,
     if edge_pp < min_edge_pp or ev_pct < min_ev_pct:
         return None
 
-    quality = price_quality(row)\n    model = row.get("model") if isinstance(row.get("model"), dict) else {}
+    quality = price_quality(row)
+    model = row.get("model") if isinstance(row.get("model"), dict) else {}
     checks = [c for c in (model.get("checks") or [])
               if isinstance(c, dict) and not c.get("trial")
               and _finite(c.get("prob")) is not None]
@@ -116,7 +117,10 @@ def candidate(row, *, min_odds=100, max_odds=1200,
         "odds": odds,
         "odds_label": fmt_odds(odds),
         "market": market,
-        "evidence_checks": len(checks),\n        "price_quality": quality["quality"],\n        "price_warnings": quality["warnings"],\n        "quote_lag_min": quality["quote_lag_min"],
+        "evidence_checks": len(checks),
+        "price_quality": quality["quality"],
+        "price_warnings": quality["warnings"],
+        "quote_lag_min": quality["quote_lag_min"],
         "tier": "Higher modeled edge" if edge_pp >= 4.0 and ev_pct >= 6.0
                 else "Research candidate",
         "reason": (f"Model estimate is {edge_pp:.1f} percentage points above "
