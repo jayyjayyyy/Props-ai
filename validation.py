@@ -107,15 +107,24 @@ def _finite_prob_y(y):
     return y in (0.0, 1.0)
 
 
-def metrics(pairs):
-    """pairs: [(p, y)]. Reliability/ECE/log-loss/Brier."""
-    clean = []
-    for pair in pairs or []:
+def metrics(pairs, groups=None):
+    """Reliability/ECE/log-loss/Brier; optionally cluster CIs by event.
+
+    Point estimates remain row-weighted for compatibility. When event
+    groups are supplied, uncertainty intervals use event-level means so
+    multiple player props/alternate lines from one game are not independent.
+    """
+    clean, clean_groups = [], []
+    supplied_groups = list(groups) if groups is not None else None
+    for i, pair in enumerate(pairs or []):
         if not isinstance(pair, (tuple, list)) or len(pair) < 2:
             continue
         p, y = _finite_prob(pair[0]), pair[1]
         if p is not None and _finite_prob_y(y):
             clean.append((min(0.995, max(0.005, p)), float(y)))
+            if supplied_groups is not None:
+                clean_groups.append(supplied_groups[i] if i < len(supplied_groups)
+                                    else ("__row__", i))
     pairs = clean
     n = len(pairs)
     if not n:
@@ -137,29 +146,35 @@ def metrics(pairs):
     br = sum((p - y) ** 2 for p, y in pairs) / n
     pred = sum(p for p, _ in pairs) / n
     actual = sum(y for _, y in pairs) / n
-    # 95% CIs: Wilson for hit rate, normal approx on per-row terms for
-    # Brier and the calibration gap (actual - predicted). Rows from one
-    # game are correlated, so treat widths as a floor, not exact.
     z = 1.96
-    den = 1 + z * z / n
-    centre = (actual + z * z / (2 * n)) / den
-    half = z * math.sqrt(actual * (1 - actual) / n + z * z / (4 * n * n)) / den
-    def _ci(vals):
+    def _ci(vals, lower, upper):
+        if groups is not None:
+            ci, _count = _cluster_mean_ci(vals, clean_groups)
+            return ci
         if n < 2:
             return None
         mean = sum(vals) / n
         se = math.sqrt(sum((v - mean) ** 2 for v in vals) / (n - 1) / n)
-        return [round(max(-1.0, mean - z * se), 4),
-                round(min(1.0, mean + z * se), 4)]
+        return [round(max(lower, mean - z * se), 4),
+                round(min(upper, mean + z * se), 4)]
+    if groups is not None:
+        actual_ci = _ci([y for _, y in pairs], 0.0, 1.0)
+        ci_unit = "game"
+    else:
+        den = 1 + z * z / n
+        centre = (actual + z * z / (2 * n)) / den
+        half = z * math.sqrt(actual * (1 - actual) / n + z * z / (4 * n * n)) / den
+        actual_ci = [round(max(0.0, centre - half), 4),
+                     round(min(1.0, centre + half), 4)]
+        ci_unit = "row"
     return {"n": n, "ece": round(ece, 4), "log_loss": round(ll, 4),
             "brier": round(br, 4), "reliability": bins,
             "predicted": round(pred, 4), "actual": round(actual, 4),
             "gap": round(actual - pred, 4),
-            "actual_ci95": [round(max(0.0, centre - half), 4),
-                            round(min(1.0, centre + half), 4)],
-            "gap_ci95": _ci([y - p for p, y in pairs]),
-            "brier_ci95": ([max(0.0, c[0]), min(1.0, c[1])]
-                           if (c := _ci([(p - y) ** 2 for p, y in pairs])) else None)}
+            "actual_ci95": actual_ci,
+            "gap_ci95": _ci([y - p for p, y in pairs], -1.0, 1.0),
+            "brier_ci95": _ci([(p - y) ** 2 for p, y in pairs], 0.0, 1.0),
+            "ci_unit": ci_unit}
 
 
 def edge_realization(rows, min_n=100):
@@ -365,7 +380,8 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
                     continue
                 learn_mod.fit(train)
                 fold_pairs = []
-                for r in test:
+                fold_groups = []
+                for row_index, r in enumerate(test):
                     p = r["_p"]
                     mp = _finite_prob(r.get("model_prob"))
                     mk = _finite_prob(r.get("market_prob"))
@@ -379,8 +395,10 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
                     rr = {**r, "_p": p}
                     scored.append(rr)
                     fold_pairs.append((p, r["_y"]))
+                    fold_groups.append(_event_group_key(r, row_index))
                 fold_reports.append({"fold": i + 1, "train_n": len(train),
-                                     "test_n": len(test), **metrics(fold_pairs)})
+                                     "test_n": len(test),
+                                     **metrics(fold_pairs, fold_groups)})
         finally:
             (learn_mod.STATE["models"], learn_mod.STATE["sport_models"],
              learn_mod.STATE["global_model"],
@@ -412,9 +430,11 @@ def walk_forward(rows, folds=4, frozen_fraction=FROZEN_FRACTION):
         "frozen_events": len({_event_group_key(r, i)
                               for i, r in enumerate(frozen)}),
         "frozen_split": "event-blocked",
-        "frozen": metrics([(r["_p"], r["_y"]) for r in frozen]),
+        "frozen": metrics([(r["_p"], r["_y"]) for r in frozen],
+                          [_event_group_key(r, i) for i, r in enumerate(frozen)]),
         "frozen_market_comparison": market_comparison(frozen),
-        "overall": metrics([(r["_p"], r["_y"]) for r in scored]),
+        "overall": metrics([(r["_p"], r["_y"]) for r in scored],
+                           [_event_group_key(r, i) for i, r in enumerate(scored)]),
         "folds": fold_reports,
         "by_sport": _group_metrics(scored, lambda r: r.get("sport") or "?"),
         "by_market": _group_metrics(scored, lambda r: r.get("market") or "?"),
