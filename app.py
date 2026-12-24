@@ -11023,7 +11023,9 @@ def show_sport_nav(section):
 # Three pages, each a short row of views. Every old section is still a view
 # routed by name below, so jumps (Tonight's Best -> Parlay) keep working.
 PAGES = {
-    "🏟️ Games": ["🧭 Explore", "🏟️ Tonight", "📺 Live", "🎯 Close shots"],
+    # Lead with the actual nightly board: selecting a sport should land on
+    # tonight's games and props, not the secondary discovery view.
+    "🏟️ Games": ["🏟️ Tonight", "🧭 Explore", "📺 Live", "🎯 Close shots"],
     "🎟️ My bets": ["⭐ Favorites", "📊 Tracker", "🎰 Parlay", "📡 Live bets", "🏁 Recap", "📈 Record"],
     "🧰 Tools": ["🔍 Scan", "💎 Diamond Finder", "📡 Role-Shift Radar", "📊 Engine Health", "🧮 Check a prop", "🧾 Analyze a bet", "🧪 Systems", "🎲 Sim"],
     "⚙️": ["⚙️ Settings"],
@@ -11096,8 +11098,16 @@ if page != "🎟️ My bets":
         _jump_trk.button("Tracker", key="jump_tracker", width="stretch",
                          on_click=_go_section, args=("📊 Tracker",))
 # Menu button (filters, profile, saved views live in the side menu) and where you are.
-_topbar.html('<div class="bb-topbar"><button type="button" class="bb-menu-open">☰&nbsp;Menu</button>'
-             f'<span class="bb-where">{_esc(VIEW_LABEL.get(section, section))}</span></div>')
+_page_context = PAGE_LABEL.get(page, "Games").upper()
+_sport_context = (SPORT_LABEL.get(sport, sport).upper()
+                  if show_sport_nav(section) else "")
+_context_line = " / ".join(x for x in (_page_context, _sport_context) if x)
+_topbar.html(
+    '<div class="bb-topbar">'
+    '<button type="button" class="bb-menu-open"><span class="bb-menu-icon">☰</span> Menu</button>'
+    '<div class="bb-location"><span class="bb-context">' + _esc(_context_line) + '</span>'
+    f'<span class="bb-where">{_esc(VIEW_LABEL.get(section, section))}</span></div>'
+    '<span class="bb-live-indicator" aria-hidden="true"></span></div>')
 with _menu_slot:
     st.markdown("### ☰ Menu")
     st.caption("Pages are along the bottom: Games, My bets, Tools and Settings.")
