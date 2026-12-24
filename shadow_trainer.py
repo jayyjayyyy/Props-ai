@@ -998,6 +998,57 @@ def board_shadow_rows(sb, now, deadline, clock=time.monotonic):
     return out
 
 
+ROLE_SHIFT_SHADOW_DAYS = 120
+ROLE_SHIFT_SHADOW_CAP = 30000
+
+
+def role_shift_board_rows(sb, now, deadline, clock=time.monotonic):
+    """Point-in-time role snapshots from the existing graded outcome archive.
+
+    Separate from the shorter general shadow report window so the role
+    experiment can accumulate enough distinct games without widening every
+    other challenger query. No new table or odds API request is involved.
+    """
+    since = (now - timedelta(days=ROLE_SHIFT_SHADOW_DAYS)).isoformat()
+    rows = _paged(sb, "props_outcomes", {
+        "select": "pick_key,sport,event_id,market,commence_time,prob,"
+                  "market_prob,result,board_pulled_at,"
+                  "shadow:book_probs->>_meta_shadow_prob,"
+                  "role_shift:book_probs->>_meta_role_shift",
+        "book_probs->>_meta_role_shift": "not.is.null",
+        "book_probs->>_meta_shadow_prob": "not.is.null",
+        "result": "in.(win,loss)",
+        "commence_time": f"gte.{since}",
+        "order": "commence_time.asc",
+    }, cap=ROLE_SHIFT_SHADOW_CAP, deadline=deadline, clock=clock)
+    out = []
+    for row in rows:
+        feature = row.get("role_shift")
+        if isinstance(feature, str):
+            try:
+                feature = json.loads(feature)
+            except (TypeError, ValueError):
+                continue
+        if not isinstance(feature, dict):
+            continue
+        challenger = _num(row.get("shadow"))
+        current = _num(row.get("prob"))
+        if challenger is None or not 0 < challenger < 1 or current is None:
+            continue
+        out.append({
+            "league": row.get("sport"), "market": row.get("market"),
+            "commence_time": row.get("commence_time"),
+            "event_id": row.get("event_id"),
+            "outcome": 1 if row.get("result") == "win" else 0,
+            "current_prob": current if current <= 1 else current / 100.0,
+            "market_prob": _num(row.get("market_prob")),
+            "challenger_prob": challenger,
+            "feature_cutoff": row.get("board_pulled_at"),
+            "role_shift": feature,
+        })
+    return out
+
+
 def grade_shadow_picks(shadow_rows, graded_by_key):
     """Attach results to stored shadow rows whose pick has graded.
     Pure: returns (rows, newly_graded)."""
@@ -1528,9 +1579,11 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
         # The report is status-only: no learned adjustment is applied live.
         try:
             import role_shift_shadow
-            role_report = role_shift_shadow.evaluate(board_rows)
+            role_rows = role_shift_board_rows(sb, now, deadline, clock=clock)
+            role_report = role_shift_shadow.evaluate(role_rows)
             status["role_shift_shadow"] = role_report
             summary["role_shift_shadow"] = {
+                "snapshot_rows": len(role_rows),
                 "groups": role_report.get("groups_n", 0),
                 "evaluated_rows": role_report.get("evaluated_rows", 0),
                 "promotion_ready": sum(
