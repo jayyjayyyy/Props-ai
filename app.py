@@ -4424,6 +4424,11 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                 "Verdict", ["All", "PLAY", "HIGH", "Pending"],
                 default="All", key=f"best_prop_tier_{sport}",
                 label_visibility="collapsed")
+        _best_sort = st.selectbox(
+            "Order picks", list(slate_ui.PICK_SORTS),
+            key=f"best_prop_sort_{sport}", label_visibility="collapsed",
+            help=("Changes display order only. Engine verdicts, confidence, "
+                  "gates, and parlay selection are unchanged."))
         visible_best = best
         if _best_query.strip():
             _q = _best_query.strip().casefold()
@@ -4436,6 +4441,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
             _wanted = _tier_map[_best_tier]
             visible_best = [r for r in visible_best
                             if signals.effective_verdict(r) == _wanted]
+        visible_best = slate_ui.sort_props(visible_best, _best_sort)
         st.caption(f"Showing {len(visible_best)} of {len(best)} top-ranked props · "
                    "filters affect this list only, not parlay building or engine rankings.")
         if visible_best:
