@@ -10,7 +10,7 @@ def _rows(recent, baseline, metric="minutes", player="Test Player"):
     values = list(recent) + list(baseline)
     return [
         {"player_name": player, "player_key": role_shift.player_key(player),
-         "espn_event_id": str(i), "game_date": f"2026-12-{20-i:02d}",
+         "espn_event_id": str(i), "game_date": f"2026-12-{20-i:02d}T12:00:00Z",
          "played": True, "stats": {metric: value}}
         for i, value in enumerate(values)
     ]
@@ -151,3 +151,11 @@ def test_utc_offset_cannot_make_a_future_game_look_pregame():
     assert feature and feature["direction"] == "none"
     assert feature["games_seen"] == 9
     assert feature["feature_cutoff"] < "2026-12-24"
+
+
+
+def test_date_only_game_logs_are_not_accepted_as_proven_pregame_data():
+    rows = _rows([36, 35, 37], [28, 29, 27, 30, 28, 29])
+    rows = [dict(r, game_date=r["game_date"][:10]) for r in rows]
+    assert role_shift.feature_for_pick(
+        rows, "NBA", "Test Player", "2026-12-23T23:00:00Z") is None
