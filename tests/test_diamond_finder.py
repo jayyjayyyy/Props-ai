@@ -128,3 +128,24 @@ def test_equivalent_offset_timestamps_still_deduplicate_same_matchup():
     result = df.rank_candidates([first, second])
     assert len(result) == 1
     assert result[0]["odds"] == 200
+
+
+
+def test_blank_event_ids_do_not_collapse_unrelated_candidates():
+    first = _row(0.40, 200, event_id="   ", game=None,
+                 commence_time=None, selection="Player A")
+    second = _row(0.40, 200, event_id="", game=None,
+                  commence_time=None, selection="Player A")
+    assert len(df.rank_candidates([first, second])) == 2
+
+
+def test_blank_event_ids_fall_back_to_normalized_matchup_identity():
+    first = _row(0.40, 120, event_id=" ", game="Alpha @ Beta",
+                 commence_time="2026-12-23T19:00:00Z",
+                 selection="  PLAYER A  ", market="ANYTIME TD", side="YES")
+    second = _row(0.40, 200, event_id=None, game="alpha @ beta",
+                  commence_time="2026-12-23T14:00:00-05:00",
+                  selection="player a", market="Anytime TD", side="yes")
+    result = df.rank_candidates([first, second])
+    assert len(result) == 1
+    assert result[0]["odds"] == 200
