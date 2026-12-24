@@ -4355,6 +4355,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         return []
     st.session_state["preview_samples"] = False
     st.subheader("Tonight's best bets")
+    st.caption("Ranked across the full saved slate. Search and verdict filters only change what is shown; open a prop for the full evidence and line history.")
     scope_opts = [f"{SPORT_LABEL.get(sport, sport)} only", "⭐ Every sport"]
     ui_guard.repair_choice_state(st.session_state, "best_scope",
                                  scope_opts, scope_opts[0])
@@ -4757,8 +4758,13 @@ def tonight_digest(boards, total_games=None, game_ids=None):
         bits.append(f"<span>💨 {d['steam']} steam</span>")
     if d.get("stale"):
         bits.append(f"<span>⚠️ {d['stale']} possible stale book — verify price</span>")
-    st.markdown(H(f'<div class="status-strip">{"".join(bits)}</div>'),
-                unsafe_allow_html=True)
+    st.markdown(H(
+        '<section class="bb-board-pulse" aria-label="Tonight slate status">'
+        '<div class="bb-pulse-head"><div><span>SLATE PULSE</span>'
+        '<b>Board status</b></div>'
+        '<small>Rejudged saved odds · live checks</small></div>'
+        f'<div class="status-strip">{"".join(bits)}</div></section>'),
+        unsafe_allow_html=True)
 def tonight_slate_header(sport, day, games, boards):
     """A compact, honest slate overview above ranked picks and matchups."""
     games = ui_guard.dict_rows(games)
