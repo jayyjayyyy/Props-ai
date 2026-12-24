@@ -526,3 +526,30 @@ def test_missing_component_with_positive_opportunity_excludes_combo_row():
         })
     model = st.fit_player_model("NFL", rows)
     assert model["Rush+Rec Yds"]["players"]["combo back"]["games"] == 59
+
+
+def test_empty_current_season_fit_retries_without_waiting_a_full_day():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+    fit = st.fit_current(
+        "NBA", now, load_unit=lambda _unit: ([], [], []), log=lambda _msg: None)
+    assert fit["fit_status"] == "insufficient_data"
+    assert fit["games"] == 0
+    assert fit["player_rows"] == 0
+
+    state = {"current": {"NBA": fit}}
+    assert "NBA" not in st.current_due(state, now + timedelta(hours=2))
+    assert "NBA" in st.current_due(state, now + timedelta(hours=3))
+
+
+def test_partial_current_season_fit_is_marked_for_early_retry():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+    fit = {
+        "at": now.isoformat(), "fit_status": "partial",
+        "team": {"games": 40}, "player": None,
+    }
+    state = {"current": {"NBA": fit}}
+    assert "NBA" in st.current_due(state, now + timedelta(hours=3))
