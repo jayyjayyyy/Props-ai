@@ -69,3 +69,20 @@ def test_bp_now_reads_every_page_newest_first():
         core._paged, core.SB_ON, core.setting = saved
     assert seen and seen[0][1]["order"].startswith("fetched_at.desc")
     assert "limit" not in seen[0][1]
+
+
+def test_kind_record_roi_skips_unpriced_picks():
+    import experience
+    base = {"sport": "NBA", "market": "Points", "side": "Over", "verdict": "HIGH"}
+    rows = ([{**base, "result": "win", "price": 200}] * 4
+            + [{**base, "result": "loss", "price": 200}] * 4
+            + [{**base, "result": "win", "price": None}] * 4)
+    rec = experience.kind_record(rows)[("NBA", "Points", "Over", "HIGH")]
+    assert rec["n"] == 12 and rec["w"] == 8
+    # 4 wins at +200 and 4 losses on the 8 priced picks: +50%. Scoring the
+    # unpriced wins at even money made it +67%.
+    assert abs(rec["roi"] - 0.5) < 1e-9
+    none_priced = experience.kind_record([{**base, "result": "win", "price": None}] * 10)
+    k = ("NBA", "Points", "Over", "HIGH")
+    assert none_priced[k]["roi"] is None
+    assert "ROI" not in experience.kind_line(none_priced, base)
