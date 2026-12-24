@@ -119,6 +119,8 @@ def test_market_comparison_confidence_intervals_cluster_correlated_props_by_game
     assert result["delta_brier"] > 0  # row-weighted point estimate favors market
     assert result["delta_brier_ci95"][0] < 0 < result["delta_brier_ci95"][1]
     assert result["ci_unit"] == "game"
+    assert result["app"]["ci_unit"] == "game"
+    assert result["market"]["ci_unit"] == "game"
 
 
 def test_validation_market_tables_show_game_count_not_only_row_count():
