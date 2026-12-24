@@ -211,7 +211,10 @@ def fit_blend_weight(train_rows):
             continue
         groups[_event_key(r, i)].append((c, m, float(y)))
     if len(groups) < 30:
-        return 0.5
+        # Without 30 independent games there is not enough evidence to
+        # estimate a challenger weight. Stay on the market baseline rather
+        # than assigning an arbitrary 50% share to an unvalidated model.
+        return 0.0
     best_w, best_ll = 0.5, None
     for i in range(21):
         w = i / 20
