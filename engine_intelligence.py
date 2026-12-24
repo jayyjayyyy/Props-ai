@@ -284,15 +284,21 @@ def analyze(outcomes, snapshots=(), sport=None, min_rows=1):
     commencement. Missing market snapshots are excluded, never imputed.
     """
     rows = [r for r in outcomes or () if isinstance(r, dict)]
-    if sport and str(sport).lower() not in ("all", ""):
-        rows = [r for r in rows if str(r.get("sport") or "").upper()
-                == str(sport).upper()]
+    sport_filter = _identity_text(sport)
+    if sport_filter and sport_filter != "all":
+        rows = [r for r in rows
+                if _identity_text(r.get("sport")) == sport_filter]
     index = _snapshot_index(snapshots)
     movement = _movement_index(snapshots)
     grouped = defaultdict(list)
+    group_labels = {}
     for row in rows:
-        grouped[(str(row.get("sport") or "Unknown"),
-                 str(row.get("market") or "Unknown"))].append(row)
+        group = (_identity_text(row.get("sport"), "unknown"),
+                 _identity_text(row.get("market"), "unknown"))
+        grouped[group].append(row)
+        group_labels.setdefault(group, (
+            " ".join(str(row.get("sport") or "Unknown").split()),
+            " ".join(str(row.get("market") or "Unknown").split())))
     overall = _metrics(rows, index, movement)
     markets = []
     component_pairs = defaultdict(list)
@@ -301,8 +307,8 @@ def analyze(outcomes, snapshots=(), sport=None, min_rows=1):
         checks = row.get("model_checks")
         if y is None or not isinstance(checks, dict):
             continue
-        group = (str(row.get("sport") or "Unknown"),
-                 str(row.get("market") or "Unknown"))
+        group = (_identity_text(row.get("sport"), "unknown"),
+                 _identity_text(row.get("market"), "unknown"))
         for name, value in checks.items():
             p = probability(value)
             if p is not None:
@@ -310,7 +316,9 @@ def analyze(outcomes, snapshots=(), sport=None, min_rows=1):
                 component_pairs[group + (str(name),)].append(
                     (p, y, event_key[1] if event_key is not None else ""))
     components = []
-    for (league, market, name), values in component_pairs.items():
+    for (league_key, market_key, name), values in component_pairs.items():
+        league, market = group_labels.get(
+            (league_key, market_key), (league_key, market_key))
         pairs = [(p, y) for p, y, _ in values]
         wins = sum(y for _, y in pairs)
         n = len(pairs)
@@ -332,9 +340,10 @@ def analyze(outcomes, snapshots=(), sport=None, min_rows=1):
     components.sort(key=lambda r: (r["sample"] != "meaningful", r["brier"],
                                    -r["n"], r["sport"], r["market"],
                                    r["component"]))
-    for (league, market), items in sorted(grouped.items()):
+    for group, items in sorted(grouped.items()):
         stats = _metrics(items, index, movement)
         if stats["n"] >= min_rows:
+            league, market = group_labels[group]
             markets.append({"sport": league, "market": market, **stats})
     markets.sort(key=lambda r: (r["sample"] != "meaningful", -r["n"],
                                 r["sport"], r["market"]))
