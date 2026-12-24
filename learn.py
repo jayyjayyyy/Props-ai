@@ -64,6 +64,20 @@ def _key(v):
     return "" if v is None else str(v)
 
 
+def _night(value):
+    """The Eastern-time date a game starts on ("YYYY-MM-DD"), or "".
+
+    A slate is one Eastern evening. The first ten characters of a UTC
+    stamp split it: a 6 PM tip is 23:00Z on one date and a 7 PM tip is
+    00:00Z on the next, and Sunday night football lands on Monday."""
+    from pricing import instant
+    from zoneinfo import ZoneInfo
+    dt = instant(value)
+    if dt is None:
+        return ""
+    return dt.astimezone(ZoneInfo("America/New_York")).date().isoformat()
+
+
 def _prob(v):
     if type(v) is float and 0.0 <= v <= 1.0:   # fast path, same result
         return v
@@ -1007,7 +1021,7 @@ def fit_check_value(rows):
     for r in rows:
         scopes.setdefault(_key(r.get("sport")), []).append(r)
     for scope, rs in scopes.items():
-        nights = {str(r.get("commence_time") or "")[:10] for r in rs}
+        nights = {_night(r.get("commence_time")) for r in rs} - {""}
         gw = group_weights(rs)
         tr_i, ho_i = blocked_split([r.get("event_id") or None for r in rs])
         keys = set()
@@ -1110,7 +1124,7 @@ def fit_safest(rows):
         f = safe_features_graded(r)
         if f is None or f["p"] is None:
             continue
-        xs.append((str(r.get("commence_time") or "")[:10], f, 1 if r["result"] == "win" else 0))
+        xs.append((_night(r.get("commence_time")), f, 1 if r["result"] == "win" else 0))
     nights = sorted({d for d, _, _ in xs if d})
     report = {"nights": len(nights), "rows": len(xs)}
     if len(nights) < 4:

@@ -2975,7 +2975,8 @@ def system_builder_tab():
         display = []
         for r in report["rows"][-30:][::-1]:
             display.append({
-                "Date": str(r.get("commence_time") or "")[:10],
+                # Eastern date: a 7 PM tip is 00:00Z on the next UTC date.
+                "Date": learn_mod._night(r.get("commence_time")) or str(r.get("commence_time") or "")[:10],
                 "Player / team": r.get("selection") or r.get("team") or "—",
                 "Prop": f"{r.get('side') or '—'} {r.get('point') if r.get('point') is not None else '—'} {r.get('market') or ''}".strip(),
                 "Odds": r.get("price"),
