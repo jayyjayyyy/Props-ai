@@ -247,12 +247,11 @@ def _utc_date(value):
 
 
 def feature_for_pick(rows, league, selection, commence_time, market=None):
-    """Point-in-time role snapshot for one player prop, or None if unavailable.
+    """Point-in-time, market-specific role snapshot for one player prop.
 
-    Only completed games with game_date strictly before the target event's
-    calendar date are eligible. Same-day games are excluded conservatively
-    because stored game_date values are not consistently precise enough to
-    prove that an earlier game had finished before the target's tip.
+    Only timestamped games whose UTC calendar date is strictly before the
+    target event's UTC date are eligible. Same-day and date-only logs are
+    excluded because they cannot prove final-before-tip ordering.
     """
     league = str(league or "").upper()
     if league not in _METRICS or not isinstance(rows, list) or not rows:
@@ -263,16 +262,14 @@ def feature_for_pick(rows, league, selection, commence_time, market=None):
         return None
 
     relevant = _MARKET_METRICS.get(league, {}).get(str(market or ""))
-    cache_key = (id(rows), league, target_date, str(market or ""))
-    indexed = _FEATURE_CACHE.get(cache_key)
-    if indexed is not None:
+    cache_key = (id(rows), league, target_date)
+    base_index = _FEATURE_CACHE.get(cache_key)
+    if base_index is not None:
         _FEATURE_CACHE.pop(cache_key, None)
-        _FEATURE_CACHE[cache_key] = indexed
-    if indexed is None:
+        _FEATURE_CACHE[cache_key] = base_index
+    if base_index is None:
         eligible_rows = []
-        events = {}
-        latest = {}
-        metric_coverage = {}
+        events, latest, metric_coverage = {}, {}, {}
         for row in rows:
             if not isinstance(row, dict) or not isinstance(row.get("stats"), dict):
                 continue
@@ -285,7 +282,7 @@ def feature_for_pick(rows, league, selection, commence_time, market=None):
             pkey = str(row.get("player_key") or player_key(name) or "").strip()
             if not pkey or not name:
                 continue
-            event = _event_key(row) or game_date[:10]
+            event = _event_key(row) or game_date
             seen = events.setdefault(pkey, set())
             if event in seen:
                 continue
@@ -295,38 +292,47 @@ def feature_for_pick(rows, league, selection, commence_time, market=None):
             eligible_rows.append(prepared)
             latest[pkey] = max(latest.get(pkey, ""), game_date)
             covered = metric_coverage.setdefault(pkey, {})
-            for _label, aliases, _abs, _pct in _METRICS[league]:
+            for label, aliases, _abs, _pct in _METRICS[league]:
                 if _metric(row["stats"], aliases) is not None:
-                    covered[_label] = covered.get(_label, 0) + 1
+                    covered[label] = covered.get(label, 0) + 1
         detected = {item["player_key"]: item for item in analyze(
             eligible_rows, league)}
-        indexed = {}
+        base_index = {}
         for pkey, seen in events.items():
             n = len(seen)
-            # A no-shift control is valid only when at least one repeatable
-            # opportunity metric has six real, distinct-game observations.
             covered = metric_coverage.get(pkey, {})
-            coverage_values = ([covered.get(label, 0) for label in relevant]
-                               if relevant else list(covered.values()))
-            if n < 6 or max(coverage_values or [0]) < 6:
+            if n < 6 or max(covered.values() or [0]) < 6:
                 continue
             signal = detected.get(pkey)
-            signals = ([x for x in signal["signals"]
-                        if not relevant or x["metric"] in relevant]
-                       if signal else [])
-            directions = {x["direction"] for x in signals}
-            direction = ("mixed" if len(directions) > 1 else
-                         next(iter(directions)) if directions else "none")
-            indexed[pkey] = {
-                "v": 1, "eligible": True,
-                "direction": direction,
-                "strength_pct": (max(abs(x["change_pct"]) for x in signals)
-                                 if signals else 0.0),
-                "games_seen": n,
-                "feature_cutoff": latest.get(pkey),
+            base_index[pkey] = {
+                "games_seen": n, "feature_cutoff": latest.get(pkey),
+                "coverage": covered,
+                "signals": ([{"metric": x["metric"],
+                              "direction": x["direction"],
+                              "change_pct": x["change_pct"]}
+                             for x in signal["signals"]] if signal else []),
             }
-        _FEATURE_CACHE[cache_key] = indexed
+        _FEATURE_CACHE[cache_key] = base_index
         while len(_FEATURE_CACHE) > 4:
             _FEATURE_CACHE.pop(next(iter(_FEATURE_CACHE)))
-    snapshot = indexed.get(key)
-    return dict(snapshot) if snapshot else None
+
+    base = base_index.get(key)
+    if not base:
+        return None
+    covered = base.get("coverage") or {}
+    coverage_values = ([covered.get(label, 0) for label in relevant]
+                       if relevant else list(covered.values()))
+    if max(coverage_values or [0]) < 6:
+        return None
+    signals = [x for x in base.get("signals", [])
+               if not relevant or x["metric"] in relevant]
+    directions = {x["direction"] for x in signals}
+    direction = ("mixed" if len(directions) > 1 else
+                 next(iter(directions)) if directions else "none")
+    return {
+        "v": 1, "eligible": True, "direction": direction,
+        "strength_pct": (max(abs(x["change_pct"]) for x in signals)
+                         if signals else 0.0),
+        "games_seen": base["games_seen"],
+        "feature_cutoff": base["feature_cutoff"],
+    }
