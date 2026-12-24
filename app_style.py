@@ -2100,5 +2100,43 @@ BASE_CSS = """
   }
 
 
+  /* Tonight slate filters: visually grouped, compact, and thumb-friendly. */
+  .st-key-slate_controls {
+    margin:10px 0 12px; padding:12px;
+    border:1px solid var(--bb-border); border-radius:16px;
+    background:linear-gradient(145deg,rgba(18,31,51,.88),rgba(9,17,30,.88));
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.025);
+  }
+  .st-key-slate_controls [data-testid="stTextInput"] input,
+  .st-key-slate_controls [data-testid="stSelectbox"] > div > div {
+    min-height:44px; border-radius:11px !important;
+    background:rgba(4,10,18,.62) !important;
+    border-color:var(--bb-border-strong) !important;
+  }
+  .st-key-slate_controls [data-testid="stButtonGroup"] {margin-top:3px;}
+  .st-key-slate_controls [data-testid="stButtonGroup"] button {
+    min-height:42px !important; border-radius:10px !important; font-size:.82rem !important;
+  }
+  .slate-resultbar {
+    display:flex; align-items:center; justify-content:space-between; gap:10px;
+    flex-wrap:wrap; margin:0 1px 12px; padding:9px 12px;
+    border:1px solid var(--bb-border); border-radius:11px;
+    background:rgba(255,255,255,.025); color:var(--fog); font-size:.78rem;
+    font-variant-numeric:tabular-nums;
+  }
+  .slate-resultbar b {color:var(--chalk); font-size:.92rem;}
+  .slate-resultbar i {font-style:normal; font-weight:800; margin-left:5px;}
+  .slate-resultbar i.play {color:var(--hit);}
+  .slate-resultbar i.high {color:var(--gold);}
+  @media (max-width:639.98px) {
+    .st-key-slate_controls {padding:9px; margin-top:7px; border-radius:13px;}
+    .st-key-slate_controls [data-testid="stButtonGroup"] {gap:4px !important;}
+    .st-key-slate_controls [data-testid="stButtonGroup"] button {
+      min-width:0 !important; padding-left:5px !important; padding-right:5px !important;
+      font-size:.76rem !important;
+    }
+    .slate-resultbar {font-size:.72rem; padding:8px 10px;}
+  }
+
 </style>
 """
