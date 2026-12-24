@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -135,6 +135,7 @@ import prop_slider  # noqa: E402
 import diamond_finder  # noqa: E402
 import role_shift  # noqa: E402
 import engine_intelligence  # noqa: E402
+import value_discovery  # noqa: E402
 import polymarket_combos  # noqa: E402
 import prop_chat  # noqa: E402
 import slate_ui  # noqa: E402
@@ -3889,13 +3890,25 @@ def game_view(gv, min_prob):
         return
 
     ui_guard.repair_choice_state(st.session_state, "view", VIEW_OPTS, "All")
-    # The show chips are the filter people use every time. Markets and
-    # player search sit in a collapsed drawer so the first prop card is
-    # on screen without a screen of controls above it.
+    # Put live counts on the three most-used filters so people can scan the
+    # board before tapping. Counts are based on the same combined cards shown
+    # below and never alter the underlying rows or parlay pool.
+    _view_counts = {
+        "All": len(cards),
+        "🔥 + ✅": sum(r.get("verdict") in ("PLAY", "HIGH") for r in cards),
+        "✅ only": count("PLAY"),
+    }
+    _view_labels = {
+        value: f"{VIEW_LABEL.get(value, value)} · {_view_counts[value]}"
+        for value in VIEW_OPTS
+    }
+    # Markets and player search stay in the collapsed drawer so the first
+    # prop card remains high on the screen.
     with st.container(key="board_show"):
-        view = st.segmented_control("Show", VIEW_OPTS, key="view", label_visibility="collapsed",
-                                    format_func=lambda v: VIEW_LABEL.get(v, v),
-                                    **({} if "view" in st.session_state else {"default": "All"})) or "All"
+        view = st.segmented_control(
+            "Show", VIEW_OPTS, key="view", label_visibility="collapsed",
+            format_func=_view_labels.get,
+            **({} if "view" in st.session_state else {"default": "All"})) or "All"
     present_set = {r["market"] for r in rows}
     present = [m for m in MARKET_NAMES.values() if m in present_set]
     present += sorted(present_set - set(present))
@@ -4425,6 +4438,11 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                 "Verdict", ["All", "PLAY", "HIGH", "Pending"],
                 default="All", key=f"best_prop_tier_{sport}",
                 label_visibility="collapsed")
+        _best_sort = st.selectbox(
+            "Order picks", list(slate_ui.PICK_SORTS),
+            key=f"best_prop_sort_{sport}", label_visibility="collapsed",
+            help=("Changes display order only. Engine verdicts, confidence, "
+                  "gates, and parlay selection are unchanged."))
         visible_best = best
         if _best_query.strip():
             _q = _best_query.strip().casefold()
@@ -4437,6 +4455,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
             _wanted = _tier_map[_best_tier]
             visible_best = [r for r in visible_best
                             if signals.effective_verdict(r) == _wanted]
+        visible_best = slate_ui.sort_props(visible_best, _best_sort)
         st.caption(f"Showing {len(visible_best)} of {len(best)} top-ranked props · "
                    "filters affect this list only, not parlay building or engine rankings.")
         if visible_best:
@@ -4444,6 +4463,51 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                  adjust_lines=True, adjust_rows=pool)
         else:
             st.info("No top-ranked props match those filters. Clear the search or choose All.")
+
+        # Research-only opportunity panel. Use the engine's canonical
+        # probability, same-contract no-vig market anchor and best executable
+        # American price; never changes gates, verdicts, ranking or parlays.
+        value_rows = value_discovery.discover_board(
+            pool, core.canonical_prob, core.market_anchor)
+        if value_rows:
+            longshots = [r for r in value_rows if r.get("longshot_value")]
+            with st.expander("💎 Value Finder & Longshot Radar", expanded=False):
+                st.caption(
+                    "Price-aware research: positive expected value and edge versus "
+                    "the no-vig market. This does not override the five gates or "
+                    "change the engine's picks, stakes or parlays.")
+                left, right = st.columns(2, gap="medium")
+                with left:
+                    st.markdown("**Best mispriced opportunities**")
+                    for candidate in value_rows[:5]:
+                        name = ui_guard.text(candidate.get("selection") or
+                                             candidate.get("player/team") or "Prop", 48)
+                        pick = ui_guard.text(candidate.get("pick") or
+                                             candidate.get("market") or "", 48)
+                        edge = candidate["edge_pp"]
+                        ev = candidate["ev_per_unit"] * 100
+                        odds = ui_guard.text(candidate.get("best odds") or
+                                             candidate.get("price"), 12)
+                        st.markdown(
+                            f"- **{name}** · {pick} · Edge **{edge:+.1f} pp** · "
+                            f"EV **{ev:+.1f}% / unit** · {odds}")
+                with right:
+                    st.markdown("**Longshot Radar**")
+                    if not longshots:
+                        st.caption("No longshots currently clear both the EV and market-edge checks.")
+                    for candidate in longshots[:5]:
+                        name = ui_guard.text(candidate.get("selection") or
+                                             candidate.get("player/team") or "Prop", 48)
+                        pick = ui_guard.text(candidate.get("pick") or
+                                             candidate.get("market") or "", 48)
+                        prob = core.canonical_prob(candidate)
+                        edge = candidate["edge_pp"]
+                        ev = candidate["ev_per_unit"] * 100
+                        odds = ui_guard.text(candidate.get("best odds") or
+                                             candidate.get("price"), 12)
+                        st.markdown(
+                            f"- **{name}** · {pick} · {prob:.1%} model chance · "
+                            f"{edge:+.1f} pp edge · {ev:+.1f}% EV / unit · {odds}")
         st.caption("Open the game for the full breakdown: charts, every book's price, every line.")
         n_legs = ui_guard.int_slider(ui_prefs().get("parlay_legs"), 2, 6, 4)
         c1, c2, c3 = button_row("best_parlay", spec=[3, 3, 2])
@@ -4971,13 +5035,19 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                                  list(slate_ui.FILTERS), "All")
     ui_guard.repair_choice_state(st.session_state, _sort_key,
                                  list(slate_ui.SORTS), "Start time")
+    _filter_counts = slate_ui.filter_counts(shown_games, slate_status)
+    _filter_labels = {
+        name: f"{name} · {_filter_counts.get(name, 0)}"
+        for name in slate_ui.FILTERS
+    }
     with st.container(key="slate_controls"):
-        _sort_col, _filter_col = st.columns([1, 1.55])
+        _sort_col, _filter_col = st.columns([1, 1.7])
         _sort_col.selectbox("Sort games", list(slate_ui.SORTS), key=_sort_key,
                             label_visibility="collapsed")
-        _filter_col.segmented_control("Show games", list(slate_ui.FILTERS),
-                                      key=_filter_key, label_visibility="collapsed",
-                                      width="stretch", required=True)
+        _filter_col.segmented_control(
+            "Show games", list(slate_ui.FILTERS), key=_filter_key,
+            format_func=_filter_labels.get, label_visibility="collapsed",
+            width="stretch", required=True)
     _visible = slate_ui.filter_games(
         shown_games, slate_status,
         show=st.session_state.get(_filter_key, "All"),
@@ -11077,6 +11147,28 @@ def _live_fragment(sport, espn_path, day, cfg=None):
     if not games:
         st.info("No games on this day (or the live feed didn't answer; it retries on its own).")
         return
+    _live_counts = live_scores.filter_counts(games)
+    _live_labels = {
+        name: f"{name} · {_live_counts.get(name, 0)}"
+        for name in live_scores.LIVE_FILTERS
+    }
+    _live_filter_key = f"live_status_{sport}"
+    ui_guard.repair_choice_state(
+        st.session_state, _live_filter_key, list(live_scores.LIVE_FILTERS), "All")
+    st.segmented_control(
+        "Game status", list(live_scores.LIVE_FILTERS), key=_live_filter_key,
+        format_func=_live_labels.get, label_visibility="collapsed",
+        width="stretch", required=True)
+    games = live_scores.filter_games(
+        games, st.session_state.get(_live_filter_key, "All"))
+    _live_search = st.text_input(
+        "Find a team", key=f"live_team_search_{sport}",
+        placeholder="Search team name or abbreviation…",
+        label_visibility="collapsed")
+    games = live_scores.search_games(games, _live_search)
+    if not games:
+        st.info("No matching games. Try another team or choose All to broaden the list.")
+        return
     by_id = {g["id"]: g for g in games if g["id"]}
     ids = list(by_id)
     key = f"live_game_{sport}"
@@ -11111,12 +11203,21 @@ def _live_fragment(sport, espn_path, day, cfg=None):
     names = [t["abbr"] or f"Team {i + 1}" for i, t in enumerate(teams)]
     pick = st.radio("Team", names, horizontal=True, key=tkey, label_visibility="collapsed")
     team = teams[names.index(pick)] if pick in names else teams[0]
+    _box_search = st.text_input(
+        "Find a player", key=f"live_box_search_{sport}_{gid}_{team['abbr']}",
+        placeholder="Search player name…", label_visibility="collapsed")
+    _matching_players = sum(
+        len(live_scores.search_box_rows(grp, _box_search))
+        for grp in team["groups"])
+    if _box_search.strip() and not _matching_players:
+        st.caption(f"No players match “{_box_search.strip()}”. Team totals remain visible below.")
     for grp in team["groups"]:
         cols, seen = [], {}
         for c in grp["columns"]:  # dataframes need unique column names
             seen[c] = seen.get(c, 0) + 1
             cols.append(c if seen[c] == 1 else f"{c} ({seen[c]})")
-        rows = grp["rows"] + ([grp["totals"]] if grp["totals"] else [])
+        player_rows = live_scores.search_box_rows(grp, _box_search)
+        rows = player_rows + ([grp["totals"]] if grp["totals"] else [])
         if not rows:
             continue
         st.markdown(f"**{_esc(grp['title'])}**")
@@ -11357,10 +11458,8 @@ try:
         st.html(_GATE_JS, unsafe_allow_javascript=True)
 except Exception:
     pass
-if section == "🏟️ Tonight":
-    # Auto-load only on Tonight: opening Record/Settings/Sim must not
-    # block on (or spend credits for) a board pull.
-    auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
+# Auto-pull runs after Tonight has rendered its saved slate below. This
+# keeps a slow multi-game refresh from holding the entire first paint hostage.
 # The parlay builder uses the bets from Tonight's open game and the last scan, saved when those
 # sections were shown, since the hidden sections no longer run.
 pools = st.session_state.get("parlay_pools")
@@ -11391,9 +11490,35 @@ elif section == "🏟️ Tonight":
     if _live_n:
         st.button(f"● {_live_n} {sport} game{'s' if _live_n > 1 else ''} live now: scores and live props",
                   key="goto_live", on_click=_go_section, args=("📺 Live",), width="stretch")
-    pools[(sport, "tonight")] = ui_guard.render_rows(
-        tonight_tab(sport, markets, sharp, exchanges, stale_min,
-                    min_prob, alts))[:300]
+    _tonight_rows = tonight_tab(
+        sport, markets, sharp, exchanges, stale_min, min_prob, alts)
+    pools[(sport, "tonight")] = ui_guard.render_rows(_tonight_rows)[:300]
+
+    # Stale-while-revalidate: render any saved games/props first, then
+    # refresh in this Streamlit run. A successful pull reruns once so the
+    # just-saved prices appear; auto_at prevents a repeated pull loop.
+    _auto_msg_before = st.session_state.get("auto_msg")
+    try:
+        auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
+    except Exception as _auto_pull_error:
+        core.log_fail(f"{sport} auto-pull orchestration", _auto_pull_error)
+        st.session_state["auto_msg"] = (
+            sport,
+            "⚠️ Automatic refresh hit an unexpected error. "
+            "Showing any available saved boards; use Refresh to retry."
+        )
+    _auto_msg_after = st.session_state.get("auto_msg")
+    if (isinstance(_auto_msg_after, (list, tuple))
+            and len(_auto_msg_after) == 2
+            and _auto_msg_after[0] == sport
+            and _auto_msg_after != _auto_msg_before):
+        _auto_text = str(_auto_msg_after[1])
+        if _auto_text.startswith("Pulled ") and not _auto_text.startswith("Pulled 0 of "):
+            st.rerun()
+        elif "⚠️" in _auto_text or _auto_text.startswith("Pulled 0 of "):
+            st.warning(_auto_text)
+        else:
+            st.caption(_auto_text)
 elif section == "📺 Live":
     live_tab(sport, {"markets": markets, "sharp": sharp, "exchanges": exchanges,
                      "stale_min": stale_min, "min_prob": min_prob, "alts": alts})

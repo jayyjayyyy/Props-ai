@@ -83,6 +83,62 @@ def _sides(comp, state):
     return _side(away, state), _side(home, state)
 
 
+LIVE_FILTERS = ("All", "Live", "Upcoming", "Final")
+
+
+def filter_games(games, status="All"):
+    """Filter parsed scoreboard games without changing their source ordering."""
+    rows = [g for g in (games or []) if isinstance(g, dict)]
+    if status == "Live":
+        return [g for g in rows if str(g.get("state") or "").lower() == "in"]
+    if status == "Upcoming":
+        return [g for g in rows if str(g.get("state") or "").lower() == "pre"]
+    if status == "Final":
+        return [g for g in rows
+                if str(g.get("state") or "").lower() not in ("in", "pre")]
+    return rows
+
+
+def search_games(games, query=""):
+    """Case-insensitive team search across names and abbreviations."""
+    rows = [g for g in (games or []) if isinstance(g, dict)]
+    needle = str(query or "").strip().casefold()
+    if not needle:
+        return rows
+    return [
+        g for g in rows
+        if any(needle in str(side.get(field) or "").casefold()
+               for side in (g.get("away") or {}, g.get("home") or {})
+               for field in ("name", "abbr"))
+    ]
+
+
+
+def search_box_rows(group, query=""):
+    """Return matching player rows while retaining a team's totals row."""
+    if not isinstance(group, dict):
+        return []
+    rows = group.get("rows") or []
+    needle = str(query or "").strip().casefold()
+    if not needle:
+        return list(rows)
+    return [
+        row for row in rows
+        if isinstance(row, (list, tuple))
+        and row
+        and needle in str(row[0] or "").casefold()
+    ]
+
+def filter_counts(games):
+    rows = [g for g in (games or []) if isinstance(g, dict)]
+    return {
+        "All": len(rows),
+        "Live": sum(str(g.get("state") or "").lower() == "in" for g in rows),
+        "Upcoming": sum(str(g.get("state") or "").lower() == "pre" for g in rows),
+        "Final": sum(str(g.get("state") or "").lower() not in ("in", "pre") for g in rows),
+    }
+
+
 def parse_games(board):
     """Scoreboard JSON -> games sorted live, upcoming, final."""
     out = []

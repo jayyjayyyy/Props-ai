@@ -38,6 +38,37 @@ def test_parse_games_sorts_and_orients():
     assert ls.parse_games({}) == [] and ls.parse_games(None) == []
 
 
+def test_live_team_search_matches_full_names_and_abbreviations():
+    games = [
+        {"id": "a", "away": {"name": "Boston Celtics", "abbr": "BOS"},
+         "home": {"name": "New York Knicks", "abbr": "NYK"}},
+        {"id": "b", "away": {"name": "Los Angeles Lakers", "abbr": "LAL"},
+         "home": {"name": "Golden State Warriors", "abbr": "GSW"}},
+    ]
+    assert [g["id"] for g in ls.search_games(games, "boston")] == ["a"]
+    assert [g["id"] for g in ls.search_games(games, "NYK")] == ["a"]
+    assert [g["id"] for g in ls.search_games(games, " lAl ")] == ["b"]
+    assert ls.search_games(games, "") == games
+    assert ls.search_games(games, "not a team") == []
+
+
+def test_live_status_filters_and_counts_are_consistent():
+    games = [
+        {"id": "live", "state": "in"},
+        {"id": "upcoming", "state": "pre"},
+        {"id": "final", "state": "post"},
+        {"id": "postponed", "state": "postponed"},
+    ]
+    assert ls.filter_counts(games) == {
+        "All": 4, "Live": 1, "Upcoming": 1, "Final": 2}
+    assert [g["id"] for g in ls.filter_games(games, "Live")] == ["live"]
+    assert [g["id"] for g in ls.filter_games(games, "Upcoming")] == ["upcoming"]
+    assert [g["id"] for g in ls.filter_games(games, "Final")] == [
+        "final", "postponed"]
+    assert ls.filter_games(games, "All") == games
+    assert ls.filter_games(games, "unknown") == games
+
+
 def test_parse_box_nba_and_nfl_groups():
     summ = {"header": {"competitions": [_comp("in", "Q3 4:12")]},
             "boxscore": {"players": [
@@ -244,3 +275,21 @@ if __name__ == "__main__":
     test_parse_box_nba_and_nfl_groups()
     test_period_labels_and_sports_day()
     print("test_live_scores ok")
+
+
+def test_live_box_score_player_search_keeps_team_totals():
+    group = {
+        "rows": [
+            ["Jayson Tatum F", "30", "22"],
+            ["Jaylen Brown G", "28", "18"],
+            ["Bench Guy", "0:00", "0"],
+        ],
+        "totals": ["Team", "", "60"],
+    }
+    assert ls.search_box_rows(group, "tatum") == [["Jayson Tatum F", "30", "22"]]
+    assert ls.search_box_rows(group, "JAY") == [
+        ["Jayson Tatum F", "30", "22"], ["Jaylen Brown G", "28", "18"]]
+    assert ls.search_box_rows(group, "not found") == []
+    assert ls.search_box_rows(group, "") == group["rows"]
+    assert ls.search_box_rows(group, "bench") == [["Bench Guy", "0:00", "0"]]
+    assert ls.search_box_rows(None, "tatum") == []

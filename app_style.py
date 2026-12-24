@@ -2214,6 +2214,38 @@ BASE_CSS = """
     .bb-board-pulse .status-strip > span {padding:5px 7px;}
   }
 
-  
+  /* Live Center status switcher: match the Tonight filter surface and keep
+     each status easy to hit without letting long labels wrap on phones. */
+  [class*="st-key-live_status_"] {
+    margin: 8px 0 12px !important;
+    padding: 8px 10px !important;
+    border: 1px solid var(--bb-border) !important;
+    border-radius: 14px !important;
+    background: linear-gradient(145deg,rgba(18,31,51,.82),rgba(9,17,30,.8)) !important;
+  }
+  [class*="st-key-live_status_"] [data-testid="stButtonGroup"] > div {
+    display:flex !important;
+    flex-wrap:nowrap !important;
+    gap:5px !important;
+  }
+  [class*="st-key-live_status_"] [data-testid="stButtonGroup"] button {
+    min-height:40px !important;
+    min-width:0 !important;
+    border-radius:10px !important;
+    padding:0 9px !important;
+    white-space:nowrap !important;
+    font-size:.8rem !important;
+  }
+  @media (max-width:639.98px) {
+    [class*="st-key-live_status_"] {padding:7px !important;}
+    [class*="st-key-live_status_"] [data-testid="stButtonGroup"] {overflow-x:auto !important;}
+    [class*="st-key-live_status_"] [data-testid="stButtonGroup"] button {
+      flex:0 0 auto !important;
+      min-height:38px !important;
+      padding:0 7px !important;
+      font-size:.74rem !important;
+    }
+  }
+
 </style>
 """
