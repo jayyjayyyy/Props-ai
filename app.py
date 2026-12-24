@@ -3888,13 +3888,25 @@ def game_view(gv, min_prob):
         return
 
     ui_guard.repair_choice_state(st.session_state, "view", VIEW_OPTS, "All")
-    # The show chips are the filter people use every time. Markets and
-    # player search sit in a collapsed drawer so the first prop card is
-    # on screen without a screen of controls above it.
+    # Put live counts on the three most-used filters so people can scan the
+    # board before tapping. Counts are based on the same combined cards shown
+    # below and never alter the underlying rows or parlay pool.
+    _view_counts = {
+        "All": len(cards),
+        "🔥 + ✅": sum(r.get("verdict") in ("PLAY", "HIGH") for r in cards),
+        "✅ only": count("PLAY"),
+    }
+    _view_labels = {
+        value: f"{VIEW_LABEL.get(value, value)} · {_view_counts[value]}"
+        for value in VIEW_OPTS
+    }
+    # Markets and player search stay in the collapsed drawer so the first
+    # prop card remains high on the screen.
     with st.container(key="board_show"):
-        view = st.segmented_control("Show", VIEW_OPTS, key="view", label_visibility="collapsed",
-                                    format_func=lambda v: VIEW_LABEL.get(v, v),
-                                    **({} if "view" in st.session_state else {"default": "All"})) or "All"
+        view = st.segmented_control(
+            "Show", VIEW_OPTS, key="view", label_visibility="collapsed",
+            format_func=_view_labels.get,
+            **({} if "view" in st.session_state else {"default": "All"})) or "All"
     present_set = {r["market"] for r in rows}
     present = [m for m in MARKET_NAMES.values() if m in present_set]
     present += sorted(present_set - set(present))
