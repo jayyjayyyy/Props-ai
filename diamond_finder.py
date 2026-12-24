@@ -83,8 +83,8 @@ def candidate(row, *, min_odds=100, max_odds=1200,
 
 
 def rank_candidates(rows, sort_by="value", **thresholds):
-    """Deduplicate the same prop and rank only candidates with complete price math."""
-    found, seen = [], set()
+    """Keep the best available price for each exact prop and rank candidates."""
+    best = {}
     for row in rows or []:
         item = candidate(row, **thresholds)
         if item is None:
@@ -94,12 +94,12 @@ def rank_candidates(rows, sort_by="value", **thresholds):
                str(r.get("selection") or r.get("player") or ""),
                str(r.get("market") or ""),
                str(r.get("side") or ""),
-               _finite(r.get("point")),
-               item["odds"])
-        if key in seen:
-            continue
-        seen.add(key)
-        found.append(item)
+               _finite(r.get("point")))
+        prior = best.get(key)
+        if prior is None or (item["ev_pct"], item["edge_pp"]) > (
+                prior["ev_pct"], prior["edge_pp"]):
+            best[key] = item
+    found = list(best.values())
     if sort_by == "probability":
         return sorted(found, key=lambda x: (x["probability"], x["ev_pct"]), reverse=True)
     return sorted(found, key=lambda x: (x["ev_pct"], x["edge_pp"]), reverse=True)
