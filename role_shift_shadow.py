@@ -145,8 +145,7 @@ def evaluate(rows, *, min_train_games=MIN_TRAIN_GAMES,
                     train_events[event] = event_mean
                     train_residual_total += event_mean
                 else:
-                    train_events[event] = (
-                        previous * 0.0 + event_mean)
+                    train_events[event] = event_mean
                     train_residual_total += event_mean - previous
 
         if not scored:
