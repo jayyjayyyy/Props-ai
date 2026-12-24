@@ -131,7 +131,8 @@ execution = experience  # seen-vs-got helpers live in experience.py
 import appearance  # noqa: E402
 import demo_board  # noqa: E402
 import ui_propsmadness as pm_ui  # noqa: E402
-import prop_slider  # noqa: E402\nimport diamond_finder  # noqa: E402
+import prop_slider  # noqa: E402
+import diamond_finder  # noqa: E402
 import polymarket_combos  # noqa: E402
 import prop_chat  # noqa: E402
 for _mod in (ui_auth, ui_panels, demo_board):
@@ -10705,6 +10706,7 @@ def show_sport_nav(section):
         "🎯 Close shots",
         "🎰 Parlay",
         "🔍 Scan",
+        "💎 Diamond Finder",
         "🧮 Check a prop",
         "🧾 Analyze a bet",
         "🎲 Sim",
