@@ -48,3 +48,18 @@ def test_malformed_candidates_are_rejected_without_guessing():
     assert vd.score_candidate(None) is None
     assert vd.score_candidate({"model_prob": float("nan"), "price": 120}) is None
     assert vd.discover([{"model_prob": 0.6, "price": 120}]) == []
+
+
+def test_board_adapter_uses_canonical_and_no_vig_callbacks():
+    rows = [
+        {"selection": "Good", "price": 120, "p_cal": 0.60},
+        {"selection": "No anchor", "price": 150, "p_cal": 0.70},
+        {"selection": "Bad price", "price": -50, "p_cal": 0.80},
+    ]
+    found = vd.discover_board(
+        rows,
+        probability_fn=lambda row: row["p_cal"],
+        market_probability_fn=lambda row: 0.45 if row["selection"] == "Good" else None,
+    )
+    assert [row["selection"] for row in found] == ["Good"]
+    assert found[0]["market_prob"] == 0.45
