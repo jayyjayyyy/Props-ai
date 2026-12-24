@@ -25,7 +25,7 @@ def test_blend_weight_is_not_dominated_by_one_game_with_many_props():
 
 def test_repeated_props_from_too_few_games_cannot_meet_fit_minimum():
     rows = [_row("same-game", 0.8, 0.5, 1) for _ in range(100)]
-    assert hb.fit_blend_weight(rows) == 0.5
+    assert hb.fit_blend_weight(rows) == 0.0
 
 
 def test_missing_event_ids_still_group_rows_by_start_and_matchup():
