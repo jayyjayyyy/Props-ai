@@ -1473,8 +1473,19 @@ def fit_current(league, now, load_unit=None, log=print):
                               keep=CURRENT_MAX_PLAYERS, by_opportunity=True)
     log(f"shadow trainer: this season {league} {season}: {len(games)} games, "
         f"{len(players)} player rows")
+    market_coverage = {}
+    for market, model in (player or {}).items():
+        projections = (model or {}).get("players") or {}
+        market_coverage[market] = {
+            "players": len(projections),
+            "player_games": sum(int(p.get("games") or 0)
+                                for p in projections.values()
+                                if isinstance(p, dict)),
+        }
     return {"at": stamp, "season": season, "games": len(games),
-            "player_rows": len(players), "team": team, "player": player}
+            "player_rows": len(players), "player_markets": market_coverage,
+            "team_markets": list(TEAM_MARKETS) if team else [],
+            "team": team, "player": player}
 
 
 def maybe_run(get_setting, save_setting, sb, budget_s=240,
@@ -1765,6 +1776,13 @@ def build_status(state, grade, board_rows=None):
         cur = (state.get("current") or {}).get(league) or {}
         if cur:
             entry["this_season_games"] = int(cur.get("games") or 0)
+            entry["this_season_player_rows"] = int(cur.get("player_rows") or 0)
+            entry["this_season_player_markets"] = (
+                cur.get("player_markets")
+                if isinstance(cur.get("player_markets"), dict) else {})
+            entry["this_season_team_markets"] = (
+                cur.get("team_markets")
+                if isinstance(cur.get("team_markets"), list) else [])
             entry["this_season_at"] = cur.get("at") or cur.get("tried_at")
             if cur.get("error"):
                 entry["this_season_error"] = cur["error"]
