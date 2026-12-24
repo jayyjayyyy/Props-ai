@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder", "role_shift", "role_shift_shadow"))
+freshen.freshen(("teams", "sim_dist", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, rejudge, place_bet, my_bets,
@@ -137,6 +137,7 @@ import role_shift  # noqa: E402
 import engine_intelligence  # noqa: E402
 import polymarket_combos  # noqa: E402
 import prop_chat  # noqa: E402
+import slate_ui  # noqa: E402
 for _mod in (ui_auth, ui_panels, demo_board, role_shift, engine_intelligence):
     try:
         if os.path.getmtime(_mod.__file__) > getattr(_mod, "LOADED_AT", 0):
@@ -4873,21 +4874,77 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     scores = scores_for_games(sport, shown_games)
     if not isinstance(scores, dict):
         scores = {}
-    for gi, g in enumerate(shown_games):
-        b = boards.get(g["id"])
-        if isinstance(b, dict):
-            _cards = core.combine_cards(ui_guard.dict_rows(b.get("rows")))
-            p = sum(signals.effective_verdict(r) == "PLAY" for r in _cards)
-            h = sum(signals.effective_verdict(r) == "HIGH" for r in _cards)
-            pend = sum(signals.effective_verdict(r) == "PENDING" for r in _cards)
-            status = " ".join(x for x in (f"<b>✅ {p}</b>" if p else "", f"<em>🔥 {h}</em>" if h else "",
-                                          f"⏳ {pend} pending" if pend else "") if x) \
+
+    # Build counts once, then let users search, filter and sort without
+    # another odds request or a second pass through the model.
+    slate_status = {}
+    for _game in shown_games:
+        _board = boards.get(_game["id"])
+        if isinstance(_board, dict):
+            _cards = core.combine_cards(ui_guard.dict_rows(_board.get("rows")))
+            slate_status[str(_game["id"])] = {
+                "pulled": True,
+                "plays": sum(signals.effective_verdict(r) == "PLAY" for r in _cards),
+                "high": sum(signals.effective_verdict(r) == "HIGH" for r in _cards),
+                "pending": sum(signals.effective_verdict(r) == "PENDING" for r in _cards),
+                "props": len(_cards),
+            }
+        else:
+            slate_status[str(_game["id"])] = {
+                "pulled": False, "plays": 0, "high": 0, "pending": 0, "props": 0,
+            }
+
+    _search_key = f"slate_search_{sport}"
+    _filter_key = f"slate_filter_{sport}"
+    _sort_key = f"slate_sort_{sport}"
+    ui_guard.repair_text_state(st.session_state, _search_key, "", 80)
+    ui_guard.repair_choice_state(st.session_state, _filter_key,
+                                 list(slate_ui.FILTERS), "All")
+    ui_guard.repair_choice_state(st.session_state, _sort_key,
+                                 list(slate_ui.SORTS), "Start time")
+    with st.container(key="slate_controls"):
+        _search_col, _sort_col = st.columns([1.45, 1])
+        _search_col.text_input("Find a team", key=_search_key,
+                               placeholder="Search teams…",
+                               label_visibility="collapsed")
+        _sort_col.selectbox("Sort games", list(slate_ui.SORTS), key=_sort_key,
+                            label_visibility="collapsed")
+        st.segmented_control("Show games", list(slate_ui.FILTERS),
+                             key=_filter_key, label_visibility="collapsed",
+                             width="stretch")
+    _visible = slate_ui.filter_games(
+        shown_games, slate_status,
+        query=st.session_state.get(_search_key, ""),
+        show=st.session_state.get(_filter_key, "All"),
+        sort=st.session_state.get(_sort_key, "Start time"))
+    _plays_total = sum(x["plays"] for x in slate_status.values())
+    _high_total = sum(x["high"] for x in slate_status.values())
+    _pulled_total = sum(bool(x["pulled"]) for x in slate_status.values())
+    st.html(
+        '<div class="slate-resultbar"><span><b>{}</b> games shown · {} on slate</span>'
+        '<span><i class="play">{}</i> PLAY <i class="high">{}</i> HIGH · {}/{} pulled</span></div>'.format(
+            len(_visible), len(shown_games), _plays_total, _high_total,
+            _pulled_total, len(shown_games)))
+    if not _visible:
+        st.info("No games match those filters. Try a different team or switch back to All.")
+        if st.button("Clear slate filters", key=f"slate_clear_{sport}",
+                     width="stretch"):
+            st.session_state[_search_key] = ""
+            st.session_state[_filter_key] = "All"
+            st.session_state[_sort_key] = "Start time"
+            st.rerun()
+    for gi, (g, _stat, _p, _h, _props) in enumerate(_visible):
+        if _stat.get("pulled"):
+            status = " ".join(x for x in (
+                f"<b>✅ {_stat['plays']}</b>" if _stat["plays"] else "",
+                f"<em>🔥 {_stat['high']}</em>" if _stat["high"] else "",
+                f"⏳ {_stat['pending']} pending" if _stat["pending"] else "") if x) \
                 or "no plays yet"
         else:
             status = "not pulled yet"
         st.markdown(matchup_html(g, look, status, score=scores.get(g["id"])),
                     unsafe_allow_html=True)
-        st.button("Open game", key=f"g_{sport}_{gi}_{g['id']}",
+        st.button("View props  →", key=f"g_{sport}_{gi}_{g['id']}",
                   on_click=open_game, args=(g, sport), width="stretch")
     bankroll_panel(compact=True)
     watchlist_panel()
