@@ -1777,6 +1777,48 @@ BASE_CSS = """
     [data-testid="stExpander"] summary {padding:9px 10px !important;}
     [data-testid="stMetric"] {padding:9px 10px;}
   }
+
+  /* Branded identity and discovery controls, layered onto the Tonight-first shell. */
+  .bb-brand {display:flex;align-items:center;gap:9px;flex:0 0 auto;min-width:0;}
+  .bb-brand-mark {display:grid;place-items:center;flex:0 0 36px;width:36px;height:36px;
+    border-radius:11px;color:#04170F;font:900 .9rem/1 var(--body);letter-spacing:-.06em;
+    background:linear-gradient(145deg,#48F0B2,#10B98C);box-shadow:0 4px 14px rgba(16,232,160,.18);}
+  .bb-brand-copy {display:flex;flex-direction:column;gap:2px;min-width:0;}
+  .bb-brand-copy b {font:800 .9rem/1 var(--display);letter-spacing:.035em;color:var(--chalk);white-space:nowrap;}
+  .bb-brand-copy i {font-style:normal;color:var(--hit);}
+  .bb-brand-copy small {font:700 .53rem/1.2 var(--body);color:var(--fog);letter-spacing:.11em;white-space:nowrap;}
+  [class*="st-key-best_prop_search_"] [data-baseweb="input"] {
+    min-height:46px !important;border-radius:13px !important;
+    background:rgba(20,32,56,.72) !important;border-color:rgba(148,178,224,.25) !important;
+  }
+  [class*="st-key-best_prop_tier_"] [data-testid="stSegmentedControl"] {
+    width:100%;padding:3px;border:1px solid rgba(148,178,224,.2);
+    border-radius:13px;background:rgba(12,20,37,.78);
+  }
+  [class*="st-key-best_prop_tier_"] button {
+    min-height:40px !important;border-radius:10px !important;
+    font-size:.78rem !important;font-weight:800 !important;
+  }
+  [class*="st-key-best_prop_tier_"] button[aria-checked="true"],
+  [class*="st-key-best_prop_tier_"] button[data-selected="true"] {
+    background:linear-gradient(90deg,#10E8A0,#00D4B8) !important;
+    color:#031A12 !important;border-color:transparent !important;
+  }
+  @media (max-width:640px) {
+    .bb-brand-copy {display:none;}
+    .bb-brand-mark {width:32px;height:32px;flex-basis:32px;border-radius:10px;}
+    .bb-topbar {gap:8px !important;}
+    .bb-menu-open {padding-left:9px !important;padding-right:9px !important;}
+    .bb-location {flex:1 1 auto;}
+    .bb-where {font-size:1.1rem !important;}
+    [class*="st-key-tonight_game_search_"] input,
+    [class*="st-key-best_prop_search_"] [data-baseweb="input"] {
+      min-height:46px !important;border-radius:13px !important;
+      background:rgba(20,32,56,.72) !important;border-color:rgba(148,178,224,.28) !important;
+    }
+    [class*="st-key-best_prop_tier_"] button {padding-left:7px !important;padding-right:7px !important;}
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .stButton button, [data-testid="stPopover"] button, .stDownloadButton button {transition:none;}
     .stButton button:active {transform:none;}
