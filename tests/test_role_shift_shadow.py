@@ -93,13 +93,18 @@ def test_promotion_confidence_weights_independent_games_not_prop_rows():
                      "base": 0.50, "adjusted": 0.52})
     # A second independent game moves in the opposite direction.
     rows.append({"event": "single-game", "outcome": 0,
-                 "base": 0.50, "adjusted": 0.48})
+                 "base": 0.50, "adjusted": 0.55})
     result = rs._event_brier_improvement(rows, "base")
     assert result["events"] == 2
-    # Equal event weighting makes the two opposing games cancel,
-    # instead of allowing 20 correlated props to dominate one game.
-    assert abs(result["mean_pp"]) < 1e-9
-    assert result["lower_95_pp"] <= 0
+    # Equal event weighting exposes that the second game got worse,
+    # while row weighting would let the 20 correlated props dominate.
+    row_weighted = sum(
+        (row["base"] - row["outcome"]) ** 2
+        - (row["adjusted"] - row["outcome"]) ** 2 for row in rows
+    ) / len(rows)
+    assert result["mean_pp"] < 0
+    assert row_weighted > 0
+    assert result["lower_95_pp"] < 0
 
 
 def test_single_event_cannot_supply_promotion_confidence():
