@@ -39,6 +39,34 @@ import csv
 import json
 import math
 from collections import defaultdict
+from datetime import datetime, timezone
+
+
+def _parse_time(value):
+    """Parse a timestamp as an absolute UTC instant; naive values are UTC."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        try:
+            dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _time_sort_key(value):
+    """Sort parseable timestamps by instant; preserve legacy ordering otherwise."""
+    dt = _parse_time(value)
+    return (0, dt.timestamp()) if dt is not None else (1, str(value or ""))
+
+
+def _same_instant_key(value):
+    dt = _parse_time(value)
+    return dt.isoformat() if dt is not None else str(value or "")
 
 MIN_MEANINGFUL = 200
 # Dec 17 2026: whole-board shadow rows put dozens of correlated lines from
@@ -90,7 +118,7 @@ def _event_key(row, index=None):
         if away and home:
             matchup = f"{away} @ {home}"
     if start:
-        return sport, "time", start, str(matchup or "")
+        return sport, "time", _same_instant_key(start), str(matchup or "")
     return sport, "row", str(index if index is not None else id(row))
 
 
@@ -106,11 +134,17 @@ def prepare(rows):
             dropped += 1
             continue
         cutoff = r.get("feature_cutoff")
-        if cutoff and str(cutoff) >= _when(r):
-            leakage += 1
-            continue
+        if cutoff:
+            cutoff_dt, commence_dt = _parse_time(cutoff), _parse_time(_when(r))
+            # When both parse, compare absolute instants, not timezone spellings.
+            # Keep the legacy string guard only for older non-ISO date labels.
+            leaks = (cutoff_dt >= commence_dt if cutoff_dt and commence_dt
+                     else str(cutoff) >= _when(r))
+            if leaks:
+                leakage += 1
+                continue
         usable.append({**r, "_y": y, "_probs": probs, "_when": _when(r)})
-    usable.sort(key=lambda r: (r["_when"], _event_key(r)))
+    usable.sort(key=lambda r: (_time_sort_key(r["_when"]), _event_key(r)))
     return usable, leakage, dropped
 
 
@@ -264,7 +298,7 @@ def walk_forward(rows, folds=4):
             continue
         # Leakage guard, asserted not assumed: every train game starts
         # strictly before every test game in this fold.
-        assert not train or train[-1]["_when"] <= test[0]["_when"], \
+        assert not train or _time_sort_key(train[-1]["_when"]) <= _time_sort_key(test[0]["_when"]), \
             "train/test time order violated"
         weight = fit_blend_weight(train)
         fold_scored = {m: [] for m in _MODELS}
