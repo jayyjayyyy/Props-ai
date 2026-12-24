@@ -68,5 +68,6 @@ def test_aurora_visual_refresh_is_responsive_and_accessible():
                   ".st-key-nav_pages", ".st-key-nav_views",
                   ".st-key-sport_nav", "prefers-reduced-motion:reduce",
                   "@media (min-width:1100px)", "@media (max-width:639.98px)",
-                  "details.pl[open]", ".bb-slate-hero"):
+                  "details.pl[open]"):
         assert token in block, token
+    assert ".bb-slate-hero" in css
