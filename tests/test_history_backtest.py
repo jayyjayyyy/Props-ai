@@ -148,6 +148,14 @@ def test_promotion_requires_one_candidate_to_beat_both_baselines():
     assert gate["qualifying_models"] == ["challenger"]
 
 
+def test_event_id_grouping_normalizes_sport_and_preserves_sport_scope():
+    a = {"league": "NBA", "event_id": " 123 "}
+    b = {"sport": " nba ", "event_id": "123"}
+    c = {"league": "NHL", "event_id": "123"}
+    assert hb._event_key(a, 1) == hb._event_key(b, 2)
+    assert hb._event_key(a, 1) != hb._event_key(c, 3)
+
+
 def test_event_grouping_never_uses_kickoff_time_alone():
     a = {"league": "NBA", "commence_time": "2026-12-23T19:00:00Z"}
     b = {"league": "NBA", "commence_time": "2026-12-23T19:00:00Z"}
