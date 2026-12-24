@@ -11096,8 +11096,17 @@ if page != "🎟️ My bets":
         _jump_trk.button("Tracker", key="jump_tracker", width="stretch",
                          on_click=_go_section, args=("📊 Tracker",))
 # Menu button (filters, profile, saved views live in the side menu) and where you are.
-_topbar.html('<div class="bb-topbar"><button type="button" class="bb-menu-open">☰&nbsp;Menu</button>'
-             f'<span class="bb-where">{_esc(VIEW_LABEL.get(section, section))}</span></div>')
+_today_label = datetime.now(LOCAL_TZ).strftime("%a · %b %d")
+_topbar.html(
+    '<div class="bb-topbar">'
+    '<div class="bb-brand" aria-label="Better Bets AI">'
+    '<span class="bb-brand-mark">BB</span>'
+    '<span class="bb-brand-copy"><b>BETTER BETS <i>AI</i></b>'
+    f'<small>{_today_label} · SPORTS INTELLIGENCE</small></span></div>'
+    '<div class="bb-context">'
+    f'<span class="bb-context-sport">{_esc(SPORT_LABEL.get(sport, sport))}</span>'
+    f'<span class="bb-where">{_esc(VIEW_LABEL.get(section, section))}</span>'
+    '</div><button type="button" class="bb-menu-open">☰&nbsp;Menu</button></div>')
 with _menu_slot:
     st.markdown("### ☰ Menu")
     st.caption("Pages are along the bottom: Games, My bets, Tools and Settings.")
