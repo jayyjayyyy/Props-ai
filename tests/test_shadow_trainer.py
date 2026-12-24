@@ -70,6 +70,30 @@ def test_player_model_opportunity_shrinkage_and_prob():
     assert st.fit_player_model("NBA", _players(4)) is None
 
 
+def test_player_model_includes_played_zero_opportunity_games():
+    rows = []
+    for i in range(60):
+        zero = i >= 10
+        rows.append({
+            "league": "NFL", "game_date": f"2025-09-{(i % 28) + 1:02d}",
+            "player_id": "rb-2", "player_key": "change of pace",
+            "player_name": "Change of Pace", "played": True,
+            "stats": {
+                "carries": 0 if zero else 10,
+                "targets": 0 if zero else 5,
+                "rushing_yards": 0 if zero else 40,
+                "receiving_yards": 0 if zero else 20,
+            },
+        })
+    model = st.fit_player_model("NFL", rows)
+    proj = model["Rush+Rec Yds"]["players"]["change of pace"]
+    # Ten of sixty played games had no touches. Workload must average those
+    # games in instead of conditioning the projection on a touch occurring.
+    assert proj["games"] == 60
+    assert proj["opp_mu"] < 3.0
+    assert proj["mean"] < 12.0
+
+
 def test_nfl_rush_rec_uses_carries_plus_targets_as_opportunities():
     # nflverse can omit a zero-valued stat column for a player who had no
     # opportunities in that group; retain the known rushing opportunities.
