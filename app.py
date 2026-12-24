@@ -4914,6 +4914,8 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                        if _q in str(g.get("away_team") or "").casefold()
                        or _q in str(g.get("home_team") or "").casefold()]
         st.caption(f"{len(shown_games)} matching matchup(s) · best bets above still scan the full slate.")
+    if matchup_query.strip() and not shown_games:
+        st.info("No matchups found. Try a shorter team name or clear the search.")
     look = team_look(sport, [{"commence_time": g["commence_time"]}
                              for g in shown_games])
     scores = scores_for_games(sport, shown_games)
