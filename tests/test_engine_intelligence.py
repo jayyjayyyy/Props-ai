@@ -144,3 +144,31 @@ def test_missing_event_ids_are_treated_as_independent_rows():
     result = ei.analyze(rows)["overall"]
     assert result["games"] == 0
     assert result["effective_n"] == 8
+
+
+def test_mixed_naive_and_offset_timestamps_are_normalized_to_utc():
+    outcomes = [{
+        "sport": "NBA", "market": "Points", "selection": "Player B",
+        "side": "Over", "point": 18.5, "event_id": "g-time",
+        "commence_time": "2026-12-23T20:00:00Z",
+        "market_prob": 0.50, "model_prob": 0.60,
+        "result": "win", "price": -110,
+    }]
+    snapshots = [
+        # Naive archive timestamps are consistently interpreted as UTC.
+        {"sport": "NBA", "market": "Points", "selection": "Player B",
+         "side": "Over", "point": 18.5, "event_id": "g-time",
+         "taken_at": "2026-12-23T18:00:00", "fair_prob": 0.54},
+        # Explicit offsets are converted to UTC before the latest snapshot
+        # is selected; 21:00+02:00 is 19:00Z.
+        {"sport": "NBA", "market": "Points", "selection": "Player B",
+         "side": "Over", "point": 18.5, "event_id": "g-time",
+         "taken_at": "2026-12-23T21:00:00+02:00", "fair_prob": 0.58},
+        # This is 20:30Z and must be excluded as post-commencement.
+        {"sport": "NBA", "market": "Points", "selection": "Player B",
+         "side": "Over", "point": 18.5, "event_id": "g-time",
+         "taken_at": "2026-12-23T22:30:00+02:00", "fair_prob": 0.90},
+    ]
+    result = ei.analyze(outcomes, snapshots)["overall"]
+    assert result["clv_n"] == 1
+    assert abs(result["clv_pp"] - 8.0) < 1e-9

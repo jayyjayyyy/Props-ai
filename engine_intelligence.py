@@ -40,7 +40,12 @@ def _timestamp(value):
     if not value:
         return None
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        # Archive rows can contain both naive UTC timestamps and explicit
+        # offsets. Normalize before sorting/comparing so mixed feeds cannot
+        # raise TypeError or silently use the host's local timezone.
+        return (parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None
+                else parsed.astimezone(timezone.utc))
     except (TypeError, ValueError):
         return None
 
