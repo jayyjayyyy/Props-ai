@@ -172,3 +172,49 @@ def test_mixed_naive_and_offset_timestamps_are_normalized_to_utc():
     result = ei.analyze(outcomes, snapshots)["overall"]
     assert result["clv_n"] == 1
     assert abs(result["clv_pp"] - 8.0) < 1e-9
+
+
+
+def test_non_american_prices_are_excluded_from_historical_roi():
+    rows = [
+        {"sport": "NFL", "market": "Rush Yds", "event_id": "g1",
+         "model_prob": 0.6, "result": "win", "price": -110},
+        {"sport": "NFL", "market": "Rush Yds", "event_id": "g2",
+         "model_prob": 0.6, "result": "win", "price": -50},
+        {"sport": "NFL", "market": "Rush Yds", "event_id": "g3",
+         "model_prob": 0.6, "result": "win", "price": 50},
+    ]
+    result = ei.analyze(rows)["overall"]
+    assert result["n"] == 3
+    assert abs(result["profit_units"] - (100 / 110)) < 1e-9
+    assert abs(result["roi"] - (100 / 110)) < 1e-9
+
+
+def test_whitespace_event_ids_remain_independent_for_sample_size():
+    rows = [{"sport": "NFL", "market": "Receptions", "event_id": "   ",
+             "model_prob": 0.6, "result": "win", "price": -110}
+            for _ in range(8)]
+    result = ei.analyze(rows)["overall"]
+    assert result["games"] == 0
+    assert result["effective_n"] == 8
+
+
+def test_blank_event_ids_cannot_match_snapshots_for_clv_or_line_movement():
+    outcomes = [{
+        "sport": "NBA", "market": "Points", "selection": "Player A",
+        "side": "Over", "point": 20.5, "event_id": " ",
+        "commence_time": "2026-12-23T20:00:00Z",
+        "market_prob": 0.50, "model_prob": 0.60,
+        "result": "win", "price": -110,
+    }]
+    snapshots = [{
+        "sport": "NBA", "market": "Points", "selection": "Player A",
+        "side": "Over", "point": 20.5, "event_id": " ",
+        "taken_at": stamp, "fair_prob": fair,
+    } for stamp, fair in (
+        ("2026-12-23T18:00:00Z", 0.55),
+        ("2026-12-23T19:00:00Z", 0.58),
+    )]
+    result = ei.analyze(outcomes, snapshots)["overall"]
+    assert result["clv_n"] == 0
+    assert result["line_move_n"] == 0

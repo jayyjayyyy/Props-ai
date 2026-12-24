@@ -31,7 +31,10 @@ def probability(value):
 
 def _price_profit(price):
     n = _number(price)
-    if n is None or n == 0:
+    # This archive stores American odds. Values inside (-100, 100) are
+    # malformed feed data, not executable prices; accepting -50 implied
+    # +200% profit and badly distorted historical ROI.
+    if n is None or abs(n) < 100:
         return None
     return n / 100.0 if n > 0 else 100.0 / abs(n)
 
@@ -61,7 +64,7 @@ def _outcome(row):
 
 def _market_key(row):
     return (str(row.get("sport") or "Unknown"),
-            str(row.get("event_id") or ""),
+            str(row.get("event_id") or "").strip(),
             str(row.get("market") or "Unknown"),
             str(row.get("selection") or "").strip().casefold(),
             str(row.get("side") or "").strip().casefold(),
@@ -70,7 +73,7 @@ def _market_key(row):
 
 def _contract_key(row):
     return (str(row.get("sport") or "Unknown"),
-            str(row.get("event_id") or ""),
+            str(row.get("event_id") or "").strip(),
             str(row.get("market") or "Unknown"),
             str(row.get("selection") or "").strip().casefold(),
             str(row.get("side") or "").strip().casefold())
@@ -188,9 +191,9 @@ def _metrics(rows, snapshots, movement=None):
         if p is None:
             continue
         pairs.append((p, y))
-        event = row.get("event_id")
+        event = str(row.get("event_id") or "").strip()
         if event:
-            cluster_id = (str(row.get("sport") or "Unknown"), str(event))
+            cluster_id = (str(row.get("sport") or "Unknown"), event)
             games.add(cluster_id)
         else:
             cluster_id = None
@@ -294,7 +297,7 @@ def analyze(outcomes, snapshots=(), sport=None, min_rows=1):
             p = probability(value)
             if p is not None:
                 component_pairs[group + (str(name),)].append(
-                    (p, y, str(row.get("event_id") or "")))
+                    (p, y, str(row.get("event_id") or "").strip()))
     components = []
     for (league, market, name), values in component_pairs.items():
         pairs = [(p, y) for p, y, _ in values]
