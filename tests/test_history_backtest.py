@@ -90,3 +90,59 @@ def test_by_group_reports_each_league_market():
     report = hb.walk_forward_by_group(rows, folds=2)
     assert set(report["by_league_market"]) == {"NBA/moneyline", "NHL/moneyline"}
     assert report["overall"]["usable"] == 300
+
+
+def test_promotion_gate_uses_identical_complete_rows_for_every_model():
+    rows = _rows(800)
+    # Keep current and market coverage high, but make the challenger absent
+    # for most of the test period. Those rows must not count toward promotion.
+    for row in rows[:650]:
+        row["challenger_prob"] = None
+    report = hb.walk_forward(rows, folds=4)
+    assert report["scored_rows"] > report["test_rows"]
+    assert report["test_rows"] == 150
+    assert report["test_games"] == 150
+    assert report["promotion_comparison"]["current"]["n"] == 150
+    assert report["promotion_comparison"]["market"]["n"] == 150
+    assert report["promotion_comparison"]["challenger"]["n"] == 150
+    assert report["promotion_comparison"]["blend"]["n"] == 150
+    assert not report["promotion_gate"]["passed"]
+    assert any("complete out-of-sample rows" in reason
+               for reason in report["promotion_gate"]["reasons"])
+
+
+def test_paired_promotion_metrics_are_identical_even_with_partial_market_coverage():
+    rows = _rows(800)
+    for row in rows[::3]:
+        row["market_prob"] = None
+    report = hb.walk_forward(rows, folds=4)
+    paired = report["promotion_comparison"]
+    assert len({paired[m]["n"] for m in ("current", "market",
+                                         "challenger", "blend")}) == 1
+    assert report["test_rows"] == paired["current"]["n"]
+    assert report["test_games"] <= report["scored_games"]
+
+
+def test_promotion_requires_one_candidate_to_beat_both_baselines():
+    # Challenger wins on log loss but fails calibration; blend passes
+    # calibration but fails the current-model log-loss comparison. Combining
+    # the best metric from each candidate would incorrectly pass.
+    split_winners = {
+        "current": {"log_loss": 0.50, "ece": 0.05},
+        "market": {"log_loss": 0.60, "ece": 0.05},
+        "challenger": {"log_loss": 0.45, "ece": 0.20},
+        "blend": {"log_loss": 0.55, "ece": 0.05},
+    }
+    gate = hb._promotion_gate(split_winners, hb.MIN_MEANINGFUL, hb.MIN_GAMES)
+    assert not gate["passed"]
+    assert gate["qualifying_models"] == []
+    assert len(gate["reasons"]) == 2
+
+    challenger_wins = {
+        **split_winners,
+        "challenger": {"log_loss": 0.40, "ece": 0.05},
+    }
+    gate = hb._promotion_gate(challenger_wins, hb.MIN_MEANINGFUL,
+                              hb.MIN_GAMES)
+    assert gate["passed"]
+    assert gate["qualifying_models"] == ["challenger"]
