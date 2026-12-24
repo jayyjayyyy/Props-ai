@@ -129,15 +129,37 @@ def candidate(row, *, min_odds=100, max_odds=1200,
     }
 
 
+def _event_identity(row, index):
+    """Return a sport-scoped event key without merging unrelated slate games."""
+    sport = str(row.get("sport") or row.get("league") or "?").strip().casefold()
+    event_id = row.get("event_id")
+    if event_id not in (None, ""):
+        return sport, "id", str(event_id).strip().casefold()
+    matchup = row.get("game") or row.get("matchup") or row.get("event_name")
+    if not matchup:
+        away = row.get("away_team") or row.get("away")
+        home = row.get("home_team") or row.get("home")
+        if away and home:
+            matchup = f"{away} @ {home}"
+    start = row.get("commence_time") or row.get("game_date") or row.get("date")
+    if start and matchup:
+        parsed = instant(start)
+        when = parsed.isoformat() if parsed is not None else str(start).strip()
+        return sport, "time_matchup", when, " ".join(str(matchup).casefold().split())
+    # Insufficient identity: retain both candidates rather than silently
+    # deduplicating different games into one longshot.
+    return sport, "row", index
+
+
 def rank_candidates(rows, sort_by="value", **thresholds):
     """Keep the best available price for each exact prop and rank candidates."""
     best = {}
-    for row in rows or []:
+    for row_index, row in enumerate(rows or []):
         item = candidate(row, **thresholds)
         if item is None:
             continue
         r = item["row"]
-        key = (str(r.get("event_id") or ""),
+        key = (_event_identity(r, row_index),
                str(r.get("selection") or r.get("player") or ""),
                str(r.get("market") or ""),
                str(r.get("side") or ""),
