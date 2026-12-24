@@ -198,3 +198,14 @@ def test_tonight_matchup_search_does_not_filter_best_prop_pool():
     assert "best bets above still scan the full slate" in tonight
     best = app[app.index("def best_tonight("):app.index("def toggle_leg(")]
     assert "pool = rows" in best
+
+
+
+def test_phone_secondary_navigation_scrolls_instead_of_compressing_labels():
+    css = _src("app_style.py")
+    start = css.index("Long secondary nav rows")
+    mobile = css[start:css.index("/* Slate pulse", start)]
+    assert "overflow-x:auto !important" in mobile
+    assert "flex:0 0 auto !important" in mobile
+    assert "min-width:max-content !important" in mobile
+    assert "scrollbar-width:none" in mobile
