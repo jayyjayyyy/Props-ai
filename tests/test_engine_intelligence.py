@@ -38,6 +38,8 @@ def test_alt_lines_do_not_inflate_game_sample():
     assert result["n"] == 120
     assert result["games"] == 40
     assert result["sample"] == "thin"
+    # Confidence interval uses game count, not the 3 alternate lines per game.
+    assert result["hit_rate_ci95"][0] < 0.93
 
 
 def test_clv_requires_matching_same_line_pre_game_snapshot():
