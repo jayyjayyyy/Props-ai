@@ -11159,6 +11159,11 @@ def _live_fragment(sport, espn_path, day, cfg=None):
     _box_search = st.text_input(
         "Find a player", key=f"live_box_search_{sport}_{gid}_{team['abbr']}",
         placeholder="Search player name…", label_visibility="collapsed")
+    _matching_players = sum(
+        len(live_scores.search_box_rows(grp, _box_search))
+        for grp in team["groups"])
+    if _box_search.strip() and not _matching_players:
+        st.caption(f"No players match “{_box_search.strip()}”. Team totals remain visible below.")
     for grp in team["groups"]:
         cols, seen = [], {}
         for c in grp["columns"]:  # dataframes need unique column names
