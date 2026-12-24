@@ -6,6 +6,7 @@ not scoring streaks. It never returns a probability or changes a live projection
 """
 import math
 import statistics
+from datetime import datetime, timezone
 
 from names import player_key
 
@@ -180,6 +181,19 @@ def analyze(rows, league, *, recent_games=3, baseline_games=8,
 _FEATURE_CACHE = {}
 
 
+def _utc_date(value):
+    """Calendar date in UTC; naive stored timestamps are treated as UTC."""
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        else:
+            parsed = parsed.astimezone(timezone.utc)
+        return parsed.date().isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
 def feature_for_pick(rows, league, selection, commence_time):
     """Point-in-time role snapshot for one player prop, or None if unavailable.
 
@@ -191,9 +205,9 @@ def feature_for_pick(rows, league, selection, commence_time):
     league = str(league or "").upper()
     if league not in _METRICS or not isinstance(rows, list) or not rows:
         return None
-    target_date = str(commence_time or "")[:10]
+    target_date = _utc_date(commence_time)
     key = player_key(selection or "")
-    if not target_date or len(target_date) != 10 or not key:
+    if not target_date or not key:
         return None
 
     cache_key = (id(rows), league, target_date)
@@ -211,8 +225,8 @@ def feature_for_pick(rows, league, selection, commence_time):
                 continue
             if row.get("played") is False or row.get("did_not_play") is True:
                 continue
-            game_date = str(row.get("game_date") or row.get("date") or "")
-            if len(game_date) < 10 or game_date[:10] >= target_date:
+            game_date = _utc_date(row.get("game_date") or row.get("date"))
+            if not game_date or game_date >= target_date:
                 continue
             name = str(row.get("player_name") or row.get("name") or "").strip()
             pkey = str(row.get("player_key") or player_key(name) or "").strip()
@@ -223,8 +237,10 @@ def feature_for_pick(rows, league, selection, commence_time):
             if event in seen:
                 continue
             seen.add(event)
-            eligible_rows.append(row)
-            latest[pkey] = max(latest.get(pkey, ""), game_date[:10])
+            prepared = dict(row)
+            prepared["game_date"] = game_date
+            eligible_rows.append(prepared)
+            latest[pkey] = max(latest.get(pkey, ""), game_date)
             covered = metric_coverage.setdefault(pkey, {})
             for _label, aliases, _abs, _pct in _METRICS[league]:
                 if _metric(row["stats"], aliases) is not None:
