@@ -198,6 +198,9 @@ def feature_for_pick(rows, league, selection, commence_time):
 
     cache_key = (id(rows), league, target_date)
     indexed = _FEATURE_CACHE.get(cache_key)
+    if indexed is not None:
+        _FEATURE_CACHE.pop(cache_key, None)
+        _FEATURE_CACHE[cache_key] = indexed
     if indexed is None:
         eligible_rows = []
         counts = {}
@@ -239,7 +242,8 @@ def feature_for_pick(rows, league, selection, commence_time):
                 "games_seen": n,
                 "feature_cutoff": latest.get(pkey),
             }
-        _FEATURE_CACHE.clear()
         _FEATURE_CACHE[cache_key] = indexed
+        while len(_FEATURE_CACHE) > 4:
+            _FEATURE_CACHE.pop(next(iter(_FEATURE_CACHE)))
     snapshot = indexed.get(key)
     return dict(snapshot) if snapshot else None
