@@ -415,3 +415,48 @@ def test_board_shadow_rows_retains_exact_pick_identity():
     assert rows[0]["selection"] == "Player A"
     assert rows[0]["side"] == "Over"
     assert rows[0]["point"] == 20.5
+
+
+def test_missing_result_stat_is_not_treated_as_zero_with_opportunity():
+    rows = _players(60)
+    # A missing points value while minutes are recorded is incomplete data,
+    # not a genuine zero-point performance.
+    rows[0]["stats"].pop("points")
+    model = st.fit_player_model("NBA", rows)
+    proj = model["Points"]["players"]["a star"]
+    assert proj["games"] == 59
+    assert proj["mean"] > 20
+
+
+def test_missing_result_stat_can_be_zero_when_matching_opportunity_is_zero():
+    rows = []
+    for i in range(60):
+        stats = {"carries": 0, "targets": 0, "receiving_yards": 0}
+        if i < 59:
+            stats["rushing_yards"] = 0
+        rows.append({
+            "league": "NFL", "game_date": f"2025-09-{(i % 28) + 1:02d}",
+            "player_id": "rb-zero", "player_key": "zero touch back",
+            "player_name": "Zero Touch Back", "played": True,
+            "stats": stats,
+        })
+    model = st.fit_player_model("NFL", rows)
+    # All 60 games are still usable for the combined market: the omitted
+    # rushing-yards field corresponds to an explicit zero carries count.
+    assert model["Rush+Rec Yds"]["players"]["zero touch back"]["games"] == 60
+
+
+def test_missing_component_with_positive_opportunity_excludes_combo_row():
+    rows = []
+    for i in range(60):
+        stats = {"carries": 10, "targets": 5,
+                 "rushing_yards": 40, "receiving_yards": 20}
+        if i == 0:
+            stats.pop("receiving_yards")
+        rows.append({
+            "league": "NFL", "game_date": f"2025-09-{(i % 28) + 1:02d}",
+            "player_id": "rb-combo", "player_key": "combo back",
+            "player_name": "Combo Back", "played": True, "stats": stats,
+        })
+    model = st.fit_player_model("NFL", rows)
+    assert model["Rush+Rec Yds"]["players"]["combo back"]["games"] == 59
