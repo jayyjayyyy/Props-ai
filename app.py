@@ -8460,6 +8460,7 @@ def engine_health_tab(sport):
                 "ECE": _pct(row["ece"]),
                 "ROI": _pct(row["roi"]),
                 "CLV": "—" if row["clv_pp"] is None else f'{row["clv_pp"]:+.2f} pp',
+                "Line move": "—" if row["line_move_avg"] is None else f'{row["line_move_avg"]:+.2f} pts',
             })
         st.dataframe(display, use_container_width=True, hide_index=True)
     if report.get("components"):
