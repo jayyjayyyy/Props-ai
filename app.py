@@ -8742,7 +8742,8 @@ def shadow_trainer_tab(sport):
         st.info("No market has cleared the independent promotion gate yet. "
                 "The challenger stays in shadow while evidence accumulates.")
     if report.get("this_season_games") is not None:
-        st.markdown("**Current-season challenger fit**")
+        st.markdown("**Current-season challenger fit · Season {}**".format(
+            report.get("this_season") or "current"))
         season_cols = st.columns(3)
         season_cols[0].metric("Completed games", f'{int(report.get("this_season_games") or 0):,}')
         season_cols[1].metric("Player-game rows", f'{int(report.get("this_season_player_rows") or 0):,}')
@@ -8751,12 +8752,12 @@ def shadow_trainer_tab(sport):
         if isinstance(coverage, dict) and coverage:
             st.dataframe([{
                 "Player market": market,
-                "Players fitted": int((item or {}).get("players") or 0),
-                "Player-game samples": int((item or {}).get("player_games") or 0),
+                "Players retained": int((item or {}).get("players") or 0),
+                "Player-game samples (retained pool)": int((item or {}).get("player_games") or 0),
             } for market, item in sorted(coverage.items())],
                 use_container_width=True, hide_index=True)
         st.caption("Counts describe the current-season training fit, not unique games or graded betting outcomes. "
-                   "Player-game samples can include the same athlete in multiple markets. "
+                   "Player coverage is the retained projection pool; the same athlete can appear in multiple markets. "
                    "Last refresh: " + str(report.get("this_season_at") or "not recorded"))
     if report.get("this_season_error"):
         st.warning("Current-season refresh issue: " + str(report.get("this_season_error")))
