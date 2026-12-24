@@ -52,3 +52,11 @@ def test_trial_checks_do_not_inflate_evidence_count():
     ]})
     out = df.candidate(r)
     assert out["evidence_checks"] == 1
+
+
+def test_best_book_price_wins_for_the_same_prop():
+    weaker = _row(0.40, 120)
+    stronger = _row(0.40, 200)
+    out = df.rank_candidates([weaker, stronger])
+    assert len(out) == 1
+    assert out[0]["odds"] == 200
