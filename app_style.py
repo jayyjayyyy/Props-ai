@@ -1717,6 +1717,28 @@ BASE_CSS = """
   }
 
 
+  /* Long secondary nav rows must scroll, not squeeze eight tool labels into unreadable pills. */
+  @media (max-width:639.98px) {
+    .st-key-nav_views [data-testid="stButtonGroup"],
+    .st-key-nav_views [data-testid="stButtonGroup"] > div {
+      display:flex !important; flex-wrap:nowrap !important; justify-content:flex-start !important;
+      gap:7px !important; overflow-x:auto !important; overflow-y:hidden !important;
+      scrollbar-width:none !important; -webkit-overflow-scrolling:touch;
+      padding:2px 2px 7px !important; mask-image:none !important; -webkit-mask-image:none !important;
+    }
+    .st-key-nav_views [data-testid="stButtonGroup"]::-webkit-scrollbar,
+    .st-key-nav_views [data-testid="stButtonGroup"] > div::-webkit-scrollbar {display:none;}
+    .st-key-nav_views button {
+      flex:0 0 auto !important; width:auto !important; min-width:max-content !important;
+      padding:6px 13px !important; min-height:42px !important;
+    }
+    .st-key-nav_views button p {font-size:.82rem !important;white-space:nowrap !important;}
+    [class*="st-key-tonight_game_search_"] input {
+      min-height:46px !important; border-radius:13px !important;
+      background:rgba(20,32,56,.72) !important; border-color:rgba(148,178,224,.28) !important;
+    }
+  }
+
   /* Slate pulse: group the live board counts into one scannable summary. */
   .bb-board-pulse {
     margin: 7px 0 18px; padding: 12px 14px 10px;
