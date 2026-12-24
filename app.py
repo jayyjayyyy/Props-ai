@@ -79,7 +79,7 @@ import freshen  # noqa: E402
 # a helper: Streamlit keeps the old module in memory after a deploy, so
 # `from logutil import redact` ahead of this line crashed the whole app when redact was
 # added to the already-loaded logutil (PR #93).
-if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "role_shift", "role_shift_shadow", "engine_intelligence", "names", "game_rules", "board_pack", "bettingpros", "system_builder"),
+if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "role_shift", "role_shift_shadow", "engine_intelligence", "price_first", "names", "game_rules", "board_pack", "bettingpros", "system_builder"),
                    changed_only=True):
     core.LOADED_AT = 0  # core copies names out of these (pack_board_rows, fmt_odds, ...): rebind them
 try:
@@ -138,6 +138,7 @@ import prop_slider  # noqa: E402
 import diamond_finder  # noqa: E402
 import role_shift  # noqa: E402
 import engine_intelligence  # noqa: E402
+import price_first  # noqa: E402
 import value_discovery  # noqa: E402
 import polymarket_combos  # noqa: E402
 import prop_chat  # noqa: E402
@@ -8573,6 +8574,47 @@ def _engine_health_data(sport):
     return (outcomes or []), (snapshots or [])
 
 
+def price_first_section(sport):
+    """Paper-only record of picks chosen on price alone (price_first.py)."""
+    st.subheader("🧪 Price-first test")
+    st.caption(f"Practice picks only, no bets. A line counts when one of your books pays "
+               f"{price_first.MIN_EV:g}% to {price_first.MAX_EV:g}% more than the other books say it is worth. "
+               "Your picks and stakes don't use this.")
+    if not SB_ON:
+        st.info("Connect the saved prediction database to track this test.")
+        return
+    try:
+        rep = price_first.report(core.price_first_rows())
+    except Exception as exc:
+        st.warning("The price-first record couldn't be read. Please try again shortly.")
+        core.log_fail("price_first_section", exc)
+        rep = None
+    if rep is not None and not rep["n"]:
+        st.info("No results yet. Picks are added as games finish and get graded.")
+    elif rep is not None:
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Practice picks", f'{rep["n"]:,}', f'{rep["games"]:,} games', delta_color="off")
+        c2.metric("Hit rate", "—" if rep["hit"] is None else f'{rep["hit"]:.1%}',
+                  None if rep["breakeven"] is None else f'needs {rep["breakeven"]:.1%} to break even',
+                  delta_color="off")
+        c3.metric("Return per bet", f'{rep["roi"]:+.1%}', f'{rep["units"]:+.1f} units', delta_color="off")
+        note = price_first.STATUS_TEXT[rep["status"]]
+        if rep["low"] is not None and rep["status"] != "early":
+            note += f' Likely range: {rep["low"]:+.1%} to {rep["high"]:+.1%} per bet.'
+        st.caption(f"All sports together, equal stakes. {note}")
+    if st.toggle(f"Show {sport} lines that qualify now", key="price_first_now"):
+        now = price_first.upcoming(boards_cached(sport, limit=8), core.BOOK_WEIGHT, signals.stale_flag)
+        if not now:
+            st.caption("Nothing qualifies on the saved boards for the next 8 games.")
+            return
+        st.dataframe([{
+            "Game": r["game"], "Pick": f'{r["selection"]} {r["side"] if r["side"] != r["selection"] else ""} '
+                                       f'{"" if r["point"] is None else r["point"]}'.replace("  ", " ").strip(),
+            "Market": r["market"], "Book": r["book"], "Price": fmt_odds(r["price"]),
+            "Edge": f'{r["ev_price"]:.1f}%'} for r in now[:50]], width="stretch", hide_index=True)
+        st.caption("Practice only. The record uses the last prices saved before each game, so this list can change.")
+
+
 def engine_health_tab(sport):
     """Transparent diagnostics; reports performance but never adjusts picks."""
     st.subheader("📊 Engine Health")
@@ -11323,6 +11365,8 @@ elif section == "💎 Diamond Finder":
 elif section == "📡 Role-Shift Radar":
     role_shift_radar_tab(sport)
 elif section == "📊 Engine Health":
+    price_first_section(sport)
+    st.divider()
     engine_health_tab(sport)
 elif section == "🧠 Shadow Trainer":
     shadow_trainer_tab(sport)
