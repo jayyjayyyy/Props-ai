@@ -8,8 +8,9 @@ closer to tip than an hour out.
 
 The simulator only re-runs when someone who matters changed since the board
 was pulled: a player ruled out or back in, a starter, or a goalie. The app
-lays the saved check over Explore, Favorites and Research. Saved boards are
-never rewritten, so grading and training still read exactly what was pulled,
+lays the saved check over Explore, Favorites and Research, and hold() keeps
+Upcoming, game pages and parlays from showing a play the news has overtaken.
+Saved boards are never rewritten, so grading and training still read exactly what was pulled,
 and a board pulled after the check always wins.
 
 Streamlit-free.
@@ -275,6 +276,82 @@ def apply(rows, entry, pulled=None):
         row["_lineup_at"] = entry.get("checked_at")
         out.append(row)
     return out
+
+
+def news_since(gv, entry):
+    """{player or team key: note} for news on this board since its odds were pulled:
+    someone with props on it ruled out or back in, or a different starting goalie.
+    A goalie named for the first time isn't a change, and neither is a deep bench
+    player nobody has a line on."""
+    was, now = material(_board_states(gv)), entry.get("material") or {}
+    names = {lc._pkey(r.get("selection")): r.get("selection")
+             for r in gv.get("rows") or [] if isinstance(r, dict)}
+    out = {}
+    for key in sorted(set(was) | set(now)):
+        a, b = was.get(key), now.get(key)
+        if key.startswith("goalie:"):
+            if a and b and a != b:
+                full = next((n for n in ((entry.get("ctx") or {}).get("probables") or {}).values()
+                             if str(n).strip().lower() == b), b.title())
+                out[key] = f"{full} now in goal"
+        elif names.get(key) and "out" in (a, b) and a != b:
+            out[key] = f"{names[key]} {'out' if b == 'out' else 'no longer listed out'}"
+    return out
+
+
+def hold(gv, entry, team_markets=()):
+    """Lay a newer check over a pulled board's Lineup gate, before it's judged.
+
+    It only ever takes a pick away. A player who's out fails, a new question mark
+    waits, and when a player with props is ruled out every other bet in that game
+    waits too: its price and chance are from before the news. Good news can't make
+    a play here either; that takes fresh odds. Changes gv's rows in memory, puts the
+    pulled gates back first (so a later check can undo this one), and returns the
+    notes from news_since().
+    """
+    rows = [r for r in gv.get("rows") or [] if isinstance(r, dict)]
+    for r in rows:
+        if "_gates_pulled" in r:
+            r["gates"], verdict = r.pop("_gates_pulled")
+            if verdict is not None:
+                r["verdict"] = verdict
+    if not isinstance(entry, dict) or not is_newer(entry, gv.get("pulled")):
+        return {}
+    news = news_since(gv, entry)
+    game = gv.get("game") or {}
+    info = (gv.get("ctx") or {}).get(gv.get("id")) or {}
+    ctx = {**(entry.get("ctx") or {}), "abbr": info.get("abbr") or {}}
+    sides = {"home_team": game.get("home_team"), "away_team": game.get("away_team")}
+    wait = "; ".join(list(news.values())[:3])
+    wait = f"{wait} since these odds. Waiting on fresh prices" if wait else ""
+    seen = {}
+    for r in rows:
+        gates = r.get("gates") if isinstance(r.get("gates"), dict) else {}
+        pair = gates.get("Lineup")
+        pulled = pair[0] if isinstance(pair, (list, tuple)) and pair else "pass"
+        bucket, label = "", ""
+        if r.get("market") not in team_markets:
+            who = (r.get("selection"), r.get("team"))
+            if who not in seen:
+                team = lc._row_team({**sides, "team": r.get("team")}, ctx)
+                seen[who] = lc.classify_player(who[0], team, ctx.get("injuries") or [],
+                                               ctx.get("lineup") or {})
+            bucket, label = seen[who]
+        new = None
+        if bucket in lc.SIT:
+            new = ("fail", "Inactive in confirmed lineup" if bucket == "scratched"
+                   else f"Listed {label or 'Out'}")
+        elif pulled == "fail":
+            if lc._pkey(r.get("selection")) in news:
+                new = ("pending", "No longer listed out. Waiting on fresh prices")
+        elif bucket == "questionable" and pulled == "pass":
+            new = ("pending", label or "Questionable")
+        elif wait and pulled == "pass":
+            new = ("pending", wait)
+        if new and pulled != new[0]:
+            r["_gates_pulled"] = (r.get("gates"), r.get("verdict"))
+            r["gates"] = {**gates, "Lineup": new}  # a new dict: rows can share one
+    return news
 
 
 def status_line(entries, total):
