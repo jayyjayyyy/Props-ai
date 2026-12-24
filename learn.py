@@ -244,11 +244,21 @@ def group_weights(rows):
     rows = list(rows or [])
     keys = []
     for i, r in enumerate(rows):
-        if not isinstance(r, dict) or not r.get("event_id"):
+        event_id = str(r.get("event_id") or "").strip() if isinstance(r, dict) else ""
+        # Blank/whitespace IDs are not evidence that two rows share a game.
+        # Keep such rows independent rather than collapsing them into one
+        # synthetic event.
+        if not isinstance(r, dict) or not event_id:
             keys.append(("row", i))
             continue
-        who = r.get("selection") if r.get("side") in OU_SIDES else ""
-        keys.append((_key(r["event_id"]), _key(r.get("market")), _key(who)))
+        sport = str(r.get("sport") or r.get("league") or "").strip().casefold()
+        market = str(r.get("market") or "").strip().casefold()
+        side = str(r.get("side") or "").strip().casefold()
+        selection = str(r.get("selection") or "").strip().casefold()
+        who = selection if side in {s.casefold() for s in OU_SIDES} else ""
+        # Event IDs are only unique within a sport; scope every group to the
+        # league to avoid cross-sport collisions in mixed training archives.
+        keys.append((sport, event_id.casefold(), market, who))
     size = defaultdict(int)
     for k in keys:
         size[k] += 1
