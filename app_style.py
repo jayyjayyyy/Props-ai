@@ -1703,6 +1703,10 @@ BASE_CSS = """
     box-shadow: 0 6px 18px rgba(37,201,141,.16);
   }
   @media (max-width: 640px) {
+    /* Keep the compact rating ring sized correctly in the final phone cascade. */
+    .tk.tk-compact .sb.rg, .tk.tk-compact .sb.rg .ring {
+      width: 72px !important; height: 72px !important;
+    }
     .mast {padding-bottom: 15px !important;}
     [data-testid="stTabs"] [data-baseweb="tab-list"] {gap: 2px; overflow-x: auto;}
     [data-testid="stTabs"] [data-baseweb="tab"] {padding-left: 10px; padding-right: 10px;}
