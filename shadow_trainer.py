@@ -1603,6 +1603,8 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
                 role_report = old_report
                 status["role_shift_shadow"] = role_report
                 status["role_shift_last_at"] = old_at
+                status["role_shift_snapshot_rows"] = old_status.get(
+                    "role_shift_snapshot_rows", 0)
                 summary["role_shift_shadow"] = {
                     "cached": True,
                     "snapshot_rows": old_status.get("role_shift_snapshot_rows", 0),
