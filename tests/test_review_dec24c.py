@@ -52,3 +52,21 @@ def test_fit_safest_split_keeps_one_eastern_night_together():
     finally:
         learn.safe_features_graded = saved
     assert learn.LAST_SAFE.get("nights") == 4      # UTC dates counted 5, splitting the last night
+
+
+def test_roster_drops_duplicate_name_when_athlete_ids_are_missing():
+    import core
+    payload = {"athletes": [
+        {"displayName": "Jordan Smith", "position": {"abbreviation": "G"}},
+        {"displayName": "Jordan Smith", "position": {"abbreviation": "F"}},
+        {"id": "9", "displayName": "Unique Player", "position": {"abbreviation": "C"}},
+    ]}
+    saved = core.get_obj
+    try:
+        core.get_obj = lambda *a, **k: (payload, None)
+        info = core.roster_info("basketball/nba", "zz-missing-id-test")
+    finally:
+        core.get_obj = saved
+    # Missing IDs cannot prove that duplicate-name entries are the same athlete.
+    assert core.pkey("Jordan Smith") not in info
+    assert info[core.pkey("Unique Player")]["id"] == "9"
