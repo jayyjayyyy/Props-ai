@@ -1580,20 +1580,58 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
         # The report is status-only: no learned adjustment is applied live.
         try:
             import role_shift_shadow
-            role_rows = role_shift_board_rows(sb, now, deadline, clock=clock)
-            role_report = role_shift_shadow.evaluate(role_rows)
-            status["role_shift_shadow"] = role_report
-            summary["role_shift_shadow"] = {
-                "snapshot_rows": len(role_rows),
-                "groups": role_report.get("groups_n", 0),
-                "evaluated_rows": role_report.get("evaluated_rows", 0),
-                "promotion_ready": sum(
-                    1 for x in role_report.get("groups", [])
-                    if x.get("promotion_gate")),
-            }
+            old_status = get_setting(STATUS_KEY)
+            if isinstance(old_status, str):
+                try:
+                    old_status = json.loads(old_status)
+                except (TypeError, ValueError):
+                    old_status = {}
+            old_status = old_status if isinstance(old_status, dict) else {}
+            old_report = old_status.get("role_shift_shadow")
+            old_at = old_status.get("role_shift_last_at")
+            cached_at = None
+            try:
+                cached_at = datetime.fromisoformat(
+                    str(old_at).replace("Z", "+00:00"))
+                if cached_at.tzinfo is None:
+                    cached_at = cached_at.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                cached_at = None
+            cache_age = now - cached_at if cached_at else None
+            if (isinstance(old_report, dict) and cache_age is not None
+                    and timedelta(0) <= cache_age < timedelta(hours=6)):
+                role_report = old_report
+                status["role_shift_shadow"] = role_report
+                status["role_shift_last_at"] = old_at
+                summary["role_shift_shadow"] = {
+                    "cached": True,
+                    "snapshot_rows": old_status.get("role_shift_snapshot_rows", 0),
+                    "groups": role_report.get("groups_n", 0),
+                    "evaluated_rows": role_report.get("evaluated_rows", 0),
+                    "promotion_ready": sum(
+                        1 for x in role_report.get("groups", [])
+                        if x.get("promotion_gate")),
+                }
+            else:
+                role_rows = role_shift_board_rows(sb, now, deadline, clock=clock)
+                role_report = role_shift_shadow.evaluate(role_rows)
+                status["role_shift_shadow"] = role_report
+                status["role_shift_last_at"] = now.isoformat()
+                status["role_shift_snapshot_rows"] = len(role_rows)
+                summary["role_shift_shadow"] = {
+                    "cached": False, "snapshot_rows": len(role_rows),
+                    "groups": role_report.get("groups_n", 0),
+                    "evaluated_rows": role_report.get("evaluated_rows", 0),
+                    "promotion_ready": sum(
+                        1 for x in role_report.get("groups", [])
+                        if x.get("promotion_gate")),
+                }
         except Exception as _role_exc:
-            status["role_shift_shadow"] = {
-                "error": str(_role_exc)[:180], "groups": []}
+            if isinstance(status.get("role_shift_shadow"), dict):
+                status["role_shift_shadow"]["last_error"] = str(_role_exc)[:180]
+            else:
+                status["role_shift_shadow"] = {
+                    "error": str(_role_exc)[:180], "groups": []}
             log(f"shadow trainer: role-shift experiment skipped ({_role_exc})")
         if summary["retrained"] or summary["shadow_made"] \
                 or summary["shadow_graded"] or summary["this_season"]:
