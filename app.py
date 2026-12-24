@@ -4507,7 +4507,6 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                         st.markdown(
                             f"- **{name}** · {pick} · {prob:.1%} model chance · "
                             f"{edge:+.1f} pp edge · {ev:+.1f}% EV / unit · {odds}")
-                            f"{ev:+.1f}% EV / unit · {odds}")
         st.caption("Open the game for the full breakdown: charts, every book's price, every line.")
         n_legs = ui_guard.int_slider(ui_prefs().get("parlay_legs"), 2, 6, 4)
         c1, c2, c3 = button_row("best_parlay", spec=[3, 3, 2])
