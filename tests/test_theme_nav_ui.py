@@ -159,3 +159,28 @@ def test_desktop_dashboard_uses_wide_canvas_without_widening_phones():
     assert "@media (max-width: 640px)" in shell
     assert ".block-container {padding-left: .72rem !important; padding-right: .72rem !important;}" in shell
 
+
+
+
+def test_tonight_matchup_search_is_presentation_only_and_has_empty_state():
+    app = _src("app.py")
+    tonight = app[app.index("def tonight_tab("):app.index("def toggle_leg(")]
+    assert 'key=f"tonight_game_search_{sport}"' in tonight
+    assert 'away_team' in tonight and 'home_team' in tonight
+    assert "best bets above still scan the full slate" in tonight
+    assert "No matchups found" in tonight
+    best = app[app.index("def best_tonight("):app.index("def toggle_leg(")]
+    assert "pool, pool_games = rows, games" in best
+
+
+def test_best_prop_search_and_verdict_filters_do_not_change_parlay_pool():
+    app = _src("app.py")
+    best = app[app.index("def best_tonight("):app.index("def toggle_leg(")]
+    assert 'key=f"best_prop_search_{sport}"' in best
+    assert 'key=f"best_prop_tier_{sport}"' in best
+    assert '["All", "PLAY", "HIGH", "Pending"]' in best
+    assert "visible_best = best" in best
+    assert "show(visible_best" in best
+    assert "filters affect this list only" in best
+    assert "auto_parlay(pool" in best
+    assert "No top-ranked props match those filters" in best
