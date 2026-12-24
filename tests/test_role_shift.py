@@ -9,7 +9,7 @@ import role_shift
 def _rows(recent, baseline, metric="minutes", player="Test Player"):
     values = list(recent) + list(baseline)
     return [
-        {"player_name": player, "player_key": player.lower().replace(" ", "_"),
+        {"player_name": player, "player_key": role_shift.player_key(player),
          "espn_event_id": str(i), "game_date": f"2026-12-{20-i:02d}",
          "played": True, "stats": {metric: value}}
         for i, value in enumerate(values)
