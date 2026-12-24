@@ -5378,12 +5378,62 @@ def _pgrst_quote(v):
     return f'"{v}"'
 
 
-def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_statuses=()):
+# How many graded rows the learners read, newest first. props_outcomes grows
+# about 4,500 rows a day (Dec 24 2026), so these are rolling windows. The
+# scheduled jobs, which price the boards, have the memory for the long one:
+# a fit on 100,000 rows peaks near 880 MB, over what the app's server allows.
+GRADED_WINDOW = 100000
+GRADED_WINDOW_APP = 50000
+
+
+def graded_window():
+    return GRADED_WINDOW if in_scheduled_job() else GRADED_WINDOW_APP
+
+
+# Saved with every graded row for the record, read back by nothing. Left out of
+# the copies held in memory (the database keeps them). A learner that starts
+# reading one must take it off this list; tests/test_graded_window.py checks.
+_UNREAD_META = frozenset((
+    "_meta_officials", "_meta_quote_at", "_meta_best_quote_at", "_meta_second_gap_pp",
+    "_meta_spread_pp", "_meta_move_velocity_pp_hr", "_meta_ev", "_meta_books",
+    "_meta_sharp_books", "_meta_books_clear", "_meta_books_need", "_meta_pair_shrunk",
+    "_meta_p_pre_move", "_meta_kalshi_fair", "_meta_cal_key"))
+
+
+def _slim_graded(rows):
+    """Graded rows with _UNREAD_META dropped and equal text shared. A row took
+    about 6 KB of memory, mostly repeated words, so 45,000 of them filled over
+    250 MB of a server that starts shedding its caches at 800."""
+    same = sys.intern
+
+    def text(v):
+        return same(v) if type(v) is str else v
+    out = []
+    for r in rows:
+        if not isinstance(r, dict):
+            out.append(r)
+            continue
+        r = {k: text(v) for k, v in r.items()}
+        bp = r.get("book_probs")
+        if isinstance(bp, dict):
+            bp = {k: text(v) for k, v in bp.items() if k not in _UNREAD_META}
+            for k in ("_meta_mates_out_keys", "_meta_opp_out_keys"):
+                if isinstance(bp.get(k), list):
+                    bp[k] = [text(v) for v in bp[k]]
+            r["book_probs"] = bp
+        out.append(r)
+    return out
+
+
+def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_statuses=(),
+           window=False, slim=None):
     """Read every row, 1000 at a time. Supabase hands back at most 1000 rows per request whatever
     limit is asked for, so a single read with a big limit silently loses the rest.
     quiet_400: a 400 (a column this database doesn't have yet) is expected, so it isn't logged as a
     failure; the caller tries again without that column. strict: raise on a failed page instead of
-    returning the rows read so far, for callers where half the rows would give a wrong answer."""
+    returning the rows read so far, for callers where half the rows would give a wrong answer.
+    window: the caller wants only the newest `cap` rows, so reaching it is normal, not a failure.
+    slim: applied to each page as it arrives, so the full-size rows are never all held at once."""
     out = []
     # Keyset paging for the graded-rows order: each page starts after the
     # last row of the one before, instead of making the database sort and
@@ -5419,6 +5469,9 @@ def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_status
             break
         if not isinstance(got, list):
             break
+        full_page = len(got) >= 1000
+        if slim is not None:
+            got = slim(got)
         seen_ids = {r.get("id") for r in out if isinstance(r, dict)}
         for r in got:
             # Offset paging under concurrent inserts shifts rows across
@@ -5429,9 +5482,9 @@ def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_status
             out.append(r)
             if isinstance(r, dict):
                 seen_ids.add(r.get("id"))
-        if len(got) < 1000:
+        if not full_page:
             break
-    if len(out) >= cap:
+    if len(out) >= cap and not window:
         # A full last page at the cap means rows may have been left behind.
         # That truncation must be visible, not silent: learning/grading on a
         # quietly-clipped record is how stale samples pass as current ones.
@@ -5456,20 +5509,18 @@ def graded_rows(select, extra=None, optional=()):
     # props_outcomes is RLS-locked like the watchlist: with an anon key (or
     # before its setup SQL) it 403/404s while props_picks reads fine. That
     # must degrade to picks-only, not log a failure on every rerun.
-    # Whole-board outcomes grow 1k-5k rows/day; the old 20k default cap
-    # would bind within weeks and quietly re-base every training window
-    # on the last ~2 weeks (and trip the failure banner every learn run).
-    # 50k newest-first is the explicit horizon until a date window is set.
-    rows = _paged("props_outcomes", params, cap=50000, quiet_400=bool(optional),
-                  quiet_statuses=(403, 404))
+    # The newest graded_window() rows on purpose: a full window is not a failed
+    # read, so it must not raise the "prices may be out of date" banner.
+    win = {"cap": graded_window(), "window": True, "slim": _slim_graded}
+    rows = _paged("props_outcomes", params, quiet_400=bool(optional),
+                  quiet_statuses=(403, 404), **win)
     if not rows and optional:
         rows = _paged("props_outcomes", {**params, "select": "pick_key," + select},
-                      cap=50000, quiet_statuses=(403, 404))
+                      quiet_statuses=(403, 404), **win)
     have = {r["pick_key"] for r in rows}
-    mine = _paged("props_picks", params, cap=50000, quiet_400=bool(optional))
+    mine = _paged("props_picks", params, quiet_400=bool(optional), **win)
     if not mine and optional:
-        mine = _paged("props_picks", {**params, "select": "pick_key," + select},
-                      cap=50000)
+        mine = _paged("props_picks", {**params, "select": "pick_key," + select}, **win)
     rows += [r for r in mine if r["pick_key"] not in have]
     # Rows saved with the books but no market anchor (null market_prob):
     # rebuild the anchor from book_probs so the learners, which all need a
@@ -5583,6 +5634,7 @@ def validation_rows():
 
 
 LINE_HIST_EVENTS = 400  # most recent graded games whose line history learning reads
+LINE_HIST_ROWS = 60000  # per 40 games (a batch held 19,000 rows on Dec 24 2026; the busiest game, 1,522)
 
 
 @cache(21600, max_entries=4, max_bytes=8*1024*1024)
@@ -5600,7 +5652,7 @@ def _line_history(events):
     for i in range(0, len(ids), 40):
         snaps = _paged_snapshots({
             "select": "event_id,market,selection,side,point,fair_prob,taken_at",
-            "event_id": f"in.({','.join(ids[i:i + 40])})"})
+            "event_id": f"in.({','.join(ids[i:i + 40])})"}, cap=LINE_HIST_ROWS)
         for s_ in snaps:
             if (s_.get("selection") or "").startswith("Kalshi|") or s_.get("fair_prob") is None:
                 continue
