@@ -104,9 +104,14 @@ def candidate(row, *, min_odds=100, max_odds=1200,
 
     quality = price_quality(row)
     model = row.get("model") if isinstance(row.get("model"), dict) else {}
-    checks = [c for c in (model.get("checks") or [])
-              if isinstance(c, dict) and not c.get("trial")
-              and _finite(c.get("prob")) is not None]
+    checks = [
+        check for check in (model.get("checks") or [])
+        if isinstance(check, dict)
+        and not check.get("trial")
+        and not str(check.get("label") or check.get("name") or "")
+                .strip().casefold().endswith("trial")
+        and canonical_prob({"model_prob": check.get("prob")}) is not None
+    ]
     market = str(row.get("market") or "Prop")
     return {
         "row": row,
