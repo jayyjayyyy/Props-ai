@@ -93,7 +93,7 @@ def test_individual_game_filters_show_counts_from_combined_cards():
     root = Path(__file__).resolve().parents[1]
     app = (root / "app.py").read_text(encoding="utf-8")
     start = app.index("def game_view(")
-    end = app.index("def night_pool(", start)
+    end = app.index("def _boards_fetch(", start)
     block = app[start:end]
     assert '"All": len(cards)' in block
     assert '"🔥 + ✅": sum(r.get("verdict") in ("PLAY", "HIGH") for r in cards)' in block
