@@ -8501,6 +8501,46 @@ def engine_health_tab(sport):
                f'{report["market_snapshot_rows"]:,} market snapshots read. '
                "Only same-player, same-market, same-side, same-line snapshots strictly before tip count toward CLV.")
 
+def role_shift_shadow_panel(sport):
+    """Show the independently graded role-feature experiment beside the radar."""
+    try:
+        raw = core.setting("shadow_trainer")
+        status = json.loads(raw) if isinstance(raw, str) else raw
+        status = status if isinstance(status, dict) else {}
+    except Exception:
+        status = {}
+    report = status.get("role_shift_shadow")
+    groups = report.get("groups", []) if isinstance(report, dict) else []
+    groups = [x for x in groups if isinstance(x, dict) and x.get("sport") == sport]
+    with st.expander("🧠 Shadow Trainer · role-feature validation", expanded=False):
+        if groups:
+            st.dataframe([{
+                "Market": x.get("market"),
+                "Role": str(x.get("direction", "")).title(),
+                "Test games": x.get("test_games", 0),
+                "Picks": x.get("test_rows", 0),
+                "Base Brier": (round(x["base_brier"], 4)
+                               if x.get("base_brier") is not None else "—"),
+                "Adjusted Brier": (round(x["adjusted_brier"], 4)
+                                   if x.get("adjusted_brier") is not None else "—"),
+                "Adjusted Log Loss": (round(x["adjusted_log_loss"], 4)
+                                      if x.get("adjusted_log_loss") is not None else "—"),
+                "Adjusted ECE": (round(x["adjusted_ece"], 4)
+                                 if x.get("adjusted_ece") is not None else "—"),
+                "Research gate": ("passed" if x.get("promotion_gate")
+                                  else "not passed"),
+            } for x in groups], use_container_width=True, hide_index=True)
+        else:
+            st.caption("Collecting timestamped pregame role snapshots · "
+                       "{} eligible snapshots · {} sport/market/direction groups. "
+                       "Each group needs 50 earlier games before later-game testing begins.".format(
+                           status.get("role_shift_snapshot_rows", 0),
+                           report.get("eligible_groups", 0) if isinstance(report, dict) else 0))
+        st.caption("The walk-forward adjustment is trained only on earlier dates, "
+                   "weighted by distinct game, capped at 3 percentage points, and checked "
+                   "against the live model and market. It never changes live probabilities.")
+
+
 def role_shift_radar_tab(sport):
     """Surface sustained opportunity changes from the existing cached game-log pull."""
     st.subheader("📡 Role-Shift Radar")
@@ -8527,6 +8567,7 @@ def role_shift_radar_tab(sport):
     c1.metric("Growing roles", up_n)
     c2.metric("Shrinking roles", down_n)
     c3.metric("Mixed signals", mixed_n)
+    role_shift_shadow_panel(sport)
     st.caption("Signals compare the last 3 games with the previous 3–8 games. "
                "At least 3 games in each window and sustained movement are required. "
                "Data is drawn from the existing league game-log cache; no odds credits or extra per-player requests.")
