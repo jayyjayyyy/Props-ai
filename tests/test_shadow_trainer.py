@@ -286,6 +286,7 @@ def test_build_status_surfaces_current_season_fit_coverage():
     }
     status = st.build_status(state, {}, [])
     nba = status["per_league"]["NBA"]
+    assert nba["this_season"] == 2027
     assert nba["this_season_games"] == 120
     assert nba["this_season_player_rows"] == 2400
     assert nba["this_season_team_markets"] == [
