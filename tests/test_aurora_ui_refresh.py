@@ -27,7 +27,7 @@ def test_navigation_has_distinct_page_view_and_sport_hierarchy():
     assert ".st-key-nav_pages" in css
     assert "overflow-x: auto !important" in css
     assert "rgba(69,229,172,.17)" in css
-    assert "min-height: 47px !important" in css
+    assert "min-height:47px !important" in css
 
 
 def test_prop_cards_and_research_cards_get_consistent_surfaces():
