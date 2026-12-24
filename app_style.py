@@ -1716,5 +1716,71 @@ BASE_CSS = """
     [data-testid="stVerticalBlockBorderWrapper"], details.pl, [data-baseweb="tab"] {transition: none !important;}
   }
 
+
+  /* Slate UX v2: clearer hierarchy, calmer surfaces, better touch/readability. */
+  .bb-slate-hero {
+    display:flex; align-items:center; justify-content:space-between; gap:18px;
+    position:relative; overflow:hidden; margin:8px 0 12px; padding:20px 22px;
+    border:1px solid rgba(16,232,160,.22); border-radius:20px;
+    background:
+      radial-gradient(85% 150% at 100% 0%, rgba(16,232,160,.13), transparent 58%),
+      linear-gradient(135deg, #111E32 0%, #0D1728 58%, #102238 100%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.035);
+  }
+  .bb-slate-copy {min-width:0; flex:1;}
+  .bb-slate-kicker {font-size:.68rem; line-height:1.3; font-weight:800; letter-spacing:.14em;
+    color:#10E8A0; margin-bottom:6px;}
+  .bb-slate-title {font-family:var(--display); font-size:2.15rem; line-height:.98;
+    font-weight:800; letter-spacing:-.015em; color:var(--chalk);}
+  .bb-slate-title span {color:#9BAAC2; font-weight:600;}
+  .bb-slate-copy p {max-width:560px; margin:8px 0 0; color:#AAB8CD;
+    font-size:.88rem; line-height:1.5;}
+  .bb-slate-stats {display:flex; flex:0 0 auto; gap:8px;}
+  .bb-slate-stats > div {min-width:92px; padding:10px 12px; border-radius:13px;
+    border:1px solid rgba(148,178,224,.16); background:rgba(4,12,24,.35); text-align:center;}
+  .bb-slate-stats b {display:block; color:#F4F8FF; font-family:var(--display);
+    font-size:1.65rem; line-height:1.05; font-weight:800; font-variant-numeric:tabular-nums;}
+  .bb-slate-stats b i {font-style:normal; color:#7E91AC; font-size:1rem;}
+  .bb-slate-stats small {display:block; margin-top:4px; color:#9BAAC2; font-size:.58rem;
+    font-weight:800; letter-spacing:.09em; white-space:nowrap;}
+  /* Improve scanning without turning every panel into a bright card. */
+  [data-testid="stSubheader"] {margin-top:1.15rem !important; margin-bottom:.5rem !important;}
+  [data-testid="stCaptionContainer"] {line-height:1.45;}
+  [data-testid="stExpander"] {border:1px solid rgba(148,178,224,.18) !important;
+    border-radius:14px !important; background:rgba(12,20,37,.58) !important;}
+  [data-testid="stExpander"] summary {padding:10px 13px !important; font-weight:650;}
+  [data-testid="stDataFrame"], [data-testid="stTable"] {border:1px solid var(--line);
+    border-radius:14px; overflow:hidden;}
+  [data-testid="stTextInput"] input, [data-testid="stNumberInput"] input,
+  [data-testid="stSelectbox"] [data-baseweb="select"] > div,
+  [data-testid="stMultiSelect"] [data-baseweb="select"] > div {
+    border-radius:11px !important; border-color:rgba(148,178,224,.25) !important;}
+  .stButton button, [data-testid="stPopover"] button, .stDownloadButton button {
+    transition:transform .14s ease, border-color .14s ease, filter .14s ease;}
+  .stButton button:hover, [data-testid="stPopover"] button:hover,
+  .stDownloadButton button:hover {border-color:rgba(16,232,160,.5) !important; filter:brightness(1.06);}
+  .stButton button:active {transform:translateY(1px);}
+  [data-testid="stMetric"] {background:rgba(20,32,56,.52); border:1px solid var(--line);
+    border-radius:14px; padding:12px 14px;}
+  [data-testid="stMetricLabel"] {color:var(--fog) !important; font-size:.78rem !important;}
+  [data-testid="stMetricValue"] {font-family:var(--display) !important; font-weight:800;
+    font-variant-numeric:tabular-nums;}
+  @media (max-width: 639.98px) {
+    .bb-slate-hero {align-items:stretch; flex-direction:column; gap:13px; margin:6px 0 10px;
+      padding:15px 15px 13px; border-radius:16px;}
+    .bb-slate-title {font-size:1.85rem;}
+    .bb-slate-copy p {font-size:.8rem; line-height:1.42; margin-top:6px;}
+    .bb-slate-stats {display:grid; grid-template-columns:1fr 1fr; gap:7px;}
+    .bb-slate-stats > div {min-width:0; padding:8px 9px; text-align:left;}
+    .bb-slate-stats b {font-size:1.35rem;}
+    .bb-slate-stats small {font-size:.56rem;}
+    [data-testid="stExpander"] summary {padding:9px 10px !important;}
+    [data-testid="stMetric"] {padding:9px 10px;}
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .stButton button, [data-testid="stPopover"] button, .stDownloadButton button {transition:none;}
+    .stButton button:active {transform:none;}
+  }
+
 </style>
 """
