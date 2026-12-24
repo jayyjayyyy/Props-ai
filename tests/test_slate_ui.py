@@ -53,3 +53,29 @@ def test_slate_filter_handles_missing_and_malformed_status_rows():
                       "props": object()}}, show="All")
     assert len(rows) == 1
     assert rows[0][2:] == (0, 0, 0)
+
+
+
+def test_tonight_ui_wires_search_filter_sort_and_stable_game_actions():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    app = (root / "app.py").read_text(encoding="utf-8")
+    block = app[app.index("def clear_slate_filters"):app.index("def toggle_leg")]
+    assert "slate_ui.filter_games(" in block
+    assert "Find a team" in block and "Sort games" in block
+    assert "list(slate_ui.FILTERS)" in block
+    assert "required=True" in block
+    assert "on_click=clear_slate_filters" in block
+    assert 'key=f"g_{sport}_{g[\'id\']}"' in block
+    assert "View props" in block
+    assert "core.combine_cards" in block  # existing board only; no new odds pull
+
+
+def test_tonight_filter_surface_is_responsive_and_keeps_touch_targets():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "app_style.py").read_text(encoding="utf-8")
+    assert ".st-key-slate_controls" in css
+    assert ".slate-resultbar" in css
+    assert "@media (max-width: 640px)" in css
+    assert "min-height: 42px" in css
