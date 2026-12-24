@@ -4137,7 +4137,8 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
             import role_shift as _role_shift
             _role_rows = _role_model._dvp_rows(sport)
             r["role_shift_feature"] = _role_shift.feature_for_pick(
-                _role_rows, sport, r.get("selection"), r.get("commence_time"))
+                _role_rows, sport, r.get("selection"), r.get("commence_time"),
+                r.get("market"))
     except Exception as _exc:
         r["role_shift_feature"] = None
         log_fail("role-shift feature", _exc, optional=True)
