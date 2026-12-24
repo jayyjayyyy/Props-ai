@@ -148,6 +148,18 @@ def test_promotion_requires_one_candidate_to_beat_both_baselines():
     assert gate["qualifying_models"] == ["challenger"]
 
 
+def test_event_grouping_never_uses_kickoff_time_alone():
+    a = {"league": "NBA", "commence_time": "2026-12-23T19:00:00Z"}
+    b = {"league": "NBA", "commence_time": "2026-12-23T19:00:00Z"}
+    assert hb._event_key(a, 10) != hb._event_key(b, 11)
+    # Same matchup and absolute instant remain one event despite offset spelling.
+    c = {"league": "NBA", "commence_time": "2026-12-23T14:00:00-05:00",
+         "matchup": "Boston Celtics @ New York Knicks"}
+    d = {"league": "NBA", "commence_time": "2026-12-23T19:00:00Z",
+         "matchup": "  BOSTON CELTICS @ NEW YORK KNICKS "}
+    assert hb._event_key(c, 12) == hb._event_key(d, 13)
+
+
 def test_timestamp_offsets_are_sorted_and_leakage_checked_as_instants():
     rows = [
         {"league": "NBA", "commence_time": "2026-12-23T15:00:00-05:00",
