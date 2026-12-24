@@ -174,3 +174,16 @@ def test_command_center_header_has_brand_sport_and_active_view():
     assert "grid-template-columns" in shell
     assert "@media (max-width:639.98px)" in shell
     assert ".bb-brand-mark" in shell and ".bb-menu-open" in shell
+
+
+
+def test_tonight_board_pulse_explains_saved_board_counts_and_line_adjustment():
+    app = _src("app.py")
+    digest = app[app.index("def tonight_digest("):app.index("def tonight_tab(")]
+    assert "bb-board-pulse" in digest and "SLATE PULSE" in digest
+    assert "rejudged saved odds" in digest.lower()
+    best = app[app.index("def best_tonight("):app.index("def toggle_leg(")]
+    assert "Adjust a card's line" in best
+    assert "full evidence" in best
+    css = _src("app_style.py")
+    assert ".bb-pulse-head" in css and ".bb-board-pulse .status-strip" in css
