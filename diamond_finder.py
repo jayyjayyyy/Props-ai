@@ -129,6 +129,11 @@ def candidate(row, *, min_odds=100, max_odds=1200,
     }
 
 
+def _identity_text(value):
+    """Normalize harmless case/whitespace differences in prop identity."""
+    return " ".join(str(value or "").casefold().split())
+
+
 def _event_identity(row, index):
     """Return a sport-scoped event key without merging unrelated slate games."""
     sport = str(row.get("sport") or row.get("league") or "?").strip().casefold()
@@ -162,11 +167,10 @@ def rank_candidates(rows, sort_by="value", **thresholds):
         r = item["row"]
         # Feed casing/whitespace differences should not create duplicate
         # cards for the same exact selection. Keep the displayed source row.
-        normalize = lambda value: " ".join(str(value or "").casefold().split())
         key = (_event_identity(r, row_index),
-               normalize(r.get("selection") or r.get("player")),
-               normalize(r.get("market")),
-               normalize(r.get("side")),
+               _identity_text(r.get("selection") or r.get("player")),
+               _identity_text(r.get("market")),
+               _identity_text(r.get("side")),
                _finite(r.get("point")))
         prior = best.get(key)
         if prior is None or (item["ev_pct"], item["edge_pp"]) > (
