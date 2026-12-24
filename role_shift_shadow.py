@@ -114,24 +114,15 @@ def evaluate(rows, *, min_train_games=MIN_TRAIN_GAMES,
         by_day = defaultdict(list)
         for item in items:
             by_day[item["day"]].append(item)
-        train = []
+        train_events = {}
+        train_residual_total = 0.0
         scored = []
         adjustments = []
         for day in sorted(by_day):
             day_rows = by_day[day]
-            train_games = len({r["event"] for r in train})
+            train_games = len(train_events)
             if train_games >= min_train_games:
-                # Give each game equal weight even when the board has
-                # many alternate lines for that event.
-                by_event = defaultdict(list)
-                for prior in train:
-                    by_event[prior["event"]].append(
-                        prior["outcome"] - prior["base"])
-                game_residuals = [
-                    sum(values) / len(values) for values in by_event.values()
-                    if values]
-                residual = (sum(game_residuals) / len(game_residuals)
-                            if game_residuals else 0.0)
+                residual = train_residual_total / train_games
                 shrink = train_games / (train_games + max(1.0, shrink_games))
                 adjustment = max(-max_adjustment,
                                  min(max_adjustment, residual * shrink))
@@ -142,7 +133,21 @@ def evaluate(rows, *, min_train_games=MIN_TRAIN_GAMES,
                     adjustments.append(adjustment)
             # All events on the same calendar day enter training together,
             # so a later game that day can never train an earlier one.
-            train.extend(day_rows)
+            # Each event contributes one mean residual regardless of how
+            # many alternate prop lines were graded for it.
+            day_events = defaultdict(list)
+            for row in day_rows:
+                day_events[row["event"]].append(row["outcome"] - row["base"])
+            for event, residuals in day_events.items():
+                event_mean = sum(residuals) / len(residuals)
+                previous = train_events.get(event)
+                if previous is None:
+                    train_events[event] = event_mean
+                    train_residual_total += event_mean
+                else:
+                    train_events[event] = (
+                        previous * 0.0 + event_mean)
+                    train_residual_total += event_mean - previous
 
         if not scored:
             continue
