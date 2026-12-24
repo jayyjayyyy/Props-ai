@@ -7,7 +7,7 @@ A candidate is not a recommendation or a guarantee; stale quotes remain labeled.
 """
 import math
 
-from pricing import canonical_prob, decimal, implied, valid_american, fmt_odds
+from pricing import canonical_prob, decimal, implied, valid_american, fmt_odds, instant
 
 
 DEFAULTS = {
@@ -28,6 +28,49 @@ def _finite(value):
     except (TypeError, ValueError):
         return None
     return out if math.isfinite(out) else None
+
+
+def price_quality(row):
+    """Explain market/quote reliability without hiding a positive-EV candidate.
+
+    These are verification flags, not extra probability inputs or hard gates.
+    A stale or fragmented price can still be a real opportunity, but the user
+    should verify the exact book and price before treating the displayed EV
+    as executable.
+    """
+    if not isinstance(row, dict):
+        return {"warnings": [], "quality": "Unknown", "quote_lag_min": None}
+    warnings = []
+    best = instant(row.get("best_quote_at"))
+    fresh = instant(row.get("_quote_at") if row.get("_quote_at") is not None
+                    else row.get("quote_at"))
+    lag = (max(0.0, (fresh - best).total_seconds() / 60.0)
+           if best is not None and fresh is not None else None)
+    if lag is not None and lag >= 30:
+        warnings.append(f"Best quote is {lag:.0f} minutes behind the freshest quote")
+    agreement = str(row.get("agreement") or "").strip().lower()
+    if agreement == "low":
+        warnings.append("Books show low agreement")
+    try:
+        spread = float(row.get("spread_pp"))
+    except (TypeError, ValueError):
+        spread = None
+    if spread is not None and math.isfinite(spread) and spread >= 8:
+        warnings.append(f"Wide book spread ({spread:.1f}pp)")
+    try:
+        gap = float(row.get("second_gap_pp"))
+    except (TypeError, ValueError):
+        gap = None
+    if gap is not None and math.isfinite(gap) and gap >= 4:
+        warnings.append(f"Best price is an outlier ({gap:.1f}pp from the next book)")
+    if warnings:
+        quality = "Verify price"
+    elif agreement in ("high", "medium") and spread is not None and spread < 4:
+        quality = "Consistent market"
+    else:
+        quality = "Limited market confirmation"
+    return {"warnings": warnings, "quality": quality,
+            "quote_lag_min": None if lag is None else round(lag, 1)}
 
 
 def candidate(row, *, min_odds=100, max_odds=1200,
@@ -59,6 +102,7 @@ def candidate(row, *, min_odds=100, max_odds=1200,
     if edge_pp < min_edge_pp or ev_pct < min_ev_pct:
         return None
 
+    quality = price_quality(row)
     model = row.get("model") if isinstance(row.get("model"), dict) else {}
     checks = [c for c in (model.get("checks") or [])
               if isinstance(c, dict) and not c.get("trial")
@@ -74,6 +118,9 @@ def candidate(row, *, min_odds=100, max_odds=1200,
         "odds_label": fmt_odds(odds),
         "market": market,
         "evidence_checks": len(checks),
+        "price_quality": quality["quality"],
+        "price_warnings": quality["warnings"],
+        "quote_lag_min": quality["quote_lag_min"],
         "tier": "Higher modeled edge" if edge_pp >= 4.0 and ev_pct >= 6.0
                 else "Research candidate",
         "reason": (f"Model estimate is {edge_pp:.1f} percentage points above "
@@ -109,4 +156,11 @@ def explain(candidate_row):
     """Short, factual explanation for a surfaced candidate."""
     if not isinstance(candidate_row, dict):
         return ""
-    return str(candidate_row.get("reason") or "")
+    lines = [str(candidate_row.get("reason") or "")]
+    quality = str(candidate_row.get("price_quality") or "")
+    if quality:
+        lines.append(f"Price quality: {quality.lower()}.")
+    warnings = candidate_row.get("price_warnings")
+    if isinstance(warnings, list):
+        lines.extend(str(w) for w in warnings if w)
+    return " ".join(line for line in lines if line)
