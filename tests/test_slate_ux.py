@@ -15,15 +15,14 @@ def test_tonight_slate_overview_uses_real_slate_and_cached_board_counts():
     assert "len(games)" in header
     assert "boards.get(g.get(\"id\"))" in header
     assert "pulled" in header
-    assert "_esc(date_label.upper())" in header
-    assert "_esc(sport_label)" in header
-    assert "every priced prop" in header
+    assert "ui_board.slate_head_html(" in header
+    assert "every game has prices" in header and "no prices yet" in header
 
 
 def test_tonight_overview_is_rendered_after_rejudge_before_ranked_picks():
     app = _src("app.py")
     tonight = app[app.index("def tonight_tab"):app.index("\ndef toggle_leg")]
-    assert tonight.index("boards[g[\"id\"]] = rejudge") < tonight.index(
+    assert tonight.index("boards[g[\"id\"]] = judged") < tonight.index(
         "tonight_slate_header(sport, day, games, boards)")
     assert tonight.index("tonight_slate_header(sport, day, games, boards)") < tonight.index(
         "tonight_digest(boards")

@@ -253,7 +253,7 @@ def test_card_actions_primary_plus_more_with_lazy_share():
     app = _src("app.py")
     show = app[app.index("def show(picks"):app.index("def links_html")]
     assert ".columns(3)" in show and "btnrow_" in show   # one keyed row of 3
-    assert '"⋯ More"' in show and "_watch_form" in show
+    assert 'st.popover("More"' in show and "_watch_form" in show
     assert "lazy=True" in show and "copy_text" in show
     assert "watch_button(r" not in show                    # no nested popovers
     share = app[app.index("def share_button"):app.index("def show(picks")]

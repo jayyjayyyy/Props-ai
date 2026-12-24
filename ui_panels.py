@@ -240,7 +240,7 @@ def price_line(r):
     if kalshi_quote(r):
         return ""
     odds, book = r.get("best odds") or "", r.get("book") or ""
-    return f"<b>{_esc(odds)}</b> at {_esc(book)}" if book else f"<b>{_esc(odds)}</b>"
+    return f"<b>{_esc(odds)}</b> at {_esc(book_name(book))}" if book else f"<b>{_esc(odds)}</b>"
 
 
 def _option_label(r, o):
@@ -263,7 +263,7 @@ def _option_price(o):
     price = ui_guard.finite(o.get("price"), None)
     if price is not None and abs(price) >= 100 and o.get("book"):
         p = int(price)
-        return f"{o['book']} {'+' if p > 0 else ''}{p}"
+        return f"{book_name(o['book'])} {'+' if p > 0 else ''}{p}"
     kq = kalshi_quote(o)
     if kq:
         return f"Kalshi {kq['ask_cents']}¢"
@@ -307,7 +307,7 @@ def options_html(r, limit=3):
             more_books, others = len(others) - 3, others[:3]
         if others:
             line += ('<span class="opt-books"> · also '
-                     + " · ".join(f"{_esc(b['book'])} "
+                     + " · ".join(f"{_esc(book_name(b['book']))} "
                                   f"{'+' if int(float(b['price'])) > 0 else ''}"
                                   f"{int(float(b['price']))}"
                                   for b in others)
@@ -351,6 +351,7 @@ def price_vs(r):
     return f"{str(k.get('action') or 'YES').upper()} {k['ask_cents']}¢"
 
 
+from ui_board import book_name
 from signals import effective_verdict  # noqa: F401  (leaf home; cards/digest/rank agree)
 
 

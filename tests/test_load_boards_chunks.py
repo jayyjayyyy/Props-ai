@@ -24,8 +24,8 @@ def _run(n, bad=(), heavy_chunks=False, strict=False):
 
     def fake_sb(method, table, params=None, json=None, prefer=None):
         assert method == "GET" and table == "props_board"
-        if params["select"] == "event_id":
-            return [{"event_id": e} for e in ids]
+        if params["select"] == "event_id,pulled_at":
+            return [{"event_id": e, "pulled_at": START} for e in ids]
         want = params["event_id"][len("in.("):-1].split(",")
         reads.append(want)
         if (heavy_chunks and len(want) > 1) or any(e in bad for e in want):
@@ -98,8 +98,8 @@ def test_transient_single_board_failure_retries_once():
     calls = {"e1": 0}
 
     def fake_sb(method, table, params=None, json=None, prefer=None):
-        if params["select"] == "event_id":
-            return [{"event_id": e} for e in ids]
+        if params["select"] == "event_id,pulled_at":
+            return [{"event_id": e, "pulled_at": START} for e in ids]
         want = params["event_id"][len("in.("):-1].split(",")
         if len(want) > 1:
             raise RuntimeError("chunk timeout")

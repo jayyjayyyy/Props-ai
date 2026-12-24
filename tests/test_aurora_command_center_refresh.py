@@ -26,7 +26,7 @@ def test_slate_pulse_and_best_prop_guidance_are_presentation_only():
     app = _source("app.py")
     digest = app[app.index("def tonight_digest("):app.index("def tonight_slate_header(")]
     assert "bb-board-pulse" in digest
-    assert "SLATE PULSE" in digest
+    assert "signals.digest_counts(cards)" in digest
     best = app[app.index("def best_tonight("):app.index("def toggle_leg(")]
     assert "Ranked across the full saved slate" in best
     assert "visible_best = best" in best

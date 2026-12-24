@@ -17,6 +17,9 @@ import html
 import random
 from datetime import datetime, timedelta, timezone
 
+from signals import effective_verdict
+from ui_board import book_name
+
 
 def esc(value):
     return html.escape("" if value is None else str(value), quote=True)
@@ -1637,7 +1640,7 @@ def _card_text(card):
     return {
         "who": _player(row),
         "odds": fmt_odds(row.get("price")) or str(row.get("best odds") or ""),
-        "book": str(row.get("book") or ""),
+        "book": book_name(row.get("book")),
         "line": fmt_line(row.get("point")),
         "side": str(row.get("side") or "Over"),
         "market": str(row.get("market") or "Prop"),
@@ -1789,9 +1792,12 @@ def hero_html(card):
     if states:
         checks = (f'<div class="chk"><span>Checks passed</span><b>{passed} / 5</b></div>'
                   f'{gate_segs_html(row, labels=True)}')
+    # The best grade on a weak night is still not a bet, so it says so.
+    label = ("Top pick, all 5 checks pass" if full else
+             "Top graded pick" if effective_verdict(row) == "PLAY" else "Top graded pick, not a play")
     return (
         f'<article class="pm-card pm-hero"><div class="top">'
-        f'<span>{"Top pick, all 5 checks pass" if full else "Top graded pick"}</span>'
+        f'<span>{label}</span>'
         f'<span class="badge {grade_class(card["grade"])}" title="Matchup grade">{esc(card["grade"])}</span></div>'
         f'{_teams_html(row, middle)}{pills_html(row)}'
         f'<div class="bet">{_card_ring(card, 76)}<div class="box"><div><b>{esc(t["side"])} {esc(t["line"])}</b>'
@@ -1834,7 +1840,7 @@ def breakeven(row):
     p = implied_prob(price)
     if p is None or not 0 < p < 1:
         return None, ""
-    book = str(row.get("book") or "the book")
+    book = book_name(row.get("book")) or "the book"
     return p * 100.0, (f"At {fmt_odds(price)} on {book}, this pick needs to hit "
                        f"{p * 100:.0f}% to break even.")
 
@@ -2236,7 +2242,7 @@ def research_head(row, line, window_hit, grade=None):
              ("Projected", "" if proj is None else f"{proj:g}", "")]
     if posted:
         tiles += [_ev_tile(_num(row.get("ev"))),
-                  (str(row.get("book") or "Price"), odds, "gold")]
+                  (book_name(row.get("book")) or "Price", odds, "gold")]
     return (
         f'<section class="pm-card pm-hero pm-rhead"><header><i class="face">{esc(initials)}</i>'
         f'<div class="t"><h2>{esc(who)}</h2><div class="sub">{esc(sub)}</div></div>{big}</header>'
@@ -3138,29 +3144,6 @@ def sample_bets():
     return out
 
 
-THEME_CSS = """
-:root {
-  --night: #070B14;
-  --rink: #0C1425;
-  --rink2: #142038;
-  --chalk: #F4F8FF;
-  --fog: #9BAAC2;
-  --hit: #10E8A0;
-  --miss: #FF4D6A;
-  --heat: #FFD166;
-  --gold: #FFB830;
-  --line: rgba(148, 178, 224, .22);
-}
-[data-testid="stAppViewContainer"] {
-  background:
-    radial-gradient(75% 28% at 50% -6%, rgba(16, 232, 160, 0.11), transparent 65%),
-    radial-gradient(45% 22% at 85% 4%, rgba(56, 189, 248, 0.07), transparent 60%),
-    #070B14;
-}
-[data-testid="stHeader"], [data-testid="stSidebar"] {background: #070B14;}
-"""
-
-
 CSS = """
 .pm {color: #F4F8FF; font-family: "DM Sans", "Barlow", system-ui, sans-serif;
   font-variant-numeric: tabular-nums; border-top: none !important;}
@@ -3402,14 +3385,6 @@ CSS = """
 .st-key-pm_filters [data-testid="stWidgetLabel"] {padding: 0 !important; margin: 0 !important;}
 .st-key-pm_filters [data-testid="stWidgetLabel"] p {font-size: 12px !important; color: #9BAAC2 !important; margin: 0 !important;}
 .st-key-pm_filters [data-testid="stElementContainer"] {margin-bottom: -6px;}
-[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[aria-checked="true"],
-[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[aria-pressed="true"],
-[data-testid="stMain"]:has(.pm) .stButton button[kind="primary"] {
-  background: linear-gradient(90deg, #10E8A0, #00D4B8) !important;
-  border-color: transparent !important;
-  box-shadow: 0 0 14px rgba(16, 232, 160, 0.28) !important;}
-[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[aria-checked="true"] p,
-[data-testid="stMain"]:has(.pm) .stButton button[kind="primary"] p {color: #031A12 !important;}
 [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stHorizontalBlock"] {
   flex-direction: row !important; flex-wrap: nowrap !important; gap: 8px !important;
   align-items: center !important; justify-content: flex-start !important;
@@ -3606,22 +3581,10 @@ a.pm-link {display: block; text-align: center; margin: 8px 0 12px; padding: 10px
 # smoothly on a phone.
 GLASS_CSS = """
 /* ---- glass restyle ---- */
-[data-testid="stAppViewContainer"]:has(.pm) {
-  --g-hero: radial-gradient(130% 60% at 25% 0%, rgba(170,248,255,.24), rgba(170,248,255,0) 65%), linear-gradient(180deg, #0F3A48, #071C27);
-  --g-card: radial-gradient(120% 60% at 25% 0%, rgba(160,200,255,.13), rgba(160,200,255,0) 65%), linear-gradient(180deg, #13233B, #0A1322);
-  --g-well: linear-gradient(180deg, rgba(2,10,18,.62), rgba(2,10,18,.36));
-  --g-key: linear-gradient(180deg, rgba(150,190,235,.24) 0%, rgba(110,150,200,.11) 50%, rgba(110,150,200,.05) 51%, rgba(110,150,200,.12) 100%);
-  --g-on: linear-gradient(180deg, #2F86A0, #14485F 52%, #1A5A73);
-  --g-go: linear-gradient(180deg, #B4FCE0 0%, #5CEDB9 46%, #2FD49B 54%, #45E5AC 100%);
-  --g-seg: linear-gradient(180deg, #A9FBDA 0%, #4BE7B0 45%, #25BD89 100%);
-  --g-dim: #B1C3D9; --g-mint: #5CEDB9; --g-red: #FF9AA2; --g-gold: #FFCB5C;
-  background:
-    radial-gradient(520px 340px at 85% -40px, rgba(56,213,240,.18), rgba(56,213,240,0) 70%),
-    radial-gradient(460px 420px at -10% 420px, rgba(69,229,172,.11), rgba(69,229,172,0) 70%),
-    #050912 !important;}
+/* The --g-* values come from ui_board.SKIN_CSS. */
 .pm-card, .pm-block, .pm-chart, .pm-empty, .pm-note, .pm-lineup, .pm-combo, .pm-kpis .kpi {
-  background: var(--g-card); border: 1px solid #2B4163; border-radius: 18px;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 10px 24px rgba(0,0,0,.4);}
+  background: var(--g-card); border: 1px solid var(--g-edge); border-radius: 18px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.2);}
 .pm-empty {border-style: dashed;}
 .pm-block, .pm-chart {padding: 14px; margin: 10px 0;}
 .pm-block h3 {font-size: 17px; letter-spacing: 0; text-transform: none; color: #F4F8FF; padding: 0 !important;
@@ -3637,7 +3600,7 @@ GLASS_CSS = """
 /* grade badge: solid gloss for A, tinted glass below it */
 .badge, .pm-badge-lg {box-shadow: inset 0 1px 0 rgba(255,255,255,.3) !important;}
 .badge.ga, .pm-badge-lg.ga {background: var(--g-seg); color: #04130D; border-color: transparent;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 0 10px rgba(69,229,172,.35) !important;}
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.6) !important;}
 
 /* stat tiles */
 .pm-tiles {display: grid; grid-template-columns: repeat(auto-fit, minmax(68px, 1fr)); gap: 8px 2px; text-align: center;
@@ -3655,19 +3618,18 @@ GLASS_CSS = """
 .pm-segs i.no {background: transparent; border: 1.5px solid #F27782;}
 .pm-segs.big, .pm-block .pm-segs {width: 100%; gap: 5px;}
 .pm-segs.big i, .pm-block .pm-segs i {height: 12px; border-radius: 4px;}
-.pm-segs.big i.ok, .pm-block .pm-segs i.ok {box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 0 9px rgba(69,229,172,.35);}
+.pm-segs.big i.ok, .pm-block .pm-segs i.ok {box-shadow: inset 0 1px 0 rgba(255,255,255,.6);}
 .pm-segs small {display: block; margin-top: 5px; font-size: 12px; text-align: center; color: var(--g-dim);}
 .pm-block .pm-segs {margin-bottom: 10px;}
 
 /* ring */
 .pm-ring {position: relative; flex: none;}
-.pm-ring svg {width: 100%; height: 100%; display: block; filter: drop-shadow(0 0 5px rgba(69,229,172,.35));}
+.pm-ring svg {width: 100%; height: 100%; display: block;}
 .pm-ring circle {fill: none; stroke-width: 5.5;}
 .pm-ring .t {stroke: #22364F; fill: rgba(2,10,18,.4);} .pm-ring .v {stroke: #5CEDB9; stroke-linecap: round;}
 .pm-ring > div {position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.05;}
 .pm-ring b {font-size: 15px; color: #F4F8FF;} .pm-ring small {font-size: 11px;}
 .pm-hero .pm-ring .v {stroke: #4FDDF3;} .pm-hero .pm-ring b {font-size: 19px;} .pm-hero .pm-ring small {font-size: 12px;}
-.pm-hero .pm-ring svg {filter: drop-shadow(0 0 7px rgba(56,213,240,.5));}
 
 /* compact board row */
 .pm-card.pm-row {display: grid; grid-template-columns: minmax(0, 1fr) auto 62px; gap: 4px 12px; align-items: center;
@@ -3715,7 +3677,7 @@ GLASS_CSS = """
 
 /* featured pick and the Research header */
 .pm-card.pm-hero {background: var(--g-hero); border-color: #2A97A0; border-radius: 22px; padding: 16px; display: flex; flex-direction: column; gap: 13px;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.38), 0 16px 36px rgba(0,0,0,.45), 0 0 32px rgba(40,200,205,.2);}
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.38), 0 14px 30px rgba(0,0,0,.42);}
 .pm-hero .top {display: flex; justify-content: space-between; align-items: center; color: #7BEBF6; font-weight: 700; font-size: 14px;}
 .pm-hero .top .badge {font-size: 16px; padding: 3px 10px;}
 .pm-vs {display: grid; grid-template-columns: 70px minmax(0, 1fr) 70px; align-items: center; gap: 4px;}
@@ -3767,29 +3729,7 @@ GLASS_CSS = """
 .pm-metrics small, .pm-prices small, .pm-kx-break small {font-size: 12px; letter-spacing: 0; text-transform: none; color: var(--g-dim);}
 .pm-parts small, .pm-line-move p, .pm-line-move-grid span, .pm-line-move-grid small, .pm-line-move > small {color: var(--g-dim); font-size: 12px;}
 
-/* Streamlit controls on these pages */
-[data-testid="stMain"]:has(.pm) .stButton button, [data-testid="stMain"]:has(.pm) [data-testid="stPopoverButton"] {
-  background: var(--g-key) !important; border: 1px solid #48658A !important; border-radius: 15px !important;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.26) !important;}
-[data-testid="stMain"]:has(.pm) .stButton button p, [data-testid="stMain"]:has(.pm) [data-testid="stPopoverButton"] p {color: #F4F8FF !important; font-weight: 600 !important;}
-[data-testid="stMain"]:has(.pm) .stButton button[kind="primary"] {
-  background: var(--g-go) !important; border-color: transparent !important;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.75), 0 6px 18px rgba(69,229,172,.24) !important;}
-[data-testid="stMain"]:has(.pm) .stButton button[kind="primary"] p {color: #04130D !important; font-weight: 700 !important;}
-[data-testid="stMain"]:has(.pm) .stButton button:disabled {opacity: .5;}
-[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button {
-  background: var(--g-key) !important; border: 1px solid #344D70 !important; border-radius: 22px !important; min-height: 40px !important;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.22) !important;}
-[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button p {color: #D3DFEE !important;}
-[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[aria-checked="true"],
-[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[aria-pressed="true"],
-[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[data-selected="true"],
-[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[kind$="Active"] {
-  background: var(--g-on) !important; border-color: #5FDDF0 !important; box-shadow: inset 0 1px 0 rgba(255,255,255,.4) !important;}
-[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[aria-checked="true"] p,
-[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[aria-pressed="true"] p,
-[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[data-selected="true"] p,
-[data-testid="stMain"]:has(.pm) [data-testid="stButtonGroup"] button[kind$="Active"] p {color: #FFFFFF !important; font-weight: 700 !important;}
+/* Streamlit controls: ui_board.SKIN_CSS. A row's cover button stays invisible. */
 [data-testid="stMain"]:has(.pm) [class*="st-key-pmrow_"] .stButton button {background: transparent !important; border: 0 !important; box-shadow: none !important;}
 
 /* line stepper: minus, big line, plus on one row */

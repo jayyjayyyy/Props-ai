@@ -114,8 +114,8 @@ def _fake_board_db(stored_rows):
 
     def fake_sb(method, table, params=None, json=None, prefer=None):
         if method == "GET" and table == "props_board" \
-                and params.get("select") == "event_id":
-            return [{"event_id": "abc123"}]
+                and params.get("select") == "event_id,pulled_at":
+            return [{"event_id": "abc123", "pulled_at": start}]
         if method == "GET" and table == "props_board" \
                 and "rows" in (params.get("select") or ""):
             return [board]
