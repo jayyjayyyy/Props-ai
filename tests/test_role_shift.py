@@ -159,3 +159,46 @@ def test_date_only_game_logs_are_not_accepted_as_proven_pregame_data():
     rows = [dict(r, game_date=r["game_date"][:10]) for r in rows]
     assert role_shift.feature_for_pick(
         rows, "NBA", "Test Player", "2026-12-23T23:00:00Z") is None
+
+
+
+def test_role_feature_is_market_specific_for_nfl_opportunity():
+    rows = []
+    usage = [(8, 1), (9, 1), (8, 1),
+             (3, 6), (3, 7), (2, 6), (3, 6), (2, 7), (3, 6)]
+    for i, (targets, carries) in enumerate(usage):
+        rows.append({
+            "player_name": "Receiver",
+            "player_key": role_shift.player_key("Receiver"),
+            "espn_event_id": str(i),
+            "game_date": f"2026-12-{20-i:02d}T12:00:00Z",
+            "played": True,
+            "stats": {"targets": targets, "rushingAttempts": carries},
+        })
+    target = "2026-12-23T23:00:00Z"
+    receiving = role_shift.feature_for_pick(rows, "NFL", "Receiver", target, "Rec Yds")
+    rushing = role_shift.feature_for_pick(rows, "NFL", "Receiver", target, "Rush Yds")
+    combo = role_shift.feature_for_pick(rows, "NFL", "Receiver", target, "Rush+Rec Yds")
+    assert receiving["direction"] == "up"
+    assert rushing["direction"] == "down"
+    assert combo["direction"] == "mixed"
+
+
+def test_role_feature_uses_market_relevant_nba_metrics():
+    rows = []
+    usage = [(36, 8), (35, 8), (37, 9),
+             (28, 13), (29, 14), (27, 12),
+             (30, 13), (28, 12), (29, 14)]
+    for i, (minutes, attempts) in enumerate(usage):
+        rows.append({
+            "player_name": "Guard", "player_key": role_shift.player_key("Guard"),
+            "espn_event_id": str(i),
+            "game_date": f"2026-12-{20-i:02d}T12:00:00Z",
+            "played": True,
+            "stats": {"minutes": minutes, "fieldGoalsAttempted": attempts},
+        })
+    target = "2026-12-23T23:00:00Z"
+    points = role_shift.feature_for_pick(rows, "NBA", "Guard", target, "Points")
+    rebounds = role_shift.feature_for_pick(rows, "NBA", "Guard", target, "Rebounds")
+    assert points["direction"] == "mixed"
+    assert rebounds["direction"] == "up"
