@@ -25,6 +25,7 @@ def main():
           "graded tickets:", core.grade_tickets())
     g, n = core.grade_boards(40)
     print("graded boards:", g, "games,", n, "bets saved for learning")
+    print("rechecked for stat corrections:", "%d games, %d grades changed" % core.recheck_grades())
     print("old graded boards trimmed:", core.trim_graded_boards())
     try:
         import sim_cal
