@@ -54,6 +54,14 @@ BOARD_WINDOW_H = 14
 # PULL_WATCH_ONLY to "none" to pull every college game again.
 WATCH_ONLY = {s.strip() for s in env("PULL_WATCH_ONLY", "NCAAB,NCAAF").split(",")
               if s.strip() and s.strip().lower() != "none"}
+def news_due(event_id, age_min, mins_to_start, news):
+    """This board is due because injury news broke after it was pulled (news_repull)."""
+    if not news:
+        return False
+    import news_repull
+    return news_repull.due(event_id, age_min, mins_to_start, news)
+
+
 def _env_int(k, d, lo=None, hi=None):
     try:
         v = int(float(env(k, str(d))))
@@ -614,7 +622,8 @@ def main():
                    + (len(core.TEAM_PROPS.get(sport, [])) if TEAM_PROPS else 0)) \
                 * core.region_count(SHARP, EXCH) + 1
             due_here.append({"sport": sport, "game": g, "board": b,
-                             "markets": markets, "est": est})
+                             "markets": markets, "est": est,
+                             "news": bool(b) and news_due(g["id"], age, mins_to_start, news)})
 
         # 2. Main lines for all soon games at once -> snapshots for line
         # movement / CLV, on the cadence in main_lines_due().
@@ -682,7 +691,9 @@ def main():
             print(sport, g["id"], "skipped: credits unknown/below floor", MIN_CREDITS,
                   f"({mins_to_start:.0f}m to start)")
             return "credit"
-        if not paced(job["est"], mins_to_start):
+        # Injury news can't wait for tomorrow's budget: like closing pulls it answers only to the
+        # floor above. news_repull caps it at MAX_PER_DAY games a day.
+        if not job.get("news") and not paced(job["est"], mins_to_start):
             print(sport, g["id"], "held: today's credit budget is used",
                   f"({mins_to_start:.0f}m to start)")
             return "paced"

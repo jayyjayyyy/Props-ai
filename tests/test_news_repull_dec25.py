@@ -54,6 +54,19 @@ def test_due_only_when_the_board_is_older_than_the_news():
     assert watchlist.pull_due("e1", 180, 120, set(), set(), pregame_min=45, every_min=360, news=news)
 
 
+def test_news_game_is_not_held_by_the_daily_pace():
+    """Dec 25 2026: Train spent the day's pull budget, so an early scratch would have waited
+    for the last 90 minutes. A news pull answers to the credit floor only."""
+    import pull as job
+    st, _ = nr.enqueue(None, [("NBA", "e1", "A", "starter")], NOW)
+    news = nr.news_minutes(st, NOW + timedelta(minutes=10))
+    assert job.news_due("e1", 300, 240, news)
+    assert not job.news_due("e2", 300, 240, news) and not job.news_due("e1", 300, 240, {})
+    src = open(os.path.join(ROOT, "jobs", "pull.py"), encoding="utf-8").read()
+    one = src[src.index("def pull_one("):src.index("coverage = run_due(")]
+    assert one.index("credits_ok(left") < one.index('not job.get("news") and not paced(')   # floor first
+
+
 def test_dispatch_starts_the_pull():
     calls = []
 
