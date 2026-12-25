@@ -25,6 +25,7 @@ _SPORT_NAV = {
 }
 # Own league filter, or they read every league.
 _NO_SPORT_NAV = {
+    "📸 Add a bet",
     "🧭 Explore",
     "⭐ Favorites",
     "📊 Tracker",

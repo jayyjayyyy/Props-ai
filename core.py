@@ -6081,6 +6081,8 @@ def corr_pairs_grouped(oldest):
                 a, b = legs[i], legs[j]
                 if a["market"] == b["market"] or n >= MAX_PAIRS_PER_GAME:
                     continue
+                if a.get("prob") is None or b.get("prob") is None:
+                    continue  # a bet you added at your own line: no app chance to pair
                 rho, kind = leg_corr_kind(a, b)
                 if not rho or kind not in CORR_FIT_KINDS:
                     continue
@@ -6533,7 +6535,10 @@ def _learn_impl():
         if p.get("model_prob") is None or p.get("result") not in ("win", "loss"):
             continue
         mkt = p.get("market_prob")
-        mkt = float(mkt if mkt is not None else p["prob"])
+        mkt = mkt if mkt is not None else p.get("prob")
+        if mkt is None:
+            continue  # a bet you added with no book price to compare
+        mkt = float(mkt)
         mod = float(p["model_prob"])
         mkt, mod = (mkt / 100 if mkt > 1 else mkt), (mod / 100 if mod > 1 else mod)
         by_sport[p.get("sport") or "?"].append(
