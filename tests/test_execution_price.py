@@ -73,7 +73,7 @@ def test_core_capture_and_pre_migration_retry():
                                source="parlay", seen_price=265,
                                seen_book="DraftKings")
         assert err is None, err
-        saved = calls[-1][1][0]
+        saved = [j for t, j in calls if t == "props_tickets"][-1][0]
         assert saved["price"] == 250 and "seen_price" not in saved
         leg = saved["legs"][0]
         assert leg["price"] == -105 and leg["seen_price"] == -110
@@ -124,7 +124,7 @@ def test_tendencies_use_ticket_execution_price():
 def test_app_wiring():
     app = open(os.path.join(ROOT, "app.py")).read()
     for needle in ("seen_price=parse_odds", "App saw", "Odds you got",
-                   "execution.summary", "CLV vs the price you got",
+                   "execution.summary", "You vs the closing line",
                    "Model CLV (vs seen price)"):
         assert needle in app, needle
     schema = open(os.path.join(ROOT, "supabase", "schema.sql")).read()

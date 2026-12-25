@@ -87,12 +87,13 @@ def watch_bets(by_sport, now, ledger, notify=core.notify):
         score = f"{g['away']['abbr']} {box['away']['score'] if box.get('away') else g['away']['score']}–" \
                 f"{box['home']['score'] if box.get('home') else g['home']['score']} {g['home']['abbr']}"
         when = "final" if box["state"] == "post" else (box.get("short") or g["short"])
+        what = "Parlay leg" if (b.get("legs_n") or 1) > 1 else "Bet"
         if p["status"] == "Not playing":
-            title = f"⚪ Bet void: {p['player']} is out ({side} {line}{p['market']})"
+            title = f"⚪ {what} void: {p['player']} is out ({side} {line}{p['market']})"
         elif p["tone"] == "hit":
-            title = f"✅ Bet {'won' if box['state'] == 'post' else 'locked'}: {p['player']} {side} {line}{p['market']}"
+            title = f"✅ {what} {'won' if box['state'] == 'post' else 'locked'}: {p['player']} {side} {line}{p['market']}"
         else:
-            title = f"❌ Bet {'lost' if box['state'] == 'post' else 'busted'}: {p['player']} {side} {line}{p['market']}"
+            title = f"❌ {what} {'lost' if box['state'] == 'post' else 'busted'}: {p['player']} {side} {line}{p['market']}"
         now_txt = "" if p["now"] is None else f"He has {p['now']:g}. "
         body = f"{now_txt}{score} ({when})."
         tag = "white_circle" if p["status"] == "Not playing" else \

@@ -8252,6 +8252,9 @@ def save_ticket(rows, sport=None, price=None, stake=None, book=None, source="pho
                      # the seen leg price (parlay: only the total is
                      # filled); seen_price = what the app showed.
                      "price": r.get("execution_price") or r.get("price"),
+                     # A price you really got, or the board price when you placed it
+                     # here. None when neither is known (never an assumed -110).
+                     "got": r.get("execution_price") or (r.get("price") if source == "parlay" else None),
                      "seen_price": r.get("seen_price"),
                      "seen_book": r.get("seen_book"),
                      "event_id": r.get("event_id"),
@@ -8323,8 +8326,32 @@ def save_ticket(rows, sport=None, price=None, stake=None, book=None, source="pho
         if "duplicate" in str(e).lower() or "409" in str(e):
             return "This slip was already saved."
         return f"Couldn't save the ticket: {redact(e)}"
+    _track_bet_games(picks)
     ungraded = sum(1 for l_ in legs if not l_["pick_key"])
     return f"{ungraded} leg(s) couldn't be matched to a game, so they won't be graded." if ungraded else None
+
+
+def _track_bet_games(rows):
+    """Ask for a closing price on games you bet, so the bet can be compared with
+    it. Dec 19-25 2026: 4 of 7 tracked NFL games got one, 0 of 9 untracked."""
+    import watchlist
+    for r in {str(r["event_id"]): r for r in rows}.values():
+        if str(r["event_id"]).startswith(("espn-", "model-")):
+            continue  # not an odds-feed game: there is nothing to pull
+        try:
+            watchlist.track_game(sb, r["sport"], {"id": r["event_id"], "away_team": r["away"],
+                                                  "home_team": r["home"], "commence_time": r["commence"]})
+        except Exception as _exc:
+            log_fail("track bet game", _exc, optional=True)
+
+
+@cache(3600, max_entries=4, max_bytes=256*1024)
+def scoreboard_rows(days=14):
+    """Graded results added up by the database (supabase/scoreboard.sql)."""
+    if not SB_ON:
+        return []
+    got = sb("POST", "rpc/props_scoreboard", json={"p_days": int(days)})
+    return got if isinstance(got, list) else []
 
 
 def grade_tickets():
