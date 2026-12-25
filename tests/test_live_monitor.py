@@ -125,7 +125,7 @@ def test_scratch_watch_pushes_once_for_new_outs():
         assert "Priced with him playing: Jayson Tatum" in body and "Other Team Guy" not in body
         assert job.scratch_watch({"NBA": g}, now, ledger, notify=lambda *a, **k: pushes.append(a) or True,
                                  injuries=inj) == 0  # once only
-        g[0]["start"] = now + timedelta(hours=5)  # outside the window: not watched
+        g[0]["start"] = now + timedelta(hours=7)  # outside the 6h window: not watched
         assert job.scratch_watch({"NBA": g}, now, {}, notify=lambda *a, **k: True, injuries=inj) == 0
     finally:
         job.board_for, job.open_bets_window, core.sb, core.player_index = saved

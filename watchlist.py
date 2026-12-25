@@ -237,11 +237,17 @@ def tracked_event_id_sets(sb):
 
 
 def pull_due(event_id, mins_to_start, age_min, clicked, watched,
-             pregame_min=75, every_min=240, closing_window_min=90):
+             pregame_min=75, every_min=240, closing_window_min=90, news=None):
     """Whether a props board is due. Watchlisted: 30m cadence. Clicked-only:
-    only inside the closing window (<=90m to start, board >=25m old)."""
+    only inside the closing window (<=90m to start, board >=25m old). news:
+    {event id: minutes since injury news broke} from news_repull; a board
+    pulled before the news is due right away."""
     if age_min is None:
         return mins_to_start <= 12 * 60
+    if news:
+        import news_repull
+        if news_repull.due(event_id, age_min, mins_to_start, news):
+            return True
     if mins_to_start <= pregame_min and age_min >= 30:
         return True
     if age_min >= every_min:

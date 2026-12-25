@@ -3,9 +3,12 @@
 Watches ESPN's live scoreboards so grading happens as games play out, with no
 app open and no odds credits:
 
-0. Before tip (2 hours out): when a player is newly ruled OUT and it touches
+0. Before tip (6 hours out): when a player is newly ruled OUT and it touches
    your bets or tonight's PLAY/HIGH picks, one push: his bets void, his
-   teammates were priced with him playing (re-pull with Update lines).
+   teammates were priced with him playing. When he matters (a starter-level
+   line on tonight's board, or he touches your bets or picks) his game is
+   queued and the odds pull starts at once, so his teammates are re-priced
+   and re-simmed without him within ~10 minutes (news_repull.py).
    About an hour out, and again each run until tip, the lineup check runs by
    itself (lineup_auto.py) and Explore shows the result.
 1. Bets you placed: each run reads the live box score. The moment one is
@@ -31,6 +34,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import core  # noqa: E402
+import news_repull  # noqa: E402
 import live_scores  # noqa: E402
 
 LEDGER_KEY = "live_alert_ledger_v1"
@@ -38,7 +42,7 @@ REFIT_KEY = "live_sim_refit_at_v1"
 REFIT_EVERY_H = 2
 GRADE_MIN_AGE_H = 0.75   # earliest a game could be final; ESPN's completed flag decides
 RECENT_FINAL_H = 8
-SCRATCH_WINDOW_MIN = 120  # watch injury reports this long before tip
+SCRATCH_WINDOW_MIN = 360  # watch injury reports this long before tip (6h; was 2h until Dec 25 2026)
 
 
 def _sports():
@@ -128,10 +132,26 @@ def board_for(sport, g):
     return None, {}, set()
 
 
-def scratch_watch(by_sport, now, ledger, notify=core.notify, injuries=None):
+def board_rows(eid):
+    """Tonight's board rows for one game (read only when it has new outs)."""
+    try:
+        got = core.sb("GET", "props_board", params={
+            "select": "rows", "event_id": f"eq.{eid}", "order": "pulled_at.desc", "limit": "1"}) or []
+    except Exception as e:
+        print("board rows read failed:", core.redact(e))
+        return []
+    rows = got[0].get("rows") if got and isinstance(got[0], dict) else None
+    return rows if isinstance(rows, list) else []
+
+
+def scratch_watch(by_sport, now, ledger, notify=core.notify, injuries=None, queue=None):
     """Before tip: push when a player is newly ruled OUT and it touches your
     bets or tonight's PLAY/HIGH picks (his own voids; teammates were priced
-    with him in). One push per player per game. Returns pushes sent."""
+    with him in). One push per player per game. Returns pushes sent.
+
+    queue: a list that gets (sport, event id, player, reason) for each newly out player who
+    matters (starter-level line on the board, or on your bets or picks), so main() can have his
+    game re-priced. A starter with nothing of yours on the game is queued without a push."""
     injuries = injuries or core.injuries
     sent = 0
     soon = now + timedelta(minutes=SCRATCH_WINDOW_MIN)
@@ -163,6 +183,7 @@ def scratch_watch(by_sport, now, ledger, notify=core.notify, injuries=None):
                 bets = [b for b in open_bets_window(now, soon)]
             my = [b for b in bets if find_game([g], b.get("game"))]
             idx = core.player_index(path, ctx) if ctx else {}
+            rows = None
             for i in outs:
                 who = core.pkey(i["player"])
                 team = idx.get(who, (None, None))[1]
@@ -170,6 +191,18 @@ def scratch_watch(by_sport, now, ledger, notify=core.notify, injuries=None):
                 own = [p for p in picks if core.pkey(p.get("selection") or "") == who]
                 mates = [p for p in picks + my if team and core.pkey(p.get("selection") or "") != who
                          and idx.get(core.pkey(p.get("selection") or ""), (None, None))[1] == team]
+                if queue is not None and f"news|{eid}|{who}" not in ledger:
+                    if rows is None:
+                        rows = board_rows(eid)
+                    if mine or own or mates:
+                        reason = "your bets or picks"
+                    elif news_repull.is_starter(sport, i["player"], rows):
+                        reason = "starter"
+                    else:
+                        reason = None
+                    if reason:
+                        queue.append((sport, eid, i["player"], reason))
+                        ledger[f"news|{eid}|{who}"] = now.isoformat()
                 if not (mine or own or mates):
                     continue
                 lines = []
@@ -180,7 +213,9 @@ def scratch_watch(by_sport, now, ledger, notify=core.notify, injuries=None):
                 if mates:
                     names = sorted({p.get("selection") for p in mates})[:4]
                     lines.append("Priced with him playing: " + ", ".join(names)
-                                 + ". Open the game in Live and tap Update lines.")
+                                 + (". Re-pricing the game without him now; new plays will push."
+                                    if queue is not None else
+                                    ". Open the game in Live and tap Update lines."))
                 title = f"🚑 {i['player']} OUT: {g['away']['abbr']} @ {g['home']['abbr']}"
                 if notify(title, "\n".join(lines), tags="ambulance"):
                     ledger[f"scratch|{eid}|{who}"] = now.isoformat()
@@ -256,6 +291,26 @@ def auto_lineups(now):
         return {}
 
 
+def queue_news(queue, now, dispatch=None):
+    """Queue games hit by injury news and start the odds pull. Returns games queued."""
+    if not queue:
+        return 0
+    try:
+        state, added = news_repull.enqueue(core.setting_fresh(news_repull.STATE_KEY), queue, now)
+        core.save_setting(news_repull.STATE_KEY, state)
+    except Exception as e:
+        print("news queue failed:", core.redact(e))
+        return 0
+    if not added:
+        print("news re-pull: daily cap reached, nothing queued")
+        return 0
+    started = (dispatch or news_repull.dispatch_pull)()
+    print(f"news re-pull: {len(added)} game(s) queued for "
+          + ", ".join(f"{p} ({r})" for _s, _e, p, r in queue)
+          + ("; odds pull started" if started else "; the next scheduled pull will take it"))
+    return len(added)
+
+
 def main(now=None):
     if not core.SB_ON:
         print("Supabase isn't set up (SUPABASE_URL / SUPABASE_KEY); nothing to monitor.")
@@ -280,13 +335,15 @@ def main(now=None):
     ledger = load_ledger(now)
     if live_n or final_n:
         out["pushes"] = watch_bets(by_sport, now, ledger)
+    queue = []
     if soon_n:
         try:
-            out["scratches"] = scratch_watch(by_sport, now, ledger)
+            out["scratches"] = scratch_watch(by_sport, now, ledger, queue=queue)
         except Exception as e:
             print("scratch watch failed:", core.redact(e))
         print("late-scratch pushes sent:", out["scratches"])
-    if out["pushes"] or out["scratches"]:
+    out["repull"] = queue_news(queue, now)
+    if out["pushes"] or out["scratches"] or queue:
         try:
             core.save_setting(LEDGER_KEY, ledger)
         except Exception as e:

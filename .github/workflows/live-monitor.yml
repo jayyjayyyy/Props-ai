@@ -5,7 +5,7 @@ name: Live monitor
 # calibration on them. No odds credits. Exits in seconds when nothing is on.
 on:
   schedule:
-    - cron: "*/10 22-23 * * *"   # 5 - 7 PM Eastern: late-scratch watch before the night slate
+    - cron: "*/10 18-23 * * *"   # 1 - 7 PM Eastern: injury watch (6h before the night slate)
     - cron: "*/10 0-7 * * *"     # 7 PM - 3 AM Eastern (night games, West Coast finals)
     - cron: "*/10 17-23 * * 0,6" # Saturday + Sunday noon - 7 PM Eastern (NFL, bowls, weekend day games)
     - cron: "*/10 17-21 25 12 *" # Christmas Day noon - 5 PM Eastern (NBA/NFL day games)
@@ -14,6 +14,12 @@ on:
 concurrency:
   group: live-monitor
   cancel-in-progress: false
+
+# actions: write lets the injury watch start the odds pull the moment news breaks
+# (workflow_dispatch is the one event GitHub's own token may trigger).
+permissions:
+  contents: read
+  actions: write
 
 jobs:
   monitor:
@@ -34,4 +40,5 @@ jobs:
           # Read-only token for old seasons in the GitHub warehouse (warehouse_store.py).
           WAREHOUSE_TOKEN: ${{ github.token }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          GH_DISPATCH_TOKEN: ${{ github.token }}
           PULL_SPORTS: ${{ vars.PULL_SPORTS }}
