@@ -3708,7 +3708,14 @@ def _intercepts(items, key_fn, k, min_groups, cap, base_fn=None):
     The prior strength is empirical Bayes: tau^2 (how much true offsets vary
     between keys) is estimated from the spread of the raw offsets minus their
     sampling noise, and K = 1/tau^2, never below k. When the raw offsets are
-    no wider than noise, tau^2 is 0 and nothing gets an offset."""
+    no wider than noise, tau^2 is 0 and nothing gets an offset.
+
+    The noise is measured from how a key's own games differ from each other.
+    Assuming 1/den instead (one plain bet per game) was right for a player's
+    own offset but several times too big for an absent player: his game's value
+    is an average over all his teammates' props, split between everyone who
+    was out. tau^2 then came out at 0 every time and no absence could ever be
+    learned (Dec 25 2026)."""
     acc = {}
     for i, it in enumerate(items):
         keys = key_fn(it)
@@ -3725,25 +3732,37 @@ def _intercepts(items, key_fn, k, min_groups, cap, base_fn=None):
         if len(evs) < min_groups:
             continue
         num = den = 0.0
+        games = []   # each game's (sum of misses, information)
         for rows_ in evs.values():
             w = 1.0 / len(rows_)
+            gn = gd = 0.0
             for it, wk in rows_:
                 p = base_fn(it) if base_fn else it[0]
-                num += w * wk * (it[1] - p)
-                den += w * wk * p * (1 - p)
+                gn += w * wk * (it[1] - p)
+                gd += w * wk * p * (1 - p)
+            num, den = num + gn, den + gd
+            games.append((gn, gd))
         if den > 0:
-            stats[key] = (num, den)
+            raw, g = num / den, len(games)
+            # Noise in this key's sum, from its games' own scatter around its offset.
+            var = sum((gn - raw * gd) ** 2 for gn, gd in games) * g / (g - 1.0) if g > 1 else den
+            stats[key] = (num, den, var)
     if not stats:
         return {}
-    # Method of moments: E[raw^2] = tau^2 + 1/den.
-    excess = [(n / d) ** 2 - 1.0 / d for n, d in stats.values()]
+    # Pooled over keys: one key's handful of games says little about its own noise.
+    # c = noise as a share of den, what one plain bet per game would give (c = 1).
+    c = sum(v for _n, _d, v in stats.values()) / sum(d for _n, d, _v in stats.values())
+    c = max(c, 0.02)
+    # Method of moments: E[raw^2] = tau^2 + c/den.
+    excess = [(n / d) ** 2 - c / d for n, d, _v in stats.values()]
     tau2 = sum(excess) / len(excess)
     if tau2 <= 0:
         return {}
     kk = max(k, 1.0 / tau2)
     out = {}
-    for key, (num, den) in stats.items():
-        d = num / (den + kk)
+    for key, (num, den, _v) in stats.items():
+        # num / den shrunk by its real information, den / c.
+        d = num / den * (den / c) / (den / c + kk)
         if abs(d) >= 0.005:
             out[key] = max(-cap, min(cap, d))
     return out
