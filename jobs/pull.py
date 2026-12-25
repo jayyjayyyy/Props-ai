@@ -491,6 +491,15 @@ def main():
         print("tracked games lookup failed:", redact(e))
         clicked, watched = set(), set()
     tracked = clicked | watched  # closing capture; cadence differs below
+    # Games hit by injury news since their board was pulled (queued by the live monitor).
+    try:
+        import news_repull
+        news = news_repull.news_minutes(core.setting_fresh(news_repull.STATE_KEY), now)
+        if news:
+            print("injury news queued for", len(news), "game(s)")
+    except Exception as e:
+        print("news queue read failed:", redact(e))
+        news = {}
     _watch_rows, _closing_ids, _alert_rows = [], set(), []
     failures = []
     # Seed balance with the FREE key check before any spend; unknown
@@ -597,7 +606,7 @@ def main():
             age = core.board_age_min(b) if b else None
             due = watchlist.pull_due(g["id"], mins_to_start, age,
                                      clicked, watched,
-                                     pregame_min=PREGAME_MIN, every_min=every)
+                                     pregame_min=PREGAME_MIN, every_min=every, news=news)
             if not due:
                 not_due += 1
                 continue
