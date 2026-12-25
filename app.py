@@ -3968,6 +3968,7 @@ def game_view(gv, min_prob):
             "No plays in the highlights",
             "Nothing cleared every check. That is a result, not a miss. The prices below show what it would take."),
             unsafe_allow_html=True)
+    best_prices_section({gv.get("id") or "game": gv}, limit=4)
     missed = [r for r in cards if r.get("verdict") == "NO" and keep(r)]
     if missed:
         # Nearest misses first: fewest failed checks, then the app's chance.
@@ -5143,6 +5144,7 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     if _lineup_line:
         st.caption(_lineup_line)
     rows = best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min)
+    best_prices_section(boards, show_empty=bool(boards))
     today = datetime.now(LOCAL_TZ).date()
     _games_head = st.container(key="games_head", horizontal=True, vertical_alignment="center",
                                horizontal_alignment="distribute")
@@ -8910,6 +8912,37 @@ def _engine_health_data(sport):
         "sport": f"eq.{sport}", "taken_at": f"gte.{since}",
         "order": "taken_at.desc"}, cap=10000, window=True)
     return (outcomes or []), (snapshots or [])
+
+
+def best_prices_section(boards, limit=6, show_empty=False):
+    """Lines one of your books pays noticeably more for than the others (price_first)."""
+    try:
+        found = price_first.tonight(boards, core.BOOK_WEIGHT, signals.stale_flag, datetime.now(timezone.utc))
+    except Exception as exc:
+        core.log_fail("best_prices_section", exc)
+        return
+    if not found and not show_empty:
+        return
+    st.subheader("💲 Best prices")
+    lb = price_first.LOOKBACK
+    st.caption(f"One of your books pays {price_first.MIN_EV:g}–{price_first.MAX_EV:g}% more than the others say "
+               f"it's worth. These aren't PLAYs. Dec 13–24, lines like this hit {lb['hit']:.1%} and needed "
+               f"{lb['breakeven']:.1%} ({lb['n']} bets). Promising, not proven.")
+    if not found:
+        st.caption("No lines qualify right now. Prices change, so check again after the next pull.")
+        return
+
+    def line(r):
+        who = str(r["selection"] or "")
+        side = "" if r["side"] in (None, r["selection"]) else str(r["side"])
+        pt = "" if r["point"] is None else f'{r["point"]:g}'
+        pick = " ".join(x for x in (who, side, pt, str(r["market"] or "")) if x)
+        return (f'- **{pick}** {fmt_odds(r["price"])} at {r["book"]} · {r["ev_price"]:.1f}% better · '
+                f'skip below {fmt_odds(r["down_to"])}')
+    st.markdown("\n".join(line(r) for r in found[:limit]))
+    if len(found) > limit:
+        with st.expander(f"{len(found) - limit} more"):
+            st.markdown("\n".join(line(r) for r in found[limit:limit + 40]))
 
 
 def price_first_section(sport):
