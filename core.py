@@ -581,6 +581,9 @@ LEARNED_WEIGHT = {}  # filled from the track record once enough picks are graded
 # Dec 25 2026: on the newest 74 of 184 graded games, together with the season,
 # home/away and opponent weights in model.BASE_W, it cut the model's squared
 # error by 0.0023 (95% range 0.0013 to 0.0033) against 0.25 with learning on.
+# Replayed on past seasons too (scripts/engine_weight_replay.py, SIM_REVIEW.md):
+# better in all 10 league-seasons. 0.75 was not adopted: it only won when the
+# sim was told exactly who sat out.
 SIM_W = 0.5  # keep the same as learn.SIM_W
 RSIM_SPORTS = {"NFL", "NBA", "NHL"}  # props priced by the full-roster simulator (bsim)
 # MLB Hits / Total Bases / Strikeouts from the plate-appearance sim (bsim/mlb_props.py). It
@@ -8988,4 +8991,13 @@ def backfilled_events(sport):
     except Exception as _exc:
         log_fail("core", _exc)
         return set()
-    return {r["event_id"] for r in rows}
+    # Games the app already graded from its own board teach the same thing, so
+    # buying their closing prices again is wasted (Dec 25 2026: all 46 games
+    # one run bought were already here).
+    try:
+        boards = _paged("props_board", {"select": "event_id", "sport": f"eq.{sport}",
+                                        "graded_at": "not.is.null", "order": "event_id.asc"}, cap=100000)
+    except Exception as _exc:
+        log_fail("graded boards list", _exc, optional=True)
+        boards = []
+    return {r["event_id"] for r in rows + boards if isinstance(r, dict) and r.get("event_id")}

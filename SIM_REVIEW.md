@@ -1390,3 +1390,33 @@ evidence. The same event-blocked split remains in place. This changes only the
 evidence required to adopt a new curve; it does not change any shipped
 probabilities or force a calibration coefficient update. Regression tests cover
 large row counts concentrated in too few games and the wider clustered error.
+
+## Sim share, replayed on past seasons (Dec 25 2026)
+
+`scripts/engine_weight_replay.py`: 104,554 player lines from 2,067 games, both engines on earlier games only, Over at
+floor(median of his last 20) + 0.5. Squared-error gain per line, game-blocked 95% range. "Before" is a 0.25 sim share with
+the old season / venue / opponent weights; "now" is 0.5 with them doubled.
+
+| League | Season | Games | Before to now | 0.5 to 0.75 |
+|---|---|---|---|---|
+| NBA | 2024-25 | 274 | +0.00180 [0.00137, 0.00219] | +0.00087 |
+| NBA | 2025-26 | 275 | +0.00175 [0.00134, 0.00210] | +0.00077 |
+| NBA | 2026-27 | 118 | +0.00166 [0.00101, 0.00219] | +0.00100 |
+| NHL | 2024-25 | 280 | +0.00151 [0.00119, 0.00182] | +0.00061 |
+| NHL | 2025-26 | 260 | +0.00147 [0.00113, 0.00183] | +0.00057 |
+| NHL | 2026-27 | 132 | +0.00125 [0.00075, 0.00172] | +0.00044 |
+| NFL | 2023 | 194 | +0.00081 [0.00013, 0.00150] | -0.00025 |
+| NFL | 2024 | 194 | +0.00156 [0.00087, 0.00228] | +0.00051 |
+| NFL | 2025 | 194 | +0.00172 [0.00099, 0.00251] | +0.00064 |
+| NFL | 2026 | 146 | +0.00181 [0.00074, 0.00284] | +0.00065 |
+
+Not adopted:
+- **0.75.** With the sim not told who sat out (`NO_OUTS=1`), 0.5 to 0.75 lost in the NBA (2025-26 -0.00108
+  [-0.00162, -0.00056]) and proved nothing elsewhere; on real graded lines it was flat in the NBA and NFL.
+- **A further correction per market** fitted on past seasons: not clear in any league this season (NBA +0.00060
+  [-0.00006, 0.00128], NHL +0.00028 [-0.00008, 0.00062], NFL -0.00028).
+
+Not told who is out, the NBA sim is no better than the stats model (2025-26: 0.2414 against 0.2387), so lineup news is
+most of its value there. The sim's calibration was fitted on 2022-26 seasons; 2026-27 (NFL 2026) is the clean check.
+None of this compares with sportsbook prices. On 151 real graded games the engines' gap from the books was 4% real
+(range -12% to 21%), so whether they add anything to the price is still open.

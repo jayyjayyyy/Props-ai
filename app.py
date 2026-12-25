@@ -7171,9 +7171,9 @@ def train_section(sport):
                    "training on past games can't pull them. Live odds and "
                    "grading are unaffected, and this won't be retried.")
         return
-    st.caption("Pulls the closing lines from recent finished games, grades them against box scores and "
-               "feeds them to the learning: which books are most accurate, and how far the probabilities "
-               "drift. These don't count toward your record.")
+    st.caption("Buys closing lines for finished games the app doesn't already have and grades them. It teaches "
+               "which books are most accurate, not the stats model or the sim. Games already graded are "
+               "skipped, so a run may find nothing to buy. These don't count toward your record.")
     ui_guard.repair_slider_state(st.session_state, "tr_days", 1, 14, 3,
                                  1, integer=True)
     ui_guard.repair_slider_state(st.session_state, "tr_per_day", 1, 20, 8,
@@ -7243,6 +7243,9 @@ def train_section(sport):
             graded += int(ui_guard.clamp(grade_boards[1], 0, 1000000, 0))
         core._graded_picks.clear()
         n_all = int(ui_guard.clamp(core.learn(force=True), 0, 1000000, 0))
+        if not saved and not used:
+            st.info("The app already has every game from those days, so no credits were spent on lines.")
+            return
         st.success(f"Saved {saved:,} closing lines ({used:,} credits) and graded {graded:,}. "
                    f"The learning now has {n_all:,} graded lines to work with.")
 
