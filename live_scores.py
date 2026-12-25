@@ -614,10 +614,39 @@ def open_bets(now, hours=8, until=None):
             "and": f"(commence_time.gte.{(now - timedelta(hours=hours)).isoformat()},"
                    f"commence_time.lte.{hi.isoformat()})",
             "limit": "200"}) or []
-        return [b for b in got if isinstance(b, dict) and b.get("market") not in core.TEAM_MARKETS]
+        bets = [b for b in got if isinstance(b, dict) and b.get("market") not in core.TEAM_MARKETS]
     except Exception as exc:
         core.log_fail("live_scores.open_bets", exc, level="debug")
+        bets = []
+    return bets + open_ticket_legs(now, hours, hi)
+
+
+def open_ticket_legs(now, hours, hi):
+    """Player legs of saved tickets (slips and parlays) in the same window. A
+    ticket already lost keeps its other legs here until their games age out."""
+    lo = now - timedelta(hours=hours)
+    try:
+        tix = core.sb("GET", "props_tickets", params={
+            "select": "id,legs,book", "last_start": f"gte.{lo.isoformat()}",
+            "first_start": f"lte.{hi.isoformat()}", "order": "id.desc", "limit": "100"}) or []
+    except Exception as exc:
+        core.log_fail("live_scores.open_ticket_legs", exc, level="debug")
         return []
+    out = []
+    for t in tix:
+        legs = t.get("legs") if isinstance(t, dict) else None
+        for i, leg in enumerate(legs if isinstance(legs, list) else []):
+            if not isinstance(leg, dict) or not leg.get("pick_key") or leg.get("market") in core.TEAM_MARKETS:
+                continue
+            try:
+                if not lo <= core.ts(leg["commence"]) <= hi:
+                    continue
+            except Exception:
+                continue
+            out.append({"id": f"t{t.get('id')}-{i}", "legs_n": len(legs), "commence_time": leg["commence"],
+                        "book": t.get("book"), "stake": None,
+                        **{k: leg.get(k) for k in ("sport", "game", "market", "selection", "side", "point", "price")}})
+    return out
 
 
 def bets_live(bets, now):

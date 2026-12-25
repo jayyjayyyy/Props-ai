@@ -43,7 +43,7 @@ def _screen():
     ns.__dict__.update(core=core, quickadd=quickadd, slip=slip, ui_guard=ui_guard, hashlib=hashlib,
                        execution=ex, SB_ON=True, SPORTS=core.SPORTS, ts=core.ts,
                        LOCAL_TZ=ZoneInfo("America/New_York"), refresh_record=lambda: None,
-                       tickets_section=lambda *a: None, parse_odds=slip.to_odds,
+                       tickets_section=lambda *a: None, scoreboard=__import__("scoreboard"), decimal=core.decimal, fmt_odds=core.fmt_odds, parse_odds=slip.to_odds,
                        read_leg=lambda leg, sports: _row() if "LeBron" in leg["player"] else None)
 
     def cut(a, b):

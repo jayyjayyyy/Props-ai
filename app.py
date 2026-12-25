@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "slip", "ui_guard", "ui_auth", "ui_board", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery"))
+freshen.freshen(("teams", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "scoreboard", "slip", "ui_guard", "ui_auth", "ui_board", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, place_bet, my_bets,
@@ -130,6 +130,7 @@ import validation  # noqa: E402
 import experience  # noqa: E402
 import ease  # noqa: E402
 import quickadd  # noqa: E402
+import scoreboard  # noqa: E402
 execution = experience  # seen-vs-got helpers live in experience.py
 import appearance  # noqa: E402
 import demo_board  # noqa: E402
@@ -2323,6 +2324,7 @@ def place_bet_ui(legs, dec, book):
     where = c.text_input("Book (optional)", value=book or "", placeholder="FanDuel, Underdog…",
                          key=f"pb_book_{zlib.crc32(sig.encode())}")
     exposure_candidate_warnings(legs, stake)
+    parlay_check_ui(legs, parse_odds(odds) if odds.strip() else None)
     go = st.button("📝 Place bet", type="primary", width="stretch",
                    key=f"pb_go_{zlib.crc32(sig.encode())}")
     if not go:
@@ -3062,6 +3064,9 @@ def track_record():
     except Exception:
         _pick_rows = []
     _rec_league = _graded_league_bar(_bet_rows + _pick_rows)
+    scoreboard_section(_rec_league)
+    closing_line_section(pm_ui.filter_by_league(_bet_rows, _rec_league),
+                         pm_ui.filter_by_league(ui_guard.dict_rows(cached_tickets()), _rec_league))
     bankroll_record_section(_rec_league)
     kinds_section(_rec_league)
     tickets_section(_rec_league)
@@ -3085,16 +3090,6 @@ def track_record():
         c3.metric("Slippage profit", f"${_exec['profit_delta']:+,.2f}",
                   help="Graded profit at the price you got, minus what "
                        "the app-seen price would have paid.")
-        try:
-            _eclv = core.execution_clv(_league_bets)
-        except Exception:
-            _eclv = None
-        if _eclv and _eclv.get("n"):
-            st.caption(f"CLV vs the price you got (singles): "
-                       f"{_eclv['avg']:+.1f} pts on average, "
-                       f"{_eclv['beat']:.0%} beat the close "
-                       f"({_eclv['n']} bets). Model-pick CLV below is "
-                       "vs the seen price — kept separate on purpose.")
     st.subheader("💵 My bets")
     bets = _pd().DataFrame(_league_bets)
     if bets.empty:
@@ -6101,6 +6096,7 @@ def read_leg(leg, sports):
         if d and point is not None and leg["line"] is not None:
             note = f"Tonight's board has {point:g}, not {leg['line']:g} — read is for {point:g}."
         if leg["odds"]:  # judge it at YOUR price
+            r["_board_price"], r["_board_book"] = r.get("price"), r.get("book")
             r["price"], r["best odds"], r["book"] = price, fmt_odds(price), "your book"
             q_ = ui_guard.clamp(core.push_prob(r), 0, 1, 0)
             dec = decimal(price) or 1.0
@@ -6403,8 +6399,10 @@ def _ticket_rows(rows):
                 r[k] = None
         # Seen = board price the app showed; execution = the slip's
         # price for this leg, when the slip carried one.
-        r["seen_price"] = r.get("price")
-        r["seen_book"] = r.get("book")
+        r["seen_price"] = r.get("_board_price", None if r.get("model_only") else r.get("price"))
+        r["seen_book"] = r.get("_board_book", r.get("book"))
+        if point is not None and r.get("point") != point:
+            r["seen_price"] = r["seen_book"] = None  # the board had another line
         if leg.get("odds"):
             r["execution_price"] = leg["odds"]
             r["price"] = leg["odds"]
@@ -6506,6 +6504,99 @@ def upload_bet_tab(sport):
     tickets_section()
 
 
+def parlay_check_ui(rows, price):
+    """Before you save: the ticket's chance, what the price costs you, and its least likely leg."""
+    rows = [r for r in rows if isinstance(r, dict)]
+    if len(rows) < 2 or price is None:
+        return
+    legs = []
+    for r in rows:
+        p = core.canonical_prob(r)
+        if p is None and r.get("prob") is not None:
+            p = r["prob"] / 100
+        legs.append({"p": p, "label": r.get("pick") or r.get("selection"), "event_id": r.get("event_id")})
+    dec = decimal(price)
+    detail = {}
+    if all(l["p"] is not None for l in legs):
+        try:
+            detail = core.parlay_detail(rows, sims=20000, dec=dec)
+        except Exception as exc:
+            core.log_fail("parlay check", exc)
+    c = scoreboard.parlay_check(legs, detail, dec)
+    if not c:
+        return
+    if not c["known"]:
+        st.caption("No parlay check: the app has no chance for "
+                   + (f"{c['missing']} of these legs at your line." if c["missing"] else "this ticket."))
+        return
+    cost = -c["ev"] * 100
+    text = (f"**{c['prob']:.0%} chance {'both' if len(legs) == 2 else f'all {len(legs)}'} legs hit.** You need {c['need']:.0%} to break even at "
+            f"{fmt_odds(price)}"
+            + (f", so this price costs you about ${cost:.0f} per $100 bet." if cost >= 1 else ".")
+            + f" Least likely leg: {ui_guard.text(c['weakest'], 120)} ({c['weakest_p']:.0%}).")
+    if c["bad"]:
+        st.warning("⚠️ Weak parlay. " + text + (
+            "" if c["same_game"] else " Parlays priced this badly lost money in every group tested."))
+    else:
+        st.info(text)
+    if c["same_game"]:
+        st.caption("Some legs share a game, so the chance is a rougher estimate.")
+
+
+def scoreboard_section(league="All"):
+    """What's making or losing money, with a plain read on whether there's enough to tell."""
+    st.subheader("🏁 Scoreboard")
+    days = st.segmented_control("Period", [14, 30, 365], default=14, key="score_days", required=True,
+                                label_visibility="collapsed",
+                                format_func={14: "Last 14 days", 30: "30 days", 365: "All"}.get) or 14
+    try:
+        rows = core.scoreboard_rows(days)
+    except Exception as exc:
+        core.log_fail("scoreboard", exc, optional=True)
+        st.caption("The scoreboard couldn't load just now. Try again in a minute.")
+        return
+    if not rows:
+        st.caption("No graded results in this period yet.")
+        return
+    st.caption("Every line the app graded, not only the ones you bet. **Read** says Winning or Losing only "
+               "when the result is too big to be luck across 30+ games.")
+    views = {"By value": "value", "By bet type": "type", "Said vs hit": "said"}
+    for tab, sec in zip(st.tabs(list(views)), views.values()):
+        with tab:
+            shown = scoreboard.table(rows, sec, league)
+            if not shown:
+                st.caption("Nothing graded here yet.")
+                continue
+            if sec == "type":
+                st.caption("Only lines the app rated 2%+ good value.")
+            elif sec == "said":
+                st.caption("When the app gives a bet this chance, how often does it hit?")
+            st.dataframe(shown, hide_index=True, width="stretch", column_order=(
+                ["League", "App said", "Hit", "Read", "Games"] if sec == "said" else
+                ["League", "Value" if sec == "value" else "Bet type", "Per $1", "Read", "Games"]),
+                column_config={"Per $1": st.column_config.NumberColumn(format="%+.0f¢"),
+                               "Hit": st.column_config.NumberColumn(format="%.0f%%")})
+
+
+def closing_line_section(bets, tickets):
+    """Did you get a better price than the final line? Singles and slip legs."""
+    st.subheader("🎯 You vs the closing line")
+    rows = ui_guard.dict_rows(bets) + scoreboard.leg_bets(tickets)
+    started = [r for r in rows if r.get("commence_time") and ts(r["commence_time"]) < datetime.now(timezone.utc)]
+    if not started:
+        st.caption("Save the bets you place in 📸 Add a bet. After the game starts, this shows whether you beat "
+                   "the final price. In the app's graded lines, beating it by 2%+ returned about +9¢ per $1 and "
+                   "trailing it by 5%+ lost about 9¢.")
+        return
+    clv = core.execution_clv(started) or {}
+    if clv.get("n"):
+        a, b = st.columns(2)
+        a.metric("Beat the close", f"{clv['beat']:.0%}", f"{clv['n']} of {clv['eligible']} bets had a closing price",
+                 delta_color="off")
+        b.metric("Average edge", f"{clv['avg']:+.1f} pts")
+    st.caption(scoreboard.clv_read(clv))
+
+
 def _upload_bet_confirm(ub, sport, round_):
     parsed, h = ui_guard.clean_parsed(ub.get("parsed")), ui_guard.text(ub.get("hash"), 64)
     legs, matched = parsed["legs"], list(ub.get("matched") or [])
@@ -6535,16 +6626,17 @@ def _upload_bet_confirm(ub, sport, round_):
     odds = b.text_input("Total odds", value=f"{slip_odds:+d}" if slip_odds else "", placeholder="+650",
                         key=f"ub_odds_{h}")
     book = c.text_input("Book (optional)", placeholder="FanDuel…", key=f"ub_book_{h}")
-    if not st.button("💾 Save my bet", type="primary", width="stretch", key=f"ub_save_{h}"):
-        return
     price = parse_odds(odds) if odds.strip() else None
-    if price is None:
-        st.error("Enter the total odds from your slip, like +650 or -110.")
-        return
     rows = []
     for leg, row, on in zip(legs, matched, keep):
         rows += _ticket_rows([{**row, "_leg": leg}]) if row and on else [
             _unread_leg_row(leg, leg["sport"] or sport)]
+    parlay_check_ui(rows, price)
+    if not st.button("💾 Save my bet", type="primary", width="stretch", key=f"ub_save_{h}"):
+        return
+    if price is None:
+        st.error("Enter the total odds from your slip, like +650 or -110.")
+        return
     err = core.save_ticket(rows, price=price, stake=stake or None, book=book.strip() or None,
                            source="photo" if ub.get("photo") else "text",
                            img_hash=h if ub.get("photo") else None)
@@ -11562,7 +11654,7 @@ def live_bets_tab():
     now = datetime.now(timezone.utc)
     bets = live_scores.open_bets(now, hours=10, until=now + timedelta(hours=18))
     if not bets:
-        st.info("No open bets today. Save one with 📝 Place bet on a prop or your slip.")
+        st.info("No open player bets today. Save one in 📸 Add a bet and it shows here live.")
         return
     pairs = live_scores.bets_live(bets, now)
     if not pairs:
