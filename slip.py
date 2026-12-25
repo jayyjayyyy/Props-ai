@@ -73,24 +73,98 @@ Each leg: {{"sport": one of {sports} or null, "player": player name or null, "te
 Use full player names as written. Don't invent anything that isn't on the slip."""
 
 
+# Phone screenshots are often 1290x2796 or bigger and several MB. A slip's smallest text (odds,
+# lines) is still easy to read at 2000px on the long side, so the photo is shrunk to that and
+# re-saved as JPEG before it's sent: a smaller upload and fewer image tokens to read.
+MAX_SIDE = 2000
+
+
+def shrink(image, mime="image/png", max_side=MAX_SIDE):
+    """(bytes, mime) to send. Shrinks big photos, keeps the original when it can't help."""
+    if not image:
+        return image, mime
+    try:
+        import io
+        from PIL import Image, ImageOps
+        im = Image.open(io.BytesIO(image))
+        im = ImageOps.exif_transpose(im)
+        if max(im.size) <= max_side and len(image) <= 1_500_000:
+            return image, mime
+        im.thumbnail((max_side, max_side), Image.LANCZOS)
+        if im.mode not in ("RGB", "L"):
+            bg = Image.new("RGB", im.size, "white")
+            bg.paste(im.convert("RGBA"), mask=im.convert("RGBA").split()[-1])
+            im = bg
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=88)
+        data = out.getvalue()
+        return (data, "image/jpeg") if len(data) < len(image) else (image, mime)
+    except Exception:
+        return image, mime
+
+
+def _think_options(model):
+    """Thinking settings to try, fastest first. Reading a slip needs no reasoning, and thinking
+    was most of the wait. Gemini 2.x Flash turns it off with a 0 budget; Gemini 3 and newer
+    Flash can only go down to "minimal" (then "low"). None = the model's default, the fallback."""
+    from google.genai import types
+    v = re.search(r"gemini-(\d+)", model or "")
+    lv = [types.ThinkingConfig(thinking_level="minimal"), types.ThinkingConfig(thinking_level="low")]
+    b0 = [types.ThinkingConfig(thinking_budget=0)]
+    if v and int(v.group(1)) <= 2:
+        return b0 + [None]
+    if v:
+        return lv + [None]
+    return lv + b0 + [None]          # an alias like gemini-flash-latest: version unknown
+
+
+_WORKED = {"model": None, "think": {}}   # what read the last slip, so the next one goes straight there
+_READS = {}                             # finished reads by content hash (re-press is instant)
+
+
 def ai_parse(text=None, image=None, mime="image/png"):
+    import hashlib
     from google import genai
     from google.genai import types
+    image, mime = shrink(image, mime)
+    key = hashlib.sha256((image or b"") + b"|" + (text or "").encode()).hexdigest()
+    if key in _READS:
+        return _READS[key]
     client = genai.Client(api_key=core.GEMINI_KEY)
     prompt = PROMPT.format(sports=list(core.SPORTS), markets=MARKETS)
     parts = []
     if image:
         parts.append(types.Part.from_bytes(data=image, mime_type=mime))
     parts.append(prompt + (f"\n\nBET:\n{text}" if text else ""))
-    cfg = types.GenerateContentConfig(response_mime_type="application/json")
     err = None
-    for m in core.gemini_models(client):
-        try:
-            resp = client.models.generate_content(model=m, contents=parts, config=cfg)
-            return clean(json.loads(resp.text))
-        except Exception as e:
-            err = e
+    models = core.gemini_models(client)
+    if _WORKED["model"] in models:
+        models = [_WORKED["model"]] + [m for m in models if m != _WORKED["model"]]
+    for m in models:
+        opts = _think_options(m)
+        if m in _WORKED["think"]:
+            opts = [_WORKED["think"][m]] + [o for o in opts if o is not _WORKED["think"][m]]
+        for tc in opts:
+            cfg = types.GenerateContentConfig(response_mime_type="application/json", thinking_config=tc)
+            try:
+                resp = client.models.generate_content(model=m, contents=parts, config=cfg)
+                out = clean(json.loads(resp.text))
+            except Exception as e:
+                err = e
+                if tc is not None and _bad_setting(e):
+                    continue          # this model won't take that thinking setting: try the next one
+                break                 # anything else (retired model, quota, bad JSON): next model
+            _WORKED["model"], _WORKED["think"][m] = m, tc
+            if len(_READS) > 50:
+                _READS.clear()
+            _READS[key] = out
+            return out
     raise err
+
+
+def _bad_setting(e):
+    t = str(e).lower()
+    return "thinking" in t or "invalid_argument" in t or "400" in t
 
 
 def clean(data):

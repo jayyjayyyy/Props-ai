@@ -49,8 +49,12 @@ def _screen():
     def cut(a, b):
         exec(compile(src[src.index(a):src.index(b)], a, "exec"), ns.__dict__)
 
+    from concurrent.futures import ThreadPoolExecutor
+    ns.ThreadPoolExecutor = ThreadPoolExecutor
+
     def run(st):
         ns.st = st
+        cut("def read_legs(legs, sports_for):", "def read_leg(leg, sports):")   # the real one, threads and all
         cut("def _ticket_rows(rows):", "def save_ticket_ui(")
         ns.upload_bet_tab("NBA")
     ns.run = run

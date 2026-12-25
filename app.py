@@ -6053,6 +6053,40 @@ def model_leg(leg, sports):
     return None, None, None, None, None, None
 
 
+def read_legs(legs, sports_for):
+    """read_leg for every leg at once, in order: [(row or None, error or None), ...].
+
+    A leg that isn't on tonight's board makes about six ESPN calls (player search, profile,
+    season log, next game, teams, injuries), and legs used to wait on each other: a 6-leg slip
+    off the board meant about 36 calls one after another. Each leg now runs on its own thread, with
+    the session attached so the board cache and session state work there."""
+    legs = list(legs or [])
+    if len(legs) <= 1:
+        out = []
+        for leg in legs:
+            try:
+                out.append((read_leg(leg, sports_for(leg)), None))
+            except Exception as e:
+                out.append((None, e))
+        return out
+    import threading
+    try:
+        from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
+        ctx = get_script_run_ctx()
+    except Exception:
+        add_script_run_ctx, ctx = None, None
+
+    def one(leg):
+        if ctx is not None and add_script_run_ctx is not None:
+            add_script_run_ctx(threading.current_thread(), ctx)
+        try:
+            return read_leg(leg, sports_for(leg)), None
+        except Exception as e:
+            return None, e
+    with ThreadPoolExecutor(min(6, len(legs))) as ex:
+        return list(ex.map(one, legs))
+
+
 def read_leg(leg, sports):
     """One leg -> a row with prob, price, conviction, lean, factors and risks."""
     leg = ui_guard.clean_leg(leg)
@@ -6279,11 +6313,11 @@ def analyze_tab(sport):
     order = [sport] + [s for s in SPORTS if s != sport]
     rows, unread = [], []
     with st.spinner("Running the checks…"):
-        for leg in legs:
-            sports = ([leg["sport"]] if leg.get("sport") in SPORTS
-                      else order)
+        _reads = read_legs(legs, lambda lg: [lg["sport"]] if lg.get("sport") in SPORTS else order)
+        for leg, (r, _err) in zip(legs, _reads):
             try:
-                r = read_leg(leg, sports)
+                if _err is not None:
+                    raise _err
                 r = ui_guard.render_row(r) if isinstance(r, dict) else None
                 if r is not None:
                     r["risk_list"] = (r.get("risk_list")
@@ -6450,9 +6484,11 @@ def upload_bet_tab(sport):
             parsed = ui_guard.clean_parsed(raw)
             order = ([sport] if sport in SPORTS else []) + [x for x in SPORTS if x != sport]
             matched = []
-            for leg in parsed["legs"]:
+            _reads = read_legs(parsed["legs"], lambda lg: [lg["sport"]] if lg["sport"] in SPORTS else order)
+            for leg, (row, exc) in zip(parsed["legs"], _reads):
                 try:
-                    row = read_leg(leg, [leg["sport"]] if leg["sport"] in SPORTS else order)
+                    if exc is not None:
+                        raise exc
                     row = ui_guard.render_row(row) if isinstance(row, dict) else None
                 except Exception as exc:
                     core.log_fail("add a bet: match leg", exc)
@@ -7396,13 +7432,11 @@ def quickadd_ui():
                 [s for s in SPORTS if s != current_sport]
             matched = []
             with st.spinner("Matching legs to tonight's boards…"):
-                for leg in parsed["legs"]:
-                    sports = ([leg["sport"]]
-                              if leg.get("sport") in SPORTS else order)
+                for row, _err in read_legs(parsed["legs"], lambda lg: (
+                        [lg["sport"]] if lg.get("sport") in SPORTS else order)):
                     try:
-                        row = read_leg(leg, sports)
                         matched.append(ui_guard.render_row(row)
-                                       if isinstance(row, dict) else None)
+                                       if isinstance(row, dict) and _err is None else None)
                     except Exception:
                         matched.append(None)
             st.session_state.qa = {"parsed": parsed, "matched": matched,
