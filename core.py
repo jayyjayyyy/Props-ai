@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import functools
 import threading
 import time
 from collections import defaultdict
@@ -6185,8 +6186,10 @@ BLEND_TTL = 900
 def _fit_market_blend(rows, close=None, force=False):
     """Replace the 0.8 line-weight only when a held-out slice of graded bets says so.
 
-    Uses a separate read so a database without the sim columns cannot wipe the
-    rest of learning.
+    rows: the graded rows learn() already holds, newest first. Without them (or
+    when they lack the sim columns, on an older database) they are read here.
+    learn() used to pass its rows and have them ignored, so every relearn
+    downloaded the whole graded history twice.
     """
         # Sidebar calls this on every Streamlit rerun just to print blend_line;
     # refitting (and re-reading graded rows) each tap is pure waste. A
@@ -6199,7 +6202,12 @@ def _fit_market_blend(rows, close=None, force=False):
         _BLEND_MEMO["t"] = time.time()
         _BLEND_MEMO["with_close"] = bool(close)
     try:
-        rows = graded_rows("sport,market,result,event_id,selection,side", optional=("market_prob", "sim_prob"))
+        held = [r for r in rows or [] if isinstance(r, dict) and not r.get("market_prob_rebuilt")]
+        if any(r.get("sim_prob") is not None and r.get("market_prob") is not None for r in held):
+            rows = held
+        else:
+            rows = graded_rows("sport,market,result,event_id,selection,side",
+                               optional=("market_prob", "sim_prob"))
         close = close or {}
     except Exception as exc:
         log_fail("market blend", exc)
@@ -6242,8 +6250,12 @@ def _fit_market_blend(rows, close=None, force=False):
 _BLEND_BG = {"running": False}
 
 
-def fit_market_blend_soon(spawn=None, wait_s=10):
-    """The sidebar's refit, off the page. It reads every graded row (~50 pages
+def fit_market_blend_soon(spawn=None, wait_s=3):
+    """The app's relearn, off the page. Since Dec 25 2026 this runs the whole
+    learn(), not only the blend: the first game opened after a server start (or
+    after new grades) used to sit through about 40 seconds of downloading and
+    refitting before its odds were even priced.
+    The sidebar's refit was the first part moved here. It reads every graded row (~50 pages
     of 1,000 by Dec 24 2026), and the whole app used to wait for that when a
     server started and every 15 minutes after, to print one line of text.
     Pulls still refit on their own through learn(). True when one started.
@@ -6256,7 +6268,12 @@ def fit_market_blend_soon(spawn=None, wait_s=10):
     def work():
         try:
             time.sleep(wait_s)
-            _fit_market_blend([])
+            rss = rss_mb()
+            if rss is not None and rss >= memory_thresholds()[0]:
+                return              # no room for the graded history now; a pull still learns on its own
+            learn()                 # fits the blend too; nothing to do when no game was graded since
+            with _BLEND_LOCK:
+                _BLEND_MEMO["t"] = time.time()
         except Exception as _exc:
             log_fail("market blend", _exc)
         finally:
@@ -6315,10 +6332,47 @@ def learn(force=False):
             # were graded relearned the old rows, then marked the new ones as
             # learned, so they waited up to 6 more hours.
             getattr(_graded_picks, "clear", lambda: None)()
+        # A refit clears and rebuilds the learned weights, so it waits for boards
+        # being priced to finish. New ones wait for the lock (see _pricing).
+        with _PRICING:
+            _PRICING.wait_for(lambda: _PRICING_N[0] == 0, timeout=180)
         n = _learn_impl()
         done = time.time()
         _LEARN_MEMO.update(t=done, n=n, fp=fp, fit_t=done)
         return n
+
+
+_PRICING = threading.Condition()
+_PRICING_N = [0]            # boards being priced right now
+
+
+def _learn_for_pricing():
+    """Learned weights ready to price with. In the app, weights learned in the
+    last LEARN_MAX_SKIP hours are used as they are and any newer grades are
+    learned in the background; only a server that has learned nothing yet makes
+    the page wait. Scheduled jobs, which price most boards, always check first."""
+    t = _LEARN_MEMO.get("fit_t") or 0.0
+    if in_scheduled_job() or not t or time.time() - t >= LEARN_MAX_SKIP:
+        learn()
+    else:
+        fit_market_blend_soon(wait_s=0)
+
+
+def _pricing(fn):
+    """Keep the learned weights still while fn prices a board."""
+    @functools.wraps(fn)
+    def run(*a, **k):
+        with _LEARN_LOCK:
+            _learn_for_pricing()
+            with _PRICING:
+                _PRICING_N[0] += 1
+        try:
+            return fn(*a, **k)
+        finally:
+            with _PRICING:
+                _PRICING_N[0] -= 1
+                _PRICING.notify_all()
+    return run
 
 
 def in_scheduled_job():
@@ -6339,7 +6393,7 @@ def _learn_impl():
         LEARN_REPORT["sim_cal"] = sim_cal.load_from_setting(setting)
     except Exception as _exc:
         log_fail("sim_cal load", _exc)
-    done = _graded_picks()
+    done = graded = _graded_picks()
     # Post-tip boards must never train production parameters.
     done = [p for p in done
             if not pricing.post_tip(p.get("board_pulled_at"), p.get("commence_time"))]
@@ -6474,7 +6528,7 @@ def _learn_impl():
                                         shrink_k=60)
     MOMENTUM["lambda"], MOMENTUM["info"] = (lam or 0.0), minfo
     LEARN_REPORT["momentum"] = minfo
-    _fit_market_blend(oldest, close)
+    _fit_market_blend(graded, close)
     # Same-game links: rescale each kind only when graded pairs say the starting guess is off.
     CORR_SCALE.clear()
     LEARN_REPORT["corr"] = {}
@@ -7078,10 +7132,10 @@ def refresh_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=
     return gv
 
 
+@_pricing
 def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=None):
     """Everything after the odds: fair prices, context, the 5 gates, the sim. Uses no credits."""
     espn = SPORTS[sport][1]
-    learn()
     g = dict(g, _start=ts(g["commence_time"]))
     if isinstance(ev, dict) and not ev.get("commence_time"):
         ev = {**ev, "commence_time": g["commence_time"]}
