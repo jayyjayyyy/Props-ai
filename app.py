@@ -4144,7 +4144,7 @@ def lineup_news_line(boards):
         for gv in boards.values():
             entry = checks.get(gv.get("id")) if isinstance(gv, dict) else None
             if entry and lineup_auto.is_newer(entry, gv.get("pulled")):
-                entries.append({"checked_at": entry.get("checked_at")})
+                entries.append(lineup_auto.brief(entry, changes=False))
                 got = list((gv.get("_lineup_news") or {}).values())
                 news, moved = news + got, moved + bool(got)
         if not entries:
@@ -9521,7 +9521,7 @@ def _pm_auto_lineup(event_id, pulled, rows):
     if not lineup_auto.is_newer(entry, pulled):
         return rows
     seen = st.session_state.setdefault("pm_auto_lineup", {})
-    seen[event_id] = {k: entry.get(k) for k in ("checked_at", "changes")}
+    seen[event_id] = lineup_auto.brief(entry)
     cache = st.session_state.setdefault("pm_auto_rows", {})
     stamp = (entry.get("checked_at"), str(pulled), len(rows))
     hit = cache.get(event_id)

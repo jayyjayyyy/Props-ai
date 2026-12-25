@@ -1,13 +1,15 @@
-"""Automatic lineup check, about an hour before each game.
+"""Automatic lineup and weather check, about an hour before each game.
 
 The scheduled jobs call run(): for every saved board starting within
 CHECK_MIN minutes it re-reads the injury report, posted lineup and starting
-goalies (free ESPN feeds, no odds credits) and saves what it found. The next
+goalies (free ESPN feeds, no odds credits), plus the kickoff forecast for
+outdoor games (Open-Meteo, also free), and saves what it found. The next
 job run checks again until the game starts, because starters usually post
 closer to tip than an hour out.
 
 The simulator only re-runs when someone who matters changed since the board
-was pulled: a player ruled out or back in, a starter, or a goalie. The app
+was pulled: a player ruled out or back in, a starter, or a goalie. A forecast
+that moved enough to matter re-runs the NFL sim too. The app
 lays the saved check over Explore, Favorites and Research, and hold() keeps
 Upcoming, game pages and parlays from showing a play the news has overtaken.
 Saved boards are never rewritten, so grading and training still read exactly what was pulled,
@@ -30,6 +32,7 @@ CHECK_MIN = 65        # jobs run every 10 min, so a game is first seen 55-65 min
 MIN_GAP_MIN = 5       # two jobs landing together don't check the same game twice
 BUDGET_S = 240        # start no new game after this; the next run picks it up
 RUNS = 10000
+WIND_MOVE, RAIN_MOVE, TEMP_MOVE = 5, 40, 10   # mph, points of rain chance, degrees F
 SPORTS = ("NBA", "NHL", "NFL", "MLB")
 _CTX_KEYS = ("lineup", "lineup_teams", "injuries", "probables", "probable_status",
              "probable_ids", "espn_id", "feeds_at")
@@ -45,6 +48,55 @@ def _when(value):
         except ValueError:
             return None
     return got if got.tzinfo else got.replace(tzinfo=timezone.utc)
+
+
+def _num(value, default):
+    try:
+        got = float(value)
+    except (TypeError, ValueError):
+        return default
+    return got if got == got else default
+
+
+def _wx(w):
+    """(wind the models feel, rain %, temp, steady wind). No forecast reads as a mild day."""
+    w = w if isinstance(w, dict) else {}
+    wind = _num(w.get("wind_mph"), 0.0)
+    return (max(wind, 0.7 * _num(w.get("gust_mph"), wind)), _num(w.get("rain_pct"), 0.0),
+            _num(w.get("temp_f"), 70.0), wind)
+
+
+def weather_moved(sport, was, now):
+    """Short notes on a forecast that moved enough to change prices, else [].
+
+    NFL: wind past 10 mph, rain, and cold below freezing. MLB: temperature.
+    These are the only parts of a forecast the models use, and small wobbles
+    between two forecasts are ignored.
+    """
+    if not isinstance(now, dict):
+        return []
+    (eff0, rain0, temp0, _), (eff1, rain1, temp1, wind1) = _wx(was), _wx(now)
+    had = isinstance(was, dict)
+    notes = []
+    if sport == "NFL":
+        if abs(max(eff1, 10) - max(eff0, 10)) >= WIND_MOVE:
+            gust = round(_num(now.get("gust_mph"), wind1))
+            before = f" (was {_wx(was)[3]:.0f}, gusts {_num(was.get('gust_mph'), 0):.0f})" if had else ""
+            notes.append(f"wind now {wind1:.0f} mph, gusts {gust}{before}")
+        known = now.get("rain_pct") is not None and (not had or was.get("rain_pct") is not None)
+        if known and abs(rain1 - rain0) >= RAIN_MOVE:
+            notes.append(f"rain chance now {rain1:.0f}%" + (f" (was {rain0:.0f}%)" if had else ""))
+        cold = abs(min(temp1, 32) - min(temp0, 32)) >= TEMP_MOVE
+    else:
+        cold = sport == "MLB" and abs(temp1 - temp0) >= TEMP_MOVE
+    if cold:
+        notes.append(f"temperature now {temp1:.0f}°F" + (f" (was {temp0:.0f}°F)" if had else ""))
+    return notes
+
+
+def _board_info(gv):
+    info = (gv.get("ctx") or {}).get(gv.get("id"))
+    return info if isinstance(info, dict) else {}
 
 
 def _key(row):
@@ -118,8 +170,13 @@ def _board_states(gv):
     return states
 
 
-def check_board(gv, team_markets, previous=None, now=None, check=None, reprice=None):
-    """One game's saved check, or None when a feed didn't answer."""
+def check_board(gv, team_markets, previous=None, now=None, check=None, reprice=None,
+                forecast=None):
+    """One game's saved check, or None when a lineup feed didn't answer.
+
+    forecast(gv) returns (applies, weather). A forecast that didn't load never
+    costs the game its lineup check: the last one for this board is kept.
+    """
     now = now or datetime.now(timezone.utc)
     check, reprice = check or lc.check_lineup, reprice or lc.reprice
     rows = _player_rows(gv, team_markets)
@@ -134,18 +191,32 @@ def check_board(gv, team_markets, previous=None, now=None, check=None, reprice=N
         return None
     ctx = next(iter(got["overlay"].values())).get("ctx") or {}
     ctx = {k: copy.deepcopy(ctx[k]) for k in _CTX_KEYS if k in ctx}
+    prev = previous if isinstance(previous, dict) and previous.get("pulled") == pulled else None
+    outdoor, wx = forecast(gv) if forecast else (False, None)
+    missed = bool(outdoor and not wx)
+    if missed and prev:
+        wx = (prev.get("ctx") or {}).get("weather")
+    if wx:
+        ctx["weather"] = dict(wx)
+    moved = weather_moved(gv["sport"], _board_info(gv).get("weather"), wx)
     view = got["games"][0]
     states = next(iter((got.get("states") or {}).values()), {}) or {}
     entry = {"sport": gv["sport"], "game": f"{game['away_team']} @ {game['home_team']}",
              "start": game["commence_time"], "pulled": pulled,
              "checked_at": now.isoformat(), "posted": bool(ctx.get("lineup")),
-             "material": material(states), "changes": what_changed(view, base, states, rows, gv.get("inj")),
+             "material": material(states),
+             "changes": moved + what_changed(view, base, states, rows, gv.get("inj")),
              "ctx": ctx, "sims": {}}
-    prev = previous if isinstance(previous, dict) and previous.get("pulled") == pulled else None
-    if entry["material"] == material(base):
-        return entry  # the board already priced this lineup
-    if prev and prev.get("material") == entry["material"] and prev.get("sims"):
+    if missed:
+        entry["weather_missed"] = True
+    # Only the NFL sim reads a forecast.
+    if entry["material"] == material(base) and not (moved and gv["sport"] == "NFL"):
+        return entry  # the board already priced this lineup and forecast
+    if (prev and prev.get("material") == entry["material"] and prev.get("sims")
+            and not weather_moved(gv["sport"], prev.get("sim_weather"), wx)):
         entry["sims"] = prev["sims"]
+        if prev.get("sim_weather"):
+            entry["sim_weather"] = prev["sim_weather"]
         return entry
     priced, _win, note = reprice(gv["sport"], rows, game["home_team"], game["away_team"],
                                  ctx, runs=RUNS)
@@ -155,6 +226,8 @@ def check_board(gv, team_markets, previous=None, now=None, check=None, reprice=N
         if sim.get("src") != "lineup check" or sim.get("sat"):
             continue
         entry["sims"][_key(row)] = {k: sim[k] for k in _SIM_KEYS if sim.get(k) is not None}
+    if wx:
+        entry["sim_weather"] = dict(wx)  # what these chances were run with
     if note:
         entry["note"] = note
     return entry
@@ -208,7 +281,8 @@ def due(core, now, sports=SPORTS):
     return [(r["sport"], r["event_id"]) for r in rows if isinstance(r, dict) and r.get("event_id")]
 
 
-def run(core, now=None, sports=SPORTS, check=None, reprice=None, clock=time.monotonic):
+def run(core, now=None, sports=SPORTS, check=None, reprice=None, clock=time.monotonic,
+        forecast=None):
     """Check every game that's close. Returns {"due", "checked", "repriced", "failed"}."""
     now = now or datetime.now(timezone.utc)
     out = {"due": 0, "checked": 0, "repriced": 0, "failed": 0}
@@ -216,6 +290,14 @@ def run(core, now=None, sports=SPORTS, check=None, reprice=None, clock=time.mono
     out["due"] = len(games)
     if not games:
         return out
+    if forecast is None and hasattr(core, "game_weather"):
+        def forecast(gv):
+            try:
+                source, wx = core.game_weather(gv["sport"], _board_info(gv), gv["game"]["commence_time"])
+            except Exception as e:
+                print("forecast failed for a game:", core.redact(e))
+                return True, None
+            return source not in ("", "dome"), wx
     began = clock()
     saved = unpack(core.setting_fresh(SETTING_KEY))
     for sport, eid in games:
@@ -230,7 +312,7 @@ def run(core, now=None, sports=SPORTS, check=None, reprice=None, clock=time.mono
             if not gv:
                 continue
             entry = check_board(gv, core.TEAM_MARKETS, previous=saved.get(eid), now=now,
-                                check=check, reprice=reprice)
+                                check=check, reprice=reprice, forecast=forecast)
         except Exception as e:
             print("lineup check failed for a game:", core.redact(e))
             entry = None
@@ -240,6 +322,12 @@ def run(core, now=None, sports=SPORTS, check=None, reprice=None, clock=time.mono
         # Merge over a fresh read: the other job may have saved a game meanwhile.
         saved = prune({**unpack(core.setting_fresh(SETTING_KEY)), eid: entry}, now)
         core.save_setting(SETTING_KEY, pack(saved))
+        wx = entry["ctx"].get("weather")
+        if entry.get("weather_missed"):
+            print(f"weather: {entry['game']}: forecast didn't load")
+        elif wx:
+            print(f"weather: {entry['game']}: {wx.get('temp_f')}F, wind {wx.get('wind_mph')}, "
+                  f"gusts {wx.get('gust_mph')}, rain {wx.get('rain_pct')}%")
         out["checked"] += 1
         out["repriced"] += 1 if entry["sims"] else 0
     return out
@@ -282,7 +370,7 @@ def news_since(gv, entry):
     """{player or team key: note} for news on this board since its odds were pulled:
     someone with props on it ruled out or back in, or a different starting goalie.
     A goalie named for the first time isn't a change, and neither is a deep bench
-    player nobody has a line on."""
+    player nobody has a line on. A forecast that moved enough to matter counts."""
     was, now = material(_board_states(gv)), entry.get("material") or {}
     names = {lc._pkey(r.get("selection")): r.get("selection")
              for r in gv.get("rows") or [] if isinstance(r, dict)}
@@ -296,6 +384,9 @@ def news_since(gv, entry):
                 out[key] = f"{full} now in goal"
         elif names.get(key) and "out" in (a, b) and a != b:
             out[key] = f"{names[key]} {'out' if b == 'out' else 'no longer listed out'}"
+    for i, note in enumerate(weather_moved(gv.get("sport"), _board_info(gv).get("weather"),
+                                           (entry.get("ctx") or {}).get("weather"))):
+        out[f"weather:{i}"] = note
     return out
 
 
@@ -303,9 +394,10 @@ def hold(gv, entry, team_markets=()):
     """Lay a newer check over a pulled board's Lineup gate, before it's judged.
 
     It only ever takes a pick away. A player who's out fails, a new question mark
-    waits, and when a player with props is ruled out every other bet in that game
-    waits too: its price and chance are from before the news. Good news can't make
-    a play here either; that takes fresh odds. Changes gv's rows in memory, puts the
+    waits, and when a player with props is ruled out, or the forecast moved enough
+    to matter, every other bet in that game waits too: its price and chance are from before the news. Good news can't make
+    a play here either; that takes fresh odds. The game page gets the newest
+    forecast. Changes gv's rows in memory, puts the
     pulled gates back first (so a later check can undo this one), and returns the
     notes from news_since().
     """
@@ -315,11 +407,16 @@ def hold(gv, entry, team_markets=()):
             r["gates"], verdict = r.pop("_gates_pulled")
             if verdict is not None:
                 r["verdict"] = verdict
+    info = _board_info(gv)
+    if "_weather_pulled" in info:
+        info["weather"] = info.pop("_weather_pulled")
     if not isinstance(entry, dict) or not is_newer(entry, gv.get("pulled")):
         return {}
     news = news_since(gv, entry)
     game = gv.get("game") or {}
-    info = (gv.get("ctx") or {}).get(gv.get("id")) or {}
+    fresh = (entry.get("ctx") or {}).get("weather")
+    if info and fresh and fresh != info.get("weather"):
+        info["_weather_pulled"], info["weather"] = info.get("weather"), dict(fresh)
     ctx = {**(entry.get("ctx") or {}), "abbr": info.get("abbr") or {}}
     sides = {"home_team": game.get("home_team"), "away_team": game.get("away_team")}
     wait = "; ".join(list(news.values())[:3])
@@ -354,6 +451,13 @@ def hold(gv, entry, team_markets=()):
     return news
 
 
+def brief(entry, changes=True):
+    """The few fields status_line() reads, so a page needn't keep the whole check."""
+    out = {"checked_at": entry.get("checked_at"), "weather_missed": bool(entry.get("weather_missed")),
+           "weather": bool((entry.get("ctx") or {}).get("weather")) and not entry.get("weather_missed")}
+    return {**out, "changes": entry.get("changes")} if changes else out
+
+
 def status_line(entries, total):
     """One plain line for the board: how many games are checked, and when."""
     entries = [e for e in entries or [] if isinstance(e, dict) and _when(e.get("checked_at"))]
@@ -363,8 +467,11 @@ def status_line(entries, total):
         return "Lineups check themselves about an hour before each game."
     last = max(_when(e["checked_at"]) for e in entries)
     changed = [c for e in entries for c in (e.get("changes") or [])]
-    line = (f"Lineups auto-checked {lc.format_refreshed(last)} for {len(entries)} of {total} "
+    what = "Lineups and weather" if any(e.get("weather") for e in entries) else "Lineups"
+    line = (f"{what} auto-checked {lc.format_refreshed(last)} for {len(entries)} of {total} "
             f"game{'s' if total != 1 else ''}.")
     if changed:
         line += " Changed since the odds pull: " + "; ".join(changed[:3]) + "."
+    if any(e.get("weather_missed") for e in entries):
+        line += " The latest forecast didn't load for an outdoor game."
     return line
