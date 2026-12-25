@@ -77,6 +77,28 @@ def test_upcoming_skips_stale_rows():
     assert [(r["selection"], r["game"], r["ev_price"]) for r in out] == [("P1", "A @ H", 4.0)]
 
 
+def test_tonight_keeps_only_lines_you_can_still_bet():
+    now = datetime(2026, 12, 25, 18, tzinfo=timezone.utc)
+    row = {**_line(), "market": "Points", "side": "Over", "point": 1.5}
+    game = lambda t: {"home_team": "H", "away_team": "A", "commence_time": t}
+    boards = {"next": {"game": game("2026-12-25T23:00:00Z"),
+                       "rows": [{**row, "selection": "P1"}, {**row, "selection": "P2", "verdict": "OUT"}]},
+              "started": {"game": game("2026-12-25T17:00:00Z"), "rows": [{**row, "selection": "P3"}]},
+              "no time": {"game": game(None), "rows": [{**row, "selection": "P4"}]}, "bad": None}
+    out = pf.tonight(boards, {}, lambda r: False, now)
+    assert [r["selection"] for r in out] == ["P1"]
+
+
+def test_worst_price_is_the_last_one_that_still_qualifies():
+    for price, probs in ((100, FAIR), (110, {**FAIR, "fanduel": 0.50, "betmgm": 0.50}),
+                         (-130, {k: 0.60 for k in FAIR})):
+        ev = pf.edge(_line(price=price, book_probs=probs), {})
+        low = pf.worst_price(price, ev)
+        assert pf.edge(_line(price=low, book_probs=probs), {}) is not None, (price, low)
+        worse = low - 2 if abs(low - 2) >= 100 else -104
+        assert pf.edge(_line(price=worse, book_probs=probs), {}) is None, (price, worse)
+
+
 def _grade(pulled_offset_min):
     good = {**json.loads(json.dumps(_row(1))), **_line(), "ev": 1.0}
     plain = {**json.loads(json.dumps(_row(2))), **_line(book="Bovada"), "ev": 1.0}

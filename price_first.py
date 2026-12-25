@@ -121,6 +121,39 @@ def upcoming(boards, weight, stale_flag):
     return sorted(one_per_bet(out), key=lambda x: (-x["ev_price"], x["pick_key"]))
 
 
+# What this rule did on the boards graded Dec 13-24 2026, last saved price, one bet
+# per player and market. The rule was written by someone who could see most of those
+# games, so this is a hint and not proof; report() on games since START is the test.
+# Nearby settings (1-5% floor, 6-20% cap, 3-8 other books) ran +4.5% to +11.5%, and it
+# stayed ahead with any one day left out. Gaps over 10% went 2-7: old or wrong prices.
+LOOKBACK = {"n": 304, "games": 121, "hit": 0.586, "breakeven": 0.539,
+            "roi": 0.089, "low": -0.012, "high": 0.190}
+
+
+def worst_price(price, ev):
+    """The lowest American price that still clears MIN_EV, given today's price and edge."""
+    dec = (1 + MIN_EV / 100) / ((1 + ev / 100) / pricing.decimal(price))
+    return math.ceil((dec - 1) * 100) if dec >= 2 else -math.floor(100 / (dec - 1))
+
+
+def tonight(boards, weight, stale_flag, now):
+    """Qualifying lines you could still bet: the game hasn't started and he isn't ruled out."""
+    live = {}
+    for eid, gv in (boards or {}).items():
+        if not isinstance(gv, dict):
+            continue
+        game = gv.get("game") if isinstance(gv.get("game"), dict) else {}
+        start = pricing.instant(game.get("commence_time"))
+        if start is None or start <= now:
+            continue
+        live[eid] = {**gv, "rows": [r for r in gv.get("rows") or []
+                                    if isinstance(r, dict) and r.get("verdict") != "OUT"]}
+    out = upcoming(live, weight, stale_flag)
+    for r in out:
+        r["down_to"] = worst_price(r["price"], r["ev_price"])
+    return out
+
+
 def report(rows):
     """Flat one-unit results. The range is a 95% interval that treats each game
     as one observation, because bets in a game tend to win or lose together."""
