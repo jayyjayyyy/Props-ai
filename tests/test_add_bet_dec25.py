@@ -140,3 +140,18 @@ def test_learning_reads_a_saved_leg_without_a_chance():
     finally:
         core._graded_picks, core._line_history = old
         learn.fit([])
+
+
+def test_training_skips_games_the_app_already_graded():
+    asked = []
+
+    def paged(table, params, **k):
+        asked.append(table)
+        return [{"event_id": "h1"}] if table == "props_picks" else [{"event_id": "b1"}]
+    old = core._paged, core.SB_ON
+    core._paged, core.SB_ON = paged, True
+    try:
+        assert core.backfilled_events("NBA") == {"h1", "b1"}
+    finally:
+        core._paged, core.SB_ON = old
+    assert "props_board" in asked
