@@ -76,6 +76,8 @@ alter table public.props_picks add column if not exists selection text;
 alter table public.props_picks add column if not exists side text;
 alter table public.props_picks add column if not exists point numeric;
 alter table public.props_picks add column if not exists prob real;
+-- A bet you add at a line the app never priced has no chance of its own.
+alter table public.props_picks alter column prob drop not null;
 alter table public.props_picks add column if not exists price integer;
 alter table public.props_picks add column if not exists book text;
 alter table public.props_picks add column if not exists ev real;

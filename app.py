@@ -2545,7 +2545,7 @@ def tickets_section(league="All"):
         if league not in (None, "All"):
             st.caption(f"No {league} tickets.")
             return
-        st.caption("Upload a slip photo in 🧾 Analyze a bet and it's saved here automatically, then graded "
+        st.caption("No bets saved yet. Add one in My bets → 📸 Add a bet and it shows here, then it's graded "
                    "after the games.")
         return
     done = [t for t in tix if t.get("result") in ("win", "loss")]
@@ -6277,7 +6277,7 @@ def analyze_tab(sport):
         st.info("Couldn't find a bet in that. Try one per line, like “Tatum over 27.5 points -115”.")
         return
     order = [sport] + [s for s in SPORTS if s != sport]
-    rows = []
+    rows, unread = [], []
     with st.spinner("Running the checks…"):
         for leg in legs:
             sports = ([leg["sport"]] if leg.get("sport") in SPORTS
@@ -6300,6 +6300,7 @@ def analyze_tab(sport):
                 rows.append(r)
                 st.markdown(leg_card(r), unsafe_allow_html=True)
             else:
+                unread.append(leg)
                 st.markdown(H(f'<div class="tk"><div class="tk-head"><span class="gm">{leg_label(leg)}</span>'
                               f'<span class="vd" style="background:#64748b">No read</span></div><div class="tk-foot">'
                               f'<div class="xl">Not on a pulled board and the stats model can\'t cover it. '
@@ -6344,7 +6345,7 @@ def analyze_tab(sport):
           <div class="pc-sub">Weakest leg: {ui_guard.text(min(rows, key=lambda r: r["conviction"]).get("player/team"))}</div></div></div></div>"""),
                     unsafe_allow_html=True)
     if not stale_inputs:
-        save_ticket_ui(ab, rows, legs)
+        save_ticket_ui(ab, rows, legs, unread)
     st.caption("Analysis for information only, not a guarantee. Bet responsibly.")
 
 
@@ -6382,7 +6383,153 @@ def _ticket_rows(rows):
     return out
 
 
-def save_ticket_ui(ab, rows, legs):
+def _unread_leg_row(leg, sport=None):
+    """A leg kept on the ticket but not graded. Leaving it off would let the
+    ticket be marked a win while that leg lost."""
+    leg = ui_guard.clean_leg(leg)
+    who = leg["player"] or leg["team"] or leg["side"] or "Leg"
+    return {"market": leg["market"], "selection": who, "side": leg["side"] or who,
+            "point": leg["line"], "price": leg["odds"], "execution_price": leg["odds"],
+            "prob": None, "pick": " ".join(x for x in (
+                who, leg["side"] if leg["side"] != who else "",
+                "" if leg["line"] is None else f"{leg['line']:g}") if x), "game": "",
+            "sport": sport if sport in SPORTS else None}
+
+
+def _leg_when(row):
+    """The game a leg was matched to, with its start in local time."""
+    game = ui_guard.text((row or {}).get("game"), 120)
+    try:
+        when = ts(row["commence"]).astimezone(LOCAL_TZ).strftime("%a %b %-d, %-I:%M %p")
+    except Exception:
+        when = ""
+    return " · ".join(x for x in (game, when) if x)
+
+
+def upload_bet_tab(sport):
+    """📸 Add a bet: a slip photo or typed bet -> check the legs -> save.
+
+    Saved as a ticket (one leg or many): graded from the box scores after
+    the games, and every graded leg feeds the learning."""
+    st.subheader("📸 Add a bet you placed")
+    done = st.session_state.pop("ub_done", None)
+    if isinstance(done, str) and done:
+        st.success(done[:1000])
+        st.toast(done[:200])   # the page may be scrolled past the message above
+    if not SB_ON:
+        st.info("Turn on Supabase in ⚙️ Settings to save and grade the bets you place.")
+        return
+    st.caption("Upload your slip or type the bet. Add it before the game starts, so it's matched "
+               "to the right one. It's graded after the game and teaches the app.")
+    round_ = int(ui_guard.clamp(st.session_state.get("ub_round"), 0, 10**6, 0))
+    up = None
+    if core.GEMINI_KEY:
+        up = st.file_uploader("Bet slip photo or screenshot", type=["png", "jpg", "jpeg", "webp"],
+                              key=f"ub_img_{round_}")
+        if up is not None and ui_guard.clamp(getattr(up, "size", 0), 0, 10**12, 0) > 12 * 1024 * 1024:
+            st.error("That photo is over 12 MB. Crop it to the slip and try again.")
+            up = None
+    else:
+        st.info("Photo reading is off: it needs a GEMINI_API_KEY in the app's Streamlit secrets. "
+                "You can type your bet below for now.")
+    ui_guard.repair_text_state(st.session_state, f"ub_text_{round_}", "", 20000)
+    text = st.text_area("Or type it, one leg per line", key=f"ub_text_{round_}", height=100,
+                        placeholder="LeBron James over 25.5 points -110\nCeltics -3.5 -110")
+    go = st.button("Read my bet", type="primary", width="stretch", key="ub_read")
+    if go and not (text.strip() or up):
+        st.warning("Add a photo or type your bet first.")
+    elif go:
+        img = up.getvalue() if up else None
+        with st.spinner("Reading your bet and finding the games…"):
+            if img:
+                raw, note = slip.parse(None, img, ui_guard.text(getattr(up, "type", None), 100) or "image/png")
+            else:
+                raw, note = quickadd.parse_paste(text), ""
+                if not ui_guard.clean_parsed(raw)["legs"]:
+                    raw, note = slip.parse(text.strip())
+            parsed = ui_guard.clean_parsed(raw)
+            order = ([sport] if sport in SPORTS else []) + [x for x in SPORTS if x != sport]
+            matched = []
+            for leg in parsed["legs"]:
+                try:
+                    row = read_leg(leg, [leg["sport"]] if leg["sport"] in SPORTS else order)
+                    row = ui_guard.render_row(row) if isinstance(row, dict) else None
+                except Exception as exc:
+                    core.log_fail("add a bet: match leg", exc)
+                    row = None
+                # Without a game there is nothing to grade it against.
+                matched.append(row if row and all(row.get(k) for k in (
+                    "event_id", "home", "away", "commence", "sport")) else None)
+        st.session_state.ub = {
+            "parsed": parsed, "matched": matched, "note": ui_guard.text(note, 1000),
+            "hash": hashlib.sha256(img or text.encode()).hexdigest()[:32], "photo": bool(img)}
+    ub = st.session_state.get("ub")
+    if isinstance(ub, dict):
+        _upload_bet_confirm(ub, sport, round_)
+    st.divider()
+    tickets_section()
+
+
+def _upload_bet_confirm(ub, sport, round_):
+    parsed, h = ui_guard.clean_parsed(ub.get("parsed")), ui_guard.text(ub.get("hash"), 64)
+    legs, matched = parsed["legs"], list(ub.get("matched") or [])
+    matched += [None] * (len(legs) - len(matched))
+    if ub.get("note"):
+        st.warning(ub["note"])
+    if parsed["unparsed"]:
+        st.warning("Couldn't read: " + " · ".join(parsed["unparsed"]) + ". Fix that line and read it again, "
+                   "or the ticket will be missing a leg.")
+    if not legs:
+        st.info("Couldn't find a bet in that. Try typing it, one leg per line.")
+        return
+    st.markdown("**Check your legs.** Uncheck one if its game is wrong: it stays on the ticket "
+                "but won't be graded.")
+    keep = []
+    for i, (leg, row) in enumerate(zip(legs, matched)):
+        if row:
+            on = st.checkbox(f"{quickadd.leg_label(leg)}  \n{_leg_when(row)}", value=True, key=f"ub_leg_{h}_{i}")
+        else:
+            on = False
+            st.caption(f"⚠️ {quickadd.leg_label(leg)}: couldn't find the game, so this leg won't be graded.")
+        keep.append(on)
+    slip_odds = parsed["parlay_odds"] or (legs[0]["odds"] if len(legs) == 1 else None)
+    a, b, c = st.columns(3)
+    stake = a.number_input("Stake $", min_value=0.0, value=float(parsed["stake"] or 0), step=5.0,
+                           key=f"ub_stake_{h}")
+    odds = b.text_input("Total odds", value=f"{slip_odds:+d}" if slip_odds else "", placeholder="+650",
+                        key=f"ub_odds_{h}")
+    book = c.text_input("Book (optional)", placeholder="FanDuel…", key=f"ub_book_{h}")
+    if not st.button("💾 Save my bet", type="primary", width="stretch", key=f"ub_save_{h}"):
+        return
+    price = parse_odds(odds) if odds.strip() else None
+    if price is None:
+        st.error("Enter the total odds from your slip, like +650 or -110.")
+        return
+    rows = []
+    for leg, row, on in zip(legs, matched, keep):
+        rows += _ticket_rows([{**row, "_leg": leg}]) if row and on else [
+            _unread_leg_row(leg, leg["sport"] or sport)]
+    err = core.save_ticket(rows, price=price, stake=stake or None, book=book.strip() or None,
+                           source="photo" if ub.get("photo") else "text",
+                           img_hash=h if ub.get("photo") else None)
+    err = ui_guard.text(err, 1000) if err else ""
+    refresh_record()
+    if err and "already saved" not in err and not err[0].isdigit():
+        st.error(err)
+        return
+    n_off = sum(not k for k in keep)
+    st.session_state.ub_done = (
+        "✅ You already saved this bet." if "already saved" in err else
+        f"✅ Saved your {len(rows)}-leg bet. It'll be graded after the game."
+        if not n_off else
+        f"✅ Saved your {len(rows)}-leg bet. {n_off} leg(s) won't be graded, so the app can't "
+        "mark the ticket a win.")
+    st.session_state.pop("ub", None)
+    st.session_state.ub_round = round_ + 1   # empty the photo and text boxes
+    st.rerun()
+
+
+def save_ticket_ui(ab, rows, legs, unread=()):
     rows = ui_guard.dict_rows(rows)
     legs = [ui_guard.clean_leg(x) for x in ui_guard.dict_rows(legs)]
     if not SB_ON or not rows or not isinstance(ab, dict):
@@ -6422,7 +6569,7 @@ def save_ticket_ui(ab, rows, legs):
         if odds.strip() and price is None:
             st.error("Odds look off. Use American odds like +650, or leave it empty.")
             return
-        err_raw = core.save_ticket(_ticket_rows(rows), price=price,
+        err_raw = core.save_ticket(_ticket_rows(rows) + [_unread_leg_row(x) for x in unread], price=price,
                                stake=stake or None, book=book.strip() or None, source="photo" if h else "text",
                                img_hash=h)
         err = ui_guard.text(err_raw, 1000) if err_raw else None
@@ -6438,7 +6585,7 @@ def save_ticket_ui(ab, rows, legs):
                            ". It's graded from the box scores after the last game, and shows in 📈 Record."
                            + (f" ⚠️ {err}" if err else ""))
             if len(rows) < len(legs):
-                ab["saved"] += f" ⚠️ {len(legs) - len(rows)} leg(s) couldn't be read, so they aren't in it."
+                ab["saved"] += f" ⚠️ {len(legs) - len(rows)} leg(s) couldn't be matched, so they won't be graded."
         st.rerun()
 
 
@@ -11470,12 +11617,12 @@ PAGES = {
     # Lead with the actual nightly board: selecting a sport should land on
     # tonight's games and props, not the secondary discovery view.
     "🏟️ Games": ["🏟️ Tonight", "🧭 Explore", "📺 Live", "🎯 Close shots"],
-    "🎟️ My bets": ["⭐ Favorites", "📊 Tracker", "🎰 Parlay", "📡 Live bets", "🏁 Recap", "📈 Record"],
+    "🎟️ My bets": ["⭐ Favorites", "📊 Tracker", "📸 Add a bet", "🎰 Parlay", "📡 Live bets", "🏁 Recap", "📈 Record"],
     "🧰 Tools": ["🔍 Scan", "💎 Diamond Finder", "🧠 Shadow Trainer", "📡 Role-Shift Radar", "📊 Engine Health", "🧮 Check a prop", "🧾 Analyze a bet", "🧪 Systems", "🎲 Sim"],
     "⚙️": ["⚙️ Settings"],
 }
 VIEW_LABEL = {"🧭 Explore": "Explore", "🏟️ Tonight": "Upcoming", "📺 Live": "Live & final",
-              "🎯 Close shots": "Close calls", "⭐ Favorites": "Favorites", "📊 Tracker": "Tracker",
+              "🎯 Close shots": "Close calls", "⭐ Favorites": "Favorites", "📊 Tracker": "Tracker", "📸 Add a bet": "Add a bet",
               "🎰 Parlay": "Slip & parlay", "📡 Live bets": "Live bets", "🏁 Recap": "Recap",
               "📈 Record": "Record", "🔍 Scan": "Scan", "💎 Diamond Finder": "Diamond Finder", "📡 Role-Shift Radar": "Role-Shift Radar", "📊 Engine Health": "Engine Health", "🧠 Shadow Trainer": "Shadow Trainer", "🧮 Check a prop": "Check a prop",
               "🧾 Analyze a bet": "Analyze a bet", "🧪 Systems": "Systems", "🎲 Sim": "Sim", "⚙️ Settings": "Settings"}
@@ -11580,7 +11727,11 @@ if section == "🧭 Explore":
 elif section == "⭐ Favorites":
     _pm_page("favorites")
 elif section == "📊 Tracker":
+    st.button("📸 Add a bet you placed", key="tracker_add_bet", type="primary", width="stretch",
+              on_click=_go_section, args=("📸 Add a bet",))
     _pm_page("tracker")
+elif section == "📸 Add a bet":
+    upload_bet_tab(sport)
 elif section == "🏟️ Tonight":
     # Games already under way leave Upcoming: point at them instead of hiding them.
     try:
