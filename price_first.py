@@ -128,6 +128,15 @@ def upcoming(boards, weight, stale_flag):
 # stayed ahead with any one day left out. Gaps over 10% went 2-7: old or wrong prices.
 LOOKBACK = {"n": 304, "games": 121, "hit": 0.586, "breakeven": 0.539,
             "roi": 0.089, "low": -0.012, "high": 0.190}
+# Those are lines that still qualified on the last board. Bet the moment a line first
+# qualified and it is a different story (saved price snapshots, checked Dec 25 2026):
+# the 370 graded ones lost 2.9% a bet, 305 of them were gone by the last board and those
+# lost 6.6%, and every line either way together made +1.0% [-6.5%, +8.8%] over 609 bets.
+# The other books' number usually moved to meet the odd price, not the reverse. So a
+# line on an early board is only something to look at again nearer the start.
+ALL_SHOWN = {"n": 609, "roi": 0.010, "low": -0.065, "high": 0.088}
+GONE_BY_LAST = 0.82
+WINDOW_H = 3.0                       # hours; the same window a PLAY is judged in
 
 
 def worst_price(price, ev):
@@ -137,8 +146,9 @@ def worst_price(price, ev):
 
 
 def tonight(boards, weight, stale_flag, now):
-    """Qualifying lines you could still bet: the game hasn't started and he isn't ruled out."""
-    live = {}
+    """Qualifying lines you could still bet: the game hasn't started and he isn't ruled out.
+    "early" marks a price saved more than WINDOW_H before the start (or at an unknown time)."""
+    live, early = {}, set()
     for eid, gv in (boards or {}).items():
         if not isinstance(gv, dict):
             continue
@@ -146,11 +156,15 @@ def tonight(boards, weight, stale_flag, now):
         start = pricing.instant(game.get("commence_time"))
         if start is None or start <= now:
             continue
+        pulled = pricing.instant(gv.get("pulled"))
+        if pulled is None or (start - pulled).total_seconds() > WINDOW_H * 3600:
+            early.add(eid)
         live[eid] = {**gv, "rows": [r for r in gv.get("rows") or []
                                     if isinstance(r, dict) and r.get("verdict") != "OUT"]}
     out = upcoming(live, weight, stale_flag)
     for r in out:
         r["down_to"] = worst_price(r["price"], r["ev_price"])
+        r["early"] = r["event_id"] in early
     return out
 
 

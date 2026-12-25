@@ -8926,11 +8926,15 @@ def best_prices_section(boards, limit=6, show_empty=False):
     st.subheader("💲 Best prices")
     lb = price_first.LOOKBACK
     st.caption(f"One of your books pays {price_first.MIN_EV:g}–{price_first.MAX_EV:g}% more than the others say "
-               f"it's worth. These aren't PLAYs. Dec 13–24, lines like this hit {lb['hit']:.1%} and needed "
-               f"{lb['breakeven']:.1%} ({lb['n']} bets). Promising, not proven.")
+               f"it's worth. These aren't PLAYs. Dec 13–24, lines still here at the last check before the game "
+               f"hit {lb['hit']:.1%} and needed {lb['breakeven']:.1%} ({lb['n']} bets). Betting every line as soon "
+               f"as it showed up only about broke even. Not proven.")
+    early = [r for r in found if r["early"]]
+    found = [r for r in found if not r["early"]]
     if not found:
-        st.caption("No lines qualify right now. Prices change, so check again after the next pull.")
-        return
+        st.caption("No lines qualify right now. Check again after the next pull." if not early else
+                   f"Nothing to bet yet. Lines count once prices are pulled within {price_first.WINDOW_H:g} hours "
+                   "of the start.")
 
     def line(r):
         who = str(r["selection"] or "")
@@ -8939,10 +8943,16 @@ def best_prices_section(boards, limit=6, show_empty=False):
         pick = " ".join(x for x in (who, side, pt, str(r["market"] or "")) if x)
         return (f'- **{pick}** {fmt_odds(r["price"])} at {r["book"]} · {r["ev_price"]:.1f}% better · '
                 f'skip below {fmt_odds(r["down_to"])}')
-    st.markdown("\n".join(line(r) for r in found[:limit]))
+    if found:
+        st.markdown("\n".join(line(r) for r in found[:limit]))
     if len(found) > limit:
         with st.expander(f"{len(found) - limit} more"):
             st.markdown("\n".join(line(r) for r in found[limit:limit + 40]))
+    if early:
+        with st.expander(f"⏳ Too early to bet ({len(early)})"):
+            st.caption(f"About {price_first.GONE_BY_LAST * 10:.0f} in 10 early lines are gone by game time, and those "
+                       "lost money. Look again closer to the start.")
+            st.markdown("\n".join(line(r) for r in early[:40]))
 
 
 def price_first_section(sport):
