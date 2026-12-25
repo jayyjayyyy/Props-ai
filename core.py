@@ -2937,6 +2937,66 @@ def grade_boards(max_games=20, event_id=None, min_age_h=4):
     return games, saved
 
 
+RECHECK_AFTER_H, RECHECK_DAYS, RECHECK_GAMES = 12, 3, 80
+
+
+def recheck_grades(now=None, max_games=RECHECK_GAMES):
+    """Grade recent games a second time, for stats the league corrected later.
+
+    Bets are graded minutes after the final whistle; an assist or rebound is
+    sometimes given to someone else the next day. Dec 25 2026: 14 of 39,762
+    checked grades had the wrong winner for that reason. Only a changed number
+    is written, on the learning row and on the saved pick. A bet is never
+    turned into a void here. Returns (games checked, grades changed)."""
+    if not SB_ON:
+        return 0, 0
+    now = now or datetime.now(timezone.utc)
+    lo, hi = now - timedelta(days=RECHECK_DAYS), now - timedelta(hours=RECHECK_AFTER_H)
+    try:
+        boards = sb("GET", "props_board", params={
+            "select": "event_id,sport,home_team,away_team,commence_time", "graded_at": "not.is.null",
+            "and": f"(commence_time.gte.{lo.isoformat()},commence_time.lte.{hi.isoformat()})",
+            "order": "commence_time.desc", "limit": str(max_games)}) or []
+    except Exception as _exc:
+        log_fail("recheck grades", _exc)
+        return 0, 0
+    games = changed = 0
+    for b in boards if isinstance(boards, list) else []:
+        if not isinstance(b, dict) or not b.get("event_id") or b.get("sport") not in SPORTS:
+            continue
+        try:
+            espn = SPORTS[b["sport"]][1]
+            e, comp = espn_match(espn, ts(b["commence_time"]), b["home_team"], b["away_team"])
+            status = ((comp or {}).get("status") or (e or {}).get("status") or {}).get("type", {})
+            if not comp or not status.get("completed"):
+                continue
+            rows = _paged("props_outcomes", {
+                "select": "pick_key,market,selection,side,point,result,actual",
+                "event_id": f"eq.{b['event_id']}", "result": "in.(win,loss,push)",
+                "order": "pick_key.asc"}, strict=True)
+            boxes = {}
+            for r in rows:
+                old = _num(r.get("actual"))
+                if old is None:
+                    continue
+                res, actual = grade_one({**r, "sport": b["sport"], "home_team": b["home_team"],
+                                         "away_team": b["away_team"]}, espn, e, comp, boxes)
+                if res not in ("win", "loss", "push") or _num(actual) == old:
+                    continue
+                body = {"result": res, "actual": actual, "graded_at": now.isoformat()}
+                where = {"pick_key": f"eq.{r['pick_key']}"}
+                sb("PATCH", "props_picks", params={**where, "result": "in.(win,loss,push)"}, json=body)
+                # Last, so a failure above leaves this row to be found again next run.
+                sb("PATCH", "props_outcomes", params=where, json=body)
+                changed += 1
+            games += 1
+        except EspnUnavailable:
+            continue  # a later run tries this game again
+        except Exception as _exc:
+            log_fail("recheck grades", _exc)
+    return games, changed
+
+
 # Saved boards are the biggest thing in the database (an NBA board is
 # ~1.6 MB of rows; Dec 16 alone was 27 MB) and Supabase's free plan stops
 # at 500 MB. Once a game is graded, every bet on its board is copied into
@@ -5463,6 +5523,33 @@ def _slim_graded(rows):
     return out
 
 
+PAGE_TRIES = (1000, 500, 250)  # rows asked for on each try of one page
+PAGE_RETRY_S = 1.0
+
+
+def _passing_db_error(exc):
+    """True for a failure that usually clears by itself: a 5xx (Postgres
+    cancelled a slow read) or no answer at all."""
+    if isinstance(exc, (requests.Timeout, requests.ConnectionError)):
+        return True
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return isinstance(status, int) and status >= 500
+
+
+def _read_page(table, page):
+    """(rows, page size asked for). A slow read is asked again in smaller
+    pieces: one timed-out page used to end the whole read, so learning ran on
+    part of the graded results (Dec 24 2026: the sim's fit lost the oldest
+    4,000 of 44,000 rows)."""
+    for i, size in enumerate(PAGE_TRIES):
+        try:
+            return sb("GET", table, params={**page, "limit": str(size)}) or [], size
+        except Exception as exc:
+            if i + 1 == len(PAGE_TRIES) or not _passing_db_error(exc):
+                raise
+            time.sleep(PAGE_RETRY_S * (i + 1))
+
+
 def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_statuses=(),
            window=False, slim=None):
     """Read every row, 1000 at a time. Supabase hands back at most 1000 rows per request whatever
@@ -5479,8 +5566,9 @@ def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_status
     # page 24 deep took 2,148 ms with an offset and 13 ms this way.
     keyset = (params.get("order") == "commence_time.desc,pick_key.asc" and "or" not in params
               and _selects(params.get("select"), ("commence_time", "pick_key")))
+    read = 0  # rows the database has sent, before repeats are dropped
     while len(out) < cap:
-        page = {**params, "limit": "1000", "offset": str(len(out))}
+        page = {**params, "limit": "1000", "offset": str(read)}
         if keyset and out:
             last = out[-1] if isinstance(out[-1], dict) else {}
             ct, pk = last.get("commence_time"), last.get("pick_key")
@@ -5491,7 +5579,7 @@ def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_status
                 page["or"] = (f"(commence_time.lt.{_pgrst_quote(ct)},"
                               f"and(commence_time.eq.{_pgrst_quote(ct)},pick_key.gt.{_pgrst_quote(pk)}))")
         try:
-            got = sb("GET", table, params=page) or []
+            got, size = _read_page(table, page)
         except Exception as _exc:
             if "or" in page:
                 # The keyset filter itself was refused: never stop at a partial
@@ -5507,7 +5595,8 @@ def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_status
             break
         if not isinstance(got, list):
             break
-        full_page = len(got) >= 1000
+        full_page = len(got) >= size
+        read += len(got)
         if slim is not None:
             got = slim(got)
         seen_ids = {r.get("id") for r in out if isinstance(r, dict)}
