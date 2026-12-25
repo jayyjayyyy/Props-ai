@@ -250,6 +250,117 @@ def test_no_rule_set_can_turn_a_held_or_failed_bet_into_a_play():
         assert [signals.effective_verdict(r) for r in gv["rows"]] == ["PENDING", "OUT", "PENDING", "PENDING"]
 
 
+MILD = {"temp_f": 50, "wind_mph": 8, "gust_mph": 12, "rain_pct": 10, "precip_in": 0}
+WINDY = {**MILD, "wind_mph": 22, "gust_mph": 35}
+
+
+def _nfl(weather=MILD):
+    gv = _gv()
+    gv["sport"] = "NFL"
+    gv["ctx"]["e1"]["weather"] = weather
+    for r in gv["rows"]:
+        r["sport"] = "NFL"
+    return gv
+
+
+def _wx_check(gv, wx, calls, outdoor=True, previous=None, inj=()):
+    return la.check_board(gv, TEAMS, previous=previous, now=NOW, check=_check(list(inj)),
+                          reprice=_reprice(calls), forecast=lambda _: (outdoor, wx))
+
+
+def test_only_a_forecast_that_matters_counts_as_moved():
+    assert la.weather_moved("NFL", MILD, {**MILD, "wind_mph": 11, "gust_mph": 16, "rain_pct": 35}) == []
+    assert la.weather_moved("NFL", MILD, {**MILD, "temp_f": 38}) == []  # cold only matters below freezing
+    assert la.weather_moved("NFL", MILD, WINDY) == ["wind now 22 mph, gusts 35 (was 8, gusts 12)"]
+    assert la.weather_moved("NFL", MILD, {**MILD, "rain_pct": 90}) == ["rain chance now 90% (was 10%)"]
+    assert la.weather_moved("NFL", {**MILD, "temp_f": 30}, {**MILD, "temp_f": 15})
+    assert la.weather_moved("NFL", None, WINDY) == ["wind now 22 mph, gusts 35"]  # none at the pull
+    assert la.weather_moved("NFL", None, MILD) == [] and la.weather_moved("NFL", MILD, None) == []
+    assert la.weather_moved("MLB", MILD, {**MILD, "temp_f": 65}) and not la.weather_moved("MLB", MILD, WINDY)
+    assert la.weather_moved("NBA", MILD, WINDY) == []
+    assert la.weather_moved("NFL", {**MILD, "rain_pct": 95}, {**MILD, "rain_pct": None}) == []  # missing isn't dry
+
+
+def test_a_moved_forecast_reruns_the_sim_once():
+    calls, gv = [], _nfl()
+    same = _wx_check(gv, {**MILD, "wind_mph": 9}, calls)
+    assert calls == [] and same["changes"] == [] and same["ctx"]["weather"]["wind_mph"] == 9
+    entry = _wx_check(gv, WINDY, calls)
+    assert calls == [la.RUNS] and entry["sims"] and "wind now 22" in entry["changes"][0]
+    again = _wx_check(gv, {**WINDY, "wind_mph": 21}, calls, previous=entry)
+    assert len(calls) == 1 and again["sims"] == entry["sims"] and again["sim_weather"] == WINDY
+    _wx_check(gv, {**WINDY, "wind_mph": 32, "gust_mph": 50}, calls, previous=again)
+    assert len(calls) == 2
+
+
+def test_a_forecast_that_does_not_load_keeps_the_lineup_check():
+    calls, gv = [], _nfl()
+    entry = _wx_check(gv, None, calls, inj=[BROWN])
+    assert entry["weather_missed"] and entry["material"] and "weather" not in entry["ctx"]
+    assert "forecast didn't load" in la.status_line([la.brief(entry)], 1)
+    # The last good one for this board carries over.
+    windy = _wx_check(gv, WINDY, calls)
+    kept = _wx_check(gv, None, calls, previous=windy)
+    assert kept["ctx"]["weather"] == WINDY and kept["sims"] == windy["sims"] and len(calls) == 2
+    indoors = _wx_check(gv, None, calls, outdoor=False)
+    assert "weather_missed" not in indoors
+
+
+def test_a_moved_forecast_holds_the_game_and_shows_the_new_one():
+    import core
+    import signals
+    gv, before = _nfl(), _nfl()
+    entry = la.unpack(la.pack({"e1": _wx_check(gv, WINDY, [])}))["e1"]
+    for _ in range(2):  # never stacks
+        news = la.hold(gv, entry, TEAMS)
+        assert list(news.values()) == ["wind now 22 mph, gusts 35 (was 8, gusts 12)"]
+        assert set(_lineup(gv["rows"])) == {"pending"} and gv["ctx"]["e1"]["weather"] == WINDY
+    for r in gv["rows"]:
+        r.update(prob=58.0, price=110, ev=5.0)
+        core.set_verdict(r, 60)
+        assert signals.effective_verdict(r) == "PENDING"
+    # Back to the forecast it was priced on, or no check: the board as pulled.
+    gv = _nfl()
+    la.hold(gv, entry, TEAMS)
+    assert la.hold(gv, None, TEAMS) == {} and gv == before
+    # Explore's rows get the new forecast and the new chances.
+    rows = la.apply(before["rows"][:1], entry, before["pulled"])
+    assert rows[0]["ctx"]["weather"] == WINDY and rows[0]["sim"]["prob"] == 63.0
+    assert la.status_line([la.brief(entry)], 1).startswith("Lineups and weather auto-checked")
+
+
+def test_run_reads_the_forecast_from_core():
+    store, asked = {}, []
+    core = _core({"e1": _nfl()}, {"e1": START}, store)
+    core.game_weather = lambda sport, info, start: asked.append((sport, start)) or ("stadium", WINDY)
+    la.run(core, NOW, check=_check([]), reprice=_reprice([]))
+    assert asked == [("NFL", START)]
+    assert la.unpack(store[la.SETTING_KEY])["e1"]["ctx"]["weather"] == WINDY
+
+    def boom(*a):
+        raise RuntimeError("down")
+    core.game_weather = boom
+    out = la.run(core, NOW + timedelta(minutes=10), check=_check([]), reprice=_reprice([]))
+    assert out["checked"] == 1 and out["failed"] == 0
+
+
+def test_where_weather_applies():
+    import core
+    old = core.weather_at, core.weather
+    core.weather_at, core.weather = lambda *a: "stadium", lambda *a: "city"
+    try:
+        def nfl(abbr, indoor):
+            return core.game_weather("NFL", {"abbr": {"x": abbr}, "home_away": {"x": "home"}, "indoor": indoor}, START)
+        assert nfl("PHI", False) == ("stadium", "stadium") and nfl("DET", None) == ("dome", None)
+        assert nfl("HOU", True) == ("dome", None) and nfl("HOU", None)[0] == "retractable-unknown"
+        assert nfl("", False) == ("", None)
+        assert core.game_weather("MLB", {"indoor": False, "city": "Boston"}, START) == ("city", "city")
+        assert core.game_weather("MLB", {"indoor": True, "city": "Boston"}, START) == ("", None)
+        assert core.game_weather("NBA", {"indoor": True, "city": "Boston"}, START) == ("", None)
+    finally:
+        core.weather_at, core.weather = old
+
+
 def test_every_page_judges_with_the_news_on():
     root = os.path.join(os.path.dirname(__file__), "..")
     src = open(os.path.join(root, "app.py"), encoding="utf-8").read()

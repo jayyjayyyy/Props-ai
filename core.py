@@ -1902,6 +1902,24 @@ def summary_context(espn_path, espn_id):
 
 
 
+def game_weather(sport, info, start_iso):
+    """(source, kickoff forecast) for one game's context. Source is "" when weather
+    doesn't apply and "dome" indoors; an outdoor game with no forecast is a feed miss."""
+    if sport == "NFL":
+        home_abbr = next((a for t, a in (info.get("abbr") or {}).items()
+                          if (info.get("home_away") or {}).get(t) == "home"), "")
+        stad = feeds.NFL_STADIUMS.get(home_abbr)
+        if not stad:
+            return "", None
+        if stad[2] == "fixed" or info.get("indoor") is True:
+            return "dome", None
+        source = "retractable-unknown" if stad[2] == "retractable" and info.get("indoor") is None else "stadium"
+        return source, weather_at(stad[0], stad[1], start_iso)
+    if sport in OUTDOOR_SPORTS and info.get("indoor") is False and info.get("city"):
+        return "city", weather(info["city"], start_iso)
+    return "", None
+
+
 def game_context(sport, espn_path, games):
     """Venue, indoor/outdoor, records, probable pitchers, weather, back-to-backs, team ids."""
     ctx = {}
@@ -1941,17 +1959,9 @@ def game_context(sport, espn_path, games):
                 info["lineup"] = sc["lineup"]
                 info["officials"] = sc["officials"]
             info["espn_weather"] = (e.get("weather") or {}).get("displayValue", "")
-            if sport == "NFL":
-                home_abbr = next((a for t, a in (info.get("abbr") or {}).items()
-                                  if (info.get("home_away") or {}).get(t) == "home"), "")
-                stad = feeds.NFL_STADIUMS.get(home_abbr)
-                if stad and stad[2] != "fixed" and info["indoor"] is not True:
-                    info["weather"] = weather_at(stad[0], stad[1], g["_start"].isoformat())
-                    info["weather_source"] = "retractable-unknown" if stad[2]=="retractable" and info["indoor"] is None else "stadium"
-                elif stad:
-                    info["weather_source"] = "dome"
-            elif sport in OUTDOOR_SPORTS and info["indoor"] is False and city:
-                info["weather"] = weather(city, g["_start"].isoformat())
+            source, info["weather"] = game_weather(sport, info, g["_start"].isoformat())
+            if sport == "NFL" and source:
+                info["weather_source"] = source
         if sport in B2B_SPORTS:
             history = {tkey(g["home_team"]): [], tkey(g["away_team"]): []}
             for back in range(1, 6):

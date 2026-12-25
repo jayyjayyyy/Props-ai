@@ -34,7 +34,7 @@ Passcode: set `APP_PIN` in the Streamlit secrets, or `APP_LOCK = "off"` to run w
 - `jobs/pull.py` + `.github/workflows/pull-odds.yml` – scheduled odds pulls every 30 min
   (8 AM–1 AM ET): opening and pre-game boards for every game, line-movement snapshots,
   push alerts for new PLAY / HIGH % bets, auto-grading.
-- `lineup_auto.py` – lineup check about an hour before each game, run by both scheduled jobs; Explore and Research show it
+- `lineup_auto.py` – lineup and weather check about an hour before each game, run by both scheduled jobs; Explore and Research show it
 - `jobs/live.py` + `.github/workflows/live-monitor.yml` – live monitor every 10 min in game hours
   (5 PM–3 AM ET, plus Sunday afternoons): late-scratch pushes before tip for your bets and PLAY/HIGH
   picks, pushes when a placed bet locks, busts or goes void mid-game,
