@@ -25,7 +25,7 @@ def _serve(n):
     rows = [_row(i) for i in range(n)]
 
     def sb(method, table, params=None, **k):
-        if table != "props_outcomes":
+        if table != "props_outcomes" or params.get("sport") == "neq.NBA":   # every row is NBA
             return []
         start = int(params.get("offset", 0))
         if "or" in params:

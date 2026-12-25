@@ -5489,10 +5489,40 @@ def _pgrst_quote(v):
 # a fit on 100,000 rows peaks near 880 MB, over what the app's server allows.
 GRADED_WINDOW = 100000
 GRADED_WINDOW_APP = 50000
+# Past that, only the sports the biggest one crowded out. The window counts lines,
+# and an NBA game brings about 300 of them (alternate lines) against 54 for an NHL
+# game, so a window filled mostly by NBA reached back only about three weeks and
+# NFL (a slate a week) could never build up the games its learners ask for.
+GRADED_OLDER = 40000
+GRADED_OLDER_APP = 10000
 
 
 def graded_window():
     return GRADED_WINDOW if in_scheduled_job() else GRADED_WINDOW_APP
+
+
+def graded_older():
+    return GRADED_OLDER if in_scheduled_job() else GRADED_OLDER_APP
+
+
+def _older_small_sports(rows, params, cap, slim, quiet_400=False):
+    """Graded rows older than a full window, for every sport but the one that filled it."""
+    if len(rows) < cap or "commence_time" in params or "sport" in params:
+        return []
+    n = defaultdict(int)
+    for r in rows:
+        if r.get("sport"):
+            n[r["sport"]] += 1
+    oldest = rows[-1].get("commence_time")
+    if not n or not oldest:
+        return []
+    # lte: the window can end partway through games that start together.
+    have = {r["pick_key"] for r in rows if r.get("commence_time") == oldest}
+    more = _paged("props_outcomes", {**params, "sport": f"neq.{max(n, key=n.get)}",
+                                     "commence_time": f"lte.{oldest}"},
+                  cap=graded_older(), window=True, slim=slim, quiet_400=quiet_400,
+                  quiet_statuses=(403, 404))
+    return [r for r in more if r["pick_key"] not in have]
 
 
 # Saved with every graded row for the record, read back by nothing. Left out of
@@ -5651,6 +5681,7 @@ def graded_rows(select, extra=None, optional=()):
     if not rows and optional:
         rows = _paged("props_outcomes", {**params, "select": "pick_key," + select},
                       quiet_statuses=(403, 404), **win)
+    rows += _older_small_sports(rows, params, win["cap"], _slim_graded, bool(optional))
     have = {r["pick_key"] for r in rows}
     mine = _paged("props_picks", params, quiet_400=bool(optional), **win)
     if not mine and optional:
@@ -6272,6 +6303,11 @@ def learn(force=False):
                 and now - _LEARN_MEMO.get("fit_t", 0.0) < LEARN_MAX_SKIP):
             _LEARN_MEMO["t"] = now   # nothing new graded: keep what was learned
             return _LEARN_MEMO["n"]
+        if force or (_LEARN_MEMO["t"] and fp is not None and fp != _LEARN_MEMO.get("fp")):
+            # _graded_picks is kept 6 hours. Refitting on that copy after new games
+            # were graded relearned the old rows, then marked the new ones as
+            # learned, so they waited up to 6 more hours.
+            getattr(_graded_picks, "clear", lambda: None)()
         n = _learn_impl()
         done = time.time()
         _LEARN_MEMO.update(t=done, n=n, fp=fp, fit_t=done)
