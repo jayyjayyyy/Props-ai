@@ -134,8 +134,8 @@ def test_shared_checks_are_separate_on_every_row():
 
 def test_the_page_does_not_wait_for_the_blend_refit():
     release, ran = threading.Event(), []
-    old, memo = core._fit_market_blend, dict(core._BLEND_MEMO)
-    core._fit_market_blend = lambda rows: (release.wait(5), ran.append(1))
+    old, memo = core.learn, dict(core._BLEND_MEMO)
+    core.learn = lambda: (release.wait(5), ran.append(1))      # the whole relearn runs there since Dec 25
     core._BLEND_MEMO["t"] = 0.0
     try:
         t0 = time.time()
@@ -150,7 +150,7 @@ def test_the_page_does_not_wait_for_the_blend_refit():
         assert ran == [1] and core._BLEND_BG["running"] is False
     finally:
         release.set()
-        core._fit_market_blend = old
+        core.learn = old
         core._BLEND_MEMO.update(memo)
 
 
