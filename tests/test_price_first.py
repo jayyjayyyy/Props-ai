@@ -87,6 +87,10 @@ def test_tonight_keeps_only_lines_you_can_still_bet():
               "no time": {"game": game(None), "rows": [{**row, "selection": "P4"}]}, "bad": None}
     out = pf.tonight(boards, {}, lambda r: False, now)
     assert [r["selection"] for r in out] == ["P1"]
+    assert out[0]["early"]                      # no pull time saved: never offered as ready
+    for pulled, early in (("2026-12-25T19:59:00Z", True), ("2026-12-25T20:01:00Z", False)):
+        boards["next"]["pulled"] = pulled
+        assert pf.tonight(boards, {}, lambda r: False, now)[0]["early"] is early, pulled
 
 
 def test_worst_price_is_the_last_one_that_still_qualifies():
