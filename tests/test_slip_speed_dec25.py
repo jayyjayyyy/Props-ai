@@ -138,8 +138,17 @@ def test_upload_reaches_gemini_shrunk():
 
 
 def test_legs_are_matched_at_once_and_stay_in_order():
-    import app
-    old = app.read_leg
+    # Just the helper, cut from app.py: importing the whole app reloads modules (freshen) and
+    # upsets tests that run after this one.
+    import types
+    from concurrent.futures import ThreadPoolExecutor
+    with open(os.path.join(os.path.dirname(__file__), "..", "app.py"), encoding="utf-8") as fh:
+        src = fh.read()
+    app = types.ModuleType("read_legs_only")
+    app.ThreadPoolExecutor = ThreadPoolExecutor
+    piece = src[src.index("def read_legs(legs, sports_for):"):src.index("def read_leg(leg, sports):")]
+    exec(compile(piece, "app.py:read_legs", "exec"), app.__dict__)
+    old = None
     active, peak, lock = [0], [0], threading.Lock()
 
     def slow(leg, sports):
@@ -159,7 +168,7 @@ def test_legs_are_matched_at_once_and_stay_in_order():
         out = app.read_legs(legs, lambda lg: [lg["sport"]])
         took = time.time() - t0
     finally:
-        app.read_leg = old
+        app.__dict__.pop('read_leg', None)
     assert [r["n"] if r else None for r, _ in out] == [0, 1, None, 3, 4, 5]
     assert isinstance(out[2][1], ValueError) and out[0][1] is None
     assert peak[0] > 1 and took < 0.2 * 6 * 0.6               # ran together, not one by one
