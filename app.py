@@ -7302,11 +7302,13 @@ def train_section(sport):
         default=opts[:3])
     tmk = st.multiselect("Markets", market_opts,
                          default=opts[:3], format_func=lambda k: MARKET_NAMES.get(k, k), key=f"tr_mk_{sport}")
-    ui_guard.repair_bool_state(st.session_state, "tr_sharp", False)
-    sharp = st.toggle("Include Pinnacle (sharpest — doubles the cost)", value=False, key="tr_sharp")
+    ui_guard.repair_bool_state(st.session_state, "tr_sharp", True)
+    # Pinnacle is one of the 10 named books, and the Odds API bills each 10 named books as one
+    # region, so it costs nothing extra (it used to mean adding the whole EU region: double).
+    sharp = st.toggle("Include Pinnacle (sharpest book — no extra cost)", value=True, key="tr_sharp")
     if not tmk:
         return
-    est = days * per_day * 10 * len(tmk) * (2 if sharp else 1) + days
+    est = days * per_day * 10 * len(tmk) * core.region_count(sharp, False) + days
     st.caption(f"Up to ≈ {est:,} credits for {sport}. Games already trained on are skipped.")
     if st.button(f"Train on the last {days} day{'s' if days > 1 else ''} of {sport}", type="primary", width="stretch"):
         done_raw = core.backfilled_events(sport)
