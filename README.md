@@ -188,8 +188,8 @@ Its chance is shrunk halfway to the market's no-vig % to give the "true %" used 
 - **Team props**: team totals plus 1st-half / 1st-quarter lines (NHL: 1st period), priced by the team
   model, graded from ESPN's period scores. Toggle **Include team props** in the sidebar. Scheduled
   pulls include them unless the `PULL_TEAM_PROPS` variable is `0` (needs the variable added to the workflow).
-- **Model weights** (Settings): set how much each check counts (0–2×) and backtest the change on your
-  graded picks — picks backed, hit rate, ROI and accuracy per market, saved weights vs yours.
+- **Check weights** are built in (`model.BASE_W`, `core.SIM_W`), set from graded games on Dec 25 2026. The
+  learning still adjusts them per sport and market when held-out games agree. There are no sliders.
 - **Minutes / role what-if** (Check a prop): set his expected minutes (NBA/NCAAB/NHL ice time) or a
   role change (other sports) and the model re-projects him.
 - Offline tests: `python3 tests/test_models.py`.

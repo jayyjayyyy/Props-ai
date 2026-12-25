@@ -99,16 +99,23 @@ def test_minutes_what_if():
     assert base["dist"] == "normal" and base["sd"] >= 1
 
 
-def test_user_weights_change_the_blend():
+def test_check_weights_are_built_in_and_agree():
+    import learn
     import model
+    assert core.SIM_W == learn.SIM_W == 0.5
+    assert (model.BASE_W["season"], model.BASE_W["venue"], model.BASE_W["h2h"]) == (0.24, 0.16, 0.12)
+    src = open(os.path.join(os.path.dirname(core.__file__), "app.py"), encoding="utf-8").read()
+    assert "Save weights" not in src and "def weights_section" not in src and not hasattr(core, "USER_W")
+    # Season games count more than before: a cold season pulls a hot last 10 down.
     games = [{"id": str(i), "date": f"2026-12-{(20 - i):02d}T00:00Z", "home": True, "opp_id": "9", "opp": "NYK",
               "away": False, "stats": {"points": str(30 if i < 5 else 18)}, "nums": {"minutes": 32.0}}
              for i in range(15)]
-    a = model.evaluate("NBA", "1", "P", "F", "Points", 23.5, "Over", games=games)
-    core.USER_W.update({"l5": 3.0})
-    b = model.evaluate("NBA", "1", "P", "F", "Points", 23.5, "Over", games=games)
-    core.USER_W.clear()
-    assert b["prob"] > a["prob"]   # hot last 5 counts more
+    new = model.evaluate("NBA", "1", "P", "F", "Points", 23.5, "Over", games=games)["prob"]
+    saved, model.BASE_W["season"] = model.BASE_W["season"], 0.0
+    try:
+        assert model.evaluate("NBA", "1", "P", "F", "Points", 23.5, "Over", games=games)["prob"] != new
+    finally:
+        model.BASE_W["season"] = saved
 
 
 def test_grade_boards_saves_every_bet():

@@ -2161,7 +2161,7 @@ STACK_KEYS = {"blowout", "rest", "return", "mateback", "luck", "nhlrole", "targe
               "defout", "defense", "mates", "role", "weather", "starter", "env", "pace"}
 TRIAL_KEYS = ("permin", "oppadj", "fresh", "stack")
 TRIAL_SHARE = 0.12
-SIM_W = 0.25
+SIM_W = 0.5
 
 
 _NORM_KEYS_MEMO = {}
