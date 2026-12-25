@@ -504,7 +504,7 @@ def test_stack_members_learned_from_slopes():
 def test_stack_off_checks_are_shown_but_do_not_move_the_number():
     import model as _m
     assert _m.STACK_OFF >= {"luck", "rest", "pace"}
-    assert _m.BASE_W["l5"] == 0.06 and _m.BASE_W["venue"] == 0.08 and _m.BASE_W["h2h"] == 0.06
+    assert _m.BASE_W["l5"] == 0.06 and _m.BASE_W["venue"] == 0.16 and _m.BASE_W["h2h"] == 0.12
     # scaled() with an off key: weight 0, flagged, not in the stack
     blend, checks, stack = [], [], []
     W = lambda key, w: w

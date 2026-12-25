@@ -65,7 +65,7 @@ def test_reconstruct_stack_not_double_counted():
     p = learn.reconstruct_prob(checks, BASE)
     # defense/env individual 0.9s must not enter; stack enters once.
     core_p = (0.5 * 0.30 + 0.5 * 0.12 + 0.6 * (0.30 + 0.25)) / (0.30 + 0.12 + 0.55)
-    expected = 0.75 * core_p + 0.25 * 0.6
+    expected = (1 - learn.SIM_W) * core_p + learn.SIM_W * 0.6
     assert abs(p - expected) < 1e-9
     # Learned defense multiplier changes nothing shipped (constrained).
     p2 = learn.reconstruct_prob(checks, BASE, multipliers={"defense": 2.0})

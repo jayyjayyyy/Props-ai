@@ -132,12 +132,11 @@ def test_learning_reads_a_saved_leg_without_a_chance():
              "prob": None, "market_prob": None, "model_prob": 0.55, "model_checks": {"l5": 0.5},
              "sim_prob": None, "book_probs": {}, "result": "win" if i % 2 else "loss", "verdict": None,
              "board_pulled_at": None} for i in range(40) for m in ("Points", "Rebounds", "Assists")]
-    old = core._graded_picks, core._line_history, core.load_user_weights
+    old = core._graded_picks, core._line_history
     core._graded_picks = lambda: rows
     core._line_history = lambda ev: {}
-    core.load_user_weights = lambda: None
     try:
         core._learn_impl()
     finally:
-        core._graded_picks, core._line_history, core.load_user_weights = old
+        core._graded_picks, core._line_history = old
         learn.fit([])

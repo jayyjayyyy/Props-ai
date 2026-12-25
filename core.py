@@ -577,13 +577,16 @@ def my_books(profile_id=None):
             pid = "standard"
     return set(MY_BOOKS_DEFAULT.get(pid, ()))
 LEARNED_WEIGHT = {}  # filled from the track record once enough picks are graded
-SIM_W = 0.25  # how much the game simulation moves the stats model's chance on a prop
+# How much the game simulation moves the stats model's chance on a prop. Doubled
+# Dec 25 2026: on the newest 74 of 184 graded games, together with the season,
+# home/away and opponent weights in model.BASE_W, it cut the model's squared
+# error by 0.0023 (95% range 0.0013 to 0.0033) against 0.25 with learning on.
+SIM_W = 0.5  # keep the same as learn.SIM_W
 RSIM_SPORTS = {"NFL", "NBA", "NHL"}  # props priced by the full-roster simulator (bsim)
 # MLB Hits / Total Bases / Strikeouts from the plate-appearance sim (bsim/mlb_props.py). It
 # beat the stats model on all three in the 2025 and 2026 walk-forwards (docs/MLB_SIM.md);
 # it needs the season history file and probable starters, and leaves a row alone without them.
 MLB_FULL_SIM = True
-USER_W = {}   # your own weight per check (Settings → Model weights); 1 = default
 
 
 def book_weight(book):
@@ -3467,7 +3470,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                                        f"{sm['runs']:,} simulated games: median {sm['median']:g}, "
                                        f"hits in {sm['prob']:.0f}% of runs, {adj_pct:.0f}% used") + lean_note
                                       + script_note(r.get("sim_game"))})
-        w = SIM_W * model.check_w(sport, r.get("market")).get("sim", 1.0) * USER_W.get("sim", 1.0)
+        # Same cap as learn.reconstruct_prob: a learned 2x must not leave only the sim.
+        w = min(0.95, SIM_W * model.check_w(sport, r.get("market")).get("sim", 1.0))
         m["prob_pre_sim"] = m["prob"]
         m["prob"] = round((1 - w) * m["prob"] + w * adj_pct, 1)
 
@@ -6284,7 +6288,6 @@ def _learn_impl():
     not wait for 300 graded picks.
     """
     import model
-    load_user_weights()
     try:
         import sim_cal
         LEARN_REPORT["sim_cal"] = sim_cal.load_from_setting(setting)
@@ -6898,90 +6901,6 @@ def learn_summary():
                 "needs (Kalshi after fees, or the best book's implied odds). Picks the books did not back hit 46% "
                 "against a 52% break-even; the ones they backed hit 55% vs 54%."))
     return out
-
-
-def load_user_weights():
-    """Your own weight per check from Settings → Model weights (1 = default, 0 = ignore it)."""
-    USER_W.clear()
-    raw = setting("model_weights")
-    try:
-        d = json.loads(raw) if isinstance(raw, str) else (raw or {})
-    except (TypeError, ValueError):
-        d = {}
-    if isinstance(d, dict):
-        for k, v in d.items():
-            try:
-                w = float(v)
-            except (TypeError, ValueError):
-                continue
-            if math.isfinite(w):
-                USER_W[k] = min(3.0, max(0.0, w))
-
-
-@cache(600, max_entries=2, max_bytes=12*1024*1024)
-def backtest_picks():
-    """Graded picks that have the stats model's check-by-check numbers saved."""
-    return graded_rows("sport,market,price,prob,model_prob,model_checks,result",
-                       {"model_checks": "not.is.null"})
-
-
-def reweigh(p, weights):
-    """The stats model's chance for a graded pick under other check weights.
-
-    Delta method on learn.reconstruct_prob (the shipped blend: stack once,
-    trials at share, sim mixed last), so anything reconstruction cannot
-    see (injury-tag delta, slice shrink) stays in the stored number.
-    weights: {check: multiplier} replacing the user's own multipliers (CHECK_W held fixed).
-    """
-    import model
-    q = {k: float(v) for k, v in (p.get("model_checks") or {}).items() if v is not None}
-    stored = p.get("model_prob")
-    if stored is None or not q:
-        return None
-    stored = float(stored)
-    stored = stored / 100 if stored > 1 else stored
-    # Current shipped multipliers are CHECK_W x USER_W; reconstruction
-    # takes candidate CHECK_W-style multipliers with USER_W held fixed.
-    now = learn_mod.reconstruct_prob(q, model.BASE_W, multipliers=model.CHECK_W,
-                                     user_weights=USER_W)
-    new = learn_mod.reconstruct_prob(q, model.BASE_W, multipliers=model.CHECK_W,
-                                     user_weights=weights)
-    if now is None or new is None:
-        return stored
-    return min(0.99, max(0.01, stored + (new - now)))
-
-def backtest(weights, edge=0.02):
-    """How the stats model would have done on graded picks with these weights vs the saved ones.
-    A pick is 'backed' when the model's chance beats break-even at the price by `edge`.
-    Returns (per-market table rows, overall dict, number of picks)."""
-    picks = backtest_picks()
-    res = defaultdict(lambda: {"yours": [], "now": []})
-    for p in picks:
-        if p.get("price") is None:
-            continue
-        hit = 1.0 if p["result"] == "win" else 0.0
-        be = implied(p["price"])
-        prof = decimal(p["price"]) - 1 if hit else -1.0
-        for tag, w in (("now", dict(USER_W)), ("yours", weights)):
-            m = reweigh(p, w)
-            if m is None:
-                continue
-            res[p["market"]][tag].append((m, hit, m >= be + edge, prof))
-            res["All markets"][tag].append((m, hit, m >= be + edge, prof))
-    rows = []
-    for mk, d in res.items():
-        row = {"market": mk, "picks": len(d["yours"])}
-        for tag in ("now", "yours"):
-            xs = d[tag]
-            backed = [x for x in xs if x[2]]
-            row[f"{tag}_backed"] = len(backed)
-            row[f"{tag}_hit"] = sum(x[1] for x in backed) / len(backed) if backed else None
-            row[f"{tag}_roi"] = sum(x[3] for x in backed) / len(backed) if backed else None
-            row[f"{tag}_brier"] = sum((x[0] - x[1]) ** 2 for x in xs) / len(xs) if xs else None
-        rows.append(row)
-    rows.sort(key=lambda r: (r["market"] != "All markets", -r["picks"]))
-    return rows, len(picks)
-
 
 
 # ---------- tonight: game list → one game ----------

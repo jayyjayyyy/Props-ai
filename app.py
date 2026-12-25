@@ -7162,118 +7162,6 @@ def my_books_section():
             st.error(f"Couldn't reset: {redact(e)}")
 
 
-def weights_section():
-    """Rithmm-style model builder: your own weight per check, tested on graded picks."""
-    my_books_section()
-    st.subheader("🎛️ Model weights")
-    st.caption("How much each check counts in the stats model. 1× is the default, 0 ignores it, 2× doubles "
-               "it. The learning still adjusts on top of these. The test below re-scores your graded picks "
-               "with these weights, so you can see what would have happened before you save them.")
-    core.load_user_weights()
-    saved = dict(core.USER_W) if isinstance(
-        getattr(core, "USER_W", None), dict) else {}
-    base_w = _model().BASE_W if isinstance(
-        getattr(_model(), "BASE_W", None), dict) else {}
-    keys = [k for k in list(base_w) + ["sim"] if isinstance(k, str)]
-    groups = [("Form & splits", ["proj", "l5", "l10", "season", "venue", "h2h"]),
-              ("Matchup & game", ["defense", "env", "sim", "blowout", "defout", "volume"]),
-              ("Role & situation", ["role", "rest", "return", "mateback", "luck", "nhlrole", "targets",
-                                    "weather", "starter"])]
-    if st.session_state.pop("w_reset", False):
-        saved = {}
-        for k in keys:
-            st.session_state.pop(f"w_{k}", None)
-    new = {}
-    for title, ks in groups:
-        with st.expander(title, expanded=title == "Form & splits"):
-            for k in ks:
-                default = ui_guard.slider_value(saved.get(k), 0.0, 2.0, 1.0, 0.1)
-                ui_guard.repair_slider_state(
-                    st.session_state, f"w_{k}", 0.0, 2.0, default, 0.1)
-                check_names = _model().CHECK_NAMES if isinstance(
-                    getattr(_model(), "CHECK_NAMES", None), dict) else {}
-                new[k] = st.slider(ui_guard.text(check_names.get(k), 80) or k,
-                                   0.0, 2.0, default, 0.1,
-                                   key=f"w_{k}", format="%.1f×")
-    changed = {k: v for k, v in new.items() if abs(v - 1.0) > 1e-9}
-    a, b = button_row("weights")
-    if a.button("Save weights", type="primary", width="stretch", disabled=not core.SB_ON):
-        try:
-            core.save_setting("model_weights", json.dumps(changed))
-            core.load_user_weights()
-            st.success("Saved. New pulls use these weights.")
-        except Exception as e:
-            st.error(f"Couldn't save: {redact(e)}")
-    if b.button("Reset to default", width="stretch"):
-        st.session_state["w_reset"] = True
-        if core.SB_ON:
-            try:
-                core.save_setting("model_weights", "{}")
-            except Exception:
-                pass
-        st.rerun()
-
-    st.markdown("**Backtest these weights**")
-    ui_guard.repair_slider_state(st.session_state, "bt_edge", 0, 10, 2,
-                                 1, integer=True)
-    edge = st.slider("Back a pick when the model beats break-even by at least (pts)", 0, 10, 2,
-                     key="bt_edge") / 100
-    bt = core.backtest(new, edge)
-    rows, n = [], 0
-    if isinstance(bt, (list, tuple)) and len(bt) >= 2:
-        rows = ui_guard.dict_rows(bt[0])[:ui_guard.MAX_TABLE_ROWS]
-        n = int(ui_guard.clamp(bt[1], 0, 1000000, 0))
-    if n < 30:
-        st.info(f"Only {n} graded picks with stats-model numbers so far. Use **Train on past games** "
-                "below to grade more, then come back.")
-        if not rows:
-            return
-    df = _pd().DataFrame(rows)
-    for col in ("market", "picks", "now_backed", "yours_backed",
-                "now_hit", "yours_hit", "now_roi", "yours_roi",
-                "now_brier", "yours_brier"):
-        if col not in df:
-            df[col] = None
-    def _pct(v):
-        n = ui_guard.finite(v, None)
-        return "—" if n is None else f"{ui_guard.clamp(n, -10, 10, 0):.0%}"
-    def _roi(v):
-        n = ui_guard.finite(v, None)
-        return "—" if n is None else f"{ui_guard.clamp(n, -10, 10, 0):+.1%}"
-    def _brier_pair(a, b):
-        x, y = ui_guard.finite(a, None), ui_guard.finite(b, None)
-        return "—" if x is None or y is None else f"{x:.4f} → {y:.4f}"
-    show = _pd().DataFrame({
-        "Market": [ui_guard.text(x, 80) for x in df["market"]],
-        "Graded": [int(ui_guard.clamp(x, 0, 1000000, 0))
-                   for x in df["picks"]],
-        "Backed (saved → yours)": [
-            f"{int(ui_guard.clamp(a, 0, 1000000, 0))} → "
-            f"{int(ui_guard.clamp(b, 0, 1000000, 0))}"
-            for a, b in zip(df["now_backed"], df["yours_backed"])],
-        "Hit rate": [f"{_pct(a)} → {_pct(b)}"
-                     for a, b in zip(df["now_hit"], df["yours_hit"])],
-        "ROI (1u flat)": [f"{_roi(a)} → {_roi(b)}"
-                          for a, b in zip(df["now_roi"], df["yours_roi"])],
-        "Accuracy (Brier, lower is better)": [
-            _brier_pair(a, b)
-            for a, b in zip(df["now_brier"], df["yours_brier"])],
-    })
-    st.dataframe(show, hide_index=True, width="stretch")
-    allr = next((r for r in rows
-                 if ui_guard.text(r.get("market")) == "All markets"), None)
-    now_brier = ui_guard.finite((allr or {}).get("now_brier"), None)
-    yours_brier = ui_guard.finite((allr or {}).get("yours_brier"), None)
-    if allr and now_brier is not None and yours_brier is not None:
-        better = yours_brier < now_brier - 1e-5
-        worse = yours_brier > now_brier + 1e-5
-        st.caption(("✅ Your weights would have been more accurate on these picks."
-                    if better else "⚠️ Your weights would have been less accurate on these picks."
-                    if worse else "Same accuracy as the saved weights.")
-                   + " Small samples swing a lot. Treat a few hundred picks per market as the minimum "
-                   "before trusting an ROI difference.")
-
-
 def train_section(sport):
     st.subheader("🧠 Train on past games")
     if core.historical_preflight():
@@ -11959,7 +11847,7 @@ elif section == "📈 Record":
 else:
     settings_tab()
     st.divider()
-    weights_section()
+    my_books_section()
     st.divider()
     train_section(sport)
 

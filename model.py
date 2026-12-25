@@ -132,11 +132,13 @@ def trial_on(key, sport=None, market=None):
     if sport and market and (sport, market) in TRIAL_ON_MKT:
         return key in TRIAL_ON_MKT[(sport, market)]
     return key in TRIAL_ON
-# Each check's default weight in the blend, and its name in Settings → Model weights.
+# Each check's default weight in the blend, and its display name.
 # l5 / venue / h2h start at half their old weight: on the same graded rows their
 # slopes were -0.06, -0.03 and -0.03 (the books already know a player's last five
 # and his splits), l10 +0.08. learn.walk_forward still tunes multipliers on top.
-BASE_W = {"proj": 0.30, "l5": 0.06, "l10": 0.18, "season": 0.12, "venue": 0.08, "h2h": 0.06,
+# season, venue and h2h were doubled on Dec 25 2026 with core.SIM_W (see the
+# note there); no other check's weight made a reliable difference.
+BASE_W = {"proj": 0.30, "l5": 0.06, "l10": 0.18, "season": 0.24, "venue": 0.16, "h2h": 0.12,
           "defense": 0.18, "env": 0.25, "volume": 0.25, "blowout": 0.15, "rest": 0.10, "return": 0.15,
           "mateback": 0.12, "luck": 0.15, "nhlrole": 0.12, "targets": 0.15, "defout": 0.12,
           "role": 0.15, "weather": 0.12, "starter": 0.12, "mates": 0.12, "pace": 0.15,
@@ -1796,7 +1798,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     # said 66%; Dec 23 2026 review).
     _pf = [1.0]
     _cw = check_w(sport, market)
-    W = lambda key, w: w * _cw.get(key, 1.0) * core.USER_W.get(key, 1.0)
+    W = lambda key, w: w * _cw.get(key, 1.0)
 
     def add(key, label, sub, base_w, shrink, detail):
         """A slice of his games (last 5, home games, vs this team...). A slice of a few games
@@ -1916,12 +1918,12 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
         season_vals.append(v_)
         if d_:
             prev_d = d_
-    add("season", "This season", season_vals[:82], 0.12, 5, "Current-season hit rate")
+    add("season", "This season", season_vals[:82], BASE_W["season"], 5, "Current-season hit rate")
     if home is not None:
-        add("venue", "Home games" if home else "Away games", [v for g, v in rows if g["home"] == home][:20], 0.16, 4,
+        add("venue", "Home games" if home else "Away games", [v for g, v in rows if g["home"] == home][:20], BASE_W["venue"], 4,
             "Split for this venue")
     if opp_id:
-        add("h2h", f"vs {opp_abbr or 'opponent'}", [v for g, v in rows if g["opp_id"] == str(opp_id)][:10], 0.12, 2,
+        add("h2h", f"vs {opp_abbr or 'opponent'}", [v for g, v in rows if g["opp_id"] == str(opp_id)][:10], BASE_W["h2h"], 2,
             "Head-to-head, last 2 seasons")
 
     # Game environment: tonight's implied team total × his share of team scoring

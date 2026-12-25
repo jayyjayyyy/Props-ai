@@ -475,19 +475,16 @@ def test_model_mix_is_per_sport_and_only_where_held_out_bets_agree():
         rows.append({"sport": "NHL", "prob": mkt, "model_prob": true, "result": y, "book_probs": {}})  # model sharper
         rows.append({"sport": "NBA", "prob": true, "model_prob": min(0.95, max(0.05, true + rnd.gauss(0, 0.15))),
                      "result": y, "book_probs": {}})  # model only adds noise
-    saved = (core._graded_picks, core.learn_mod.fit, core._fit_market_blend, core.learn_mod.walk_forward,
-             core.load_user_weights)
+    saved = (core._graded_picks, core.learn_mod.fit, core._fit_market_blend, core.learn_mod.walk_forward)
     core._graded_picks = lambda: list(reversed(rows))
     core.learn_mod.fit = lambda rows: None
     core._fit_market_blend = lambda rows, close=None: None
     core.learn_mod.walk_forward = lambda rows, base: ({}, {})
-    core.load_user_weights = lambda: None
     try:
         core.learn(force=True)  # memoized otherwise; mocked data must refit
         mix = dict(core.BLEND_W)
     finally:
-        (core._graded_picks, core.learn_mod.fit, core._fit_market_blend, core.learn_mod.walk_forward,
-         core.load_user_weights) = saved
+        (core._graded_picks, core.learn_mod.fit, core._fit_market_blend, core.learn_mod.walk_forward) = saved
         core.BLEND_W.clear()
     assert mix.get("NHL", 0) >= 0.3 and "NBA" not in mix
 
@@ -1050,19 +1047,16 @@ def test_closing_line_scorecard_raises_the_bar_only_for_markets_that_keep_losing
         rows.append({"pick_key": f"k{i}", "sport": "NBA", "event_id": f"e{i}", "commence_time": f"2026-11-{i % 28 + 1:02d}T00:00:00Z",
                      "market": "Points", "selection": f"P{i}", "side": "Over", "point": 20.5, "price": -110,
                      "verdict": "PLAY", "result": "loss", "prob": 0.52, "book_probs": {}})
-    saved = (core._graded_picks, core._line_history, core.learn_mod.fit, core.learn_mod.walk_forward,
-             core.load_user_weights)
+    saved = (core._graded_picks, core._line_history, core.learn_mod.fit, core.learn_mod.walk_forward)
     core._graded_picks = lambda: list(reversed(rows))
     core._line_history = lambda events: hist
     core.learn_mod.fit = lambda rows: None
     core.learn_mod.walk_forward = lambda rows, base: ({}, {})
-    core.load_user_weights = lambda: None
     try:
         core.learn(force=True)  # memoized otherwise; mocked data must refit
         bump = dict(core.EV_BUMP)
     finally:
-        (core._graded_picks, core._line_history, core.learn_mod.fit, core.learn_mod.walk_forward,
-         core.load_user_weights) = saved
+        (core._graded_picks, core._line_history, core.learn_mod.fit, core.learn_mod.walk_forward) = saved
         core.EV_BUMP.clear()
         core.MARKET_CLV.clear()
     # -110 implies 52.4%; the close was 48%: about 4.4 points behind on every play.
