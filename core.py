@@ -3627,23 +3627,29 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             gates["Matchup"] = ("na", "No game log to check against")
         else:
             bits = [f"L{l10[2]} {l10[1]}/{l10[2]}"]
-            ok = l10[0] >= be
+            held = []   # the checks that failed, named in the gate text
+
+            def check(passed, label):
+                if not passed:
+                    held.append(label)
+                return passed
+            ok = check(l10[0] >= be, bits[0])
             if ven and ven[2]:
                 bits.append(f"{form['venue_lbl']} {ven[1]}/{ven[2]}")
-                ok &= ven[2] < 3 or ven[0] >= be - 0.05
+                ok &= check(ven[2] < 3 or ven[0] >= be - 0.05, bits[-1])
             if h2h and h2h[2]:
                 bits.append(f"vs {form['opp']} {h2h[1]}/{h2h[2]}")
-                ok &= h2h[2] < 2 or h2h[0] >= 0.34
+                ok &= check(h2h[2] < 2 or h2h[0] >= 0.34, bits[-1])
             for w in form.get("without", []):
                 if w["kind"] == "out":
                     bits.append(f"without {w['name'].split()[-1]} {w['hits']}/{w['n']}")
-                    ok &= w["n"] < 3 or w["rate"] >= be - 0.05
+                    ok &= check(w["n"] < 3 or w["rate"] >= be - 0.05, bits[-1])
                 else:
                     risks.append(f"If {w['name']} sits: {w['hits']}/{w['n']}, avg {w['avg']:.1f}")
             mres = r.get("model")
             if mres:
                 bits.append(f"model {mres['prob']:.0f}%")
-                ok &= mres["prob"] / 100 >= be - 0.02  # the stats model has to clear break-even too
+                ok &= check(mres["prob"] / 100 >= be - 0.02, bits[-1])  # the stats model has to clear break-even too
                 if mres["prob"] / 100 < be - 0.08:
                     risks.append(f"Stats model only gives {mres['prob']:.0f}% (projects {mres['proj']:g})")
                 for n_ in mres["notes"]:
@@ -3655,7 +3661,8 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 if (pc <= 0.96 and over) or (pc >= 1.04 and not over):
                     risks.append(f"Game total points to a {'slower' if pc < 1 else 'faster'} game "
                                  f"than these teams' average")
-            gates["Matchup"] = ("pass" if ok else "fail", " · ".join(bits) + f" (needs {be:.0%})")
+            gates["Matchup"] = ("pass" if ok else "fail", " · ".join(bits) + f" (needs {be:.0%})"
+                                + (" — held back by " + ", ".join(held) if held and not ok else ""))
             if l10[2] < 5:
                 risks.append(f"Small sample: only {l10[2]} games")
             if form.get("avg") is not None and r["point"] and abs(form["avg"] - r["point"]) <= 0.08 * r["point"]:
