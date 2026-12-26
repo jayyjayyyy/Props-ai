@@ -1,0 +1,39 @@
+name: ESPN prop lines
+
+# Saves DraftKings prop lines for finished games from ESPN's free feed to the espn-props-data
+# branch, for testing. No odds credits, no database, nothing the live app reads.
+on:
+  schedule:
+    - cron: "25 15 * * *"   # 10:25 AM Eastern
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: espn-props
+  cancel-in-progress: false
+
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: espn-props-data   # stops here if the saved games can't be read, so they are never overwritten
+          path: data
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install "requests<3"
+      - run: python scripts/espn_props.py data
+      - name: Save
+        working-directory: data
+        run: |
+          rm -f out.log
+          git checkout -q --orphan next
+          git add -A
+          git -c user.name=github-actions -c user.email=actions@github.com commit -qm "ESPN prop lines"
+          git push -qf origin next:espn-props-data

@@ -1420,3 +1420,25 @@ Not told who is out, the NBA sim is no better than the stats model (2025-26: 0.2
 most of its value there. The sim's calibration was fitted on 2022-26 seasons; 2026-27 (NFL 2026) is the clean check.
 None of this compares with sportsbook prices. On 151 real graded games the engines' gap from the books was 4% real
 (range -12% to 21%), so whether they add anything to the price is still open.
+
+## Do the engines know anything the closing price doesn't? (Dec 26 2026, nothing changed)
+
+Closing and opening DraftKings props for every finished game this season, from ESPN's free feed
+(`scripts/espn_props.py`, saved nightly on the `espn-props-data` branch). Replayed in date order on the
+oldest 70% of games. **The newest 30% (NBA from Dec 2, NHL from Nov 28) has not been scored: keep it for
+one final test of a rule fixed beforehand.** "Share real" is the part of an engine's gap from the closing
+price that results backed up (0 = none, 1 = all), with games as the unit.
+
+| | Games | Lines | Sim share real (95%) | Stats model share real (95%) |
+|---|---|---|---|---|
+| NBA props | 190 | 11,558 | +0.06 (-0.09 to +0.22) | -0.01 (-0.11 to +0.10) |
+| NHL props | 261 | 14,410 | -0.03 (-0.16 to +0.10) | -0.05 (-0.15 to +0.04) |
+
+The sim was told who sat out, so its row is a best case. No market was clear on its own.
+
+**Betting the opener.** Where the stats model was 10+ points above the opening price, the NBA line then
+moved its way by 1.4 points (7 standard errors, 190 games). DraftKings' vig is about 6%, so those bets still
+lost 3.6% to the close and 4.6% in results. At the best early price across five US books (73 other games,
+price movement only) the move was 0.7 points and the bets lost 3.4% to the close. Not adopted.
+
+NFL lines in the feed have no prices, so NFL was not tested.
