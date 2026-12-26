@@ -43,15 +43,18 @@ assert pull.main_lines_due([300], NOW,
                            last_at=(NOW - timedelta(minutes=70)).isoformat())
 assert pull.main_lines_due([2000], NOW,
                            last_at=(NOW - timedelta(hours=5)).isoformat())
+assert not pull.main_lines_due([60], NOW,
+                               last_at=(NOW - timedelta(minutes=40)).isoformat())
 assert pull.main_lines_due([60], NOW,
-                           last_at=(NOW - timedelta(minutes=40)).isoformat())
+                           last_at=(NOW - timedelta(minutes=58)).isoformat())
 # garbage stamp -> due (retry), never silently skip capture
 assert pull.main_lines_due([300], NOW, last_at="not-a-date")
 # all boards due still skips; no games still skips
 assert not pull.main_lines_due([60], NOW, all_boards_due=True, last_at=False)
 assert not pull.main_lines_due([], NOW, last_at=False)
-# clock behavior unchanged when last_at unknown (existing tests)
-assert pull.main_lines_due([60], NOW)
+# last_at unknown: the clock decides, hourly on the first half hour
+assert pull.main_lines_due([60], NOW.replace(minute=0))
+assert not pull.main_lines_due([60], NOW)
 assert not pull.main_lines_due([300], NOW)
 
 # --- save failures surface instead of vanishing ---

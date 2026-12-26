@@ -324,6 +324,8 @@ def pull_health_lines(coverage, feeds, now, clv=None):
             line = f"Today's odds credit budget: {int(pace['budget']):,}"
             if isinstance(pace.get("spent"), (int, float)):
                 line += f", {int(pace['spent']):,} used"
+            if isinstance(pace.get("closing_reserve"), (int, float)) and pace["closing_reserve"] > 0:
+                line += f", {int(pace['closing_reserve']):,} kept for tonight's closing lines"
             if pace.get("resets"):
                 line += f" · plan resets {_fmt_day(pace['resets'])}"
                 if not pace.get("reset_day_known"):
