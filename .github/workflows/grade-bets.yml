@@ -29,3 +29,5 @@ jobs:
           # Read-only token for old seasons in the GitHub warehouse (warehouse_store.py).
           WAREHOUSE_TOKEN: ${{ github.token }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          # Optional: the nightly check's written report (judge.py).
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
