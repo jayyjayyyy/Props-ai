@@ -1,0 +1,31 @@
+name: ESPN prop lines
+
+# Research pull: saves this season's DraftKings prop lines from ESPN to the espn-props-data
+# branch. No odds credits, no database, nothing the app reads.
+on:
+  workflow_dispatch:
+  push:
+    branches: [espn-props]
+    paths: [scripts/espn_props.py, .github/workflows/espn-props.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: python scripts/espn_props.py out | tee out.log
+      - run: |
+          mv out.log out/
+          cd out
+          git init -q -b espn-props-data
+          git add .
+          git -c user.name=github-actions -c user.email=actions@github.com commit -qm "ESPN prop lines"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" espn-props-data
