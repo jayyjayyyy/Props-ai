@@ -108,6 +108,29 @@ def sched_markets(sport):
 APP_URL = env("APP_URL", "https://props-ai-justin.streamlit.app")
 
 
+def board_est(sport):
+    """Credits one full board pull costs for this sport."""
+    return (3 + len(sched_markets(sport))
+            + (len(core.TEAM_PROPS.get(sport, [])) if TEAM_PROPS else 0)) \
+        * core.region_count(SHARP, EXCH) + 1
+
+
+def tonight_reserve(tracked, now):
+    """Credits tonight's closing pulls still need (credit_pace.closing_reserve).
+    The games list is free and cached. A sport whose list fails is left out:
+    its own pull reports the failure."""
+    games = []
+    for sport in SPORTS:
+        if sport not in core.SPORTS:
+            continue
+        try:
+            events, _ = only_tracked(sport, core.list_events(sport), tracked)
+            games += [(sport, core.ts(e["commence_time"]), board_est(sport)) for e in events]
+        except Exception as e:
+            print(sport, "closing reserve skipped:", redact(e))
+    return credit_pace.closing_reserve(games, now, core.LOCAL_TZ, 3 * core.region_count(SHARP, EXCH))
+
+
 def credits_ok(left, est=0):
     """Fail CLOSED: unknown/garbage balance never authorizes a spend,
     and the estimated cost must fit above the reserve floor."""
@@ -436,9 +459,11 @@ def main_lines_due(mins_list, now, all_boards_due=False, last_at=None):
     of it re-snapshotting far-out games whose boards weren't due. Now:
     - every soon game is getting a board pull anyway -> skip (the board
       pull includes main markets and snapshots them itself);
-    - nearest game <=3h -> every run (closing capture + steam velocity
-      keep their 30m granularity where they matter);
-    - 3-8h -> hourly;  >8h -> every 4h (opening snapshot still lands
+    - nearest game <=8h -> hourly. (It was every run inside 3h until Dec 26
+      2026. At 6 credits a sport that was up to half a day's budget, and the
+      closing board inside 45 minutes saves the main lines again anyway. An
+      hourly look still always lands in the 90-minute closing window.);
+    - >8h -> every 4h (opening snapshot still lands
       >=10h before start for a game entering the 14h window).
     Deterministic on the clock, so a missed run self-heals next run.
     last_at (ISO of the last SUCCESSFUL main-lines save for the sport,
@@ -452,14 +477,12 @@ def main_lines_due(mins_list, now, all_boards_due=False, last_at=None):
     if last_at is not None:
         if not last_at:
             return True
-        interval = 30 if nearest <= 180 else 60 if nearest <= 480 else 240
+        interval = 60 if nearest <= 480 else 240
         try:
             age = (now - core.ts(last_at)).total_seconds() / 60
         except Exception:
             return True
         return age >= interval - 5
-    if nearest <= 180:
-        return True
     if nearest <= 480:
         return now.minute < 30
     return now.hour % 4 == 0 and now.minute < 30
@@ -547,14 +570,16 @@ def main():
         except Exception as e:
             print("credit pace save failed (non-fatal):", redact(e))
 
+    reserve = tonight_reserve(tracked, now) if PACE and left is not None else 0
+
     def paced(est, mins_to_start):
         """Today's pace allows this spend (last-minute work always does)."""
         return not PACE or credit_pace.allows(
-            pace, today, left, est, MIN_CREDITS, mins_to_start, RESET_DAY)
+            pace, today, left, est, MIN_CREDITS, mins_to_start, RESET_DAY, reserve)
     if PACE and left is not None:
         _p = credit_pace.summary(pace, today, left, MIN_CREDITS, RESET_DAY)
         print(f"credit pace: {_p['budget']} for today, {_p['spent']} used, "
-              f"plan resets {_p['resets']}"
+              f"{reserve} kept for tonight's closing pulls, plan resets {_p['resets']}"
               + ("" if _p["reset_day_known"] else " (assumed; set CREDIT_RESET_DAY)"))
     for sport in SPORTS:
         if sport not in core.SPORTS:
@@ -618,11 +643,8 @@ def main():
             if not due:
                 not_due += 1
                 continue
-            est = (3 + len(markets)
-                   + (len(core.TEAM_PROPS.get(sport, [])) if TEAM_PROPS else 0)) \
-                * core.region_count(SHARP, EXCH) + 1
             due_here.append({"sport": sport, "game": g, "board": b,
-                             "markets": markets, "est": est,
+                             "markets": markets, "est": board_est(sport),
                              "news": bool(b) and news_due(g["id"], age, mins_to_start, news)})
 
         # 2. Main lines for all soon games at once -> snapshots for line
@@ -743,8 +765,8 @@ def main():
     coverage["main_line_games"] = main_line_games
     coverage["snapshot_rows_saved"] = snapshot_rows_saved
     if PACE and left is not None:
-        coverage["pace"] = credit_pace.summary(pace, today, left,
-                                               MIN_CREDITS, RESET_DAY)
+        coverage["pace"] = {**credit_pace.summary(pace, today, left, MIN_CREDITS, RESET_DAY),
+                            "closing_reserve": reserve}
     try:
         # Merge over a fresh read (newest stamp per sport wins): saving
         # this run's stale dict whole would clobber a concurrent run's

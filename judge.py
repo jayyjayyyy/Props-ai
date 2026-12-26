@@ -47,6 +47,8 @@ CLEAR_Z = 1.0            # a paused group returns when its own number is under t
 CLEAR_GAMES = 12         # ...on this many games played since the pause
 DRIFT_PP = 2.0           # points the average Over lean may move from its baseline
 STEP_DAYS = 14
+CLOSE_MIN = 90           # odds saved this close to the start count as the closing line
+CLOSE_MISS = 0.25        # share of a night's games without one before it is worth a warning
 STEP_MIN_GAMES = 12
 
 # (saved before the step, saved after it, plain name), in the order core._stamp_profile runs them
@@ -184,8 +186,9 @@ def newest_night(rows, now=None):
     return max((r["night"] for r in rows if r["night"] < today), default=None)
 
 
-def build_report(rows, switch=None, now=None):
-    """The whole report from usable() rows, or None with nothing graded."""
+def build_report(rows, switch=None, now=None, looks=None):
+    """The whole report from usable() rows, or None with nothing graded. looks: last night's saved
+    odds times for closing_check; None skips it."""
     night = newest_night(rows, now)
     if not night:
         return None
@@ -206,6 +209,9 @@ def build_report(rows, switch=None, now=None):
     for s, v in steps.items():
         if v["status"] == "hurting":
             flags.append({"type": "step_hurting", "where": s, "severity": "high", "evidence": f"steps.{s}.z"})
+    feed = closing_check(rows, looks, night) if looks is not None else None
+    if feed and feed["missed"] >= 2 and feed["missed"] >= CLOSE_MISS * feed["games"]:
+        flags.append({"type": "closing_missed", "where": "Odds feed", "severity": "medium", "evidence": "feed.missed"})
     for g in sorted(switch or {}):
         flags.append({"type": "paused", "where": g, "severity": "high", "evidence": f"switch.{g}.z"})
     states = {v["status"] for v in groups.values()}
@@ -214,7 +220,21 @@ def build_report(rows, switch=None, now=None):
                "improved" if "improved" in states else
                "not_enough_games" if states <= {"not_enough_games"} else "no_clear_change")
     return {"v": 1, "night": night, "at": (now or datetime.now(timezone.utc)).isoformat(), "verdict": verdict,
-            "groups": groups, "steps": steps, "flags": flags, "switch": dict(switch or {}), "judge": None}
+            "groups": groups, "steps": steps, "flags": flags, "switch": dict(switch or {}), "feed": feed, "judge": None}
+
+
+def closing_check(rows, looks, night):
+    """{"games", "missed"}: last night's games with no odds saved in the CLOSE_MIN minutes before
+    the start. Without them there is no closing-line value, and learning loses its least noisy
+    signal. It went unnoticed on Dec 17 and Dec 20 2026 (12 NFL games, none with a close)."""
+    import pricing
+    starts = {r["event_id"]: pricing.instant(r["commence_time"]) for r in rows if r["night"] == night}
+    seen = set()
+    for x in looks or []:
+        at, start = pricing.instant(x.get("taken_at")), starts.get(x.get("event_id"))
+        if at and start and x.get("best_book") != "Kalshi" and timedelta(0) < start - at <= timedelta(minutes=CLOSE_MIN):
+            seen.add(x["event_id"])
+    return {"games": len(starts), "missed": len(starts) - len(seen)}
 
 
 # ---------- the safety switch ----------
@@ -283,6 +303,7 @@ below 0 is better.
 - lean_pp is how many points the app sits above the books on Overs. drift means it moved sharply.
 - steps score each learned adjustment on the bets it moved: gap below 0 means the adjustment helped.
 - switch lists groups paused back to the books' number.
+- feed counts last night's games and how many had no closing odds saved.
 
 RULES
 1. The report's numbers are final. Never calculate, estimate, round differently, or add a number it does not contain.
@@ -328,7 +349,7 @@ SHAPE = {"scores": {k: {"score": "1-5, or null when no group or step has enough 
 
 
 def judge_prompt(report):
-    data = {k: report[k] for k in ("night", "verdict", "groups", "steps", "flags", "switch")}
+    data = {k: report[k] for k in ("night", "verdict", "groups", "steps", "flags", "switch", "feed")}
     return ("RUBRIC\n" + json.dumps(RUBRIC) + "\n\nANSWER SHAPE\n" + json.dumps(SHAPE)
             + "\n\nREPORT\n" + json.dumps(data))
 
@@ -365,7 +386,7 @@ def check_judge(answer, report):
             scores[k]["score"], capped = cap, True
     if all(s["score"] is None for s in scores.values()):
         return None
-    names, findings, seen = set(report["groups"]) | set(report["steps"]) | set(report["switch"]), [], set()
+    names, findings, seen = set(report["groups"]) | set(report["steps"]) | {f["where"] for f in flags}, [], set()
     raw = answer.get("findings")
     for f in raw if isinstance(raw, list) else []:
         if not isinstance(f, dict) or f.get("where") not in names:
@@ -419,6 +440,7 @@ FLAG_TEXT = {"regression": "Did clearly worse against the books than in the seve
              "one_game_swing": "Looked worse, but one game caused it.",
              "drift": "The Over/Under lean moved sharply from its usual level.",
              "step_hurting": "This adjustment is making the chances worse.",
+             "closing_missed": "Closing odds weren't saved for many of last night's games. Check the odds pull and credits.",
              "paused": "Paused: using the books' number until newer games clear it."}
 VERDICT_TEXT = {"regressed": "Something got worse.", "watch": "Nothing lost yet, but one thing needs watching.",
                 "improved": "Better than last week.", "no_clear_change": "No clear change from last week.",
@@ -461,9 +483,17 @@ def run(core, now=None):
     old = _load(core.setting_fresh(REPORT_KEY))
     before = _load(core.setting_fresh(SWITCH_KEY))
     state, changes = update_switch(before, rows, now)
-    report = build_report(rows, state, now)
-    if not report:
+    night = newest_night(rows, now)
+    if not night:
         return None
+    try:
+        ids = sorted({r["event_id"] for r in rows if r["night"] == night})
+        looks = core._paged("props_snapshots", {"select": "id,event_id,taken_at,best_book", "event_id": f"in.({','.join(ids)})",
+                                                "market": "eq.Game Total", "order": "taken_at.desc,id.desc"}, strict=True)
+    except Exception as exc:     # a failed read is not a missing close
+        print(f"judge: closing odds not checked ({type(exc).__name__})")
+        looks = None
+    report = build_report(rows, state, now, looks)
     if state != before:
         core.save_setting(SWITCH_KEY, json.dumps(state))
     report["judge"] = ask_judge(report)

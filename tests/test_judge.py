@@ -141,12 +141,39 @@ def test_ask_judge_reads_gemini_and_survives_failure():
     assert judge.ask_judge(rep, key="", post=post) is None
 
 
+def _looks(rows, minutes=30, book="FanDuel", skip=()):
+    seen = {r["event_id"]: r["commence_time"] for r in rows}
+    return [{"id": i, "event_id": e, "best_book": book,
+             "taken_at": (datetime.fromisoformat(t) - timedelta(minutes=minutes)).isoformat()}
+            for i, (e, t) in enumerate(seen.items()) if e not in skip]
+
+
+def test_missing_closing_odds_are_flagged():
+    rows = judge.usable(_rows(nights=6, games=8))
+
+    def feed(looks):
+        rep = judge.build_report(rows, now=NOW, looks=looks)
+        return rep["feed"], [f["type"] for f in rep["flags"]], rep
+    assert feed(_looks(rows))[:2] == ({"games": 8, "missed": 0}, [])
+    assert feed(_looks(rows, skip=("NBA0-0",)))[:2] == ({"games": 8, "missed": 1}, [])       # one late scratch of a pull
+    # Too early, after the start, or only an exchange ask: none of them is a closing line.
+    for looks in ([], _looks(rows, minutes=120), _looks(rows, minutes=-5), _looks(rows, book="Kalshi")):
+        got, flags, rep = feed(looks)
+        assert got["missed"] == 8 and flags == ["closing_missed"] and rep["verdict"] == "watch"
+    fixed = judge.check_judge(_answer(), rep)
+    assert fixed["findings"][0]["value"] == 8 and fixed["summary"] == ""
+    assert judge.build_report(rows, now=NOW)["feed"] is None      # not read: say nothing
+
+
 class _Core:
     def __init__(self, rows):
-        self.rows, self.saved, self.sent = rows, {}, []
+        self.rows, self.saved, self.sent, self.looks = rows, {}, [], _looks(rows)
 
     def _paged(self, table, params, cap=0, strict=False):
-        assert strict and table == "props_outcomes"
+        assert strict
+        if table == "props_snapshots":
+            return self.looks
+        assert table == "props_outcomes"
         return self.rows
 
     def setting_fresh(self, k):

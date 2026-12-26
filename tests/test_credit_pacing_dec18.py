@@ -109,11 +109,71 @@ def test_run_due_counts_paced_and_keeps_closing():
 
 def test_status_line_shows_budget():
     cov = {"at": NOW.isoformat(), "pulled": 1, "credits_left": 2800, "skipped_paced": 2,
-           "pace": {"budget": 100, "spent": 40, "resets": "2027-01-01",
+           "pace": {"budget": 100, "spent": 40, "closing_reserve": 30, "resets": "2027-01-01",
                     "reset_day_known": False}}
     info, warns = logutil.pull_health_lines(cov, None, NOW)
     text = " ".join(info)
     assert "Today's odds credit budget: 100, 40 used" in text
+    assert "30 kept for tonight's closing lines" in text
     assert "plan resets Jan 1 (assumed)" in text
     assert "2 board(s) held" in text
     assert not any("budget" in w for w in warns)
+
+
+def _game(sport, hour, est, day=17):
+    return sport, datetime(2026, 12, day, hour, 0, tzinfo=timezone.utc), est
+
+
+def test_closing_reserve_counts_only_tonights_unstarted_games():
+    # NOW is 10 AM Eastern, Dec 17.
+    tz = core.LOCAL_TZ
+    assert cp.closing_reserve([], NOW, tz, 6) == 0
+    assert cp.closing_reserve([_game("NBA", 14, 15)], NOW, tz, 6) == 0             # already started
+    assert cp.closing_reserve([_game("NBA", 5, 15, day=19)], NOW, tz, 6) == 0      # tomorrow night
+    # 7 PM Eastern start: its board, plus main lines in the 5 o'clock and 6 o'clock hours.
+    one = [("NBA", datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc), 15)]
+    assert cp.closing_reserve(one, NOW, tz, 6) == 15 + 2 * 6
+    # A second game at the same time shares the main-lines calls; another sport has its own.
+    assert cp.closing_reserve(one * 2, NOW, tz, 6) == 30 + 12
+    assert cp.closing_reserve(one + [("NHL", one[0][1], 11)], NOW, tz, 6) == 26 + 24
+
+
+def test_reserve_holds_early_boards_but_never_closing_ones():
+    state = {"day": "2026-12-17", "start_left": 10000, "reset_day": 1}
+    today = date(2026, 12, 17)
+    room = cp.budget(state, today, 1500)
+    assert cp.allows(state, today, 10000, 15, 1500, 400, reserve=room - 15)
+    assert not cp.allows(state, today, 10000, 15, 1500, 400, reserve=room - 14)
+    assert cp.allows(state, today, 10000, 15, 1500, 60, reserve=10 ** 6)
+
+
+def test_plan_lasts_to_the_refill_with_the_reserve():
+    # Dec 26 2026: 10,931 left, 23 days to go, about 300 credits of closing pulls a night.
+    def run(keep):
+        left, missed = 10931, 0
+        for i in range(23):
+            today = date(2026, 12, 26) + timedelta(days=i)
+            state = {"day": today.isoformat(), "start_left": left, "reset_day": 18}
+            while cp.allows(state, today, left, 15, 1500, 400, reserve=300 if keep else 0) and state["start_left"] - left < 500:
+                left -= 15
+            if left - 300 >= 1500:
+                left -= 300
+            else:
+                missed += 1
+        return missed
+    assert run(False) >= 4 and run(True) == 0
+
+
+def test_tonight_reserve_survives_a_failed_games_list():
+    start = (NOW + timedelta(hours=9)).isoformat()
+
+    def events(sport):
+        if sport == "NHL":
+            raise RuntimeError("down")
+        return [{"id": sport, "commence_time": start}] if sport == "NBA" else []
+    old = _patch("list_events", events)
+    try:
+        assert pull.board_est("NBA") == 15
+        assert pull.tonight_reserve(set(), NOW) == 15 + 2 * 6
+    finally:
+        core.list_events = old

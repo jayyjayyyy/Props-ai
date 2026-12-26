@@ -3,7 +3,7 @@
 - region_count: credit estimates counted characters of "us,eu" (5)
   instead of regions (2), blocking pulls ~2.5x early.
 - main_lines_due: far-out main-lines snapshots hourly/4-hourly, closing
-  window every run, skipped when every game gets a board anyway.
+  window hourly, skipped when every game gets a board anyway.
 - scheduled_every_min: unset/all-day reuse no longer means a 24h board
   cadence (the 11h-old board).
 - pull_health_lines: write-only pull_coverage/feeds_snapshot become a
@@ -42,11 +42,10 @@ core.BY_BOOKS = True
 def at(hour, minute):
     return datetime(2026, 12, 15, hour, minute, tzinfo=timezone.utc)
 
-# closing/near window: every run, both half hours
+# inside 8h: hourly, the last 3 hours too (the closing board saves main lines itself)
 assert pull.main_lines_due([60], at(23, 0))
-assert pull.main_lines_due([60], at(23, 30))
-assert pull.main_lines_due([180], at(23, 30))
-# 3-8h: hourly only
+assert not pull.main_lines_due([60], at(23, 30))
+assert not pull.main_lines_due([180], at(23, 30))
 assert pull.main_lines_due([300], at(20, 0))
 assert not pull.main_lines_due([300], at(20, 30))
 # >8h: every 4h on the hour
@@ -54,7 +53,7 @@ assert pull.main_lines_due([700], at(16, 0))
 assert not pull.main_lines_due([700], at(17, 0))
 assert not pull.main_lines_due([700], at(16, 30))
 # nearest game decides; started games ignored; none -> no spend
-assert pull.main_lines_due([700, 90], at(17, 30))
+assert pull.main_lines_due([700, 90], at(17, 0))
 assert not pull.main_lines_due([-10], at(17, 0))
 assert not pull.main_lines_due([], at(17, 0))
 # every soon game getting a board: board snapshots main markets itself

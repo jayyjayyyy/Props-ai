@@ -13,6 +13,7 @@
 | A step passes its test by luck (many markets, refit after every grading) | Two error margins needed | 2.6 needed, on games after the fit |
 | Learning trains on its own output | Every step learns from the number before it | A paused group is judged on the number it would have shown |
 | A sudden Over or Under lean | Never more than a set distance from the books | Flagged the next morning, before results prove it |
+| Closing odds stop being saved | Alert when pulls fail | Flagged when 2+ games and a quarter of the night have none |
 | The app keeps losing with no PLAYs to judge | The PLAY check needs graded PLAYs | The switch reads every graded line |
 
 ## Safety switch

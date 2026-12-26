@@ -12,6 +12,12 @@ is never held by the budget, only by the floor, because closing lines
 are what grading and CLV learn from. Everything else waits for the
 next day's budget once today's is spent.
 
+That made closing pulls an extra on top of the budget, and on Dec 26 2026
+they were on course to empty the plan about a week before its refill, so
+the last nights would have had no closing lines at all. What tonight's
+closing pulls will cost is now set aside first (closing_reserve), and
+earlier pulls share what is left.
+
 The reset day comes from the CREDIT_RESET_DAY variable when set;
 otherwise it is learned the first time the balance jumps up (the plan
 refilled) and saved, with the 1st of the month until then. All the
@@ -19,7 +25,7 @@ functions here are pure; jobs/pull.py loads and saves the state.
 """
 import calendar
 import json
-from datetime import date
+from datetime import date, timedelta
 
 STATE_KEY = "credit_pace"
 CLOSING_MIN = 90          # minutes to start that count as last-minute
@@ -97,10 +103,26 @@ def budget(state, today, floor, env_reset_day=None):
     return int(spare // days_left(today, reset_day_of(state, env_reset_day)))
 
 
-def allows(state, today, left, est, floor, mins_to_start, env_reset_day=None):
+def closing_reserve(games, now, tz, main_est=0):
+    """Credits today's closing pulls still need. games: [(sport, start, board cost)], aware
+    datetimes. Each game that starts later today gets one closing board; each sport also gets
+    a main-lines call per hour that touches the last CLOSING_MIN minutes before a game."""
+    today, need, hours = now.astimezone(tz).date(), 0, set()
+    for sport, start, est in games:
+        if start <= now or start.astimezone(tz).date() != today:
+            continue
+        need += est
+        first = max(now, start - timedelta(minutes=CLOSING_MIN))
+        hours |= {(sport, h) for h in range(int(first.timestamp() // 3600),
+                                            int((start.timestamp() - 1) // 3600) + 1)}
+    return need + len(hours) * main_est
+
+
+def allows(state, today, left, est, floor, mins_to_start, env_reset_day=None, reserve=0):
     """Whether a spend of `est` fits today's pace. Last-minute work
     always fits (the floor still applies separately); an unknown
-    balance never does."""
+    balance never does. reserve: credits kept back for tonight's
+    closing pulls."""
     if left is None:
         return False
     if mins_to_start is not None and 0 < mins_to_start <= CLOSING_MIN:
@@ -109,7 +131,7 @@ def allows(state, today, left, est, floor, mins_to_start, env_reset_day=None):
     if not isinstance(start, (int, float)):
         return True  # no state yet: the floor alone decides
     spent = max(0, start - left)
-    return spent + max(0, est) <= budget(state, today, floor, env_reset_day)
+    return spent + max(0, est) + max(0, reserve) <= budget(state, today, floor, env_reset_day)
 
 
 def summary(state, today, left, floor, env_reset_day=None):
