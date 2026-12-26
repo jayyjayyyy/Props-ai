@@ -81,6 +81,9 @@ Passcode: set `APP_PIN` in the Streamlit secrets, or `APP_LOCK = "off"` to run w
   Recent games count more (60-day half-life). The same layers are also learned on the full-roster
   sim's own chance and applied to the sim before it is blended in: the sim moves minutes when someone
   sits but not usage, and graded results teach it which absences it misprices.
+- **Nightly check** (`judge.py`, docs/NIGHTLY_CHECK.md): each morning last night is scored against the books and
+  against the week before, group by group and learning step by learning step. A group that clearly loses to the
+  books is paused (it shows the books' number) until newer games clear it. Gemini writes the summary.
 - **Justin's profile** (the default) is a set of hard checks on every card: the model has to
   beat the Kalshi ask after fees, player props need a 70% model, last-5 / last-10 / season
   have to clear the live line, head-to-head defaults to 55%, a top-10 defense fails an over,

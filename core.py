@@ -25,6 +25,7 @@ import feeds
 import gates
 import gates as gate_rules  # apply_checks has a local dict named gates
 import grading
+import judge
 import kalshi_client
 import learn as learn_mod
 import price_first
@@ -684,6 +685,8 @@ def prob_meta(r):
         "_meta_bp_share_w": _num(r.get("bp_share_w")),
         # Before the calibration nudge (learn.nudge): what fit_nudge learns from.
         "_meta_p_pre_nudge": _finite_prob(r.get("p_pre_nudge")),
+        # The app's own number while the safety switch ships the books' (judge.update_switch).
+        "_meta_p_pre_switch": _finite_prob(r.get("p_pre_switch")) if r.get("switch_on") else None,
         # The test model's pre-game chance (shadow_trainer.board_shadow_prob).
         "_meta_shadow_prob": _finite_prob(r.get("shadow_prob")),
         # Point-in-time opportunity signal; evaluated in Shadow Trainer only.
@@ -4154,6 +4157,14 @@ def _stamp_profile(r, sport, c, form, logs, hit, espn, idx, tk, team_mk, by_team
                 # (none should be) is only allowed to come back toward the books.
                 _nudged = min(max(_nudged, min(_lo, r["p_cal"])), max(_hi, r["p_cal"]))
             r["p_cal"] = round(_nudged, 4)
+        # Safety switch (judge.py): a group that has clearly lost to the books ships
+        # their number until newer games clear it. The app's own number is still
+        # saved, so the nightly check can see when it is good again.
+        r["p_pre_switch"] = r["p_cal"]
+        r.pop("switch_on", None)
+        if anchor_p is not None and judge.paused(setting, sport, r.get("market")):
+            r["p_cal"] = round(anchor_p, 4)
+            r["switch_on"] = True
     # Test model (shadow_trainer.py): its pre-game chance rides along in the
     # saved metadata so every graded board bet grades it too. Display and
     # grading only; nothing here reads it back into the live chance.
@@ -6685,7 +6696,7 @@ def training_report(get_setting=None):
     learning has switched on, Sim calibration progress and the test model's
     progress toward its 200-game check."""
     get_setting = get_setting or setting
-    out = []
+    out = judge.report_lines(get_setting)
     names = {"player": "Player props", "team": "Team props"}
     kinds = LEARN_REPORT.get("kinds") or {}
     for kind in ("player", "team"):

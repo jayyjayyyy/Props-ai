@@ -5,6 +5,8 @@ with 📝 Place bet) from ESPN box scores, and saves every finished game's board
 odds-API credits. The 30-minute odds pull grades too; this run makes sure it happens every morning even
 when GitHub skips scheduled pulls. Boards graded over a week ago then have their bet rows cleared
 (core.trim_graded_boards); their bets are already saved in props_outcomes for learning.
+Last comes the nightly check (judge.py): last night against the week before, the safety switch, and
+the judge's report. The judge needs GEMINI_API_KEY; without it the numbers are still saved.
 
 Needs the same repo secrets as the odds pull: SUPABASE_URL, SUPABASE_KEY.
 """
@@ -32,6 +34,12 @@ def main():
         sim_cal.refit_from_core(core)
     except Exception as e:
         print("sim CAL refit failed (will retry):", e)
+    try:
+        import judge
+        report = judge.run(core)
+        print("nightly check:", report and {k: report[k] for k in ("night", "verdict", "flags", "switch", "judge")})
+    except Exception as e:
+        print("nightly check failed (will retry):", e)
 
 
 if __name__ == "__main__":
