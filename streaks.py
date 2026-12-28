@@ -512,10 +512,11 @@ def page(sport, rows, index, results, problem="", on_open=None):
     if view == "Streaks":
         a, b = st.container(key="sk_f2").columns(2)
         least = a.selectbox("At least", (3, 5, 8), key="sk_least", format_func=lambda n: f"{n} in a row")
-        sort = b.selectbox("Sort", ("Longest", "Best price", "Most checks"), key="sk_sort")
+        sort = b.selectbox("Sort", ("Best price", "Longest", "Most checks"), key="sk_sort")
         got = hot(items, side, stat, least, sort)
         st.caption("A streak alone isn't an edge. On 41,823 real NBA and NHL lines this season, hot runs did not beat the "
-                   "price, because books set lines knowing them. Look for the app's chance above what the price needs.")
+                   "price, and neither did ten ways of combining them with minutes, matchups or line moves. Best price "
+                   "puts the props where the app's chance is furthest above what the price needs first.")
         if not got:
             st.markdown(pm.empty_html("No streaks match", "Try a shorter run or another stat."), unsafe_allow_html=True)
         shown = got[:30]
