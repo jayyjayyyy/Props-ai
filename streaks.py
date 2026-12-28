@@ -101,6 +101,7 @@ def _results(sport):
 # One read-only copy for everyone using the app, two leagues at most: core.cache would hand each tap
 # its own copy of every game.
 _MEMO, _LOCK, _TTL = {}, threading.Lock(), 3600
+_COVERS = {}
 
 
 def load(sport):
@@ -122,6 +123,78 @@ def load(sport):
     except Exception as exc:
         core.log_fail("streaks.load", exc)
         return {}, [], "Past games couldn't load right now. Try again in a minute."
+
+
+def load_covers(sport):
+    """(team rows against the line, problem in words). Its own read, so the rest of the page never waits on it."""
+    if sport not in LEAGUES or not core.SB_ON:
+        return [], ""
+    try:
+        with _LOCK:
+            hit = _COVERS.get(sport)
+            if not hit or time.time() - hit[0] > _TTL:
+                hit = _COVERS[sport] = (time.time(), cover_table(core._paged("props_outcomes", {
+                    "select": "event_id,commence_time,pick_key,game,market,side,point,market_prob,actual",
+                    "sport": f"eq.{sport}", "market": "in.(Spread,Game Total)",
+                    "order": "commence_time.desc,pick_key.asc"}, cap=LOG_CAP, window=True, strict=True), sport))
+        return hit[1], ""
+    except Exception as exc:
+        core.log_fail("streaks.load_covers", exc)
+        return [], "Past lines couldn't load right now. Try again in a minute."
+
+
+def main_lines(rows, sport):
+    """Graded spread and total rows -> one main line of each per game, newest game first.
+
+    A board saves several nearby lines. The main one is the closest to a coin flip, taken from one side only
+    so a game counts once. Hockey's puck line sits at 1.5 whatever the price, so it has no coin-flip rule."""
+    games = {}
+    for r in rows or []:
+        if not isinstance(r, dict) or " @ " not in str(r.get("game") or ""):
+            continue
+        away, home = str(r["game"]).split(" @ ", 1)
+        pt, p, got = (pm._num(r.get(k)) for k in ("point", "market_prob", "actual"))
+        if None in (pt, p, got):
+            continue
+        off = abs(p - 0.5)
+        if r.get("market") == "Spread" and core.tkey(str(r.get("side") or "")) == core.tkey(home):
+            slot, off = "spread", (abs(abs(pt) - 1.5) if sport == "NHL" else off)
+            if off > (0 if sport == "NHL" else 0.1):
+                continue
+        elif r.get("market") == "Game Total" and r.get("side") == "Over" and off <= 0.1:
+            slot = "total"
+        else:
+            continue
+        g = games.setdefault(r.get("event_id"), {"home": home, "away": away, "at": str(r.get("commence_time") or "")})
+        if slot not in g or (off, pt) < g[slot][0]:
+            g[slot] = ((off, pt), pt, got)
+    return sorted(games.values(), key=lambda g: g["at"], reverse=True)
+
+
+def cover_table(rows, sport):
+    """One row per team: record against the spread and on totals, and how far games land from the line."""
+    per = {}
+    for g in main_lines(rows, sport):
+        for me, sign in ((g["home"], 1), (g["away"], -1)):
+            t = per.setdefault(core.tkey(me), {"key": core.tkey(me), "team": me, "ats": [], "ou": [], "first": g["at"]})
+            t["first"] = g["at"]   # newest first, so this ends on the oldest
+            if "spread" in g:
+                _, pt, margin = g["spread"]
+                t["ats"].append(sign * (margin + pt))
+            if "total" in g:
+                _, pt, total = g["total"]
+                t["ou"].append(total - pt)
+    out = []
+    for t in per.values():
+        if max(len(t["ats"]), len(t["ou"])) < 3:
+            continue
+        for k in ("ats", "ou"):
+            v = t[k]
+            t[k + "_rec"] = (sum(x > 0 for x in v), sum(x < 0 for x in v), sum(x == 0 for x in v))
+            t[k + "_by"] = sum(v) / len(v) if v else None
+        out.append(t)
+    share = lambda r: (r[0] + r[2] / 2) / max(1, sum(r))
+    return sorted(out, key=lambda t: (-share(t["ats_rec"]), -(t["ats_by"] or 0), t["team"]))
 
 
 # ---------- one player against one line ----------
@@ -475,11 +548,25 @@ def teams_html(rows, playing):
     return _table(("Team", "Record", "Last 10", "Run", "Scores", "Allows", "Game total", "Last played"), body)
 
 
+def covers_html(rows, playing, sport):
+    rec = lambda r: f"{r[0]}-{r[1]}" + (f"-{r[2]}" if r[2] else "") if sum(r) else "–"
+    by = lambda v: "–" if v is None else f"{v:+.1f}"
+    tone = lambda v: "" if not v else "up" if v > 0 else "down"
+    foe = lambda t: f"plays {_short(playing[t['key']])}" if t["key"] in playing else ""
+    body = [f'<tr><td><b>{_esc(t["team"])}</b><small>{_esc(foe(t))}</small></td>'
+            f'<td>{rec(t["ats_rec"])}</td><td class="{tone(t["ats_by"])}">{by(t["ats_by"])}</td>'
+            f'<td>{rec(t["ou_rec"])}</td><td>{by(t["ou_by"])}</td></tr>' for t in rows]
+    return _table(("Team", "Puck line" if sport == "NHL" else "Vs spread", "By", "Over-Under", "Total by"), body)
+
+
 VIEWS = ("Streaks", "Hit rates", "Milestones", "Defense", "Teams")
 
 
 def since(index):
-    first = min((g["d"] for p in index.values() for g in p["games"]), default="")
+    return _day(min((g["d"] for p in index.values() for g in p["games"]), default=""))
+
+
+def _day(first):
     try:
         return datetime.fromisoformat(first.replace("Z", "+00:00")).astimezone(core.LOCAL_TZ).strftime("%b %-d")
     except ValueError:
@@ -563,6 +650,16 @@ def page(sport, rows, index, results, problem="", on_open=None):
         table = allowed_table(index, sport, stat, GROUPS[sport].get(grp, ""))
         st.caption(f"What each defense gives up a game since {start}. Rank 1 gives up the most, so it's the softest for an Over.")
         st.markdown(defense_html(table, playing) if table else pm.empty_html("Not enough games yet", ""), unsafe_allow_html=True)
+    elif st.segmented_control("Team table", ("Form", "Against the line"), default="Form", key="sk_team", required=True,
+                              label_visibility="collapsed", width="stretch") == "Against the line":
+        table, why = load_covers(sport)
+        st.caption(("Wins, losses and pushes against the last line the app saved before each game" if sport != "NHL" else
+                    "Record on the 1.5-goal puck line, and on totals, from the last lines saved before each game")
+                   + (f", since {_day(min(t['first'] for t in table))}" if table else "") + ". By is the average gap between the result and the line. It's a small number of "
+                   "games, so read it as a description, not a reason to bet.")
+        st.markdown(covers_html(table, playing, sport) if table else
+                    pm.empty_html("Not enough graded games yet", why or "Teams show up after three games with a saved line."),
+                    unsafe_allow_html=True)
     else:
         table = team_table(results)
         st.caption(f"Scoring, defense and form since {start}, best average margin first. #1 scores the most or allows the "

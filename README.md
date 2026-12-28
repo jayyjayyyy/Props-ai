@@ -3,7 +3,7 @@ Betting AI built with Streamlit.
 
 ## How it works
 Three pages along the top, each with a short row of views:
-- **🏟️ Games**: Tonight (default landing view and nightly prop board), Explore, Streaks (hot and cold runs, hit rates, milestones, defense and team tables), Live & final (scores, projected total, live props, box scores), Close calls.
+- **🏟️ Games**: Tonight (default landing view and nightly prop board), Explore, Streaks (hot and cold runs, hit rates, milestones, defense, team form and records against the line), Live & final (scores, projected total, live props, box scores), Close calls.
 - **🎟️ My bets**: Slip & parlay, Live bets (every placed bet tonight, scored live), Recap, Record.
 - **🧰 Tools**: Scan, Check a prop, Analyze a bet, Sim. **⚙️** is Settings.
 

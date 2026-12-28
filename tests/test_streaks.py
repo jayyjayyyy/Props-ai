@@ -93,6 +93,37 @@ def test_team_table_and_tonight():
     assert s.tonight([], games, now)[s.core.tkey(TEAMS[2])] == TEAMS[0]
 
 
+def _line(eid, market, side, point, prob, actual, home=None, away=None):
+    return {"event_id": eid, "commence_time": f"2026-12-{eid:02d}T00:00:00+00:00", "pick_key": f"{eid}{market}{side}{point}",
+            "game": f"{away or TEAMS[1]} @ {home or TEAMS[0]}", "market": market, "side": side, "point": str(point),
+            "market_prob": str(prob), "actual": str(actual)}
+
+
+def _covers():
+    rows = []
+    for d, margin, total in ((2, 5, 230), (4, 3, 215), (6, 10, 221)):   # home wins by 5, 3, 10, laying 3
+        rows += [_line(d, "Spread", TEAMS[0], -3, .5, margin), _line(d, "Spread", TEAMS[0], -7.5, .38, margin),
+                 _line(d, "Spread", TEAMS[0], -3.5, .48, margin), _line(d, "Spread", TEAMS[1], 3, .5, -margin),
+                 _line(d, "Game Total", "Over", 220.5, .5, total), _line(d, "Game Total", "Under", 220.5, .5, total),
+                 _line(d, "Game Total", "Over", 222.5, .46, total)]
+    return rows
+
+
+def test_against_the_line_counts_each_game_once():
+    home, away = s.cover_table(_covers(), "NBA")
+    assert home["team"] == TEAMS[0] and home["ats_rec"] == (2, 0, 1) and away["ats_rec"] == (0, 2, 1)
+    assert home["ats_by"] == 3 and away["ats_by"] == -3
+    assert home["ou_rec"] == away["ou_rec"] == (2, 1, 0) and abs(home["ou_by"] - 1.5) < 1e-9
+    assert s.cover_table(_covers()[:7], "NBA") == []                                   # one game isn't a record
+    assert s.cover_table([None, {}, {"game": "x"}, _line(2, "Spread", TEAMS[0], -3, .5, "None")], "NBA") == []
+
+
+def test_puck_line_ignores_price():
+    rows = [_line(d, "Spread", TEAMS[0], p, prob, 1) for d in (2, 4, 6) for p, prob in ((-1.5, .33), (-0.5, .5))]
+    home = next(t for t in s.cover_table(rows, "NHL") if t["team"] == TEAMS[0])
+    assert home["ats_rec"] == (0, 3, 0)
+
+
 def test_live_total_leans_on_the_pregame_line():
     p = live_scores.project_total("NBA", 224.5, 70, 0.25)   # a 70-point first quarter
     assert 235 < p["proj"] < 245 and p["miss"] == 16 and p["ahead"] > 13   # "on pace for" would say 280
@@ -108,6 +139,7 @@ def _page():
     sys.path.insert(0, os.path.join(os.environ["STREAKS_ROOT"], "tests"))
     import test_streaks as t
     import streaks
+    streaks.load_covers = lambda sport: (streaks.cover_table(t._covers(), sport), "")
     games = [t._game(d, t.TEAMS[0], t.TEAMS[1], 110, 100) for d in (2, 4, 6)]
     streaks.page("NBA", [t._row()], t._index(), games, on_open=lambda row: None)
 
@@ -124,6 +156,9 @@ def test_every_view_draws():
         at.run()
         assert not at.exception, view
         assert any(words in m.value for m in at.markdown), view
+    at.session_state["sk_team"] = "Against the line"
+    at.run()
+    assert not at.exception and any("Vs spread" in m.value and "2-0-1" in m.value for m in at.markdown)
 
 
 def test_no_games_says_so():
