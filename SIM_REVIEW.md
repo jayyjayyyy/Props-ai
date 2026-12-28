@@ -1489,3 +1489,28 @@ line, one standard deviation of the miss:
 So `live_scores.project_total` keeps the points scored, gives the rest to the pre-game line, and lets 12% of a hot or cold
 start carry on (measured 0.10 to 0.14 through an NBA half). The carry-over was fitted on these same games and not tested
 on others. It has not been compared with live lines.
+
+## Is any version of a streak worth betting? (Dec 28 2026, one NHL trial started, nothing else changed)
+
+`scripts/streak_signal.py`, 18,052 NBA and 23,762 NHL props. Ten ideas listed beforehand: runs of 4+, runs with minutes
+behind them, fading runs without, every window agreeing, a big cushion over the line, line moves with and against, soft or
+tough matchup, fading a hot last five, buying a cold one. Found on the first 60% of nights, confirmed on the last 40%, at
+the closing price and again at the opener using only what was known then. **None held up in either league at either price.**
+
+A ridge fit on all of it, refit weekly on earlier nights, betting its strongest tenth:
+
+| | Picks | Won minus priced (95%) | At the posted price |
+|---|---|---|---|
+| NBA close, last 40% of nights | 1,178 | +1.0% (-2.2 to +4.2) | -4.2% |
+| NBA opener, last 40% | 1,204 | +1.2% (-1.8 to +4.2) | -3.8% |
+| NHL close, last 40% | 945 | +5.8% (+1.8 to +9.8) | +3.5% |
+| NHL opener, last 40% | 988 | +4.8% (+0.8 to +8.8) | +1.4% |
+| NHL close, last 60% | 1,419 | +2.5% (-0.6 to +5.6) | -2.8% |
+
+NHL is the only one worth a second look, and it isn't proven: it is the best of several tries, and it lost money when the
+test started earlier. So it is frozen and on trial (`scripts/streak_trial.py`, weights in `streak_trial_model.json`), scored
+by the morning ESPN job on games from Dec 28 on. One look at 1,000 picks; it passes only if the low end of its edge is above
+0 and it made money at the posted odds. No page shows its picks until then.
+
+A first version of this test measured form against the closing line while betting the opener, which leaks the line move. It
+made "line moved with it" look like +7%. The script now keeps the two apart, and a test checks it.
