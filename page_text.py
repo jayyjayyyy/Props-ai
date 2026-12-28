@@ -247,6 +247,10 @@ _LIVE_CSS = """<style>
 .bb-ln th{font-size:12px;color:#8B94A5;font-weight:500}.bb-ln td:first-child,.bb-ln th:first-child{text-align:left;width:22%}
 .bb-ln tr:first-child th{border-top:1px solid #262C37;padding-top:10px}.bb-ln .w{color:#D2FF3C}
 .bb-sit2{margin-top:8px;font-size:13px;color:#F5B53D}
+.bb-proj{display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:6px 18px;align-items:center;background:#151920;border:1px solid #262C37;border-radius:18px;padding:12px 16px;margin:0 0 10px;color:#F4F8FF}
+.bb-proj b{display:block;font-size:22px;line-height:1.15;font-variant-numeric:tabular-nums}.bb-proj small{font-size:12px;color:#9BAAC2}
+.bb-proj p{margin:0;font-size:13px;line-height:1.4;color:#C5D2E6}
+@media (max-width:640px){.bb-proj p{grid-column:1/-1}}
 .bb-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:4px 0 6px}
 .bb-tile{background:#151920;border-radius:14px;padding:10px 4px;text-align:center}
 .bb-tile b{display:block;font-family:'Barlow Condensed',sans-serif;font-size:26px;font-weight:700;line-height:1.05}

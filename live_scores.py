@@ -473,6 +473,41 @@ def best_side(cards):
 
 
 # -------------------------------------------------- the game's saved board
+# Pre-game total by odds event, kept when its board is read, so the score card can project a final.
+_TOTALS = {}
+
+# Share of a game's points usually scored by the end of each period, and how far the final landed from
+# project_total at each break (one standard deviation). Stored games Nov 11 - Dec 28 2026: 324 NBA, 103 NFL,
+# 333 NHL, with the two teams' averages standing in for the line. SIM_REVIEW.md, Dec 28 2026.
+_SCORED_BY = {"NBA": (0, .25, .50, .75, 1), "NFL": (0, .19, .50, .72, 1), "NHL": (0, .30, .62, 1)}
+_MISS = {"NBA": (18.7, 16, 13, 9.5, 0), "NFL": (15.3, 13, 10, 7, 0), "NHL": (2.6, 2.0, 1.5, 0)}
+_CARRY = 0.12   # how much of a hot or cold start carries into the rest
+
+
+def _at(points, frac):
+    x = min(max(frac, 0.0), 1.0) * (len(points) - 1)
+    i = min(int(x), len(points) - 2)
+    return points[i] + (points[i + 1] - points[i]) * (x - i)
+
+
+def project_total(sport, line, scored, frac):
+    """{proj, miss, diff, ahead} for a live game, or None.
+
+    Points so far, plus the pre-game line's share of what's left, plus a little of the pace so far.
+    "On pace for" (score divided by time) missed by 29 points after one NBA quarter; this missed by 16."""
+    line, scored = core._num(line), core._num(scored)
+    if sport not in _SCORED_BY or not line or scored is None or frac is None or not 0 < frac < 0.97:
+        return None
+    done = _at(_SCORED_BY[sport], frac)
+    ahead = scored - line * done
+    proj = scored + line * (1 - done) + _CARRY * ahead * (1 - done)
+    return {"proj": proj, "miss": _at(_MISS[sport], frac), "diff": proj - line, "ahead": ahead, "line": line}
+
+
+def pregame_total(event_id):
+    return _TOTALS.get(str(event_id or ""))
+
+
 @core.cache(600, max_entries=6, max_bytes=16 * 1024 * 1024)
 def board_rows(sport, home, away, start_iso):
     """(odds event id, headline prop cards) from the game's saved pre-game
@@ -495,6 +530,12 @@ def board_rows(sport, home, away, start_iso):
         rows = core.sb("GET", "props_board", params={
             "select": "rows", "event_id": f"eq.{eid}", "limit": "1"}) or []
         rows = core.unpack_board_rows((rows[0] or {}).get("rows")) if rows else []
+        total = next((core._num(r.get("point")) for r in rows if isinstance(r, dict)
+                      and r.get("market") == "Game Total" and not r.get("alt")), None)
+        if total:
+            _TOTALS[str(eid)] = total
+            while len(_TOTALS) > 200:
+                _TOTALS.pop(next(iter(_TOTALS)))
         rows = [{**r, "event_id": eid} for r in rows if isinstance(r, dict)
                 and r.get("market") not in core.TEAM_MARKETS]
         cards = core.combine_cards(rows)

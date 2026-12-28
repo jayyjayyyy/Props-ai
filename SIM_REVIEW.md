@@ -1459,3 +1459,33 @@ so this is a best case. These games are now used up: a later test needs games fr
 
 NBA threes stood out (+0.46, +0.09 to +0.84), but it is one of eight markets, was +0.02 on the 190 earlier games, and
 the rule said single markets decide nothing. Worth one fresh test on games from Dec 28 on, not a change today.
+
+## Do streaks beat the price? (Dec 28 2026, display only)
+
+`scripts/streak_check.py`: every closing NBA and NHL prop this season with 10+ earlier games, his streak at that night's
+line, and what happened. Games are the unit; "won minus priced" is against the no-vig close.
+
+| | Props | Won | Priced | Won minus priced (95%) | At the posted price |
+|---|---|---|---|---|---|
+| NBA Over, 5+ in a row | 532 | 51.5% | 52.7% | -1.2% (-5.7 to +3.3) | -8.4% |
+| NBA Under, 5+ in a row | 724 | 54.6% | 54.0% | +0.6% (-3.1 to +4.3) | -4.5% |
+| NBA Over, 8+ of last 10 | 729 | 51.4% | 53.4% | -1.9% (-5.6 to +1.7) | -10.0% |
+| NHL Over, 5+ in a row | 646 | 55.9% | 54.5% | +1.4% (-2.8 to +5.5) | -4.6% |
+| NHL Under, 5+ in a row | 2,176 | 68.8% | 67.3% | +1.5% (-0.8 to +3.8) | -4.1% |
+| NHL Under, 8+ of last 10 | 3,938 | 68.7% | 67.9% | +0.7% (-1.1 to +2.6) | -5.5% |
+
+Books already price the streak in: every group lost at the posted odds. The Streaks page shows them because they are asked
+for, always next to what the price needs, and nothing on that page feeds a pick or the sim.
+
+**Live total.** Stored games Nov 11 to Dec 28 (324 NBA, 103 NFL, 333 NHL), the two teams' averages standing in for the
+line, one standard deviation of the miss:
+
+| | "On pace for" | Line for what's left |
+|---|---|---|
+| NBA after Q1 / half / Q3 | 29.1 / 16.5 / 10.7 | 16.3 / 13.1 / 9.6 |
+| NFL after Q1 / half / Q3 | 21.3 / 13.0 / 7.7 | 13.2 / 10.2 / 7.2 |
+| NHL after P1 / P2 | 4.4 / 2.5 | 2.0 / 1.5 |
+
+So `live_scores.project_total` keeps the points scored, gives the rest to the pre-game line, and lets 12% of a hot or cold
+start carry on (measured 0.10 to 0.14 through an NBA half). The carry-over was fitted on these same games and not tested
+on others. It has not been compared with live lines.

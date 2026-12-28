@@ -3,7 +3,7 @@ Betting AI built with Streamlit.
 
 ## How it works
 Three pages along the top, each with a short row of views:
-- **🏟️ Games**: Tonight (default landing view and nightly prop board), Explore, Live & final (scores, live props, box scores), Close calls.
+- **🏟️ Games**: Tonight (default landing view and nightly prop board), Explore, Streaks (hot and cold runs, hit rates, milestones, defense and team tables), Live & final (scores, projected total, live props, box scores), Close calls.
 - **🎟️ My bets**: Slip & parlay, Live bets (every placed bet tonight, scored live), Recap, Record.
 - **🧰 Tools**: Scan, Check a prop, Analyze a bet, Sim. **⚙️** is Settings.
 
@@ -34,6 +34,7 @@ Passcode: set `APP_PIN` in the Streamlit secrets, or `APP_LOCK = "off"` to run w
 - `jobs/pull.py` + `.github/workflows/pull-odds.yml` – scheduled odds pulls every 30 min
   (8 AM–1 AM ET): opening and pre-game boards for every game, line-movement snapshots,
   push alerts for new PLAY / HIGH % bets, auto-grading.
+- `streaks.py` – the Streaks page (NBA, NHL, NFL), from stored box scores and saved boards; no odds credits
 - `lineup_auto.py` – lineup and weather check about an hour before each game, run by both scheduled jobs; Explore and Research show it
 - `jobs/live.py` + `.github/workflows/live-monitor.yml` – live monitor every 10 min in game hours
   (5 PM–3 AM ET, plus Sunday afternoons): late-scratch pushes before tip for your bets and PLAY/HIGH
