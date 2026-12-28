@@ -1427,7 +1427,7 @@ Closing and opening DraftKings props for every finished game this season, from E
 (`scripts/espn_props.py`, saved nightly on the `espn-props-data` branch). Replayed in date order on the
 oldest 70% of games. **The newest 30% (NBA from Dec 2, NHL from Nov 28) has not been scored: keep it for
 one final test of a rule fixed beforehand.** "Share real" is the part of an engine's gap from the closing
-price that results backed up (0 = none, 1 = all), with games as the unit.
+price that results backed up (0 = none, 1 = all), with games as the unit. (Scored since: next section.)
 
 | | Games | Lines | Sim share real (95%) | Stats model share real (95%) |
 |---|---|---|---|---|
@@ -1442,3 +1442,20 @@ lost 3.6% to the close and 4.6% in results. At the best early price across five 
 price movement only) the move was 0.7 points and the bets lost 3.4% to the close. Not adopted.
 
 NFL lines in the feed have no prices, so NFL was not tested.
+
+## The held-back games, scored once (Dec 28 2026, nothing changed)
+
+`scripts/closing_line_test.py`. The rule was committed before these games were scored: the sim has shown it adds to
+the closing price only if the low end of its pooled range is above 0. On the games already used it gave the same answer
+as before (NBA 190 games, +0.06), so the script measures the same thing.
+
+| | Games | Lines | Sim share real (95%) | Brier close | Brier sim |
+|---|---|---|---|---|---|
+| NBA props, Dec 2-27 | 155 | 9,520 | +0.12 (-0.09 to +0.32) | 0.2468 | 0.2498 |
+| NHL props, Nov 28-Dec 27 | 197 | 10,672 | +0.04 (-0.16 to +0.24) | 0.2279 | 0.2309 |
+
+**Neither league passed, so nothing changes.** The closing price beat the sim in both. The sim was told who sat out,
+so this is a best case. These games are now used up: a later test needs games from Dec 28 on.
+
+NBA threes stood out (+0.46, +0.09 to +0.84), but it is one of eight markets, was +0.02 on the 190 earlier games, and
+the rule said single markets decide nothing. Worth one fresh test on games from Dec 28 on, not a change today.
