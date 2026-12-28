@@ -9,6 +9,7 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 
 # Views whose only league control is the top sport chips.
 _SPORT_NAV = {
+    "🔥 Streaks",
     "🏟️ Tonight",
     "📺 Live",
     "🎯 Close shots",

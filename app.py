@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "scoreboard", "slip", "ui_guard", "ui_auth", "ui_board", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery"))
+freshen.freshen(("teams", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "scoreboard", "slip", "ui_guard", "ui_auth", "ui_board", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery", "streaks"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, place_bet, my_bets,
@@ -10848,6 +10848,9 @@ def _pm_page(which):
         st.session_state["pm_scroll_top"] = True
         _pm_scroll_reset()
     row = pm_ui.find_row(rows, st.session_state.get("pm_open"))
+    if not row:   # opened from Streaks, which lists props past this board's cap
+        row = pm_ui.find_row([st.session_state.get("pm_extra_row")], st.session_state.get("pm_open"))
+        rows = rows + [row] if row else rows
     if row:
         _pm_research(rows, row, sample, back=back)
         return
@@ -10857,6 +10860,38 @@ def _pm_page(which):
         _pm_board(rows, sample, fav_only=True, back="favorites")
     else:
         _pm_board(rows, sample, fav_only=False, back="board")
+
+
+def _streak_open(row):
+    """A streak card opens the same Research page Explore does."""
+    st.session_state["pm_extra_row"] = row
+    _pm_open_row(pm_ui.row_id(row))
+    _go_section("🧭 Explore")
+
+
+def _streak_rows(sport):
+    """Every player prop on this league's saved boards. No new odds pull."""
+    boards = boards_cached(sport, limit=16)
+    out = []
+    for gv in list((boards if isinstance(boards, dict) else {}).values()):
+        if isinstance(gv, dict):
+            ctx = gv.get("ctx") if isinstance(gv.get("ctx"), dict) else None
+            out += [pm_ui.attach_board_context(r, ctx) for r in ui_guard.dict_rows(gv.get("rows"))
+                    if r.get("market") not in TEAM_MARKETS and not r.get("alt")]
+    return out
+
+
+def streaks_tab(sport):
+    import streaks
+    _pm_styles()
+    index, results, problem = streaks.load(sport)
+    rows = []
+    if index:
+        try:
+            rows = _streak_rows(sport)
+        except Exception as exc:
+            core.log_fail("app.streak_rows", exc)
+    streaks.page(sport, rows, index, results, problem, on_open=_streak_open)
 
 
 def _pm_slip(sample=False):
@@ -11504,7 +11539,7 @@ def _live_fragment(sport, espn_path, day, cfg=None):
     raw = live_scores.summary(espn_path, gid)
     box = live_scores.parse_box(raw)
     a, h = box["away"] or by_id[gid]["away"], box["home"] or by_id[gid]["home"]
-    st.html(_LIVE_CSS + _live_hero(box, by_id[gid], a, h, sport))
+    st.html(_LIVE_CSS + _live_hero(box, by_id[gid], a, h, sport) + _live_total(box, a, h, sport))
 
     try:
         _live_props_section(sport, gid, box, raw, cfg)
@@ -11540,6 +11575,32 @@ def _live_fragment(sport, espn_path, day, cfg=None):
             continue
         st.markdown(f"**{_esc(grp['title'])}**")
         st.dataframe(pd.DataFrame(rows, columns=cols), hide_index=True, width="stretch")
+
+
+def _live_total(box, a, h, sport):
+    """Projected final total next to the pre-game line, while a game is on. "" when there's nothing to say."""
+    if box["state"] != "in":
+        return ""
+    try:
+        start = box.get("start")
+        eid, _ = live_scores.board_rows(sport, (box["home"] or {}).get("name"), (box["away"] or {}).get("name"),
+                                        start.isoformat() if start else None)
+        p = live_scores.project_total(sport, live_scores.pregame_total(eid), float(a["score"]) + float(h["score"]),
+                                      live_scores.game_fraction(sport, box.get("period"), box.get("clock")))
+    except Exception as exc:  # extra: never take the score down with it
+        core.log_fail("app.live_total", exc)
+        return ""
+    if not p:
+        return ""
+    unit = "goals" if sport == "NHL" else "points"
+    small = 0.5 if sport == "NHL" else 1.5
+    lean = "right on it" if abs(p["diff"]) < small else f'{abs(p["diff"]):.1f} {"over" if p["diff"] > 0 else "under"} it'
+    pace = ("Scoring is on its usual schedule" if abs(p["ahead"]) < small else
+            f'Scoring is {abs(p["ahead"]):.0f} {unit} {"ahead of" if p["ahead"] > 0 else "behind"} schedule')
+    return (f'<div class="bb-proj"><div><b>{p["proj"]:.1f}</b><small>projected total</small></div>'
+            f'<div><b>{p["line"]:g}</b><small>pre-game line</small></div>'
+            f'<p>{lean[0].upper() + lean[1:]}. {pace}. Finals usually land within {p["miss"]:.{0 if p["miss"] >= 3 else 1}f} '
+            f'of this, and the live line already knows the score.</p></div>')
 
 
 def _live_hero(box, g, a, h, sport):
@@ -11657,6 +11718,7 @@ def show_sport_nav(section):
     picker — hiding the chips there would drop the only filter.
     """
     return section in {
+        "🔥 Streaks",
         "🏟️ Tonight",
         "📺 Live",
         "🎯 Close shots",
@@ -11678,12 +11740,12 @@ def show_sport_nav(section):
 PAGES = {
     # Lead with the actual nightly board: selecting a sport should land on
     # tonight's games and props, not the secondary discovery view.
-    "🏟️ Games": ["🏟️ Tonight", "🧭 Explore", "📺 Live", "🎯 Close shots"],
+    "🏟️ Games": ["🏟️ Tonight", "🧭 Explore", "🔥 Streaks", "📺 Live", "🎯 Close shots"],
     "🎟️ My bets": ["⭐ Favorites", "📊 Tracker", "📸 Add a bet", "🎰 Parlay", "📡 Live bets", "🏁 Recap", "📈 Record"],
     "🧰 Tools": ["🔍 Scan", "💎 Diamond Finder", "🧠 Shadow Trainer", "📡 Role-Shift Radar", "📊 Engine Health", "🧮 Check a prop", "🧾 Analyze a bet", "🧪 Systems", "🎲 Sim"],
     "⚙️": ["⚙️ Settings"],
 }
-VIEW_LABEL = {"🧭 Explore": "Explore", "🏟️ Tonight": "Upcoming", "📺 Live": "Live & final",
+VIEW_LABEL = {"🧭 Explore": "Explore", "🔥 Streaks": "Streaks", "🏟️ Tonight": "Upcoming", "📺 Live": "Live & final",
               "🎯 Close shots": "Close calls", "⭐ Favorites": "Favorites", "📊 Tracker": "Tracker", "📸 Add a bet": "Add a bet",
               "🎰 Parlay": "Slip & parlay", "📡 Live bets": "Live bets", "🏁 Recap": "Recap",
               "📈 Record": "Record", "🔍 Scan": "Scan", "💎 Diamond Finder": "Diamond Finder", "📡 Role-Shift Radar": "Role-Shift Radar", "📊 Engine Health": "Engine Health", "🧠 Shadow Trainer": "Shadow Trainer", "🧮 Check a prop": "Check a prop",
@@ -11786,6 +11848,8 @@ for _pool_key in list(pools):
     pools[_pool_key] = ui_guard.render_rows(pools.get(_pool_key))[:300]
 if section == "🧭 Explore":
     _pm_page("board")
+elif section == "🔥 Streaks":
+    streaks_tab(sport)
 elif section == "⭐ Favorites":
     _pm_page("favorites")
 elif section == "📊 Tracker":

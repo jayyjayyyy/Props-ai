@@ -14,7 +14,7 @@ def test_games_opens_on_tonight_board_by_default():
     start = app.index("PAGES = {")
     end = app.index("\nSECTIONS = ", start)
     pages = app[start:end]
-    assert '"🏟️ Games": ["🏟️ Tonight", "🧭 Explore", "📺 Live", "🎯 Close shots"]' in pages
+    assert '"🏟️ Games": ["🏟️ Tonight", "🧭 Explore", "🔥 Streaks", "📺 Live", "🎯 Close shots"]' in pages
     assert "_last_section = SECTIONS[0]" in app
     assert "def tonight_tab(" in app
 
