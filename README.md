@@ -124,7 +124,7 @@ Wave 1 tools also live in Streamlit under Tools → Promo converter / Line movem
 GitHub → Settings → Secrets and variables → Actions → **Secrets**:
 `ODDS_API_KEY`, `SUPABASE_URL`, `SUPABASE_KEY` (secret key), `NTFY_TOPIC` (alerts, optional).
 Alerts: install the free **ntfy** app and subscribe to the same topic name.
-Pulls also push **Best prices** within 3 hours of the start (one per bet; turn off in ⚙️ Settings → Phone alerts). The rule
+Pulls also push **Best prices** in the last 45 minutes before the start (one per bet; turn off in ⚙️ Settings → Phone alerts). The rule
 is still a test (`price_first.py`), not PLAYs.
 Optional **Variables**: `PULL_SPORTS` (default `NBA,NHL,NFL,MLB`; add `NCAAB,NCAAF` for college), `PROPS_EVERY_MIN` (360),
 `PREGAME_MIN` (45), `PULL_TEAM_PROPS` (0), `PULL_MARKETS_<SPORT>`, `MIN_CREDITS` (1500 – stops pulling below this), `MIN_PROB` (60),

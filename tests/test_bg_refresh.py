@@ -86,6 +86,13 @@ def test_best_price_push_once_per_bet_and_never_early():
     assert "+3 more" in pf.alert_push(many, None, NOW)[1]
 
 
+def test_pushes_wait_for_the_last_pull():
+    # The record is prices 10-20 minutes out; lines bet when first seen lost money.
+    assert pf.ALERT_MIN <= 45 < pf.WINDOW_H * 60
+    src = open(os.path.join(ROOT, "jobs", "pull.py"), encoding="utf-8").read()
+    assert "if 0 < mins_to_start <= price_first.ALERT_MIN:" in src
+
+
 def test_push_is_remembered_only_when_it_went_out():
     import pull
     saved = {}

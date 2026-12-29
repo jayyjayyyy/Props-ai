@@ -755,7 +755,7 @@ def main():
                 print(sport, "credit header missing after board; balance unknown")
         snapshot_rows_saved += gv.get("snapshots_saved", 0)
         _watch_rows.extend(gv.get("rows", []))
-        if mins_to_start <= price_first.WINDOW_H * 60:
+        if 0 < mins_to_start <= price_first.ALERT_MIN:
             _price_boards[g["id"]] = {k: gv.get(k) for k in ("game", "rows", "pulled")}
         if g["id"] in tracked and mins_to_start <= PREGAME_MIN:
             _closing_ids.add(g["id"])

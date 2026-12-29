@@ -7231,8 +7231,8 @@ def settings_tab():
     ui_guard.repair_bool_state(st.session_state, "alert_price", bool(prefs.get("price", True)))
     price_on = st.toggle(
         "Best prices near the start", value=bool(prefs.get("price", True)), key="alert_price",
-        help="A push when one of your books pays more than the others say a bet is worth, within "
-             f"{price_first.WINDOW_H:g} hours of the start. Still a test, not PLAYs.")
+        help="A push when one of your books pays more than the others say a bet is worth, in the "
+             f"last {price_first.ALERT_MIN} minutes before the start. Still a test, not PLAYs.")
     if st.button("Save alert settings", type="primary", disabled=not core.SB_ON):
         try:
             core.save_setting(ease.ALERT_SETTING_KEY, ease.alert_prefs_json(

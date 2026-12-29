@@ -136,6 +136,9 @@ LOOKBACK = {"n": 304, "games": 121, "hit": 0.586, "breakeven": 0.539,
 # line on an early board is only something to look at again nearer the start.
 ALL_SHOWN = {"n": 609, "roi": 0.010, "low": -0.065, "high": 0.088}
 GONE_BY_LAST = 0.82
+# Pushes wait for the last pull: the graded record is prices saved about 10-20 minutes before the
+# start, and lines bet when they first showed up lost money (above).
+ALERT_MIN = 45                       # minutes
 WINDOW_H = 3.0                       # hours; the same window a PLAY is judged in
 
 
