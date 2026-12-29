@@ -1616,3 +1616,23 @@ same trial counts, with Kalshi cents and optional ask+fee edge. Seeds are
 deterministic. Playoff probabilities sum to the league playoff count and
 title probabilities sum to 1. Clinched and eliminated clubs are forced to
 1 and 0. 10,000 trials finish in a few seconds.
+
+## NFL moneyline engine (Dec 28 2026)
+
+`nfl_engine/` starts from the books' no-vig closing price and learns only a correction, one day of
+games at a time. Checks: team ratings, form, record against the spread, rest, QB change, division.
+Settings were chosen on seasons through 2018 and scored on 2019 to now (2,191 games):
+
+| | Picks right | Log loss |
+|---|---|---|
+| Books | 66.5% | 0.6080 |
+| Engine | 66.7% | 0.6077 |
+| Team ratings alone | 63.4% | 0.6337 |
+
+Engine minus books is +0.30 ± 0.60 per 1,000, so **it does not beat the books**. Spreads
+(+0.16 ± 0.76) and totals (-0.09 ± 1.02) showed nothing either. The books' price is what gets
+published until the engine's running proof reaches 20x; it stands at 1.9x.
+
+`.github/workflows/nfl-engine.yml` locks picks before kickoff and grades them on the
+`nfl-engine-data` branch. The live app does not read it.
+Rerun: `python scripts/nfl_engine_backtest.py`.

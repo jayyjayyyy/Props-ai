@@ -1,0 +1,48 @@
+name: NFL engine
+
+# Learns from finished NFL games, locks moneyline picks before kickoff and grades them, on the
+# nfl-engine-data branch. No odds credits, no database, nothing the live app reads.
+on:
+  schedule:
+    - cron: "40 14 * * *"              # every morning, 9:40 AM Eastern (10:40 in summer time)
+    - cron: "10 16,19,23 * * 0,1,4,6"  # Sun, Mon, Thu, Sat: before the afternoon and night games
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nfl-engine
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install "numpy<3" "pandas<4"
+      - name: Open the saved picks
+        run: |
+          code=0
+          git ls-remote --exit-code --heads origin nfl-engine-data || code=$?
+          if [ "$code" = 0 ]; then
+            git fetch -q --depth 1 origin nfl-engine-data
+            git worktree add -q -B nfl-engine-data data-out FETCH_HEAD
+          elif [ "$code" = 2 ]; then   # 2 = the branch does not exist yet, so this is the first run
+            git worktree add -q --orphan -b nfl-engine-data data-out
+          else
+            exit "$code"
+          fi
+      - run: python -m nfl_engine.run data-out
+      - name: Save
+        working-directory: data-out
+        run: |
+          cat README.md >> "$GITHUB_STEP_SUMMARY"
+          git add -A
+          git diff --cached --quiet && exit 0
+          git -c user.name=github-actions -c user.email=actions@github.com commit -qm "NFL engine picks"
+          git push -q origin nfl-engine-data   # never forced, so locked picks keep their history
