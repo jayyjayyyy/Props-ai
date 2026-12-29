@@ -8750,6 +8750,32 @@ def my_bets():
         return []
 
 
+def kalshi_sync_status():
+    """Read-only Kalshi credential status. Never returns key material."""
+    import kalshi_portfolio
+    return kalshi_portfolio.setup_status()
+
+
+def sync_kalshi_bets():
+    """Pull Kalshi fills/positions/settlements. Read-only; never places orders."""
+    import kalshi_portfolio
+    return kalshi_portfolio.sync()
+
+
+def kalshi_true_fill_clv(bets=None, snapshots=None):
+    import kalshi_portfolio
+    rows = bets if bets is not None else (kalshi_portfolio.load_store().get("bets") or [])
+    client = kalshi_portfolio.ReadOnlyKalshi() if kalshi_portfolio.configured() else None
+    return kalshi_portfolio.clv_for_bets(rows, snapshots=snapshots, client=client)
+
+
+def kalshi_position_advice(positions=None, quotes=None, board_rows=None, live_fairs=None):
+    import kalshi_portfolio
+    rows = positions if positions is not None else (kalshi_portfolio.load_store().get("positions") or [])
+    return kalshi_portfolio.advise_positions(rows, quotes=quotes, board_rows=board_rows,
+                                             live_fairs=live_fairs)
+
+
 # ---------- closing line value ----------
 # Snapshot history for finished games never changes, but Record reruns
 # on every tap and both CLV reads below re-downloaded every snapshot

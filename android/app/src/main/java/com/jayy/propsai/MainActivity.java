@@ -36,6 +36,8 @@ import android.widget.Toast;
 public class MainActivity extends Activity {
     private static final String PREFS = "props_ai";
     private static final String KEY_URL = "url";
+    private static final String KEY_SNAPSHOT = "board_snapshot";
+    private static final String KEY_SNAPSHOT_AT = "board_snapshot_at";
     private static final String DEFAULT_URL = "https://props-ai-justin.streamlit.app";
     // The passcode is entered on the page. It is not compiled into the app and it is not put in the URL.
 
@@ -134,14 +136,25 @@ public class MainActivity extends Activity {
                 if ("https".equalsIgnoreCase(u.getScheme()) && trustedHost) {
                     return false;
                 }
+                if ("betterbets".equalsIgnoreCase(u.getScheme()) && "retry".equalsIgnoreCase(u.getHost())) {
+                    web.loadUrl(appUrl);
+                    return true;
+                }
                 startActivity(new Intent(Intent.ACTION_VIEW, u));
                 return true;
             }
             @Override public void onPageStarted(WebView v, String url, Bitmap icon) {
                 bar.setVisibility(View.VISIBLE);
             }
+            @Override public void onPageFinished(WebView v, String url) {
+                v.evaluateJavascript(
+                    "(function(){try{var t=(document.body&&document.body.innerText)||'';"
+                        + "if(window.BBA&&t)BBA.saveSnapshot(JSON.stringify({saved_at:new Date().toISOString(),text:t.slice(0,24000)}));"
+                        + "}catch(e){}})();",
+                    null);
+            }
             @Override public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError err) {
-                if (req.isForMainFrame()) showMenu("Couldn't load the app. Check your connection.");
+                if (req.isForMainFrame()) showOfflineBoard("Couldn't load the app. Check your connection.");
             }
         });
 
@@ -189,6 +202,17 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** Persist a read-only board snapshot for offline viewing. */
+        @JavascriptInterface
+        public void saveSnapshot(String json) {
+            if (json == null || json.isEmpty()) return;
+            String clipped = json.length() > 48000 ? json.substring(0, 48000) : json;
+            prefs().edit()
+                    .putString(KEY_SNAPSHOT, clipped)
+                    .putLong(KEY_SNAPSHOT_AT, System.currentTimeMillis())
+                    .apply();
+        }
+
         /** Copy the Kalshi contract and open the Kalshi app or market URL. Underdog is unchanged. */
         @JavascriptInterface
         public void kalshi(String text, String url) {
@@ -234,6 +258,51 @@ public class MainActivity extends Activity {
                     web.loadUrl(u);
                 })
                 .show();
+    }
+
+    private static String esc(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    private String snapshotText() {
+        String raw = prefs().getString(KEY_SNAPSHOT, "");
+        if (raw == null || raw.isEmpty()) return "";
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject(raw);
+            String text = obj.optString("text", "");
+            if (!text.isEmpty()) return text;
+        } catch (Exception ignored) {
+        }
+        return raw;
+    }
+
+    private void showOfflineBoard(String message) {
+        String snap = snapshotText();
+        if (snap == null || snap.trim().isEmpty()) {
+            showMenu(message);
+            return;
+        }
+        long at = prefs().getLong(KEY_SNAPSHOT_AT, 0L);
+        String when = at > 0
+                ? android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(at))
+                : "";
+        String banner = when.isEmpty()
+                ? "Offline — showing saved board"
+                : "Offline — showing saved board from " + when;
+        String html = "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+                + "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+                + "<style>body{margin:0;background:#070B14;color:#F4F8FF;font:15px/1.4 sans-serif;padding:16px;}"
+                + ".banner{background:#3a2a10;color:#FFB830;border:1px solid #FFB830;border-radius:12px;padding:10px;margin-bottom:12px;}"
+                + "pre{white-space:pre-wrap;word-break:break-word;background:#0C1425;border-radius:12px;padding:12px;}"
+                + "a.retry{display:inline-block;margin-top:12px;background:#10E8A0;color:#031A12;text-decoration:none;"
+                + "font-weight:700;border-radius:12px;padding:10px 14px;}</style></head><body>"
+                + "<div class='banner'>" + esc(banner) + "</div>"
+                + "<p>" + esc(message == null ? "" : message) + "</p>"
+                + "<pre>" + esc(snap) + "</pre>"
+                + "<a class='retry' href='betterbets://retry'>Retry</a>"
+                + "</body></html>";
+        web.loadDataWithBaseURL(appUrl, html, "text/html", "utf-8", null);
     }
 
     private void showMenu(String message) {

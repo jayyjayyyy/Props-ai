@@ -51,6 +51,12 @@ def explore(
     )
 
 
+@app.get("/api/board")
+def board(sport: str = Query("All")):
+    sport_key = None if sport in ("", "All", "ALL") else sport
+    return data.board_payload(sport=sport_key)
+
+
 @app.get("/api/live")
 def live(sport: str = "NBA", slip: str = "", demo: bool = False):
     names = [p.strip() for p in slip.split(",") if p.strip()]
@@ -65,7 +71,7 @@ async def live_stream(sport: str = "NBA", slip: str = "", demo: bool = False):
         while True:
             payload = data.live_payload(sport=sport, slip_names=names, demo=demo)
             yield f"data: {json.dumps(payload, default=str)}\n\n"
-            await asyncio.sleep(4)
+            await asyncio.sleep(data.LIVE_SNAPSHOT_TTL_S)
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 

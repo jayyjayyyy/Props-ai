@@ -7,6 +7,8 @@ ESPN response.
 from __future__ import annotations
 
 import re
+import threading
+import time
 from datetime import datetime, timezone
 
 import requests
@@ -33,6 +35,10 @@ _LEAD_NAME = re.compile(
     r"^([A-Z][A-Za-z.'\-]+(?:\s+[A-Z][A-Za-z.'\-]+){0,3})\s+"
     r"(makes|made|misses|scores|dunks|lays|hits|homers)",
 )
+# Shared across PWA viewers so a 4s poll does not refetch Kalshi per client.
+KALSHI_QUOTE_TTL_S = 11
+_KALSHI_QUOTE_CACHE = {}
+_KALSHI_QUOTE_LOCK = threading.Lock()
 
 
 def _num(value):
@@ -289,10 +295,18 @@ def kalshi_win_prob(game, quotes):
     return best
 
 
-def fetch_kalshi_game_quotes(sport, get=None):
+def fetch_kalshi_game_quotes(sport, get=None, ttl=None):
     series = KALSHI_GAME.get(str(sport or "").upper())
     if not series:
         return []
+    sport_key = str(sport or "").upper()
+    ttl = KALSHI_QUOTE_TTL_S if ttl is None else float(ttl)
+    now = time.time()
+    if get is None and ttl > 0:
+        with _KALSHI_QUOTE_LOCK:
+            hit = _KALSHI_QUOTE_CACHE.get(sport_key)
+            if hit and now - hit[0] < ttl:
+                return [dict(q) for q in hit[1]]
     data = fetch_json(
         "https://api.elections.kalshi.com/trade-api/v2/markets",
         {"series_ticker": series, "status": "open", "limit": 200},
@@ -314,6 +328,9 @@ def fetch_kalshi_game_quotes(sport, get=None):
             "yes_ask": None if yes is None else (_num(yes) / 100.0 if _num(yes) and _num(yes) > 1.5 else _num(yes)),
             "ticker": m.get("ticker") or "",
         })
+    if get is None and ttl > 0:
+        with _KALSHI_QUOTE_LOCK:
+            _KALSHI_QUOTE_CACHE[sport_key] = (time.time(), [dict(q) for q in quotes])
     return quotes
 
 

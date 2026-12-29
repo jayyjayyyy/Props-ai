@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "scoreboard", "slip", "ui_guard", "ui_auth", "ui_board", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "prop_lab", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery", "streaks", "wave1", "ui_wave1", "live_pbp", "kalshi_scanner"))
+freshen.freshen(("teams", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "scoreboard", "slip", "ui_guard", "ui_auth", "ui_board", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "prop_lab", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery", "streaks", "wave1", "ui_wave1", "live_pbp", "kalshi_scanner", "kalshi_portfolio"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, place_bet, my_bets,
@@ -3114,7 +3114,114 @@ def system_builder_tab():
                "excluded for missing timestamps/outcomes/prices or recorded after tip. "
                "This tests your saved picks, not every possible player prop in past seasons.")
 
+def kalshi_sync_panel(key_prefix="kalshi_sync"):
+    """Read-only Kalshi fill sync, true-fill CLV, and Sell vs Hold advice."""
+    import kalshi_portfolio as kp
+    st.subheader("Kalshi fills")
+    status = kp.setup_status()
+    if not status.get("configured"):
+        st.caption(status.get("hint") or kp.SETUP_HINT)
+        st.button("Sync Kalshi Bets", key=f"{key_prefix}_btn", disabled=True)
+        return
+    if st.button("Sync Kalshi Bets", key=f"{key_prefix}_btn"):
+        with st.spinner("Reading Kalshi fills, positions, and settlements…"):
+            result = core.sync_kalshi_bets()
+        if not result.get("ok"):
+            st.warning(result.get("hint") or "Kalshi sync failed.")
+        else:
+            st.success(f"Synced {result.get('added', 0)} new fill(s). Read-only: no orders were placed.")
+            st.session_state[f"{key_prefix}_last"] = result
+    store = kp.load_store()
+    bets = store.get("bets") or []
+    if bets:
+        try:
+            clv = core.kalshi_true_fill_clv(bets)
+        except Exception:
+            clv = {}
+        if isinstance(clv, dict) and clv.get("n"):
+            st.caption(f"True-fill CLV: {clv['avg']:+.1f}¢ on {clv['n']} synced fill(s) "
+                       f"({(clv.get('beat') or 0):.0%} beat the close).")
+        show = [{
+            "ticker": b.get("kalshi_ticker"),
+            "fill ¢": b.get("fill_cents"),
+            "fee $": b.get("fill_fee"),
+            "maker/taker": "taker" if b.get("is_taker") else "maker",
+            "contracts": b.get("contracts"),
+            "result": b.get("result") or "open",
+        } for b in bets[:40]]
+        st.dataframe(show, hide_index=True, width="stretch")
+    positions = store.get("positions") or []
+    if positions:
+        quotes = []
+        try:
+            import kalshi_client as kc
+            for pos in positions[:12]:
+                q = kc.fetch_market(pos.get("ticker"))
+                if q:
+                    quotes.append(q)
+        except Exception:
+            quotes = []
+        board_rows = []
+        try:
+            boards = boards_cached(sport, limit=20) if "boards_cached" in globals() else {}
+            if isinstance(boards, dict):
+                for gv in boards.values():
+                    if isinstance(gv, dict):
+                        board_rows.extend(gv.get("rows") or [])
+        except Exception:
+            board_rows = []
+        live_fairs = {}
+        try:
+            import live_scores
+            path = (SPORTS.get(sport) or (None, None))[1]
+            if path:
+                games = live_scores.parse_games(live_scores.scoreboard(
+                    path, None if sport == "NFL" else live_scores.sports_day()))
+                in_ids = {str(g.get("id")) for g in games if g.get("state") == "in"}
+                if in_ids:
+                    import bsim_wire as wire
+                    tried = 0
+                    for row in board_rows:
+                        if tried >= 4:
+                            break
+                        if str(row.get("event_id") or "") not in in_ids:
+                            continue
+                        k = row.get("kalshi") if isinstance(row.get("kalshi"), dict) else {}
+                        ticker = k.get("ticker")
+                        if not ticker:
+                            continue
+                        tried += 1
+                        packed = wire.live_resim_board(sport, {
+                            "state": "in",
+                            "id": row.get("event_id"),
+                            "home": {"name": row.get("home") or row.get("home_team")},
+                            "away": {"name": row.get("away") or row.get("away_team")},
+                        }, rows=[row], demo=False)
+                        for item in (packed.get("props") or []) if isinstance(packed, dict) else []:
+                            if item.get("prob") is not None:
+                                live_fairs[ticker] = item.get("prob")
+        except Exception:
+            live_fairs = {}
+        advice = core.kalshi_position_advice(positions, quotes=quotes, board_rows=board_rows,
+                                             live_fairs=live_fairs)
+        rows = []
+        for item in advice:
+            adv = item.get("advice") or {}
+            rows.append({
+                "ticker": item.get("ticker"),
+                "contracts": item.get("contracts"),
+                "cost basis": item.get("cost_basis"),
+                "Sell vs Hold": (adv.get("action") or "—") + (
+                    " · experimental" if adv.get("experimental") else " · advisory"),
+                "note": adv.get("label") or "",
+            })
+        if rows:
+            st.caption("Sell vs Hold is advisory. In-game numbers are experimental.")
+            st.dataframe(rows, hide_index=True, width="stretch")
+
+
 def track_record():
+    kalshi_sync_panel("record_kalshi")
     # Rarely used: folded so the record itself is the first thing on the page.
     with st.expander("📥 Import a picks log (CSV)"):
         ui_panels.import_picks(core.save_imported_picks if core.SB_ON else None)
@@ -12367,6 +12474,7 @@ elif section == "⭐ Favorites":
 elif section == "📊 Tracker":
     st.button("📸 Add a bet you placed", key="tracker_add_bet", type="primary", width="stretch",
               on_click=_go_section, args=("📸 Add a bet",))
+    kalshi_sync_panel("tracker_kalshi")
     _pm_page("tracker")
 elif section == "📸 Add a bet":
     upload_bet_tab(sport)
