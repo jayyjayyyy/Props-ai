@@ -116,7 +116,7 @@ def upcoming(boards, weight, stale_flag):
                             "game": f"{game.get('away_team') or ''} @ {game.get('home_team') or ''}",
                             "market": r.get("market"), "selection": r.get("selection"),
                             "side": r.get("side"), "point": r.get("point"), "price": r.get("price"),
-                            "book": r.get("book"), "ev_price": ev,
+                            "book": r.get("book"), "ev_price": ev, "row": r,
                             "pick_key": f"{eid}|{r.get('market')}|{r.get('selection')}|{r.get('side')}|{r.get('point')}"})
     return sorted(one_per_bet(out), key=lambda x: (-x["ev_price"], x["pick_key"]))
 

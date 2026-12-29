@@ -135,6 +135,54 @@ def test_reload_keeps_a_running_job():
     _wait("T4")
 
 
+def _odds_event():
+    now = datetime.now(timezone.utc)
+    def bk(key, over, under, link=None):
+        o = [{"name": "Over", "description": "A Player", "point": 20.5, "price": over},
+             {"name": "Under", "description": "A Player", "point": 20.5, "price": under}]
+        if link:
+            o[0]["link"] = link
+        return {"key": key, "title": key.title(), "last_update": now.isoformat(), "link": f"https://{key}.test/game",
+                "markets": [{"key": "player_points", "last_update": now.isoformat(), "outcomes": o}]}
+    return {"id": "e", "home_team": "H", "away_team": "A", "commence_time": (now + timedelta(hours=1)).isoformat(),
+            "bookmakers": [bk("fanduel", 105, -130, "https://{state}.fanduel.test/slip?x=1"),
+                           bk("draftkings", -110, -105), bk("bovada", 140, -180), bk("betrivers", 120, -150)]}
+
+
+def test_links_follow_the_price_and_only_his_books_are_stored():
+    import core
+    saved = dict(core._MY_BOOKS_MEMO)
+    core._MY_BOOKS_MEMO.update(t=1e18, v=list(core.MY_BOOKS_DEFAULT["justin"]))
+    try:
+        ev = _odds_event()
+        raw = core.slim_raw(ev, "us")
+        kept = {b["key"]: [o.get("link") for m in b["markets"] for o in m["outcomes"]] for b in raw["bookmakers"]}
+        assert kept["bovada"] == kept["betrivers"] == [None, None]
+        for source in (ev, {**ev, "bookmakers": raw["bookmakers"]}):  # a full pull and a refresh
+            rows, _ = core.analyze(source, "NBA", 100000)
+            r = {x["side"]: x for x in rows}
+            assert r["Over"]["book"] == "Fanduel"  # +105, not BetRivers' +120: not licensed in his state
+            assert core.row_link(r["Over"]) == "https://ma.fanduel.test/slip?x=1"
+            assert core.row_link(r["Under"]) == "https://draftkings.test/game"
+        assert core.row_link({**r["Over"], "point": 22.5}) is None
+        assert core.row_link({**r["Over"], "book": "Kalshi"}) is None
+        import board_pack
+        import json
+        back = board_pack.unpack_board_rows(json.loads(json.dumps(
+            board_pack.compress_board_rows(board_pack.pack_board_rows(json.loads(json.dumps(rows)))))))
+        assert any(core.row_link(x) for x in back)
+        assert core.bet_link({"link": "javascript:alert(1)"}, {}, {}) is None
+    finally:
+        core._MY_BOOKS_MEMO.clear()
+        core._MY_BOOKS_MEMO.update(saved)
+
+
+def test_default_books_are_the_massachusetts_ones():
+    import core
+    assert set(core.MY_BOOKS_DEFAULT["justin"]) == {
+        "draftkings", "fanduel", "betmgm", "williamhill_us", "fanatics", "espnbet", "ballybet"}
+
+
 if __name__ == "__main__":
     for name, fn in sorted(list(globals().items())):
         if name.startswith("test_"):

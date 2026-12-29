@@ -1383,6 +1383,8 @@ def placed_it(r, key):
         _who, _pick = str(r.get("player/team") or ""), str(r.get("pick") or "")
         st.markdown(f"**{_esc(_pick if _pick.startswith(_who) else (_who + ' ' + _pick).strip())}** · "
                     f"{_esc(r.get('market') or '')}")
+        if core.row_link(r):
+            st.link_button(f"Open this bet at {r['book']}", core.row_link(r), width="stretch")
         cfg = bankroll_cfg()
         _pc = bankroll.parse_config(cfg)
         # r["units"] is quarter-Kelly as a PERCENT of bankroll (core), so it
@@ -9177,11 +9179,18 @@ def best_prices_section(boards, limit=6, show_empty=False):
     if not found and not show_empty:
         return
     st.subheader("💲 Best prices")
-    lb = price_first.LOOKBACK
+    try:
+        rep = price_first.report(core.price_first_rows())
+    except Exception as exc:
+        core.log_fail("best_prices_record", exc)
+        rep = {"n": 0}
+    record = ""
+    if rep["n"] and rep.get("low") is not None:
+        record = (f" Since Dec 24 at your books: {rep['n']} practice bets, {rep['roi']:+.1%} each "
+                  f"(likely range {rep['low']:+.0%} to {rep['high']:+.0%}).")
     st.caption(f"One of your books pays {price_first.MIN_EV:g}–{price_first.MAX_EV:g}% more than the others say "
-               f"it's worth. These aren't PLAYs. Dec 13–24, lines still here at the last check before the game "
-               f"hit {lb['hit']:.1%} and needed {lb['breakeven']:.1%} ({lb['n']} bets). Betting every line as soon "
-               f"as it showed up only about broke even. Not proven.")
+               f"it's worth. These aren't PLAYs.{record} Best in the last {price_first.ALERT_MIN} minutes: lines bet "
+               "as soon as they showed up lost money. Not proven.")
     early = [r for r in found if r["early"]]
     found = [r for r in found if not r["early"]]
     if not found:
@@ -9196,8 +9205,15 @@ def best_prices_section(boards, limit=6, show_empty=False):
         pick = " ".join(x for x in (who, side, pt, str(r["market"] or "")) if x)
         return (f'- **{pick}** {fmt_odds(r["price"])} at {r["book"]} · {r["ev_price"]:.1f}% better · '
                 f'skip below {fmt_odds(r["down_to"])}')
-    if found:
-        st.markdown("\n".join(line(r) for r in found[:limit]))
+    for i, r in enumerate(found[:limit]):
+        st.markdown(line(r))
+        url = core.row_link(r.get("row"))
+        a, b = button_row(f"bp_{i}")
+        if url:
+            a.link_button(f"Open {r['book']}", url, width="stretch")
+        # This price is the sportsbook's, so the form starts there, not at Kalshi.
+        with b if url else a:
+            placed_it({**r["row"], "kalshi": None}, f"bp_{r['pick_key']}")
     if len(found) > limit:
         with st.expander(f"{len(found) - limit} more"):
             st.markdown("\n".join(line(r) for r in found[limit:limit + 40]))

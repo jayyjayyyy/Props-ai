@@ -259,6 +259,11 @@ Tonight digest: PLAY / HIGH % / pending counts, steam (line moving with a
 side) and possible stale-book flags, and remaining API credits at the top of
 Tonight. Flags are display-only; they don't change verdicts or probabilities.
 
+## Books and bet links
+"Best price" only counts books you can use: by default the seven licensed in Massachusetts. Change it in ⚙️ Settings →
+Books you can bet at (for example add BetRivers for a trip to New York). Pulls ask The Odds API for bet links
+(`includeLinks`); **Open** buttons go to the betslip, market or game page, whichever the book gives. **Placed** saves the bet.
+
 ## Bankroll & exposure
 Set bankroll, unit dollars, and caps in ⚙️ Settings (saved in the existing
 `props_settings` table as JSON — no new table or migration). Kelly units

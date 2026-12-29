@@ -1636,3 +1636,20 @@ published until the engine's running proof reaches 20x; it stands at 1.9x.
 `.github/workflows/nfl-engine.yml` locks picks before kickoff and grades them on the
 `nfl-engine-data` branch. The live app does not read it.
 Rerun: `python scripts/nfl_engine_backtest.py`.
+
+## Best prices at books he can bet at, and a Kalshi version (Dec 29 2026)
+
+BetRivers and Hard Rock have no Massachusetts license but were in the default book list, and BetRivers was the headline on
+half the price-first picks. The default is now the seven licensed books. Graded lines Dec 25-28, one per bet, 95% range by game:
+
+| Where the price was | Bets | Games | Return per bet |
+|---|---|---|---|
+| All books in the old list | 190 | 56 | +17.6% (+3.8% to +31.4%) |
+| Massachusetts books | 99 | 47 | +11.3% (-5.9% to +28.5%) |
+| BetRivers | 97 | 38 | +26.1% (+4.9% to +47.2%) |
+
+The two lower rows are picked separately, so they add to more than 190. At the books he can use it is still inside luck.
+
+**Kalshi (not built).** The same rule on the last saved Kalshi ask within an hour of the start (29-71 cents, 7% fee, 2.5-10%
+better than four or more books, Kalshi left out): 53 bets in 33 games, -8.5% (-36% to +19%), and negative in both halves of
+Dec 14-28. Every contract bought blind lost 5.0% (4,186). Faster free Kalshi polling has nothing to act on yet.
