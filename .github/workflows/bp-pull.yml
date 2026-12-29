@@ -37,3 +37,8 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           BP_SPORTS: ${{ github.event.inputs.sports || vars.BP_SPORTS }}
           BP_DISCOVER: ${{ github.event.inputs.discover }}
+      - name: Alert if the pull failed
+        if: failure()
+        run: python -c "import core; core.notify('BettingPros pull failed', 'The GitHub Action did not finish. Check the run log.', tags='warning')"
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
