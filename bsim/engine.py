@@ -157,7 +157,7 @@ def lineup_roles(D, g, ctx):
 
 
 def run(sport, D, g, L=None, n=8000, mkt=None, out=None, goalie=None, weather=None, seed=None,
-        use_matchup=True, starters=None, benched=None, start_lift=None):
+        use_matchup=True, starters=None, benched=None, start_lift=None, keep_full=False):
     """Simulate one game. L: lines (tot / spread / fairH...). Returns the sim result with win chances added."""
     if seed is None:
         seed = game_seed(sport, g.get("id"), g.get("home"), g.get("away"), g.get("day"), g.get("at"))
@@ -177,7 +177,8 @@ def run(sport, D, g, L=None, n=8000, mkt=None, out=None, goalie=None, weather=No
         if L.get("spread") is not None and L.get("fairS") is not None:
             g2["fairS"] = L["fairS"]
         wx = weather if weather is not None else data.nfl_weather(g)
-        R = nfl.simulate(D, g2, n=n, seed=seed, out=out, weather=wx, marketWeight=mkt, qMix=True)
+        R = nfl.simulate(D, g2, n=n, seed=seed, out=out, weather=wx, marketWeight=mkt, qMix=True,
+                         keep_full=keep_full)
         hw, aw = float(np.mean(R["margin"] > 0)), float(np.mean(R["margin"] < 0))
         v = L.get("fairH")
         if v is None:
@@ -201,9 +202,9 @@ def run(sport, D, g, L=None, n=8000, mkt=None, out=None, goalie=None, weather=No
         if sport == "NHL" and not goalie:
             goalie = g2.get("goalie_ids") or None
         if sport == "NHL":
-            kw = {"goalie": goalie, "qMix": True}
+            kw = {"goalie": goalie, "qMix": True, "keep_full": keep_full}
         else:
-            kw = {"qMix": True}
+            kw = {"qMix": True, "keep_full": keep_full}
             if starters:
                 kw["starters"] = starters
             if benched:

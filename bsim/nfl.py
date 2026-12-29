@@ -561,8 +561,9 @@ def simulate(D, g, n=10000, seed=None, out=None, weather=None, marketWeight=0, *
                     src = ok[rng.integers(0, len(ok), size=len(gone))]
                     for v in s["stats"][j].values():
                         v[gone] = v[src]
-        for j in range(P):
-            if s["played"][j] is not None and s["played"][j].any():
-                s["stats"][j] = {k: v[s["played"][j]] for k, v in s["stats"][j].items()}
+        if not opts.get("keep_full"):
+            for j in range(P):
+                if s["played"][j] is not None and s["played"][j].any():
+                    s["stats"][j] = {k: v[s["played"][j]] for k, v in s["stats"][j].items()}
     return {"N": N, "sides": sides, "margin": margin, "total": total, "ties": ties, "eh": eh, "ea": ea,
             "modelTotal": model_total, "modelMargin": model_margin, "wx": wx, "H": H, "A": A}

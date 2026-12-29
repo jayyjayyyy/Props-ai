@@ -243,7 +243,7 @@ DEFAULTS = {"hfa": 2.4, "b2b": 0.75, "mw": 0, "injF": 0, "injM": 0.5, "kShrink":
             "gk": {"pts": 11.0, "reb": 17.25, "ast": 17.4, "fg3m": 12.9, "stl": 6.45, "blk": 7.2, "tov": 11.7},
             "teamK": 40,
             "ppSd": 0.065, "possSd": 3.5, "oppW": 1, "freshN": 1,
-            "gameSd": 3.9, "sideSd": 6.4}
+            "gameSd": 3.9, "sideSd": 6.4, "keep_full": False}
 
 
 # Bumped when the sim's level or spread changes enough that results graded on the old
@@ -614,7 +614,11 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
             st["tov"] = rng.poisson(lam(R["tov"] * mj * pace_f * g_("tov")))
             for k in STATS:
                 st[k] = st[k].astype(np.int16)
-            if s.get("played") and s["played"][j] is not None and s["played"][j].any():
+            # keep_full leaves every run in place (zeros on a night he sat) so
+            # same-game legs stay aligned. Default still prices a prop on the
+            # nights he played, which is how the books settle it.
+            if (not o.get("keep_full") and s.get("played") and s["played"][j] is not None
+                    and s["played"][j].any()):
                 mask = s["played"][j]
                 st = {k: v[mask] for k, v in st.items()}
             stats.append(st)
