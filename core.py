@@ -8092,37 +8092,65 @@ def parlay_detail(legs, sims=40000, dec=None):
     for l in legs_p:
         groups[l.get("event_id")].append(l)
     same_game = n >= 2 and any(len(g) > 1 for g in groups.values())
+    sgp_extra = {}
     if same_game:
-        import sim
-        sims_ok = {e: sim.joint(g, runs=max(10000, sims))
-                   for e, g in groups.items() if len(g) > 1}
-        if all(v is not None for v in sims_ok.values()):
+        bsim_priced = None
+        try:
+            import bsim_wire
+            bsim_priced = bsim_wire.price_parlay_groups(groups, rows=legs_p)
+        except Exception as _exc:
+            log_fail("core.parlay_detail.bsim", _exc, level="debug")
+            bsim_priced = None
+        if isinstance(bsim_priced, dict) and bsim_priced.get("ok"):
+            joints = bsim_priced.get("joints") or {}
             prob_cond = 1.0
             for e, g in groups.items():
-                prob_cond *= sims_ok[e] if len(g) > 1 else \
-                    min(max(canonical_prob(g[0]) or (g[0].get("prob") or 0) / 100,
-                            0.001), 0.999)
-            method = "sim"
+                if len(g) > 1:
+                    prob_cond *= float(joints.get(e, 0.0))
+                else:
+                    prob_cond *= min(max(canonical_prob(g[0]) or (g[0].get("prob") or 0) / 100,
+                                         0.001), 0.999)
+            method = "bsim"
+            sgp_extra = {
+                "joint": bsim_priced.get("joint_prob"),
+                "independent": bsim_priced.get("independent_prob"),
+                "corr_multiplier": bsim_priced.get("corr_multiplier"),
+                "sgp_source": "full-roster trials",
+                "max_buy_cents": bsim_priced.get("max_buy_cents"),
+                "fair_kalshi_cents": bsim_priced.get("fair_kalshi_cents"),
+            }
         else:
-            method = "corr"
-            try:
-                C = np.eye(n)
-                for i in range(n):
-                    for j in range(i + 1, n):
-                        C[i, j] = C[j, i] = leg_corr(legs_p[i], legs_p[j])
-                w_, V = np.linalg.eigh(C)  # make sure it's a valid correlation matrix
-                C = V @ np.diag(np.clip(w_, 1e-6, None)) @ V.T
-                d_ = np.sqrt(np.diag(C))
-                C = C / np.outer(d_, d_)
-                seed_src = "|".join(str(l.get("event_id")) for l in legs)
-                rng = np.random.default_rng(
-                    int(hashlib.sha256(seed_src.encode()).hexdigest()[:8], 16))
-                z = rng.multivariate_normal(np.zeros(n), C, size=sims)
-                cut = np.array([N.inv_cdf(p) for p in probs])
-                prob_cond = float((z < cut).all(axis=1).mean())
-            except Exception as _exc:
-                log_fail("core.parlay_detail", _exc, level="debug")
-                prob_cond, method = indep_cond, "indep"
+            import sim
+            sims_ok = {e: sim.joint(g, runs=max(10000, sims))
+                       for e, g in groups.items() if len(g) > 1}
+            if all(v is not None for v in sims_ok.values()):
+                prob_cond = 1.0
+                for e, g in groups.items():
+                    prob_cond *= sims_ok[e] if len(g) > 1 else \
+                        min(max(canonical_prob(g[0]) or (g[0].get("prob") or 0) / 100,
+                                0.001), 0.999)
+                method = "sim"
+                sgp_extra = {"sgp_source": "sim.joint"}
+            else:
+                method = "corr"
+                try:
+                    C = np.eye(n)
+                    for i in range(n):
+                        for j in range(i + 1, n):
+                            C[i, j] = C[j, i] = leg_corr(legs_p[i], legs_p[j])
+                    w_, V = np.linalg.eigh(C)  # make sure it's a valid correlation matrix
+                    C = V @ np.diag(np.clip(w_, 1e-6, None)) @ V.T
+                    d_ = np.sqrt(np.diag(C))
+                    C = C / np.outer(d_, d_)
+                    seed_src = "|".join(str(l.get("event_id")) for l in legs)
+                    rng = np.random.default_rng(
+                        int(hashlib.sha256(seed_src.encode()).hexdigest()[:8], 16))
+                    z = rng.multivariate_normal(np.zeros(n), C, size=sims)
+                    cut = np.array([N.inv_cdf(p) for p in probs])
+                    prob_cond = float((z < cut).all(axis=1).mean())
+                except Exception as _exc:
+                    log_fail("core.parlay_detail", _exc, level="debug")
+                    prob_cond, method = indep_cond, "indep"
     PARLAY_METHOD["last"] = method
     # Nested reduction keeps the harder leg; if its stored chance is
     # corruptly above the easier leg's, the joint still cannot exceed
@@ -8229,6 +8257,14 @@ def parlay_detail(legs, sims=40000, dec=None):
         "nested": nested,
         "legs": [{"p": p, "q": q, "w": w, "d": d, "q_source": src}
                  for p, q, w, d, src in zip(probs, qs, ws, leg_decs, q_src)],
+        "joint": sgp_extra.get("joint", prob),
+        "independent": sgp_extra.get("independent", indep),
+        "corr_multiplier": sgp_extra.get(
+            "corr_multiplier",
+            (prob / indep) if indep else None),
+        "sgp_source": sgp_extra.get("sgp_source"),
+        "max_buy_cents": sgp_extra.get("max_buy_cents"),
+        "fair_kalshi_cents": sgp_extra.get("fair_kalshi_cents"),
     }
 
 
