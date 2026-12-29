@@ -7,6 +7,8 @@ feed returns an empty list rather than invented scores.
 from __future__ import annotations
 
 import os
+import threading
+import time
 from datetime import datetime, timezone
 
 import demo_board
@@ -16,6 +18,13 @@ import prop_lab
 import wave1
 
 SPORTS = ("NBA", "NHL", "NFL", "MLB")
+# ESPN live scoreboards are cached ~12s; share one snapshot across PWA viewers.
+LIVE_SNAPSHOT_TTL_S = 11
+BOARD_CACHE_TTL_S = 20
+_LIVE_SNAP = {}
+_LIVE_SNAP_LOCK = threading.Lock()
+_BOARD_CACHE = {}
+_BOARD_CACHE_LOCK = threading.Lock()
 
 
 def demo_forced():
@@ -119,7 +128,37 @@ def _demo_rows():
     return rows
 
 
-def load_board_rows(sport=None):
+def load_board_rows(sport=None, use_cache=True):
+    """Saved boards when Supabase is on; otherwise labeled demo rows."""
+    sport = str(sport or "").upper()
+    cache_key = sport or "ALL"
+    if use_cache:
+        now = time.time()
+        with _BOARD_CACHE_LOCK:
+            hit = _BOARD_CACHE.get(cache_key)
+            if hit and now - hit[0] < BOARD_CACHE_TTL_S:
+                packed = hit[1]
+                return {
+                    "source": packed["source"],
+                    "sample": packed["sample"],
+                    "note": packed.get("note") or "",
+                    "rows": [dict(r) for r in packed.get("rows") or []],
+                }
+    packed = _load_board_rows_uncached(sport)
+    if use_cache:
+        with _BOARD_CACHE_LOCK:
+            _BOARD_CACHE[cache_key] = (time.time(), packed)
+            while len(_BOARD_CACHE) > 8:
+                _BOARD_CACHE.pop(next(iter(_BOARD_CACHE)))
+    return {
+        "source": packed["source"],
+        "sample": packed["sample"],
+        "note": packed.get("note") or "",
+        "rows": [dict(r) for r in packed.get("rows") or []],
+    }
+
+
+def _load_board_rows_uncached(sport=None):
     """Saved boards when Supabase is on; otherwise labeled demo rows."""
     sport = str(sport or "").upper()
     if supabase_on() and not demo_forced():
@@ -208,6 +247,24 @@ def explore_payload(sport=None, **filters):
     }
 
 
+def board_payload(sport=None):
+    """Compact unfiltered board for client-side PWA filtering/sorting."""
+    packed = load_board_rows(sport)
+    rows = [serialize_row(r) if "player" not in (r or {}) else r for r in packed["rows"]]
+    if sport and str(sport).upper() not in ("", "ALL"):
+        want = str(sport).upper()
+        rows = [r for r in rows if str(r.get("sport") or "").upper() == want]
+    return {
+        "source": packed["source"],
+        "sample": packed["sample"],
+        "note": packed.get("note") or "",
+        "n": len(rows),
+        "rows": rows,
+        "compact": True,
+        "updated_at": _now(),
+    }
+
+
 def _espn_day():
     try:
         return live_scores.sports_day()
@@ -215,14 +272,48 @@ def _espn_day():
         return None
 
 
-def live_payload(sport="NBA", slip_names=None, demo=False):
+def _clone_live(payload):
+    games = []
+    for game in payload.get("games") or []:
+        item = dict(game)
+        item["plays"] = [dict(p) for p in game.get("plays") or []]
+        item["props"] = [dict(p) for p in game.get("props") or []]
+        games.append(item)
+    out = dict(payload)
+    out["games"] = games
+    return out
+
+
+def live_snapshot(sport="NBA", demo=False, ttl=None):
+    """One cached live board per sport, shared across PWA viewers."""
+    sport = str(sport or "NBA").upper()
+    demo = bool(demo or demo_forced())
+    ttl = LIVE_SNAPSHOT_TTL_S if ttl is None else float(ttl)
+    key = (sport, demo)
+    now = time.time()
+    with _LIVE_SNAP_LOCK:
+        hit = _LIVE_SNAP.get(key)
+        if hit and now - hit[0] < ttl:
+            cached = _clone_live(hit[1])
+            cached["cached"] = True
+            cached["cache_age_s"] = round(now - hit[0], 2)
+            return cached
+    built = _build_live_snapshot(sport, demo=demo)
+    with _LIVE_SNAP_LOCK:
+        _LIVE_SNAP[key] = (time.time(), built)
+        while len(_LIVE_SNAP) > 8:
+            _LIVE_SNAP.pop(next(iter(_LIVE_SNAP)))
+    out = _clone_live(built)
+    out["cached"] = False
+    out["cache_age_s"] = 0
+    return out
+
+
+def _build_live_snapshot(sport="NBA", demo=False):
     sport = str(sport or "NBA").upper()
     if demo or demo_forced():
         slate = live_pbp.demo_live_slate()
         slate["games"] = [g for g in slate["games"] if g.get("sport") == sport] or slate["games"]
-        if slip_names:
-            for game in slate["games"]:
-                game["plays"] = live_pbp.highlight_slip_players(game.get("plays") or [], slip_names)
         return slate
     path = live_pbp.SPORT_PATHS.get(sport)
     if not path:
@@ -248,7 +339,6 @@ def live_payload(sport="NBA", slip_names=None, demo=False):
         except Exception:
             summary = {}
         plays = live_pbp.parse_plays(summary)
-        plays = live_pbp.highlight_slip_players(plays[-12:], slip_names or [])
         kalshi = live_pbp.kalshi_win_prob(game, quotes)
         props = []
         try:
@@ -269,7 +359,7 @@ def live_payload(sport="NBA", slip_names=None, demo=False):
             "away": game.get("away") or {},
             "home": game.get("home") or {},
             "kalshi": kalshi,
-            "plays": plays[-8:],
+            "plays": plays[-12:],
             "props": props,
         })
     note = ""
@@ -282,6 +372,19 @@ def live_payload(sport="NBA", slip_names=None, demo=False):
         "note": note,
         "updated_at": _now(),
     }
+
+
+def live_payload(sport="NBA", slip_names=None, demo=False):
+    payload = live_snapshot(sport=sport, demo=demo)
+    if slip_names:
+        for game in payload.get("games") or []:
+            game["plays"] = live_pbp.highlight_slip_players(
+                (game.get("plays") or [])[-12:], slip_names)
+            game["plays"] = (game.get("plays") or [])[-8:]
+    else:
+        for game in payload.get("games") or []:
+            game["plays"] = (game.get("plays") or [])[-8:]
+    return payload
 
 
 def tracker_payload():

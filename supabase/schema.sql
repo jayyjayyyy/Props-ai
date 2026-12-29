@@ -258,6 +258,12 @@ alter table public.props_bets add column if not exists executed_at timestamptz;
 alter table public.props_bets add column if not exists result text;
 alter table public.props_bets add column if not exists graded_at timestamptz;
 alter table public.props_bets add column if not exists created_at timestamptz not null default now();
+alter table public.props_bets add column if not exists kalshi_fill_id text;
+alter table public.props_bets add column if not exists kalshi_order_id text;
+alter table public.props_bets add column if not exists kalshi_ticker text;
+alter table public.props_bets add column if not exists fill_cents numeric;
+alter table public.props_bets add column if not exists fill_fee numeric;
+alter table public.props_bets add column if not exists is_taker boolean;
 
 create table if not exists public.props_tickets (
   id bigint generated always as identity primary key,

@@ -29,6 +29,8 @@ _SECRET_PATTERNS = (
     (re.compile(r"\bsb_(?:secret|publishable)_[A-Za-z0-9_-]+"), "***"),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"), "***"),
     (re.compile(r"(https?://)[^/@\s:]+:[^/@\s]+@"), r"\1***@"),
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+                re.S), "***"),
 )
 
 

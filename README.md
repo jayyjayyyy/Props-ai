@@ -58,7 +58,9 @@ pip install -r requirements.txt
 uvicorn api.server:app --host 0.0.0.0 --port 8000
 ```
 
-Open http://127.0.0.1:8000. Without `SUPABASE_URL` / `SUPABASE_KEY` the API serves a labeled sample board so the UI still works. Live scores come from ESPN; if that feed is down the Live tab stays empty instead of inventing a score.
+Open http://127.0.0.1:8000. Without `SUPABASE_URL` / `SUPABASE_KEY` the API serves a labeled sample board so the UI still works. Live scores come from ESPN; if that feed is down the Live tab stays empty instead of inventing a score. Explore loads `/api/board` once per sport and filters in the browser. Live viewers share one cached snapshot (~11s). The service worker keeps the last good board for offline use.
+
+Read-only Kalshi fill sync (Tracker / Record → **Sync Kalshi Bets**) needs `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY_PEM` or `KALSHI_PRIVATE_KEY_PATH` in Streamlit secrets or the environment. Use a read-scope key. The app never places orders. Unconfigured keys show a setup hint and do not crash.
 
 Alert worker (free exchange polls all night; The Odds API only from 90 to 60 minutes before tip by default):
 
