@@ -14,6 +14,8 @@ jobs:
   grade:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      ALERTS_ON: ${{ secrets.NTFY_TOPIC != '' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -22,6 +24,9 @@ jobs:
           cache: pip
           cache-dependency-path: jobs/requirements.txt
       - run: pip install -r jobs/requirements.txt
+      - name: Note if phone alerts are off
+        if: env.ALERTS_ON != 'true'
+        run: echo "::warning::Phone alerts are off. Add the NTFY_TOPIC secret (Settings, Secrets and variables, Actions)."
       - run: python jobs/grade.py
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -31,3 +36,8 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           # Optional: the nightly check's written report (judge.py).
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      - name: Alert if grading failed
+        if: failure()
+        run: python -c "import core; core.notify('Bet grading failed', 'The GitHub Action did not finish. Check the run log.', tags='warning')"
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}

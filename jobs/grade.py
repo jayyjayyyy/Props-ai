@@ -13,6 +13,7 @@ Needs the same repo secrets as the odds pull: SUPABASE_URL, SUPABASE_KEY.
 import os
 os.environ.setdefault("PROPS_JOB", "1")  # scheduled job: learners may do their heavy refits here
 import sys
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import core  # noqa: E402
@@ -34,12 +35,24 @@ def main():
         sim_cal.refit_from_core(core)
     except Exception as e:
         print("sim CAL refit failed (will retry):", e)
-    try:
-        import judge
-        report = judge.run(core)
-        print("nightly check:", report and {k: report[k] for k in ("night", "verdict", "flags", "switch", "judge")})
-    except Exception as e:
-        print("nightly check failed (will retry):", e)
+    nightly_check()
+
+
+def nightly_check(tries=2, wait_s=90):
+    """judge.run, asked again once: the database cancels slow reads when another job is busy
+    (Dec 29 2026), and a missed check also skips the safety switch."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            import judge
+            report = judge.run(core)
+            print("nightly check:", report and {k: report[k] for k in ("night", "verdict", "flags", "switch", "judge")})
+            return True
+        except Exception as e:
+            print("nightly check failed" + (f", trying again in {wait_s}s:" if left else " (next run will retry):"), core.redact(e))
+            if left:
+                time.sleep(wait_s)
+    print("::warning::The nightly accuracy check did not finish, so the safety switch was not updated.")
+    return False
 
 
 if __name__ == "__main__":
