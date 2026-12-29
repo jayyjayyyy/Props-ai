@@ -141,7 +141,7 @@ def test_slate_pull_wiring_parallel_and_selective():
     app = open(os.path.join(ROOT, "app.py")).read()
     assert "_pull_games_parallel" in app
     refresh = app.split("def refresh_tonight_board")[1].split("def best_tonight")[0]
-    assert "_pull_games_parallel" in refresh
+    assert "bg_refresh.start(" in refresh  # two at a time, on its own thread
     assert "core.evict_cached_odds(g[\"id\"])" in refresh
     assert "core.get.clear()" not in refresh
     auto = app.split("def auto_pull(sport")[1].split("# ---------- 🎲 Sim")[0]

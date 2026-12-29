@@ -168,6 +168,38 @@ def tonight(boards, weight, stale_flag, now):
     return out
 
 
+def bet_id(r):
+    """One id per bet whatever its line, so a moved line doesn't push twice."""
+    return "|".join(str(x or "") for x in _bet_key(r))
+
+
+def alert_push(found, sent, now, cap=5):
+    """(title, body, sent) for new lines near the start, or (None, None, sent) when there are none.
+
+    found: tonight()'s lines. sent: {bet_id: ISO time} already pushed; ids over two days old are
+    dropped from the copy returned. Early lines never push: most are gone by the start."""
+    keep = {}
+    for k, at in (sent if isinstance(sent, dict) else {}).items():
+        t = pricing.instant(at)
+        if t is not None and (now - t).total_seconds() < 2 * 86400:
+            keep[k] = at
+    new = [r for r in found or [] if not r.get("early") and bet_id(r) not in keep]
+    if not new:
+        return None, None, keep
+    lines = []
+    for r in new[:cap]:
+        side = "" if r["side"] in (None, r["selection"]) else str(r["side"])
+        pt = "" if r["point"] is None else f'{r["point"]:g}'
+        pick = " ".join(x for x in (str(r["selection"] or ""), side, pt, str(r["market"] or "")) if x)
+        lines.append(f'{pick}: {pricing.fmt_odds(r["price"])} at {r["book"]}, {r["ev_price"]:.1f}% better '
+                     f'than the other books. Skip below {pricing.fmt_odds(r["down_to"])}.')
+    if len(new) > cap:
+        lines.append(f"+{len(new) - cap} more under Best prices")
+    lines.append("Still a test, not PLAYs.")
+    title = f'💲 {len(new)} good price{"s" if len(new) != 1 else ""} near the start'
+    return title, "\n".join(lines), {**keep, **{bet_id(r): now.isoformat() for r in new}}
+
+
 def report(rows):
     """Flat one-unit results. The range is a 95% interval that treats each game
     as one observation, because bets in a game tend to win or lose together."""

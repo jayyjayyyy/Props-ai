@@ -31,12 +31,14 @@ def row(verdict="PLAY", prob=72, pick="Over 25.5", who="LeBron James"):
 
 # --- alert prefs ---
 assert ease.parse_alert_prefs(None) == {"mode": "digest", "level": "high",
-                                        "min_prob": 0}
+                                        "min_prob": 0, "price": True}
 assert ease.parse_alert_prefs("garbage")["mode"] == "digest"
 assert ease.parse_alert_prefs('{"mode":"off","level":"play","min_prob":65}') == \
-    {"mode": "off", "level": "play", "min_prob": 65}
+    {"mode": "off", "level": "play", "min_prob": 65, "price": True}
 assert ease.parse_alert_prefs({"mode": "loud", "min_prob": 500}) == \
-    {"mode": "digest", "level": "high", "min_prob": 95}
+    {"mode": "digest", "level": "high", "min_prob": 95, "price": True}
+assert ease.parse_alert_prefs({"price": False})["price"] is False
+assert ease.parse_alert_prefs({"price": "no"})["price"] is True
 # env default level honored until a choice is saved; saved choice wins
 assert ease.parse_alert_prefs(None, default_level="play")["level"] == "play"
 assert ease.parse_alert_prefs('{"level":"high"}', default_level="play")["level"] == "high"

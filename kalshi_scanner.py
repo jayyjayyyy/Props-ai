@@ -3,7 +3,7 @@
 Uses quotes already downloaded for the slate. No extra API calls.
 Flags inverted ladders, locked YES/NO pairs, and outlier or stale quotes.
 """
-from pricing import kalshi_fee, series_fee_rates
+from pricing import instant, kalshi_fee, series_fee_rates
 
 
 def _num(v):
@@ -153,18 +153,12 @@ def _stale(quotes, stale_gap_s):
             })
             continue
         stamps.append(q)
-    # Quotes whose fetched_at lags the newest quote in the same scan.
-    times = []
-    for q in stamps:
-        raw = str(q.get("fetched_at") or "")
-        times.append(raw)
-    newest = max(times) if times else ""
-    if not newest:
-        return flags
-    for q in stamps:
-        raw = str(q.get("fetched_at") or "")
-        if raw and raw < newest:
-            # ISO timestamps compare lexicographically when both are UTC Z/+00.
+    # Quotes more than stale_gap_s behind the newest in the same scan. Series are fetched one
+    # after another, so quotes seconds apart are the same pull.
+    timed = [(q, instant(q.get("fetched_at"))) for q in stamps]
+    newest = max((t for _q, t in timed if t is not None), default=None)
+    for q, t in timed:
+        if t is not None and (newest - t).total_seconds() > stale_gap_s:
             flags.append({
                 "kind": "stale",
                 "tickers": [q.get("ticker")],

@@ -79,7 +79,7 @@ import freshen  # noqa: E402
 # a helper: Streamlit keeps the old module in memory after a deploy, so
 # `from logutil import redact` ahead of this line crashed the whole app when redact was
 # added to the already-loaded logutil (PR #93).
-if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "judge", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "role_shift", "role_shift_shadow", "engine_intelligence", "price_first", "names", "game_rules", "board_pack", "bettingpros", "system_builder"),
+if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "judge", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "role_shift", "role_shift_shadow", "engine_intelligence", "price_first", "bg_refresh", "names", "game_rules", "board_pack", "bettingpros", "system_builder"),
                    changed_only=True):
     core.LOADED_AT = 0  # core copies names out of these (pack_board_rows, fmt_odds, ...): rebind them
 try:
@@ -142,6 +142,7 @@ import diamond_finder  # noqa: E402
 import role_shift  # noqa: E402
 import engine_intelligence  # noqa: E402
 import price_first  # noqa: E402
+import bg_refresh  # noqa: E402
 import value_discovery  # noqa: E402
 import polymarket_combos  # noqa: E402
 import prop_chat  # noqa: E402
@@ -4553,10 +4554,13 @@ def _pull_games_parallel(jobs, on_done=None, workers=2):
 def refresh_tonight_board(sport, due, markets, sharp, exchanges, stale_min, min_prob, alts):
     """🔄 Refresh tonight's board: re-pull only the stale games (moved
     markets only, via core.refresh_game) under the same credit floor and
-    budget as auto-pull, then drop the board caches so PLAY checks
-    re-evaluate on fresh prices. Returns a plain result line; failures
-    degrade to that line, never crash Tonight. AUTO_FLOOR is defined with
-    auto_pull below and resolved at call time."""
+    budget as auto-pull. The games are pulled in the background
+    (bg_refresh), so opening one or changing pages doesn't stop the rest.
+    Returns a plain line, or "" when the pull has started and the progress
+    bar is telling the story. AUTO_FLOOR is defined with auto_pull below
+    and resolved at call time."""
+    if bg_refresh.active(sport):
+        return ""
     if not due:
         boards_cached.clear()
         odds_key_status.clear()
@@ -4581,55 +4585,89 @@ def refresh_tonight_board(sport, due, markets, sharp, exchanges, stale_min, min_
             due = due[:fit]
     if not due:
         return f"⚠️ Didn't refresh: {limited} ({left:,} left)."
-    done, failed, last_left, err = 0, 0, left, ""
-    bar = st.progress(0.0, "Refreshing tonight's board…")
+    # Everything the thread needs is read here: it has no session of its own.
     _tp = st.session_state.get("team_props", True)
+    markets = list(markets)
 
-    def _job(g):
-        def run():
-            core.evict_cached_odds(g["id"])  # never stamp cached quotes as fresh
-            return core.refresh_game(sport, g, markets, sharp, exchanges, stale_min,
-                                     min_prob, alts=alts, team_props=_tp)
-        return (f"{g['away_team']} @ {g['home_team']}", run)
+    def _pull(g):
+        core.evict_cached_odds(g["id"])  # never stamp cached quotes as fresh
+        return core.refresh_game(sport, g, markets, sharp, exchanges, stale_min,
+                                 min_prob, alts=alts, team_props=_tp)
 
-    for gv, e in _pull_games_parallel(
-            [_job(g) for g in due],
-            on_done=lambda n, label: bar.progress(
-                n / len(due), f"Refreshed {n} of {len(due)} games")):
-        if e is None:
-            done += 1
-            c = core.parse_credits(gv.get("credits"))
-            if c is not None:
-                last_left = min(last_left, c)
-        elif isinstance(e, requests.HTTPError):
-            failed += 1
-            err = f"Odds API error: {redact(e)}"
+    def _describe(e):
+        core.log_fail(f"{sport} board refresh", e)
+        if isinstance(e, requests.HTTPError):
+            return f"Odds API error: {redact(e)}"
+        return f"{type(e).__name__}: {redact(e)}"
+
+    bg_refresh.start(sport, due, _pull, left=left, floor=AUTO_FLOOR, cost=est_each,
+                     total_due=total_due, limited=limited, describe=_describe,
+                     credits_of=lambda gv: core.parse_credits((gv or {}).get("credits")))
+    return ""
+
+
+def bg_refresh_sync():
+    """Bring this session up to date with background refreshes, once per page run and before
+    anything reads a board: games that just finished drop their old copies."""
+    seen = st.session_state.setdefault("_bg_seen", {})
+    for sp in SPORTS:
+        snap = bg_refresh.snapshot(sp)
+        if snap is None or not bg_refresh.unseen(snap, seen.get(sp)):
+            continue
+        if sp not in seen and snap["finished"] and datetime.now(timezone.utc).timestamp() - snap["finished_at"] > 120:
+            seen[sp] = bg_refresh.mark(snap)  # over before this session opened: old news
+            continue
+        fresh = bg_refresh.newly_ended(snap, seen.get(sp))
+        if fresh:
+            boards_cached.clear()
+            open_id = (st.session_state.get("gv") or {}).get("id") \
+                if isinstance(st.session_state.get("gv"), dict) else None
+            if str(open_id) in fresh:
+                st.session_state.pop("gv", None)
+        if snap["finished"]:
+            odds_key_status.clear()
+            core.list_events.clear()
+            st.session_state["refresh_msg"] = (sp, bg_refresh.result_line(snap))
+            # It did auto-pull's job; don't let that re-check and re-spend.
+            _auto_at = st.session_state.get("auto_at")
+            if not isinstance(_auto_at, dict):
+                _auto_at = st.session_state["auto_at"] = {}
+            _auto_at[sp] = datetime.fromtimestamp(snap["finished_at"], timezone.utc)
+        seen[sp] = bg_refresh.mark(snap)
+
+
+# Pages that list boards redraw when a refresh ends; the rest wait for the next tap, so a
+# slip or a form being filled in isn't redrawn under him.
+_BG_REDRAW = ("🏟️ Tonight", "🧭 Explore", "🎯 Close shots")
+
+
+def _bg_refresh_body(sports, section):
+    seen = st.session_state.get("_bg_seen") or {}
+    sel = st.session_state.get("game")
+    sel = sel if isinstance(sel, dict) else {}
+    for sp in sports:
+        snap = bg_refresh.snapshot(sp)
+        if snap is None:
+            continue
+        if section in _BG_REDRAW and bg_refresh.unseen(snap, seen.get(sp)):
+            opened = section == "🏟️ Tonight" and sel.get("sport") == sp \
+                and str(sel.get("id")) in bg_refresh.newly_ended(snap, seen.get(sp))
+            if snap["finished"] or opened:
+                st.rerun()
+        if snap["finished"]:
+            st.caption(f"🔄 {SPORT_LABEL.get(sp, sp)}: {bg_refresh.result_line(snap)}")
         else:
-            failed += 1
-            core.log_fail(f"{sport} board refresh", e)
-            err = f"{type(e).__name__}: {redact(e)}"
-    if last_left < AUTO_FLOOR:
-        limited = limited or f"credits down to {last_left:,}"
-    bar.progress(1.0)
-    boards_cached.clear()
-    odds_key_status.clear()
-    core.list_events.clear()
-    st.session_state.pop("gv", None)
-    # Manual refresh just did auto-pull's job; don't let it re-check (and
-    # re-spend) on the rerun this triggers.
-    _auto_at = st.session_state.get("auto_at")
-    if not isinstance(_auto_at, dict):
-        _auto_at = st.session_state["auto_at"] = {}
-    _auto_at[sport] = datetime.now(timezone.utc)
-    parts = [f"Refreshed {done} of {total_due} stale game{'s' if total_due != 1 else ''}"]
-    if failed:
-        parts.append(f"{failed} failed" + (f" ({err})" if err else ""))
-    if limited:
-        parts.append(limited)
-    parts.append(f"{last_left:,} credits left")
-    if done:
-        parts.append("PLAY checks re-ran on fresh prices")
-    return " · ".join(parts) + "."
+            st.progress(snap["ended"] / max(snap["total"], 1),
+                        f"🔄 Refreshing {SPORT_LABEL.get(sp, sp)}: {snap['ended']} of "
+                        f"{snap['total']} games done. Keep using the app.")
+
+
+def bg_refresh_strip(section):
+    """Progress on every page while boards refresh. Only this strip re-runs, not the page."""
+    running = [sp for sp in SPORTS if bg_refresh.active(sp)]
+    if running:
+        with st.container(key="bg_refresh"):
+            st.fragment(_bg_refresh_body, run_every=3)(running, section)
 
 
 def sample_banner():
@@ -4880,10 +4918,17 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
                       width="stretch", on_click=_go_section, args=("🎯 Close shots",))
     st.caption(f"Oldest board {age_words(age)} old{credits}."
                + (" Saved board only — it refreshes closer to game time." if far else ""))
-    if st.button(refresh_label, width="stretch", key=f"refresh_tonight_{sport}",
+    refreshing = bg_refresh.active(sport)
+    if refreshing:
+        refresh_label = "🔄 Refreshing in the background…"
+    if st.button(refresh_label, width="stretch", key=f"refresh_tonight_{sport}", disabled=refreshing,
                  type="primary" if age is not None and age > 60 and not far else "secondary"):
-        st.session_state["refresh_msg"] = (sport, refresh_tonight_board(
-            sport, due, markets, sharp, exchanges, stale_min, min_prob, alts))
+        _msg = refresh_tonight_board(
+            sport, due, markets, sharp, exchanges, stale_min, min_prob, alts)
+        if _msg:
+            st.session_state["refresh_msg"] = (sport, _msg)
+        else:
+            st.session_state.pop("refresh_msg", None)
         st.rerun()
     rm = st.session_state.pop("refresh_msg", None)
     if rm and rm[0] == sport:
@@ -5200,14 +5245,17 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     if sel and sel.get("sport") == sport:
         a, b = button_row("game_nav")
         a.button("← All games", on_click=close_game, width="stretch")
-        refresh = b.button("🔄 Pull fresh odds", width="stretch")
+        # Already on its way: show the saved board and don't pay for this game twice.
+        coming = bg_refresh.pending(sport, sel["id"])
+        refresh = b.button("🔄 Refreshing…" if coming else "🔄 Pull fresh odds",
+                           width="stretch", disabled=coming) and not coming
         gv = st.session_state.get("gv")
         if not isinstance(gv, dict) or gv.get("id") != sel["id"]:
             gv = None
         if not gv and not refresh:
             stored = boards_cached(sport, [sel["id"]]).get(sel["id"])
-            if isinstance(stored, dict) \
-                    and (board_age_min(stored) or 10 ** 9) <= core.reuse_min():
+            if isinstance(stored, dict) and (
+                    coming or (board_age_min(stored) or 10 ** 9) <= core.reuse_min()):
                 gv = stored  # saved pull: costs no credits
         if refresh or not gv:
             if refresh:
@@ -7180,10 +7228,15 @@ def settings_tab():
                          help="0% means every PLAY/HIGH bet alerts. Raise it if "
                               "you only want the surest ones. Watchlist hits "
                               "always alert — you picked those prices.")
+    ui_guard.repair_bool_state(st.session_state, "alert_price", bool(prefs.get("price", True)))
+    price_on = st.toggle(
+        "Best prices near the start", value=bool(prefs.get("price", True)), key="alert_price",
+        help="A push when one of your books pays more than the others say a bet is worth, within "
+             f"{price_first.WINDOW_H:g} hours of the start. Still a test, not PLAYs.")
     if st.button("Save alert settings", type="primary", disabled=not core.SB_ON):
         try:
             core.save_setting(ease.ALERT_SETTING_KEY, ease.alert_prefs_json(
-                {"mode": mode, "level": level, "min_prob": min_prob}))
+                {"mode": mode, "level": level, "min_prob": min_prob, "price": price_on}))
             st.success("Saved. Takes effect on the next scheduled pull.")
         except Exception as exc:
             st.error(plain_db_error(exc, "alert settings"))
@@ -7773,6 +7826,8 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     and stats always refresh), and anything older than the 'Reuse a saved pull' setting."""
     if sport not in SPORTS or not auto_pull_on():
         return
+    if bg_refresh.active(sport):
+        return  # those games are already being pulled
     last = st.session_state.get("auto_at")
     if not isinstance(last, dict):
         last = st.session_state["auto_at"] = {}
@@ -12465,6 +12520,8 @@ for _pool_key in list(pools):
         pools.pop(_pool_key, None)
         continue
     pools[_pool_key] = ui_guard.render_rows(pools.get(_pool_key))[:300]
+bg_refresh_sync()
+bg_refresh_strip(section)
 if section == "🧭 Explore":
     _pm_page("board")
 elif section == "🔥 Streaks":

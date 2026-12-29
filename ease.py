@@ -12,7 +12,8 @@ import bankroll
 ALERT_SETTING_KEY = "alert_prefs"
 ALERT_DEFAULTS = {"mode": "digest",   # digest | each | off
                   "level": "high",    # high = PLAY + HIGH %, play = PLAY only
-                  "min_prob": 0}      # only alert at/above this hit chance %
+                  "min_prob": 0,      # only alert at/above this hit chance %
+                  "price": True}      # best prices close to the start (price_first)
 
 
 def parse_alert_prefs(raw, default_level=None):
@@ -41,6 +42,8 @@ def parse_alert_prefs(raw, default_level=None):
             mp = None
         if mp is not None and math.isfinite(mp):
             prefs["min_prob"] = int(min(95, max(0, mp)))
+        if isinstance(data.get("price"), bool):
+            prefs["price"] = data["price"]
     return prefs
 
 
