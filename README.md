@@ -33,6 +33,7 @@ Passcode: set `APP_PIN` in the Streamlit secrets, or `APP_LOCK = "off"` to run w
 - `app.py` – the Streamlit app (what the Android app opens).
 - `api/server.py` + `pwa/` – mobile-first PWA and FastAPI JSON/SSE layer. Streamlit stays fully usable beside it.
 - `wave1.py` – bonus-bet conversion, profit-boost EV / Kelly, no-vig fair odds, snapshot line movement, graded-bet diagnostics.
+- `bsim_wire.py` + `ui_bsim.py` – Player Research alt ladders, full-roster SGP joints, What-If re-sims, and Experimental live re-sim. Simulator coefficients stay in `bsim/`.
 - `live_pbp.py` – ESPN play-by-play scoring ticker and Kalshi win prices for the Live tab.
 - `scripts/alert_worker.py` – free Kalshi/Polymarket polling, Odds API bursts only in the pre-tip window, ntfy alerts.
 - `jobs/pull.py` + `.github/workflows/pull-odds.yml` – scheduled odds pulls every 30 min

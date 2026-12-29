@@ -2168,7 +2168,8 @@ def parlay_tab(rows, n_games):
                           if detail["push_approx"] else ""))
         has_links = _has_leg_links(legs)
         if abs(prob - indep) >= 0.002:
-            how = (" Priced from 10,000 simulated games." if detail["method"] == "sim" else "")
+            how = (" Priced from full-roster trials." if detail["method"] == "bsim"
+                   else " Priced from 10,000 simulated games." if detail["method"] == "sim" else "")
             # With linked pairs, the "How these legs fit together" box below
             # gives these numbers once; repeating them here made three
             # boxes in a row saying "5.1% vs 27.6%".
@@ -2206,6 +2207,14 @@ def parlay_tab(rows, n_games):
     except Exception:
         pass
     links_html(legs, prob, indep)
+    try:
+        import ui_bsim
+        ui_bsim.sgp_fragment(legs, key_prefix="b2_sgp")
+    except Exception as exc:
+        try:
+            core.log_fail("app.sgp_panel", exc)
+        except Exception:
+            pass
     if any(l.get("alerts") for l in legs):
         st.warning("At least one leg has an alert (injury, weather, rest or books disagreeing).")
     team_mkts = ("Moneyline", "Spread", "Game Total", "Team Total")
@@ -9694,6 +9703,11 @@ if isinstance(_mem, dict) and _mem.get("action") == "evict":
     # core.cache(). They can retain NumPy trial arrays and large result sets.
     st.session_state.pop("_sim_memo_cache", None)
     st.session_state.pop("pm_sim_cache", None)
+    try:
+        import bsim_wire
+        bsim_wire.clear_trial_cache()
+    except Exception:
+        pass
     for _key in list(st.session_state.keys()):
         if isinstance(_key, str) and _key.startswith("memo_"):
             st.session_state.pop(_key, None)
@@ -9785,9 +9799,16 @@ def _pm_open_row(rid, back="board"):
     st.session_state["pm_scroll_top"] = True
 
 
+def _pm_open_row_from_board(rid, back="board"):
+    """Open Research from a board card. Full rerun: the board is a fragment."""
+    _pm_open_row(rid, back)
+    st.rerun()
+
+
 def _pm_close_row():
     st.session_state.pop("pm_open", None)
     st.session_state["pm_scroll_top"] = True
+    st.rerun()
 
 
 def _pm_track_row(row):
@@ -10164,7 +10185,7 @@ def _pm_card_row(card, back="board"):
     with st.container(key=f"pmrow_{kid}"):
         st.markdown(pm_ui.card_html(card), unsafe_allow_html=True)
         st.button(f"Research {pm_ui.research_bar_title(card['row'])}", key=f"pm_go_{kid}",
-                  width="stretch", on_click=_pm_open_row, args=(rid, back))
+                  width="stretch", on_click=_pm_open_row_from_board, args=(rid, back))
 
 
 def _pm_card_actions(card, sample, back="board"):
@@ -10181,7 +10202,7 @@ def _pm_card_actions(card, sample, back="board"):
         a.button("★" if card.get("starred") else "☆", key=f"pm_star_{kid}", width="content",
                  on_click=_pm_star_on, args=(who, persist), help="Star this player")
         b.button("Research", key=f"pm_go_{kid}", type="primary", width="content",
-                 on_click=_pm_open_row, args=(rid, back))
+                 on_click=_pm_open_row_from_board, args=(rid, back))
         if sample or not SB_ON:
             slim = {k: row.get(k) for k in (
                 "sport", "market", "selection", "player/team", "side", "point",
@@ -10293,6 +10314,7 @@ def _pm_kalshi_scan(rows, sample):
         st.markdown(html, unsafe_allow_html=True)
 
 
+@st.fragment
 def _pm_board(rows, sample, fav_only=False, back="board"):
     _pm_styles()
     kicker = "Favorites" if fav_only else "Explore"
@@ -10892,6 +10914,7 @@ def _pm_open_kalshi(row):
                      unsafe_allow_html=True)
 
 
+@st.fragment
 def _pm_research(rows, row, sample, back=None):
     _pm_styles()
     back = back or st.session_state.get("pm_origin") or "board"
@@ -11120,6 +11143,15 @@ def _pm_research(rows, row, sample, back=None):
             st.caption("Same game, market, and side. Each player is shown against their own posted line; these are historical comparisons, not shared-line predictions.")
             st.markdown(pm_ui.peer_compare_html(_peers), unsafe_allow_html=True)
     _pm_correlated_panel(rows, row, games_all, line, sample)
+    try:
+        import ui_bsim
+        ui_bsim.render_research_panels(row, rows, sample=sample)
+    except Exception as exc:
+        try:
+            core.log_fail("app.bsim_research", exc)
+        except Exception:
+            pass
+        st.caption("Alt ladder and What-If couldn't load this time.")
     _pm_lineup_bar(sibs or [row], sample, "research")
 
 
@@ -11366,6 +11398,14 @@ def _pm_slip(sample=False):
         right.button("✕", key=f"pm_rm_{zlib.crc32(str(key).encode()) & 0xffffffff:x}",
                      on_click=_pm_toggle_parlay, args=(key, leg))
     _parlay_stake_calculator(legs)
+    try:
+        import ui_bsim
+        ui_bsim.sgp_fragment(legs, key_prefix="b2_pm_sgp")
+    except Exception as exc:
+        try:
+            core.log_fail("app.pm_sgp_panel", exc)
+        except Exception:
+            pass
     st.button("Clear parlay", key="pm_clear_slip", on_click=_pm_clear_slip)
     polymarket_combo_panel(legs)
 
@@ -11385,10 +11425,14 @@ def _pm_demo():
     if "pm_demo_view" not in st.session_state:
         q = str(q or "board")
         st.session_state["pm_demo_view"] = {
-            "tracker": "tracker", "favorites": "favorites", "slip": "slip",
+            "tracker": "tracker", "favorites": "favorites", "slip": "slip", "live": "live",
         }.get(q, "board")
         if q == "research":
             st.session_state["pm_open"] = pm_ui.row_id(pm_ui.sample_slate()[0])
+        if q == "live":
+            st.session_state["pm_demo_view"] = "live"
+        if q == "slip":
+            st.session_state["pm_demo_view"] = "slip"
     if st.session_state.get("pm_demo_view") == "slip":
         _pm_slip(sample=True)
         return
@@ -11398,7 +11442,18 @@ def _pm_demo():
         a.button("Explore", key="pm_nav_board", on_click=_pm_demo_go, args=("board",))
         b.button("Favorites", key="pm_nav_fav", on_click=_pm_demo_go, args=("favorites",))
         c.button("Tracker", key="pm_nav_tr", on_click=_pm_demo_go, args=("tracker",))
+        d, e = st.columns(2)
+        d.button("Slip", key="pm_nav_slip", on_click=_pm_demo_go, args=("slip",))
+        e.button("Live", key="pm_nav_live", on_click=_pm_demo_go, args=("live",))
     view = st.session_state.get("pm_demo_view") or "board"
+    if view == "live":
+        try:
+            import ui_bsim
+            ui_bsim.demo_live_page()
+        except Exception as exc:
+            core.log_fail("app.demo_live", exc)
+            st.caption("Sample live re-sim couldn't load.")
+        return
     _pm_page({"tracker": "tracker", "favorites": "favorites"}.get(view, "board") if view != "board" else "demo")
     # demo and board both render the explore flow; "demo" forces the sample slate.
     if view == "board":
@@ -11986,6 +12041,21 @@ def _live_fragment(sport, espn_path, day, cfg=None):
     except Exception as exc:  # props are extra: never take the scores down with them
         core.log_fail("app.live_props", exc)
         st.caption("Live props couldn't load this time; they retry on the next refresh.")
+    try:
+        import ui_bsim
+        live_rows = []
+        try:
+            start = box.get("start")
+            _, live_rows = live_scores.board_rows(
+                sport, (box["home"] or {}).get("name"), (box["away"] or {}).get("name"),
+                start.isoformat() if start else None)
+        except Exception:
+            live_rows = []
+        ui_bsim.render_live_panel(sport, box, raw=raw, rows=live_rows, demo=False,
+                                  key_prefix=f"b2_live_{sport}")
+    except Exception as exc:
+        core.log_fail("app.live_resim", exc)
+        st.caption("Live re-sim couldn't load this time; scores stay up.")
 
     st.markdown("#### 📋 Box score")
     teams = [t for t in box["teams"] if t["groups"]]
