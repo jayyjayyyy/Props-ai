@@ -28,6 +28,23 @@ function fmtOdds(n) {
   return v > 0 ? "+" + Math.round(v) : String(Math.round(v));
 }
 
+function fmtRowPrice(row) {
+  const k = row && row.kalshi;
+  if (k && typeof k === "object") {
+    let cents = k.ask_cents;
+    if (cents === null || cents === undefined || cents === "") {
+      const ask = Number(k.ask);
+      if (Number.isFinite(ask) && ask > 0 && ask < 1) cents = Math.round(ask * 100);
+    }
+    cents = Number(cents);
+    if (Number.isFinite(cents) && cents > 0 && cents < 100) {
+      const side = k.action ? String(k.action).toUpperCase() + " " : "";
+      return side + Math.round(cents) + "¢ Kalshi";
+    }
+  }
+  return fmtOdds(row && row.price) + (row && row.book ? " " + row.book : "");
+}
+
 let exploreSeq = 0;
 async function loadExplore() {
   const seq = ++exploreSeq;
@@ -48,7 +65,7 @@ async function loadExplore() {
         <div>
           <b>${row.player || "Prop"}</b>
           <div class="muted">${row.sport} · ${row.market} · ${row.side} ${row.point ?? ""} · ${row.game || ""}</div>
-          <div>${fmtOdds(row.price)} ${row.book || ""} · EV ${row.ev ?? "—"}% ${row.gap_label ? "· " + row.gap_label : ""}</div>
+          <div>${fmtRowPrice(row)} · EV ${row.ev ?? "—"}% ${row.gap_label ? "· " + row.gap_label : ""}</div>
         </div>
         <div>
           <div class="score">${row.bet_score ?? "—"}</div>

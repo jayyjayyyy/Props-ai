@@ -288,3 +288,157 @@ def contracts_for_stake(stake_dollars, ask):
     return max(1.0, stake / ask)
 
 
+# Maker fee is 0.0175 on series that charge makers (quadratic_with_maker_fees).
+# Combo maker series use 0.035. Plain quadratic series charge makers nothing.
+# If the series fee_type is unknown, makers fall back to the taker formula so a
+# missing fee never prices a resting order as free.
+MAKER_FEE_RATE = 0.0175
+COMBO_MAKER_FEE_RATE = 0.035
+TICK = 0.01
+
+
+def _fee_multiplier(value):
+    v = _finite(value)
+    if v is None or v < 0 or v > 10:
+        return None
+    return v
+
+
+def series_fee_rates(fee_type=None, fee_multiplier=None):
+    """(taker_rate, maker_rate, known) for a Kalshi series.
+
+    known is False when fee_type is missing: taker stays at the historical
+    7% formula and maker uses that same taker rate instead of assuming free.
+    fee_multiplier scales both rates (1 is the default; 0 means no fee).
+    """
+    kind = str(fee_type or "").strip().lower()
+    mult = _fee_multiplier(fee_multiplier)
+    if not kind:
+        taker = FEE_RATE if fee_multiplier is None or mult is None else FEE_RATE * mult
+        return taker, taker, False
+    if mult is None:
+        mult = 1.0
+    taker = FEE_RATE * mult
+    if kind == "quadratic":
+        maker = 0.0
+    elif kind == "quadratic_with_maker_fees":
+        maker = MAKER_FEE_RATE * mult
+    elif kind == "quadratic_with_combo_maker_fees":
+        maker = COMBO_MAKER_FEE_RATE * mult
+    elif kind == "flat":
+        maker = taker
+    else:
+        maker = taker
+        return taker, maker, False
+    return taker, maker, True
+
+
+def kalshi_maker_fee(price, contracts=1.0, rate=MAKER_FEE_RATE):
+    """Maker fee in dollars. Same rounding as the taker fee. Rate 0 is free."""
+    rate = _finite(rate)
+    if rate is None:
+        return float("nan")
+    if rate == 0:
+        price = _finite(price)
+        contracts = _finite(contracts)
+        if price is None or contracts is None or price <= 0 or price >= 1 or contracts <= 0:
+            return 0.0
+        return 0.0
+    return kalshi_fee(price, contracts, rate)
+
+
+def _edge_pts(model_p, price, contracts, rate):
+    model_p = _finite(model_p)
+    if model_p is None or not 0 < model_p < 1:
+        return None
+    cost = cost_per_contract(price, contracts, rate)
+    if not math.isfinite(cost):
+        return None
+    return (model_p - cost) * 100.0
+
+
+def _max_bid_for_edge(model_p, ask, maker_rate, min_edge, contracts):
+    """Highest whole-cent bid strictly below `ask` that still clears min_edge."""
+    ask = _finite(ask)
+    min_edge = _finite(min_edge) or 0.0
+    if ask is None or not 0 < ask < 1:
+        return None
+    cap_cents = int(math.floor(ask * 100 - 1e-9)) - 1
+    best = None
+    for cents in range(1, max(1, cap_cents) + 1):
+        price = cents / 100.0
+        if price >= ask:
+            break
+        edge = _edge_pts(model_p, price, contracts, maker_rate)
+        if edge is None:
+            continue
+        if edge + 1e-9 >= min_edge * 100.0:
+            best = price
+    return best
+
+
+def kalshi_entry_plan(ask, bid=None, model_p=None, fee_type=None, fee_multiplier=None,
+                      min_edge=0.0, contracts=1.0):
+    """Buy-now (taker) vs post-limit (maker) prices, fees, and net EV/edge.
+
+    Suggested maker bid is 1¢ above the best bid, or the highest bid that still
+    clears `min_edge`, whichever is more aggressive, capped 1¢ below the ask.
+    Passive fills are not guaranteed.
+    """
+    ask = _finite(ask)
+    bid = _finite(bid)
+    contracts = _finite(contracts) or 1.0
+    min_edge = _finite(min_edge) or 0.0
+    taker_rate, maker_rate, known = series_fee_rates(fee_type, fee_multiplier)
+    if ask is None or not 0 < ask < 1:
+        return None
+    taker_fee = kalshi_fee(ask, contracts, taker_rate)
+    taker_cost = cost_per_contract(ask, contracts, taker_rate)
+    taker_ev = ev_pct(model_p, ask, taker_rate, contracts) if model_p is not None else None
+    taker_edge = _edge_pts(model_p, ask, contracts, taker_rate)
+    suggested = None
+    if bid is not None and 0 < bid < 1:
+        suggested = min(ask - TICK, round(bid + TICK, 2))
+    edge_bid = _max_bid_for_edge(model_p, ask, maker_rate, min_edge, contracts)
+    if edge_bid is not None:
+        suggested = edge_bid if suggested is None else max(suggested, edge_bid)
+    if suggested is None:
+        suggested = max(TICK, round(ask - TICK, 2))
+    suggested = min(suggested, round(ask - TICK, 2))
+    if suggested < TICK or suggested >= ask:
+        suggested = None
+    maker_fee = maker_cost = maker_ev = maker_edge = None
+    if suggested is not None:
+        maker_fee = kalshi_maker_fee(suggested, contracts, maker_rate)
+        maker_cost = suggested + (maker_fee / contracts if contracts else maker_fee)
+        maker_ev = None
+        mp = _finite(model_p)
+        if mp is not None and 0 < mp < 1 and math.isfinite(maker_cost) and maker_cost > 0:
+            maker_ev = (mp / maker_cost - 1.0) * 100.0
+        maker_edge = None if mp is None else (mp - maker_cost) * 100.0
+    return {
+        "taker_rate": taker_rate,
+        "maker_rate": maker_rate,
+        "fee_known": known,
+        "buy_now": {
+            "price": ask,
+            "cents": int(round(ask * 100)),
+            "fee": taker_fee,
+            "cost": taker_cost,
+            "ev": None if taker_ev is None else round(taker_ev, 1),
+            "edge": None if taker_edge is None else round(taker_edge, 1),
+            "role": "taker",
+        },
+        "post_limit": {
+            "price": suggested,
+            "cents": None if suggested is None else int(round(suggested * 100)),
+            "fee": maker_fee,
+            "cost": maker_cost,
+            "ev": None if maker_ev is None else round(maker_ev, 1),
+            "edge": None if maker_edge is None else round(maker_edge, 1),
+            "role": "maker",
+            "note": "Passive fills aren't guaranteed.",
+        },
+    }
+
+

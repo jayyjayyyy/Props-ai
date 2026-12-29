@@ -2432,7 +2432,10 @@ def _pick_payload(r, now_iso):
         "book": r["book"], "ev": r["ev"], "alerts": r.get("alerts", ""),
         "book_probs": {**(r.get("book_probs") or {}), **prob_meta(r),
                        **({"kalshi_ask_cents": r["kalshi"]["ask_cents"],
-                           "kalshi_ticker": r["kalshi"]["ticker"]} if r.get("kalshi") else {})},
+                           "kalshi_ticker": r["kalshi"]["ticker"],
+                           "kalshi_action": r["kalshi"].get("action"),
+                           "settlement_value_dollars": r["kalshi"].get("settlement_value_dollars"),
+                           } if r.get("kalshi") else {})},
         "p_canonical": _finite_prob(r.get("p_canonical")),
         "p_cal": _finite_prob(r.get("p_cal")),
         "raw_sim_prob": _pct_prob((r.get("sim") or {}).get("prob")),
@@ -2624,7 +2627,7 @@ def grade_pending(limit=80, oldest_first=False, min_age_h=4):
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=min_age_h)).isoformat()
     try:
         pend = sb("GET", "props_picks", params={
-            "select": "id,sport,home_team,away_team,commence_time,market,selection,side,point",
+            "select": "id,sport,home_team,away_team,commence_time,market,selection,side,point,book,book_probs,price",
             "result": "is.null", "commence_time": f"lt.{cutoff}",
             "order": "commence_time.asc" if oldest_first else "commence_time.desc",
             "limit": str(limit)})
@@ -2697,12 +2700,41 @@ def _team_index(sc, name, p):
     return nick[0] if len(nick) == 1 else None
 
 
+def _kalshi_official_grade(p):
+    """Grade a Kalshi bet from official settlement_value_dollars when we have it.
+
+    Sportsbook picks return None so the existing box-score / DNP void path stays.
+    """
+    if not grading.is_kalshi_bet(p):
+        return None
+    settle = p.get("settlement_value_dollars")
+    bp = p.get("book_probs") if isinstance(p.get("book_probs"), dict) else {}
+    if settle is None:
+        settle = bp.get("settlement_value_dollars")
+    ticker = grading.kalshi_pick_ticker(p)
+    if settle is None and ticker:
+        try:
+            live = kalshi_client.fetch_market(ticker)
+        except Exception as exc:
+            log_fail("kalshi settlement", exc)
+            live = None
+        if isinstance(live, dict):
+            settle = live.get("settlement_value_dollars")
+    if settle is None:
+        return None
+    graded = grading.kalshi_grade_from_settlement(p, settle)
+    return graded
+
+
 def grade_one(p, espn, e, comp, boxes):
     """(result, actual number) for one bet on a finished game, or (None, None) if it can't be graded.
     The actual number is the stat, the game/team total, or the side's margin. boxes caches box scores by
     ESPN event id, so a whole board costs one box-score call."""
     if not isinstance(p, dict) or not isinstance(comp, dict) or not isinstance(e, dict):
         return None, None
+    official = _kalshi_official_grade(p)
+    if official is not None:
+        return official
     try:
         pt = None if p.get("point") is None else float(p["point"])
     except (TypeError, ValueError):
@@ -2758,7 +2790,15 @@ def grade_one(p, espn, e, comp, boxes):
         d = boxes[e.get("id")].get(pkey(p.get("selection"))) \
             if isinstance(boxes.get(e.get("id")), dict) else None
         if d is not None and (d.get("__played") == "0" or not grading.player_played({}, d)):
+            official = _kalshi_official_grade(p)
+            if official is not None:
+                return official
+            if grading.is_kalshi_bet(p):
+                return None, None  # wait for Kalshi's official settlement, do not sportsbook-void
             return "void", None  # listed, but did not play
+        official = _kalshi_official_grade(p)
+        if official is not None:
+            return official
         val = actual = stat_value(d, p.get("market")) if d else None
         if val is None and d:
             val = actual = grading.football_zero(d, p.get("market"))
@@ -3117,6 +3157,7 @@ def kalshi_max_cents(p, ev_min=None):
 ACTIVE_PROFILE = profiles.DEFAULT
 H2H_MIN = None
 KALSHI_WARNINGS = []
+_KALSHI_LAST_GOOD = {}
 
 
 def active_profile():
@@ -7600,19 +7641,69 @@ def rejudge(gv, min_prob):
     return gv
 
 
+def _kalshi_series_of(quote):
+    ticker = str((quote or {}).get("series_ticker") or (quote or {}).get("ticker") or "")
+    return ticker.split("-")[0]
+
+
+def _kalshi_mark_stale(quotes):
+    out = []
+    for q in quotes or []:
+        if not isinstance(q, dict):
+            continue
+        row = dict(q)
+        row["stale"] = True
+        out.append(row)
+    return out
+
+
+def _kalshi_retain_failed(sport, quotes, failed):
+    """Keep last-good quotes for series that failed this pull, marked stale."""
+    last = _KALSHI_LAST_GOOD.get(sport) or []
+    if not failed or not last:
+        return list(quotes or [])
+    failed = {str(s) for s in failed}
+    kept = [q for q in quotes or [] if _kalshi_series_of(q) not in failed]
+    retained = _kalshi_mark_stale(
+        [q for q in last if isinstance(q, dict) and _kalshi_series_of(q) in failed])
+    return kept + retained
+
+
 @cache(120, max_entries=8, max_bytes=6*1024*1024)
 def kalshi_board(sport):
-    """Open Kalshi markets for this sport. Warnings are kept for the stale-data badge."""
+    """Open Kalshi markets for this sport. Warnings are kept for the stale-data badge.
+
+    A failed or partial refresh never replaces last-good quotes with an empty
+    or holey board: retained quotes keep their original timestamp and stale=True.
+    """
     global KALSHI_WARNINGS
+    last = list(_KALSHI_LAST_GOOD.get(sport) or [])
     try:
         quotes, warnings = kalshi_client.load(sport)
     except Exception as exc:
         log_fail("kalshi board", exc)
         KALSHI_WARNINGS = [redact(exc)]
+        if last:
+            return _kalshi_mark_stale(last)
         return []
+    failed = list(getattr(kalshi_client, "LAST_FAILED_SERIES", None) or [])
     KALSHI_WARNINGS = warnings
     for w in warnings:
         log_fail("kalshi", Exception(w))
+    if failed:
+        quotes = _kalshi_retain_failed(sport, quotes, failed)
+        if not quotes and last:
+            quotes = _kalshi_mark_stale(last)
+    elif not quotes and last and warnings:
+        # Total miss with warnings: keep the last good board instead of caching [].
+        quotes = _kalshi_mark_stale(last)
+    fresh = [q for q in quotes if isinstance(q, dict) and not q.get("stale")]
+    if fresh:
+        failed_set = {str(s) for s in failed}
+        retained = [q for q in last if isinstance(q, dict) and _kalshi_series_of(q) in failed_set]
+        _KALSHI_LAST_GOOD[sport] = fresh + retained
+    elif quotes:
+        _KALSHI_LAST_GOOD[sport] = last or quotes
     return quotes
 
 

@@ -175,7 +175,10 @@ def evaluate(r, profile):
         cents = int(round(cents)) if cents is not None and 1 <= cents <= 99 \
             else int(round(ask * 100))
         action = kq.get("action") if kq.get("action") in ("YES", "NO") else "YES"
-        if model_p is None:
+        if kq.get("stale"):
+            _add(checks, "kalshi", "Kalshi ask", "fail",
+                 f"Kalshi buy {action} at {cents}¢ — stale quote, not a fresh PLAY price")
+        elif model_p is None:
             _add(checks, "kalshi", "Kalshi ask", "fail",
                  f"Kalshi buy {action} at {cents}¢ — no model probability")
         else:

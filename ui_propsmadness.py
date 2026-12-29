@@ -1471,6 +1471,22 @@ def pills_html(row):
         _pill(b["label"], b["tone"], b.get("title") or "") for b in badges) + "</div>"
 
 
+def _kalshi_market_url(quote):
+    try:
+        import kalshi_client
+        return kalshi_client.market_url(quote.get("ticker"), quote.get("event_ticker"))
+    except Exception:
+        return "https://kalshi.com/markets"
+
+
+def _kalshi_settle_note(quote, row=None):
+    try:
+        import kalshi_client
+        return kalshi_client.settlement_warning(quote, row)
+    except Exception:
+        return ""
+
+
 def kalshi_view(row, sim_prob=None):
     """Ask, implied percent, taker fee, and net edge vs the sim.
 
@@ -1507,12 +1523,26 @@ def kalshi_view(row, sim_prob=None):
     net = None
     if sim is not None and fee_cents is not None:
         net = sim - cents - fee_cents
+    entry = quote.get("entry") if isinstance(quote.get("entry"), dict) else None
+    if entry is None:
+        try:
+            import kalshi_client
+            entry = kalshi_client.quote_entry_plan(quote, None if sim is None else sim / 100.0)
+        except Exception:
+            entry = None
     return {
         "action": action,
         "cents": cents,
         "implied": cents,
         "fee_cents": fee_cents,
         "net": None if net is None else net,
+        "stale": bool(quote.get("stale")),
+        "entry": entry,
+        "settlement_note": quote.get("settlement_note") or _kalshi_settle_note(quote, row),
+        "ticker": quote.get("ticker") or "",
+        "market_url": quote.get("market_url") or _kalshi_market_url(quote),
+        "book": quote.get("book") if isinstance(quote.get("book"), dict) else None,
+        "walk": quote.get("walk") if isinstance(quote.get("walk"), dict) else None,
     }
 
 
@@ -1524,9 +1554,10 @@ def kalshi_label(view):
     if view.get("action") and view["action"] != "YES":
         action = f"{view['action']} "
     cents = view["cents"]
+    stale = " · stale" if view.get("stale") else ""
     if view.get("net") is not None:
-        return f"Kalshi {action}{cents:.0f}¢ · {view['net']:+.1f}% net"
-    return f"Kalshi {action}{cents:.0f}¢ ({view['implied']:.0f}%)"
+        return f"Kalshi {action}{cents:.0f}¢ · {view['net']:+.1f}% net{stale}"
+    return f"Kalshi {action}{cents:.0f}¢ ({view['implied']:.0f}%){stale}"
 
 
 def _fee_text(fee_cents):
@@ -1559,6 +1590,72 @@ def kalshi_break_html(view, compare=True):
         f'<div><small>Implied</small><b>{view["implied"]:.0f}%</b></div>'
         f'<div><small>Taker fee</small><b>{esc(_fee_text(view.get("fee_cents")))}</b></div>'
         f'{net_cell}</div>'
+        f'{_kalshi_entry_html(view, compare)}'
+        f'{_kalshi_walk_html(view)}'
+        f'{_kalshi_settle_html(view)}'
+        f'{_kalshi_open_html(view)}'
+    )
+
+
+def _kalshi_entry_html(view, compare=True):
+    entry = (view or {}).get("entry") if isinstance(view, dict) else None
+    if not isinstance(entry, dict):
+        return ""
+    buy, post = entry.get("buy_now") or {}, entry.get("post_limit") or {}
+    buy_fee = None if buy.get("fee") is None else buy["fee"] * 100.0
+    post_fee = None if post.get("fee") is None else post["fee"] * 100.0
+    buy_ev = "" if not compare or buy.get("ev") is None else f' · {buy["ev"]:+.1f}% EV'
+    post_ev = "" if not compare or post.get("ev") is None else f' · {post["ev"]:+.1f}% EV'
+    post_px = "—" if post.get("cents") is None else f'{post["cents"]:.0f}¢'
+    maker_bit = "maker fee unknown, using taker fallback" if not entry.get("fee_known") else "maker"
+    return (
+        '<div class="pm-kx-entry">'
+        f'<div><small>Buy now</small><b>{buy.get("cents", "—")}¢</b>'
+        f'<span>taker fee {esc(_fee_text(buy_fee))}{esc(buy_ev)}</span></div>'
+        f'<div><small>Post limit</small><b>{esc(post_px)}</b>'
+        f'<span>{esc(maker_bit)} {esc(_fee_text(post_fee))}{esc(post_ev)}</span></div>'
+        f'<p>{esc(post.get("note") or "Passive fills aren\'t guaranteed.")}</p>'
+        '</div>'
+    )
+
+
+def _kalshi_walk_html(view):
+    walk = (view or {}).get("walk") if isinstance(view, dict) else None
+    if not isinstance(walk, dict) or not walk.get("filled"):
+        return ""
+    avg = walk.get("avg_cents")
+    fees = walk.get("total_fees")
+    mx = walk.get("max_contracts_at_edge")
+    avg_txt = "—" if avg is None else f"{avg:.1f}¢"
+    fee_txt = "—" if fees is None else f"${fees:.2f}"
+    mx_txt = "—" if mx is None else f"{mx:.0f}"
+    return (
+        '<div class="pm-kx-walk">'
+        f'<div><small>Avg fill</small><b>{esc(avg_txt)}</b></div>'
+        f'<div><small>Fees for stake</small><b>{esc(fee_txt)}</b></div>'
+        f'<div><small>Max at edge</small><b>{esc(mx_txt)}</b></div>'
+        '</div>'
+    )
+
+
+def _kalshi_settle_html(view):
+    note = str((view or {}).get("settlement_note") or "").strip()
+    if not note:
+        return ""
+    return f'<div class="pm-kx-settle">{esc(note)}</div>'
+
+
+def _kalshi_open_html(view):
+    ticker = str((view or {}).get("ticker") or "").strip()
+    if not ticker:
+        return ""
+    url = str((view or {}).get("market_url") or "").strip() or "https://kalshi.com/markets"
+    action = esc((view or {}).get("action") or "YES")
+    cents = (view or {}).get("cents")
+    label = f"{ticker} {action} {cents:.0f}¢" if cents is not None else ticker
+    return (
+        f'<div class="pm-kx-open"><a href="{esc(url)}" target="_blank" rel="noopener">'
+        f'Open in Kalshi</a><small>{esc(label)}</small></div>'
     )
 
 
@@ -1684,6 +1781,35 @@ def _kalshi_pill(card):
     return f'<span class="pm-kx-pill">{esc(kalshi_label(view))}</span>' if view else ""
 
 
+def _kalshi_open_chip(row):
+    k = kalshi_of(row)
+    if not k or not k.get("ticker"):
+        return ""
+    url = k.get("market_url") or ""
+    if not url:
+        try:
+            import kalshi_client
+            url = kalshi_client.market_url(k.get("ticker"), k.get("event_ticker"))
+        except Exception:
+            url = "https://kalshi.com/markets"
+    return (f'<a class="pm-kx-pill" href="{esc(url)}" target="_blank" rel="noopener" '
+            f'onclick="event.stopPropagation()">Open in Kalshi</a>')
+
+
+def _kalshi_settle_badge(row):
+    view = kalshi_view(row)
+    note = (view or {}).get("settlement_note") or ""
+    if not note:
+        try:
+            import kalshi_client
+            note = kalshi_client.settlement_warning(row.get("kalshi") or {}, row)
+        except Exception:
+            note = ""
+    if not note:
+        return ""
+    return f'<span class="pm-pill no" title="{esc(note)}">Kalshi settle</span>'
+
+
 def card_html(card):
     """One compact row on the board. The whole row opens Research."""
     row = card["row"]
@@ -1703,7 +1829,7 @@ def card_html(card):
         f'{_card_ring(card)}'
         f'<div class="foot">{gate_segs_html(row)}<span class="note {tone}">{esc(note)}</span>'
         f'<span class="form">{dots_html(ten_marks(row))}<b>{esc(t["hits"])}</b> {esc(t["window"])}</span></div>'
-        f'<div class="tags">{pills_html(row)}{_kalshi_pill(card)}{_gap_badge(row)}</div>'
+        f'<div class="tags">{pills_html(row)}{_kalshi_pill(card)}{_kalshi_settle_badge(row)}{_kalshi_open_chip(row)}{_gap_badge(row)}</div>'
         f'</article>'
     )
 
@@ -1841,7 +1967,7 @@ def hero_html(card):
         f'<small>{esc(t["book"])}</small></div></div></div>'
         + stat_tiles([_form_tile(row, "L5", "Last 5"), _form_tile(row, "L10", "Last 10"),
                       _form_tile(row, "Season", "Season"), _ev_tile(card["ev"])])
-        + f'{_kalshi_pill(card)}{checks}</article>'
+        + f'<div class="tags">{_kalshi_pill(card)}{_kalshi_settle_badge(row)}{_kalshi_open_chip(row)}</div>{checks}</article>'
     )
 
 
@@ -2923,6 +3049,33 @@ def _build_games(rng, n, mean, sd, h2h, mate, mate_boost):
     return games
 
 
+def _sample_kalshi(spec, side):
+    series = f"KX{spec['sport']}PROP"
+    try:
+        import kalshi_client
+        for ticker, market, _kind in kalshi_client.SERIES.get(spec["sport"], []):
+            if market == spec["market"]:
+                series = ticker
+                break
+    except Exception:
+        pass
+    event = "".join(ch for ch in str(spec.get("event") or "GAME").upper() if ch.isalnum())[:16] or "GAME"
+    player = "".join(ch for ch in str(spec.get("player") or "PLAYER").split()[-1].upper() if ch.isalnum())[:8]
+    player_prop = spec["market"] not in ("Moneyline", "Spread", "Game Total", "Team Total")
+    return {
+        "action": "YES" if side == "Over" else "NO",
+        "ask_cents": spec["kalshi"],
+        "depth": 120,
+        "ticker": f"{series}-{event}-{player}",
+        "event_ticker": f"{series}-{event}",
+        "yes_bid": max(0.01, spec["kalshi"] / 100.0 - 0.04),
+        "fee_type": "quadratic",
+        "fee_multiplier": 1,
+        "rules_secondary": ("If a player is inactive, or active but never takes the court, "
+                            "the market settles to a fair price.") if player_prop else "",
+    }
+
+
 def _spec_row(spec, games):
     price = spec["price"]
     dec = decimal_odds(price) or 1.91
@@ -2983,8 +3136,7 @@ def _spec_row(spec, games):
             "src": "full rosters",
         },
         "model": {"prob": spec.get("model", spec["sim"] - 1), "n": 40, "kind": "player"},
-        "kalshi": {"action": "YES" if side == "Over" else "NO",
-                   "ask_cents": spec["kalshi"], "depth": 120},
+        "kalshi": _sample_kalshi(spec, side),
         "underdog": {"line": spec.get("ud_line", line), "side": "Higher" if side == "Over" else "Lower",
                      "price": spec.get("ud_price", price)},
         "gates": gates,
@@ -3297,6 +3449,17 @@ CSS = """
   white-space: nowrap;}
 .pm-kx-break .up {color: #4ADE80;}
 .pm-kx-break .down {color: #FDA4AF;}
+.pm-kx-entry, .pm-kx-walk {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 0 0 8px;}
+.pm-kx-walk {grid-template-columns: repeat(3, minmax(0, 1fr));}
+.pm-kx-entry div, .pm-kx-walk div {background: rgba(7,11,20,.45); border-radius: 10px; padding: 8px 6px; min-width: 0;}
+.pm-kx-entry small, .pm-kx-walk small {display: block; color: #9BAAC2; font-size: 11px;}
+.pm-kx-entry b, .pm-kx-walk b {display: block; color: #F4F8FF; font-variant-numeric: tabular-nums;}
+.pm-kx-entry span, .pm-kx-entry p, .pm-kx-settle, .pm-kx-open small {color: #9BAAC2; font-size: 12px; line-height: 1.35;}
+.pm-kx-settle {margin: 0 0 8px; padding: 6px 8px; border-radius: 8px; background: rgba(255,184,48,.12); color: #FFD166;}
+.pm-kx-open {display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 8px;}
+.pm-kx-open a {color: #7DD3FC; font-weight: 700; text-decoration: none;}
+.pm-kx-scan ul {margin: 0; padding-left: 18px;}
+.pm-kx-scan li {margin: 0 0 4px; color: #F4F8FF; font-size: 13px;}
 .pm-card .mkt {margin-top: 8px; font-size: 13.5px; color: #F4F8FF; display: flex; flex-wrap: wrap;
   gap: 6px; align-items: center;}
 .pm-card .mkt b {font-size: 16px; color: #F4F8FF;}
@@ -3438,7 +3601,7 @@ CSS = """
   .st-key-pm_split [data-testid="stHorizontalBlock"] {flex-direction: column !important;}
   .st-key-pm_split [data-testid="stColumn"] {width: 100% !important; flex: 1 1 auto !important; min-width: 0 !important;}
   .pm-metrics, .pm-prices {grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 6px !important;}
-  .pm-kx-break {grid-template-columns: repeat(2, minmax(0, 1fr)) !important;}
+  .pm-kx-break, .pm-kx-entry, .pm-kx-walk {grid-template-columns: repeat(2, minmax(0, 1fr)) !important;}
   .pm-metrics div, .pm-prices div {padding: 8px 6px;}
   .pm-metrics b, .pm-prices b {font-size: 15px;}
   .pm-gates {grid-template-columns: repeat(3, minmax(0, 1fr));}

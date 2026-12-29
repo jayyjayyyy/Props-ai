@@ -9,13 +9,16 @@ stop sets a warning instead of dropping the rest without saying so.
 """
 import math
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from names import player_key
-from pricing import beats_ask, canonical_prob, cost_per_contract, ev_pct
+from pricing import beats_ask, canonical_prob, cost_per_contract, ev_pct, kalshi_entry_plan
 
 API = "https://api.elections.kalshi.com/trade-api/v2"
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; BetterBetsAI)", "Accept": "application/json"}
@@ -23,6 +26,11 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; BetterBetsAI)", "Accept": "ap
 SAFETY_PAGES = 40
 PAGE_LIMIT = 1000
 THIN_CONTRACTS = 100
+SERIES_WORKERS = 5
+_FEE_TTL_S = 3600
+_FEE_CACHE = {}
+_FEE_LOCK = threading.Lock()
+LAST_FAILED_SERIES = []
 
 # Series that are tonight's game markets. Period, season, and futures series are not in here.
 SERIES = {
@@ -173,6 +181,12 @@ def parse_market(m, sport, market, kind):
     no_ask = _dollars(m.get("no_ask_dollars"))
     if no_ask is None:
         no_ask = _cents(m.get("no_ask"))
+    yes_bid = _dollars(m.get("yes_bid_dollars"))
+    if yes_bid is None:
+        yes_bid = _cents(m.get("yes_bid"))
+    no_bid = _dollars(m.get("no_bid_dollars"))
+    if no_bid is None:
+        no_bid = _cents(m.get("no_bid"))
     yes_depth = _size(m.get("yes_ask_size_fp"))
     if yes_depth is None:
         yes_depth = _size(m.get("yes_ask_size"))
@@ -180,20 +194,33 @@ def parse_market(m, sport, market, kind):
     no_depth = _size(m.get("yes_bid_size_fp"))
     if no_depth is None:
         no_depth = _size(m.get("yes_bid_size"))
+    settle = _settlement_dollars(m.get("settlement_value_dollars"))
+    series = str(m.get("series_ticker") or "").strip()
+    if not series:
+        series = str(m.get("ticker") or "").split("-")[0]
     base = {
         "ticker": m.get("ticker") or "",
         "event_ticker": m.get("event_ticker") or "",
+        "series_ticker": series,
         "sport": sport,
         "market": market,
         "kind": kind,
         "yes_ask": yes_ask,
         "no_ask": no_ask,
+        "yes_bid": yes_bid,
+        "no_bid": no_bid,
         "yes_depth": yes_depth,
         "no_depth": no_depth,
         "text": " ".join(x for x in (sub, title) if x),
         "event_date": _event_date(m.get("event_ticker") or m.get("ticker") or ""),
         "close_time": m.get("close_time") or m.get("expiration_time") or m.get("latest_expiration_time"),
         "fetched_at": m.get("_fetched_at"),
+        "rules_primary": m.get("rules_primary") or "",
+        "rules_secondary": m.get("rules_secondary") or "",
+        "settlement_value_dollars": settle,
+        "fee_type": m.get("_fee_type"),
+        "fee_multiplier": m.get("_fee_multiplier"),
+        "stale": bool(m.get("_stale")),
     }
     if kind == "ml":
         team = re.sub(r"\s+wins$", "", sub or title, flags=re.I).strip()
@@ -235,6 +262,31 @@ def parse_market(m, sport, market, kind):
     return base
 
 
+def _settlement_dollars(v):
+    """Official settlement in dollars, including 0.00 / 1.00 / fair-price fractions."""
+    if v is None or v == "" or isinstance(v, bool):
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(x) or x < 0:
+        return None
+    if x > 1.5:
+        x = x / 100.0
+    return x if x <= 1 else None
+
+
+def make_session():
+    """Shared HTTPS session with a bounded adapter pool for concurrent series pulls."""
+    session = requests.Session()
+    adapter = HTTPAdapter(pool_connections=SERIES_WORKERS, pool_maxsize=SERIES_WORKERS * 2)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    session.headers.update(HEADERS)
+    return session
+
+
 def _pages(series_ticker, session=None):
     """Every open market in a series. Returns (markets, warnings)."""
     get = (session or requests).get
@@ -262,26 +314,369 @@ def _pages(series_ticker, session=None):
     return out, warnings
 
 
-def load(sport, session=None):
-    """Parsed quotes for one sport, plus any truncation warnings."""
-    quotes, warnings = [], []
-    for ticker, market, kind in SERIES.get(sport, []):
-        try:
-            raw, w = _pages(ticker, session)
-        except Exception as exc:
-            warnings.append(f"{ticker}: {exc}")
-            continue
-        warnings += w
-        if not raw:
-            continue
-        fetched_at = datetime.now(timezone.utc).isoformat()
-        for m in raw:
-            q = parse_market({**m, "_fetched_at": fetched_at}, sport, market, kind)
-            # A NO-only book is still a usable ask for Under/No legs.
-            if q and (q.get("yes_ask") or q.get("no_ask")):
-                q["fetched_at"] = fetched_at
-                quotes.append(q)
+def series_meta(series_ticker):
+    """(sport, market, kind) for a series we trade, or None."""
+    want = str(series_ticker or "").strip().upper()
+    for sport, rows in SERIES.items():
+        for ticker, market, kind in rows:
+            if ticker == want:
+                return sport, market, kind
+    return None
+
+
+def fetch_series_fee(series_ticker, session=None):
+    """Cached fee_type / fee_multiplier from GET /series/{ticker}. None on error."""
+    ticker = str(series_ticker or "").strip().upper()
+    if not ticker:
+        return None
+    now = datetime.now(timezone.utc).timestamp()
+    with _FEE_LOCK:
+        hit = _FEE_CACHE.get(ticker)
+        if hit and now - hit[0] < _FEE_TTL_S:
+            return dict(hit[1])
+    get = (session or requests).get
+    try:
+        r = get(f"{API}/series/{ticker}", headers=HEADERS, timeout=15)
+        r.raise_for_status()
+        payload = r.json()
+        series = payload.get("series") if isinstance(payload, dict) else None
+        if not isinstance(series, dict):
+            series = payload if isinstance(payload, dict) else {}
+        fee_type = series.get("fee_type")
+        fee_multiplier = series.get("fee_multiplier")
+        out = {"fee_type": fee_type, "fee_multiplier": fee_multiplier, "series_ticker": ticker}
+    except Exception:
+        return None
+    with _FEE_LOCK:
+        _FEE_CACHE[ticker] = (now, dict(out))
+    return out
+
+
+def _load_one_series(ticker, market, kind, sport, session, fee):
+    raw, warnings = _pages(ticker, session)
+    quotes = []
+    if not raw:
+        return quotes, warnings
+    fetched_at = datetime.now(timezone.utc).isoformat()
+    fee = fee if isinstance(fee, dict) else {}
+    extra = {
+        "_fetched_at": fetched_at,
+        "_fee_type": fee.get("fee_type"),
+        "_fee_multiplier": fee.get("fee_multiplier"),
+    }
+    for m in raw:
+        q = parse_market({**m, **extra}, sport, market, kind)
+        if q and (q.get("yes_ask") or q.get("no_ask")):
+            q["fetched_at"] = fetched_at
+            quotes.append(q)
     return quotes, warnings
+
+
+def load(sport, session=None):
+    """Parsed quotes for one sport, plus any truncation warnings.
+
+    Series are fetched concurrently on a small pool that shares one Session.
+    A failed series is skipped and recorded; other series still load.
+    """
+    global LAST_FAILED_SERIES
+    quotes, warnings, failed = [], [], []
+    series = list(SERIES.get(sport, []))
+    if not series:
+        LAST_FAILED_SERIES = []
+        return quotes, warnings
+    owned = session is None
+    sess = session if session is not None else make_session()
+    try:
+        fees = {}
+        workers = max(1, min(SERIES_WORKERS, len(series)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            fee_futs = {pool.submit(fetch_series_fee, ticker, sess): ticker
+                        for ticker, _, _ in series}
+            for fut in as_completed(fee_futs):
+                ticker = fee_futs[fut]
+                try:
+                    fees[ticker] = fut.result()
+                except Exception:
+                    fees[ticker] = None
+            load_futs = {pool.submit(_load_one_series, ticker, market, kind, sport, sess,
+                                     fees.get(ticker)): ticker
+                         for ticker, market, kind in series}
+            by_series = {}
+            warn_by = {}
+            for fut in as_completed(load_futs):
+                ticker = load_futs[fut]
+                try:
+                    got, w = fut.result()
+                    by_series[ticker] = got
+                    warn_by[ticker] = w
+                except Exception as exc:
+                    failed.append(ticker)
+                    warnings.append(f"{ticker}: {exc}")
+        for ticker, _, _ in series:
+            if ticker in by_series:
+                quotes.extend(by_series[ticker])
+                warnings.extend(warn_by.get(ticker) or [])
+    finally:
+        if owned:
+            try:
+                sess.close()
+            except Exception:
+                pass
+    LAST_FAILED_SERIES = failed
+    return quotes, warnings
+
+
+def fetch_market(ticker, session=None):
+    """Live quote for one contract, or None on error/offline."""
+    ticker = str(ticker or "").strip()
+    if not ticker:
+        return None
+    series = ticker.split("-")[0]
+    meta = series_meta(series)
+    if not meta:
+        return None
+    sport, market, kind = meta
+    owned = session is None
+    sess = session if session is not None else make_session()
+    try:
+        r = sess.get(f"{API}/markets/{ticker}", headers=HEADERS, timeout=15)
+        r.raise_for_status()
+        payload = r.json()
+        raw = payload.get("market") if isinstance(payload, dict) else None
+        if not isinstance(raw, dict):
+            raw = payload if isinstance(payload, dict) else None
+        if not isinstance(raw, dict):
+            return None
+        fee = fetch_series_fee(series, sess) or {}
+        fetched_at = datetime.now(timezone.utc).isoformat()
+        q = parse_market({**raw, "_fetched_at": fetched_at,
+                          "_fee_type": fee.get("fee_type"),
+                          "_fee_multiplier": fee.get("fee_multiplier")},
+                         sport, market, kind)
+        if q:
+            q["fetched_at"] = fetched_at
+        return q
+    except Exception:
+        return None
+    finally:
+        if owned:
+            try:
+                sess.close()
+            except Exception:
+                pass
+
+
+def _book_levels(raw):
+    """[(price_dollars, qty)] from Kalshi orderbook rows. Empty on junk."""
+    out = []
+    if not isinstance(raw, list):
+        return out
+    for row in raw:
+        price = qty = None
+        if isinstance(row, (list, tuple)) and len(row) >= 2:
+            price, qty = row[0], row[1]
+        elif isinstance(row, dict):
+            price = row.get("price", row.get("price_dollars"))
+            qty = row.get("quantity", row.get("count", row.get("size")))
+        p = _dollars(price)
+        if p is None:
+            p = _cents(price)
+        q = _size(qty)
+        if p is None or q is None or q <= 0 or not 0 < p < 1:
+            continue
+        out.append((p, q))
+    return out
+
+
+def parse_orderbook(payload):
+    """YES/NO bid levels from a Kalshi orderbook payload, or None."""
+    if not isinstance(payload, dict):
+        return None
+    book = payload.get("orderbook_fp") or payload.get("orderbook") or payload
+    if not isinstance(book, dict):
+        return None
+    yes = _book_levels(book.get("yes_dollars") or book.get("yes"))
+    no = _book_levels(book.get("no_dollars") or book.get("no"))
+    return {"yes": yes, "no": no}
+
+
+def fetch_orderbook(ticker, session=None):
+    """Public orderbook for one ticker, or None on error/offline."""
+    ticker = str(ticker or "").strip()
+    if not ticker:
+        return None
+    owned = session is None
+    sess = session if session is not None else make_session()
+    try:
+        r = sess.get(f"{API}/markets/{ticker}/orderbook", headers=HEADERS, timeout=15)
+        r.raise_for_status()
+        return parse_orderbook(r.json())
+    except Exception:
+        return None
+    finally:
+        if owned:
+            try:
+                sess.close()
+            except Exception:
+                pass
+
+
+def ask_levels_from_book(book, action="YES"):
+    """Ask ladder for buying `action`. Best (lowest) ask first.
+
+    Kalshi books list bids only: a NO bid at X is a YES ask at 1−X.
+    """
+    if not isinstance(book, dict):
+        return []
+    action = str(action or "YES").upper()
+    bids = book.get("no") if action == "YES" else book.get("yes")
+    levels = []
+    for price, qty in bids or []:
+        try:
+            p, q = float(price), float(qty)
+        except (TypeError, ValueError):
+            continue
+        ask = round(1.0 - p, 4)
+        if 0 < ask < 1 and q > 0:
+            levels.append((ask, q))
+    levels.sort(key=lambda x: x[0])
+    return levels
+
+
+def walk_orderbook(levels, side, target_contracts, fair_prob, min_edge, fee_fn):
+    """Average fill, fees, and max contracts that still clear `min_edge`.
+
+    `levels` are (ask_price, quantity) with the best ask first. `fee_fn(price,
+    contracts)` returns the fee in dollars for that slice. Walking stops at
+    `target_contracts` for the average fill; max-at-edge keeps going while the
+    next contract still clears fair_prob − cost ≥ min_edge.
+    """
+    side = str(side or "YES").upper()
+    try:
+        target = float(target_contracts)
+    except (TypeError, ValueError):
+        target = 0.0
+    try:
+        fair = float(fair_prob) if fair_prob is not None else None
+    except (TypeError, ValueError):
+        fair = None
+    try:
+        edge_min = float(min_edge or 0.0)
+    except (TypeError, ValueError):
+        edge_min = 0.0
+    filled = cost = fees = 0.0
+    max_at_edge = 0.0
+    remaining = max(0.0, target)
+    parsed = []
+    for row in levels or []:
+        try:
+            if isinstance(row, dict):
+                price, qty = float(row.get("price")), float(row.get("qty", row.get("quantity")))
+            else:
+                price, qty = float(row[0]), float(row[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            continue
+        if not (0 < price < 1) or qty <= 0:
+            continue
+        parsed.append((price, qty))
+    parsed.sort(key=lambda x: x[0])
+    for price, qty in parsed:
+        take_target = min(qty, remaining) if remaining > 0 else 0.0
+        if take_target > 0:
+            slice_fee = 0.0
+            try:
+                slice_fee = float(fee_fn(price, take_target)) if fee_fn else 0.0
+            except Exception:
+                slice_fee = 0.0
+            if not math.isfinite(slice_fee) or slice_fee < 0:
+                slice_fee = 0.0
+            filled += take_target
+            cost += take_target * price
+            fees += slice_fee
+            remaining -= take_target
+        # Max contracts whose marginal fill still clears the edge.
+        step = qty
+        taken = 0.0
+        while taken + 1e-12 < step:
+            chunk = min(1.0, step - taken)
+            try:
+                fee_one = float(fee_fn(price, chunk)) if fee_fn else 0.0
+            except Exception:
+                fee_one = 0.0
+            if not math.isfinite(fee_one) or fee_one < 0:
+                fee_one = 0.0
+            unit_cost = price + fee_one / chunk
+            clears = True
+            if fair is not None and math.isfinite(fair):
+                clears = (fair - unit_cost) + 1e-12 >= edge_min
+            if not clears:
+                step = taken
+                break
+            taken += chunk
+        if taken <= 0:
+            break
+        max_at_edge += taken
+        if taken + 1e-12 < qty:
+            break
+    avg = (cost / filled) if filled else None
+    return {
+        "side": side,
+        "filled": filled,
+        "avg_price": avg,
+        "avg_cents": None if avg is None else round(avg * 100, 2),
+        "total_fees": fees,
+        "total_cost": cost + fees,
+        "max_contracts_at_edge": max_at_edge,
+        "target_contracts": target,
+    }
+
+
+def market_url(ticker, event_ticker=None):
+    """Kalshi market page for a contract, with a markets-index fallback."""
+    event = str(event_ticker or "").strip()
+    ticker = str(ticker or "").strip()
+    if not event:
+        if not ticker:
+            return "https://kalshi.com/markets"
+        event = "-".join(ticker.split("-")[:2]) if "-" in ticker else ticker
+    return f"https://kalshi.com/markets/{event}"
+
+
+def settlement_warning(quote, row=None):
+    """Compact note when Kalshi may settle a DNP/GTD to a fair price."""
+    quote = quote if isinstance(quote, dict) else {}
+    row = row if isinstance(row, dict) else {}
+    rules = " ".join(str(quote.get(k) or "") for k in ("rules_primary", "rules_secondary")).lower()
+    status = str(row.get("injury_status") or row.get("status") or row.get("lineup_status") or "").lower()
+    flagged_player = any(tok in status for tok in ("questionable", "gtd", "game time", "doubtful"))
+    fair_rule = ("fair price" in rules) or ("never takes the court" in rules) or (
+        "does not play" in rules) or ("inactive" in rules and "fair" in rules)
+    if not (fair_rule or flagged_player):
+        return ""
+    if fair_rule:
+        return ("Kalshi may settle this to a fair price if the player never enters, "
+                "instead of voiding like a sportsbook.")
+    return ("Questionable/GTD: check Kalshi settlement rules before treating a DNP as a void.")
+
+
+def quote_entry_plan(quote, model_p=None, min_edge=0.0, contracts=1.0):
+    """Taker vs maker plan for a parsed quote / matched order."""
+    quote = quote if isinstance(quote, dict) else {}
+    action = str(quote.get("action") or "YES").upper()
+    ask = quote.get("ask")
+    if ask is None:
+        ask = quote.get("yes_ask") if action == "YES" else quote.get("no_ask")
+    if ask is None and quote.get("ask_cents") is not None:
+        try:
+            ask = float(quote.get("ask_cents")) / 100.0
+        except (TypeError, ValueError):
+            ask = None
+    bid = quote.get("yes_bid") if action == "YES" else quote.get("no_bid")
+    if bid is None:
+        bid = quote.get("bid")
+    return kalshi_entry_plan(ask, bid, model_p if model_p is not None else quote.get("model_p"),
+                             quote.get("fee_type"), quote.get("fee_multiplier"),
+                             min_edge=min_edge, contracts=contracts)
 
 
 def _norm(s):
@@ -548,6 +943,21 @@ def _order(q, action, ask, depth):
         "close_time": q.get("close_time"),
         "player": q.get("player") or "",
         "team": q.get("team") or "",
+        "yes_bid": q.get("yes_bid"),
+        "no_bid": q.get("no_bid"),
+        "bid": q.get("yes_bid") if action == "YES" else q.get("no_bid"),
+        "fee_type": q.get("fee_type"),
+        "fee_multiplier": q.get("fee_multiplier"),
+        "rules_primary": q.get("rules_primary") or "",
+        "rules_secondary": q.get("rules_secondary") or "",
+        "settlement_value_dollars": q.get("settlement_value_dollars"),
+        "stale": bool(q.get("stale")),
+        "series_ticker": q.get("series_ticker") or "",
+        "event_ticker": q.get("event_ticker") or "",
+        "sport": q.get("sport") or "",
+        "kind": q.get("kind") or "",
+        "yes_ask": q.get("yes_ask"),
+        "no_ask": q.get("no_ask"),
     }
 
 
@@ -575,9 +985,20 @@ def attach(rows, quotes, abbr=None):
             model_p = mp / 100.0 if mp is not None and 0 < mp < 100 else None
         r["_kalshi_fetched_at"] = q.get("fetched_at")
         q["model_p"] = model_p
-        q["beats"] = beats_ask(model_p, q["ask"]) if model_p is not None else False
+        stale = bool(q.get("stale"))
+        q["stale"] = stale
+        # Stale fallbacks keep the last good ask for display, but they are not
+        # fresh PLAY prices: beats stays false until a live quote lands.
+        q["beats"] = (False if stale else
+                      (beats_ask(model_p, q["ask"]) if model_p is not None else False))
         ev = ev_pct(model_p, q["ask"]) if model_p is not None else None
         q["ev"] = None if ev is None else round(ev, 1)
+        try:
+            q["entry"] = quote_entry_plan(q, model_p)
+        except Exception:
+            q["entry"] = None
+        q["settlement_note"] = settlement_warning(q, r)
+        q["market_url"] = market_url(q.get("ticker"))
     return n
 
 

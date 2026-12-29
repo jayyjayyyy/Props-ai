@@ -188,6 +188,29 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        /** Copy the Kalshi contract and open the Kalshi app or market URL. Underdog is unchanged. */
+        @JavascriptInterface
+        public void kalshi(String text, String url) {
+            runOnUiThread(() -> {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Kalshi contract", text == null ? "" : text));
+                String target = (url == null || url.isEmpty()) ? "https://kalshi.com/markets" : url;
+                Intent open = getPackageManager().getLaunchIntentForPackage("com.kalshi.mobile");
+                if (open == null) open = getPackageManager().getLaunchIntentForPackage("com.kalshi.app");
+                if (open == null) open = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
+                Toast.makeText(MainActivity.this, "Contract copied. Opening Kalshi…", Toast.LENGTH_LONG).show();
+                try {
+                    startActivity(open);
+                } catch (Exception e) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://kalshi.com/markets")));
+                    } catch (Exception ignored) {
+                        Toast.makeText(MainActivity.this, "Couldn't open Kalshi", Toast.LENGTH_LONG).show();
+                    }
+                }
+            });
+        }
     }
 
     private SharedPreferences prefs() { return getSharedPreferences(PREFS, MODE_PRIVATE); }
