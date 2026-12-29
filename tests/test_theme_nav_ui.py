@@ -23,6 +23,7 @@ _SPORT_NAV = {
     "🧾 Analyze a bet",
     "🎲 Sim",
     "⚙️ Settings",
+    "📉 Line movement",
 }
 # Own league filter, or they read every league.
 _NO_SPORT_NAV = {
@@ -34,6 +35,7 @@ _NO_SPORT_NAV = {
     "🏁 Recap",
     "📈 Record",
     "🧪 Systems",
+    "🎁 Promo converter",
 }
 
 

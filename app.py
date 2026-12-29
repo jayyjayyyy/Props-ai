@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "scoreboard", "slip", "ui_guard", "ui_auth", "ui_board", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "prop_lab", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery", "streaks"))
+freshen.freshen(("teams", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "scoreboard", "slip", "ui_guard", "ui_auth", "ui_board", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "prop_lab", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery", "streaks", "wave1", "ui_wave1", "live_pbp"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, place_bet, my_bets,
@@ -137,6 +137,7 @@ import demo_board  # noqa: E402
 import ui_propsmadness as pm_ui  # noqa: E402
 import prop_slider  # noqa: E402
 import prop_lab  # noqa: E402
+import ui_wave1  # noqa: E402
 import diamond_finder  # noqa: E402
 import role_shift  # noqa: E402
 import engine_intelligence  # noqa: E402
@@ -3195,6 +3196,11 @@ def track_record():
                        f"{len(show_b)} bets in this table.")
         st.dataframe(show_b.head(ui_guard.MAX_TABLE_ROWS),
                      hide_index=True, width="stretch")
+        try:
+            import ui_wave1
+            ui_wave1.diagnostics_block(_league_bets, title="Record diagnostics")
+        except Exception:
+            pass
     try:
         tend = experience.tendencies(_league_bets, _league_tix)
         if tend["n"] or tend.get("n_legs"):
@@ -11066,6 +11072,11 @@ def _pm_tracker(sample):
     st.markdown(pm_ui.tracker_html(stats) + pm_ui.graded_list_html(shown),
                 unsafe_allow_html=True)
     _pm_tracker_live_bars(shown)
+    try:
+        import ui_wave1
+        ui_wave1.diagnostics_block(shown, title="Tracker diagnostics")
+    except Exception:
+        pass
 
 
 def _pm_tracker_live_bars(bets):
@@ -12013,6 +12024,7 @@ def show_sport_nav(section):
         "🧾 Analyze a bet",
         "🎲 Sim",
         "⚙️ Settings",
+        "📉 Line movement",
     }
 
 
@@ -12023,14 +12035,15 @@ PAGES = {
     # tonight's games and props, not the secondary discovery view.
     "🏟️ Games": ["🏟️ Tonight", "🧭 Explore", "🔥 Streaks", "📺 Live", "🎯 Close shots"],
     "🎟️ My bets": ["⭐ Favorites", "📊 Tracker", "📸 Add a bet", "🎰 Parlay", "📡 Live bets", "🏁 Recap", "📈 Record"],
-    "🧰 Tools": ["🔍 Scan", "💎 Diamond Finder", "🧠 Shadow Trainer", "📡 Role-Shift Radar", "📊 Engine Health", "🧮 Check a prop", "🧾 Analyze a bet", "🧪 Systems", "🎲 Sim"],
+    "🧰 Tools": ["🔍 Scan", "💎 Diamond Finder", "🧠 Shadow Trainer", "📡 Role-Shift Radar", "📊 Engine Health", "🧮 Check a prop", "🧾 Analyze a bet", "🧪 Systems", "🎲 Sim", "🎁 Promo converter", "📉 Line movement"],
     "⚙️": ["⚙️ Settings"],
 }
 VIEW_LABEL = {"🧭 Explore": "Explore", "🔥 Streaks": "Streaks", "🏟️ Tonight": "Upcoming", "📺 Live": "Live & final",
               "🎯 Close shots": "Close calls", "⭐ Favorites": "Favorites", "📊 Tracker": "Tracker", "📸 Add a bet": "Add a bet",
               "🎰 Parlay": "Slip & parlay", "📡 Live bets": "Live bets", "🏁 Recap": "Recap",
               "📈 Record": "Record", "🔍 Scan": "Scan", "💎 Diamond Finder": "Diamond Finder", "📡 Role-Shift Radar": "Role-Shift Radar", "📊 Engine Health": "Engine Health", "🧠 Shadow Trainer": "Shadow Trainer", "🧮 Check a prop": "Check a prop",
-              "🧾 Analyze a bet": "Analyze a bet", "🧪 Systems": "Systems", "🎲 Sim": "Sim", "⚙️ Settings": "Settings"}
+              "🧾 Analyze a bet": "Analyze a bet", "🧪 Systems": "Systems", "🎲 Sim": "Sim", "⚙️ Settings": "Settings",
+              "🎁 Promo converter": "Promo converter", "📉 Line movement": "Line movement"}
 PAGE_LABEL = {"🏟️ Games": "Games", "🎟️ My bets": "My bets", "🧰 Tools": "Tools", "⚙️": "Settings"}
 SECTIONS = [v for vs in PAGES.values() for v in vs]
 PAGE_OF = {v: p for p, vs in PAGES.items() for v in vs}
@@ -12186,6 +12199,10 @@ elif section == "📺 Live":
                      "stale_min": stale_min, "min_prob": min_prob, "alts": alts})
 elif section == "🎯 Close shots":
     close_shots_tab(sport, min_prob)
+elif section == "🎁 Promo converter":
+    ui_wave1.promo_tab()
+elif section == "📉 Line movement":
+    ui_wave1.line_movement_tab(sport)
 elif section == "🎲 Sim":
     sim_tab(sport)
 elif section == "🧾 Analyze a bet":

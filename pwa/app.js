@@ -1,0 +1,225 @@
+const $ = (id) => document.getElementById(id);
+const slipNames = new Set(JSON.parse(localStorage.getItem("bb_slip") || "[]"));
+
+function saveSlip() {
+  localStorage.setItem("bb_slip", JSON.stringify([...slipNames]));
+}
+
+function show(view) {
+  document.querySelectorAll(".view").forEach((el) => el.classList.toggle("on", el.id === "view-" + view));
+  document.querySelectorAll(".tabs button").forEach((btn) => btn.classList.toggle("on", btn.dataset.view === view));
+  if (view === "explore") loadExplore();
+  if (view === "live") loadLive();
+  if (view === "slip") { $("status-line").textContent = "Parlay slip"; buildSlip(); }
+  if (view === "tracker") loadTracker();
+  if (view === "tools") { $("status-line").textContent = "Promo tools and line movement"; loadMoves(); }
+}
+
+async function getJSON(url, opts) {
+  const resp = await fetch(url, opts);
+  if (!resp.ok) throw new Error("request failed");
+  return resp.json();
+}
+
+function fmtOdds(n) {
+  if (n === null || n === undefined || n === "") return "—";
+  const v = Number(n);
+  if (!Number.isFinite(v)) return "—";
+  return v > 0 ? "+" + Math.round(v) : String(Math.round(v));
+}
+
+let exploreSeq = 0;
+async function loadExplore() {
+  const seq = ++exploreSeq;
+  const params = new URLSearchParams({
+    sport: $("ex-sport").value,
+    sort: $("ex-sort").value,
+    discrepancy: $("ex-gap").checked ? "true" : "false",
+    q: $("ex-q").value || "",
+  });
+  if ($("ex-score").value) params.set("min_bet_score", $("ex-score").value);
+  $("status-line").textContent = "Filtering board…";
+  try {
+    const data = await getJSON("/api/explore?" + params.toString());
+    if (seq !== exploreSeq) return;
+    $("status-line").textContent = (data.sample ? "Sample board · " : "Saved boards · ") + data.n + " props";
+    $("explore-list").innerHTML = (data.rows || []).map((row) => `
+      <article class="prop">
+        <div>
+          <b>${row.player || "Prop"}</b>
+          <div class="muted">${row.sport} · ${row.market} · ${row.side} ${row.point ?? ""} · ${row.game || ""}</div>
+          <div>${fmtOdds(row.price)} ${row.book || ""} · EV ${row.ev ?? "—"}% ${row.gap_label ? "· " + row.gap_label : ""}</div>
+        </div>
+        <div>
+          <div class="score">${row.bet_score ?? "—"}</div>
+          <button data-add="${row.player}">+</button>
+        </div>
+      </article>`).join("") || `<div class="card muted">No props match these filters.</div>`;
+    $("explore-list").querySelectorAll("button[data-add]").forEach((btn) => {
+      btn.onclick = () => { slipNames.add(btn.dataset.add); saveSlip(); };
+    });
+  } catch (err) {
+    $("explore-list").innerHTML = `<div class="card muted">Board unavailable.</div>`;
+  }
+}
+
+function renderLive(data) {
+  $("live-source").textContent = data.sample ? "Sample" : (data.source || "Live");
+  $("status-line").textContent = data.note || (data.sample ? "Sample live board" : "Live ESPN feed");
+  $("live-list").innerHTML = (data.games || []).map((game) => {
+    const kalshi = game.kalshi ? `Kalshi home ${Math.round((game.kalshi.home || 0) * 100)}¢` : "Kalshi price unavailable";
+    const plays = (game.plays || []).slice().reverse().map((p) => `
+      <div class="ticker ${p.on_slip ? "slip" : ""}">
+        <b>${p.player || p.team || "Play"}</b> ${p.on_slip ? "· on your slip" : ""}
+        <div class="muted">${p.text || ""} · +${p.points ?? "?"} · ${p.clock || ""} · ${p.score || ""}</div>
+      </div>`).join("") || `<div class="muted">No scoring plays yet.</div>`;
+    const props = (game.props || []).map((pr) => {
+      const pct = pr.progress && pr.progress.pct != null ? pr.progress.pct : 0;
+      return `<div>
+        <div>${pr.player} ${pr.market} ${pr.side} ${pr.line ?? ""} · ${pr.now ?? "—"}</div>
+        <div class="bar"><span style="width:${Math.max(0, Math.min(100, pct))}%"></span></div>
+      </div>`;
+    }).join("");
+    return `<article class="game">
+      <div class="muted">${game.sport} · ${game.detail || game.state}</div>
+      <h2>${(game.away && game.away.abbr) || "AWAY"} ${game.away && game.away.score || ""}
+          @ ${(game.home && game.home.abbr) || "HOME"} ${game.home && game.home.score || ""}</h2>
+      <div class="gold">${kalshi}</div>
+      ${plays}${props}
+    </article>`;
+  }).join("") || `<div class="card muted">${data.note || "No live games."}</div>`;
+}
+
+let liveTimer = null;
+let liveSource = null;
+async function loadLive() {
+  const sport = $("live-sport").value;
+  const slip = [...slipNames].join(",");
+  if (liveSource) { liveSource.close(); liveSource = null; }
+  if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+  try {
+    liveSource = new EventSource(`/api/live/stream?sport=${encodeURIComponent(sport)}&slip=${encodeURIComponent(slip)}`);
+    liveSource.onmessage = (ev) => {
+      try { renderLive(JSON.parse(ev.data)); } catch (e) {}
+    };
+    liveSource.onerror = () => {
+      if (liveSource) liveSource.close();
+      liveSource = null;
+      const poll = async () => {
+        try { renderLive(await getJSON(`/api/live?sport=${sport}&slip=${encodeURIComponent(slip)}`)); } catch (e) {}
+      };
+      poll();
+      liveTimer = setInterval(poll, 4000);
+    };
+  } catch (err) {
+    renderLive({ games: [], note: "Live feed unavailable." });
+  }
+}
+
+async function buildSlip() {
+  const n = $("slip-n").value;
+  const mode = $("slip-mode").value;
+  const stake = $("slip-stake").value || 10;
+  try {
+    const data = await getJSON(`/api/parlay?n=${n}&mode=${encodeURIComponent(mode)}&stake=${stake}`);
+    (data.legs || []).forEach((leg) => { if (leg.player) slipNames.add(leg.player); });
+    saveSlip();
+    const pay = data.payout || {};
+    $("slip-payout").textContent = pay.ok
+      ? `Stake $${stake} · ${pay.american} · break-even ${pay.breakeven.toFixed(1)}% · payout $${pay.payout.toFixed(2)}`
+      : (pay.reason || "Payout unavailable");
+    $("slip-legs").innerHTML = (data.legs || []).map((leg) => `
+      <article class="prop"><div><b>${leg.player}</b><div class="muted">${leg.market} ${leg.side} ${leg.point ?? ""} · BetScore ${leg.bet_score ?? "—"}</div></div><div>${fmtOdds(leg.price)}</div></article>`
+    ).join("");
+    const combo = data.combo || {};
+    $("slip-combo").textContent = combo.message || combo.mode || "";
+  } catch (err) {
+    $("slip-payout").textContent = "Parlay builder unavailable.";
+  }
+}
+
+function table(title, rows) {
+  const body = (rows || []).map((r) => `<tr><td>${r.name}</td><td>${r.record}</td><td>${r.win_pct == null ? "—" : (r.win_pct * 100).toFixed(1) + "%"}</td><td>${r.roi == null ? "—" : (r.roi * 100).toFixed(1) + "%"}</td><td>${(r.profit || 0).toFixed(2)}</td></tr>`).join("");
+  return `<div class="card"><h2>${title}</h2><table><thead><tr><th>Group</th><th>W-L-P</th><th>Win %</th><th>ROI</th><th>Profit</th></tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
+async function loadTracker() {
+  try {
+    const data = await getJSON("/api/tracker");
+    const d = data.diagnostics || {};
+    const o = d.overall || {};
+    $("status-line").textContent = data.sample ? "Sample tracker" : "Graded bets";
+    $("tracker-head").innerHTML = `
+      <div class="metric"><small>Record</small><b>${o.record || "0-0"}</b></div>
+      <div class="metric"><small>Win %</small><b>${o.win_pct == null ? "—" : (o.win_pct * 100).toFixed(1) + "%"}</b></div>
+      <div class="metric"><small>ROI</small><b>${o.roi == null ? "—" : (o.roi * 100).toFixed(1) + "%"}</b></div>
+      <div class="metric"><small>Profit</small><b>${(o.profit || 0).toFixed(2)}</b></div>`;
+    const curve = d.curve || [];
+    $("tracker-curve").innerHTML = `<h2>Profit curve</h2><div class="muted">${curve.length ? curve.map((v) => v.toFixed(1)).join(" → ") : "No graded bets yet."}</div>`;
+    $("tracker-diag").innerHTML = [
+      table("By league", d.by_league),
+      table("By sportsbook", d.by_book),
+      table("By odds band", d.by_odds_band),
+      table("By time before start", d.by_time_before_start),
+      table("By stake size", d.by_stake),
+    ].join("");
+  } catch (err) {
+    $("tracker-diag").innerHTML = `<div class="card muted">Tracker unavailable.</div>`;
+  }
+}
+
+async function loadMoves() {
+  try {
+    const data = await getJSON("/api/snapshots");
+    $("move-list").innerHTML = (data.series || []).map((s) => {
+      const pts = (s.points || []).map((p) => `${p.point ?? "—"} / ${fmtOdds(p.best_price)}`).join(" → ");
+      const steam = (s.steam_marks || []).map((m) => m.reason).join("; ");
+      return `<article class="card"><b>${s.selection} ${s.side} ${s.market}</b><div class="muted">${pts}</div><div>${s.steam ? "Steam: " + steam : "No steam marked"}</div></article>`;
+    }).join("") || `<div class="muted">${data.note || "No snapshots."}</div>`;
+  } catch (err) {
+    $("move-list").innerHTML = `<div class="muted">Snapshots unavailable.</div>`;
+  }
+}
+
+async function postJSON(url, body) {
+  return getJSON(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+document.querySelectorAll(".tabs button").forEach((btn) => btn.onclick = () => show(btn.dataset.view));
+["ex-sport", "ex-sort", "ex-gap", "ex-q", "ex-score"].forEach((id) => $(id).addEventListener("input", loadExplore));
+$("live-sport").onchange = loadLive;
+$("slip-build").onclick = buildSlip;
+$("bn-go").onclick = async () => {
+  const data = await postJSON("/api/tools/bonus", { bonus_amount: +$("bn-amt").value, bonus_odds: +$("bn-odds").value, hedge_odds: +$("bn-hedge").value });
+  const best = data.best || data;
+  $("bn-out").textContent = best && best.conversion_pct != null
+    ? `Hedge $${best.hedge_stake.toFixed(2)} · locked $${best.locked_profit.toFixed(2)} · conversion ${best.conversion_pct.toFixed(1)}%`
+    : "Need valid bonus and hedge odds.";
+};
+$("pb-go").onclick = async () => {
+  const data = await postJSON("/api/tools/boost", { fair_prob: +$("pb-fair").value, base_odds: +$("pb-odds").value, boost_pct: +$("pb-boost").value, bankroll: +$("pb-bank").value });
+  const boost = data.boost || data;
+  $("pb-out").textContent = boost && boost.ev_pct != null
+    ? `Boosted ${fmtOdds(boost.boosted_odds)} · EV ${boost.ev_pct.toFixed(1)}% · Kelly stake ${boost.kelly_stake == null ? "—" : "$" + boost.kelly_stake.toFixed(2)}`
+    : "Need a fair chance and base odds.";
+};
+$("nv-go").onclick = async () => {
+  const data = await postJSON("/api/tools/novig", { price_a: +$("nv-a").value, price_b: +$("nv-b").value });
+  $("nv-out").textContent = data.odds_a ? `Fair ${fmtOdds(data.odds_a)} / ${fmtOdds(data.odds_b)}` : (data.error || "Need two prices.");
+};
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+let deferredPrompt = null;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  deferredPrompt = e;
+  $("install-btn").hidden = false;
+});
+$("install-btn").onclick = async () => {
+  if (!deferredPrompt) return;
+  deferredPrompt.prompt();
+  deferredPrompt = null;
+  $("install-btn").hidden = true;
+};
+
+show("explore");
