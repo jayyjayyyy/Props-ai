@@ -55,7 +55,7 @@ BOARD_WINDOWS = ("L5", "L10", "L15", "L30", "Season", "H2H")
 LEAGUES = ("All", "NBA", "NHL", "NFL", "MLB")
 ODDS_CHIPS = ("Any", "Favored", "Near even", "Plus money")
 GRADE_FILTERS = ("Any", "A+", "A or better", "B or better", "C or better")
-SORTS = ("Hit rate", "Matchup grade", "Sim edge", "Best EV", "Line")
+SORTS = ("Hit rate", "BetScore", "Matchup grade", "Sim edge", "Best EV", "Line")
 VENUES = ("All", "Home", "Away")
 RESTS = ("All", "0D", "1D", "2D", "3D+")
 # One-tap Explore chips. Keys are filter_board flags; labels are the chips.
@@ -64,6 +64,7 @@ QUICK_FILTERS = (
     ("confirmed", "Confirmed goalies / lineups"),
     ("kalshi_ev", "+EV Kalshi"),
     ("positive_ev", "Positive EV"),
+    ("discrepancy", "Discrepancies / +EV"),
 )
 _FIVE_GATES = ("Lineup", "Price", "Matchup", "Situation", "Risk")
 
@@ -170,6 +171,9 @@ def games_of(row):
                 "mate_off": bool(g.get("mate_off")),
                 "mate": str(g.get("mate") or row.get("teammate") or ""),
                 "season": season,
+                "id": str(g.get("id") or ""),
+                "minutes": _num(g.get("minutes")),
+                "mates": dict(g.get("mates") or {}) if isinstance(g.get("mates"), dict) else {},
             })
         if out:
             return out
@@ -195,6 +199,9 @@ def games_of(row):
                 "mate_off": False,
                 "mate": "",
                 "season": None,
+                "id": "",
+                "minutes": None,
+                "mates": {},
             })
     return out
 
@@ -542,7 +549,18 @@ def prepare(row, window="L10"):
         "ev": _num(row.get("ev")),
         "line": _num(row.get("point")),
         "window": window,
+        "bet_score": _bet_score_of(row, hit, graded["score"], window),
     }
+
+
+def _bet_score_of(row, hit, matchup_score, window):
+    import prop_lab
+    games = games_of(row)
+    l5 = board_hit(row, "L5", line=row.get("point"))
+    l10 = hit if window == "L10" else board_hit(row, "L10", line=row.get("point"))
+    got = prop_lab.bet_score(row, hit_l5=l5, hit_l10=l10, matchup_score=matchup_score,
+                             games=games, line=row.get("point"))
+    return got.get("score")
 
 
 def passes_five_gates(row):
@@ -697,7 +715,7 @@ def peer_compare_html(peers):
 def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
                  odds="Any", query="", favorites_only=False, names=None, sort="Hit rate",
                  venue="All", rest="All", five_gate=False, confirmed=False,
-                 kalshi_ev=False, positive_ev=False):
+                 kalshi_ev=False, positive_ev=False, discrepancy=False):
     """Return prepared cards that pass the board filters, best match first.
 
     five_gate, confirmed, and kalshi_ev are the one-tap chips: all five gates
@@ -773,9 +791,15 @@ def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
         # This filter is a price screen, not a replacement for the 5 gates.
         if positive_ev and (_num(row.get("ev")) is None or _num(row.get("ev")) <= 0):
             continue
+        if discrepancy:
+            import prop_lab
+            if not prop_lab.has_discrepancy_or_ev(row):
+                continue
         card["starred"] = who.strip().lower() in names
         out.append(card)
     def key(card):
+        if sort == "BetScore":
+            return (card.get("bet_score") if card.get("bet_score") is not None else -1, card["score"])
         if sort == "Matchup grade":
             return (card["score"], card["hit"]["rate"] or -1)
         if sort == "Sim edge":
@@ -1670,7 +1694,8 @@ def card_html(card):
     return (
         f'<article class="pm-card pm-row">'
         f'<div class="body"><div class="name">{esc(t["who"])}{star}'
-        f'<span class="badge {grade_class(grade)}" title="Matchup grade">{esc(grade)}</span></div>'
+        f'<span class="badge {grade_class(grade)}" title="Matchup grade">{esc(grade)}</span>'
+        f'{_betscore_badge(card)}</div>'
         f'<div class="pick"><span class="side">{esc(t["side"])}</span> <b>{esc(t["line"])}</b> {esc(t["market"])}</div>'
         f'<div class="sub" title="{esc(_matchup(row))}">{esc(_short_matchup(row))}</div></div>'
         f'<div class="price"><b class="odds">{esc(t["odds"])}</b><span class="book">{esc(t["book"])}</span>'
@@ -1678,9 +1703,19 @@ def card_html(card):
         f'{_card_ring(card)}'
         f'<div class="foot">{gate_segs_html(row)}<span class="note {tone}">{esc(note)}</span>'
         f'<span class="form">{dots_html(ten_marks(row))}<b>{esc(t["hits"])}</b> {esc(t["window"])}</span></div>'
-        f'<div class="tags">{pills_html(row)}{_kalshi_pill(card)}</div>'
+        f'<div class="tags">{pills_html(row)}{_kalshi_pill(card)}{_gap_badge(row)}</div>'
         f'</article>'
     )
+
+
+def _betscore_badge(card):
+    import prop_lab
+    return prop_lab.betscore_badge_html((card or {}).get("bet_score"), compact=True)
+
+
+def _gap_badge(row):
+    import prop_lab
+    return prop_lab.discrepancy_badge_html(prop_lab.discrepancy_info(row))
 
 
 def _row_flagged(row):
@@ -1798,7 +1833,8 @@ def hero_html(card):
     return (
         f'<article class="pm-card pm-hero"><div class="top">'
         f'<span>{label}</span>'
-        f'<span class="badge {grade_class(card["grade"])}" title="Matchup grade">{esc(card["grade"])}</span></div>'
+        f'<span class="badge {grade_class(card["grade"])}" title="Matchup grade">{esc(card["grade"])}</span>'
+        f'{_betscore_badge(card)}</div>'
         f'{_teams_html(row, middle)}{pills_html(row)}'
         f'<div class="bet">{_card_ring(card, 76)}<div class="box"><div><b>{esc(t["side"])} {esc(t["line"])}</b>'
         f'<small>{esc(t["market"])}</small></div><div class="r"><b class="odds">{esc(t["odds"])}</b>'
@@ -2222,7 +2258,7 @@ def gates_html(row):
     )
 
 
-def research_head(row, line, window_hit, grade=None):
+def research_head(row, line, window_hit, grade=None, bet_score=None, accuracy_html=""):
     badge, tone = status_badge(row)
     rate = window_hit or {}
     who = _player(row)
@@ -2233,8 +2269,11 @@ def research_head(row, line, window_hit, grade=None):
     pct = "" if not rate.get("n") else f"{rate['rate'] * 100:.0f}%"
     avg = rate.get("avg")
     proj = _projection(row)
+    import prop_lab
+    score_html = prop_lab.betscore_badge_html(bet_score, compact=False)
     big = "" if not grade else (
         f'<div class="badge {grade_class(grade)}" title="Matchup grade">{esc(grade)}</div>')
+    big = f'{big}{score_html}'
     posted = same_line(line, row.get("point"))
     odds = fmt_odds(row.get("price")) or str(row.get("best odds") or "")
     tiles = [("Hit rate", hit, ""), ("Clears", pct, ""),
@@ -2245,10 +2284,11 @@ def research_head(row, line, window_hit, grade=None):
                   (book_name(row.get("book")) or "Price", odds, "gold")]
     return (
         f'<section class="pm-card pm-hero pm-rhead"><header><i class="face">{esc(initials)}</i>'
-        f'<div class="t"><h2>{esc(who)}</h2><div class="sub">{esc(sub)}</div></div>{big}</header>'
+        f'<div class="t"><h2>{esc(who)}</h2><div class="sub">{esc(sub)}</div></div>'
+        f'<div class="pm-rhead-scores">{big}</div></header>'
         f'<div class="pm-line-read"><b>{esc(str(row.get("side") or "Over"))} {esc(fmt_line(line))}</b>'
         f' {esc(row.get("market") or "")}<span class="badge sm {tone}">{esc(badge)}</span></div>'
-        f'{pills_html(row)}{stat_tiles(tiles)}</section>'
+        f'{accuracy_html}{pills_html(row)}{stat_tiles(tiles)}</section>'
     )
 
 
@@ -2865,16 +2905,20 @@ def _build_games(rng, n, mean, sd, h2h, mate, mate_boost):
         if mate_off:
             mu += mate_boost
         val = max(0, int(round(rng.gauss(mu, sd))))
+        minutes = 28 + (i % 9) + (2 if home else 0) - (4 if rest == 0 else 0)
         games.append({
+            "id": f"g{i}",
             "opp": h2h if h2h_game else rng.choice(_OPP["NBA"]),
             "value": val,
             "home": home,
             "rest": rest,
-            "date": (start + timedelta(days=i * 2)).strftime("%-m/%-d"),
+            "date": (start + timedelta(days=i * 2)).strftime("%Y-%m-%d"),
             "h2h": h2h_game,
             "mate_off": mate_off,
             "mate": mate,
             "season": 2025 if i < 4 else 2026,
+            "minutes": minutes,
+            "mates": {mate: (not mate_off)} if mate else {},
         })
     return games
 
@@ -2946,9 +2990,14 @@ def _spec_row(spec, games):
         "gates": gates,
         "book_lines": [
             {"book": "FanDuel", "line": line, "price": price, "fair": prob - 2, "sharp": False},
+            {"book": "DraftKings", "line": spec.get("dk_line", line), "price": spec.get("dk_price", price - 5 if price < 0 else price - 10),
+             "fair": prob - 3, "sharp": False},
             {"book": "Underdog", "line": spec.get("ud_line", line), "price": spec.get("ud_price", price),
              "fair": prob - 3, "sharp": False},
         ],
+        "prices": {"FanDuel": price, "DraftKings": spec.get("dk_price", price - 5 if price < 0 else price - 10)},
+        "agreement": "High" if not spec.get("cold") else "Low",
+        "spread_pp": 2.0 if not spec.get("cold") else 7.5,
         "form": {"opp": spec["opp"], "venue_lbl": "Home" if spec.get("home", True) else "Away"},
         "alerts": spec.get("alerts") or "",
         "verdict": "PLAY" if ev >= 2.5 and hits >= 6 and not spec.get("cold") else "NO",
@@ -2963,13 +3012,31 @@ def sample_slate():
              away_team="New York Knicks", home=True, event="pm-bos-nyk", market="Points",
              line=27.5, price=-115, prob=61, sim=63.4, model=62.0, def_rank=24, rest=2,
              exp_min=36, mate="Jaylen Brown", mean=30.4, sd=5.5, kalshi=54, median=29.0,
-             p10=19, p90=41, book="FanDuel"),
+             p10=19, p90=41, book="FanDuel", dk_line=28.5, dk_price=-105),
         dict(sport="NBA", player="Jayson Tatum", team="Boston Celtics", abbr="BOS", opp="NYK",
              game="New York Knicks @ Boston Celtics", home_team="Boston Celtics",
              away_team="New York Knicks", home=True, event="pm-bos-nyk", market="Rebounds",
              line=8.5, price=-125, prob=58, sim=57.0, model=56.0, def_rank=18, rest=2,
              exp_min=36, mate="Jaylen Brown", mean=8.8, sd=2.4, kalshi=57, median=9,
              p10=5, p90=13, book="DraftKings"),
+        dict(sport="NBA", player="Jaylen Brown", team="Boston Celtics", abbr="BOS", opp="NYK",
+             game="New York Knicks @ Boston Celtics", home_team="Boston Celtics",
+             away_team="New York Knicks", home=True, event="pm-bos-nyk", market="Points",
+             line=22.5, price=-110, prob=55, sim=56.0, model=55.0, def_rank=24, rest=2,
+             exp_min=34, mate="Jayson Tatum", mean=23.4, sd=5.0, kalshi=52, median=23,
+             p10=14, p90=33, book="FanDuel"),
+        dict(sport="NBA", player="Jaylen Brown", team="Boston Celtics", abbr="BOS", opp="NYK",
+             game="New York Knicks @ Boston Celtics", home_team="Boston Celtics",
+             away_team="New York Knicks", home=True, event="pm-bos-nyk", market="Rebounds",
+             line=5.5, price=-120, prob=54, sim=53.0, model=54.0, def_rank=18, rest=2,
+             exp_min=34, mate="Jayson Tatum", mean=5.8, sd=1.8, kalshi=51, median=6,
+             p10=3, p90=9, book="DraftKings"),
+        dict(sport="NBA", player="Jaylen Brown", team="Boston Celtics", abbr="BOS", opp="NYK",
+             game="New York Knicks @ Boston Celtics", home_team="Boston Celtics",
+             away_team="New York Knicks", home=True, event="pm-bos-nyk", market="Assists",
+             line=3.5, price=-105, prob=52, sim=51.0, model=52.0, def_rank=16, rest=2,
+             exp_min=34, mate="Jayson Tatum", mean=3.6, sd=1.4, kalshi=50, median=4,
+             p10=1, p90=6, book="FanDuel"),
         dict(sport="NBA", player="Nikola Jokic", team="Denver Nuggets", abbr="DEN", opp="LAL",
              game="Los Angeles Lakers @ Denver Nuggets", home_team="Denver Nuggets",
              away_team="Los Angeles Lakers", home=True, event="pm-lal-den", market="Rebounds",
@@ -3700,7 +3767,7 @@ GLASS_CSS = """
 .pm-hero .pm-kx-pill {align-self: flex-start;} .pm-hero .pm-pills {margin: 0;}
 .pm-hero .chk {display: flex; justify-content: space-between; font-size: 14px; font-weight: 600; margin-bottom: -6px;}
 .pm-hero .chk b {color: #D3F76E;}
-.pm-rhead header {display: flex; align-items: center; gap: 12px; border: 0; padding: 0; margin: 0;}
+.pm-rhead header {display: flex; align-items: center; gap: 12px; border: 0; padding: 0; margin: 0; flex-wrap: wrap;}
 .pm-rhead .face {margin: 0; width: 64px; height: 64px; font-size: 26px; flex: none;}
 .pm-rhead .t {flex: 1; min-width: 0;}
 .pm-rhead h2 {margin: 0; padding: 0 !important; font-family: "Barlow Condensed", sans-serif !important; font-weight: 800 !important; font-size: 30px !important; line-height: 1 !important; letter-spacing: 0 !important; overflow-wrap: anywhere;}
@@ -3750,6 +3817,50 @@ html body [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([clas
 @media (max-width: 700px) {
   .pm-rhead h2 {font-size: 28px !important;}
   .pm-chart {padding: 12px 10px;}
+}
+.pm-betscore {display: inline-flex; align-items: baseline; gap: 4px; margin-left: 6px;
+  padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(148,178,224,.28);
+  background: rgba(7,11,20,.45); vertical-align: middle; flex: none; white-space: nowrap;}
+.pm-betscore small {font-size: 9px; letter-spacing: .04em; text-transform: uppercase; color: #9BAAC2;}
+.pm-betscore b {font-size: 13px; color: #F4F8FF;}
+.pm-betscore.large {padding: 6px 10px; margin-left: 0; width: auto; height: auto;}
+.pm-betscore.large b {font-size: 20px;}
+.pm-betscore.compact {width: auto; height: auto;}
+.pm-rhead-scores {display: flex; align-items: center; gap: 6px; flex: none;}
+.pm-betscore.hot {border-color: #10E8A0;} .pm-betscore.hot b {color: #10E8A0;}
+.pm-betscore.mid {border-color: #FFD166;} .pm-betscore.mid b {color: #FFD166;}
+.pm-betscore.cold b {color: #9BAAC2;}
+.pm-acc-pill {display: inline-block; margin: 8px 0 0; padding: 4px 10px; border-radius: 999px;
+  font-size: 12px; border: 1px solid rgba(148,178,224,.28); color: #C5D2E6;}
+.pm-acc-pill.ok {border-color: #10E8A0; color: #10E8A0;}
+.pm-acc-pill.wait {border-color: #FFD166; color: #FFD166;}
+.pm-gap-pill {display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 999px;
+  font-size: 11px; color: #FFD166; border: 1px solid rgba(255,209,102,.45);}
+.pm-shop-fair {color: #9BAAC2; font-size: 12px; margin: 0 0 8px;}
+.pm-shop-head, .pm-shop-row {display: grid; grid-template-columns: minmax(0,1.4fr) 64px 48px 52px 52px auto;
+  gap: 6px; align-items: center; font-size: 12px; padding: 6px 0; border-bottom: 1px solid rgba(148,178,224,.12);}
+.pm-shop-head {color: #9BAAC2; text-transform: uppercase; letter-spacing: .04em; font-size: 10px;}
+.pm-shop-row.best b {color: #10E8A0;} .pm-shop-row em {color: #10E8A0; font-style: normal; font-size: 10px;}
+.pm-shop-row .up {color: #10E8A0;} .pm-shop-row .down {color: #FF4D6A;}
+.pm-corr-row {display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 8px 0;
+  border-bottom: 1px solid rgba(148,178,224,.16); font-size: 13px;}
+.pm-corr-row em {margin-left: auto; color: #FFD166; font-style: normal;}
+.pm-payout {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 8px 0;}
+.pm-payout div {background: rgba(7,11,20,.45); border-radius: 12px; padding: 8px 10px;}
+.pm-payout small {display: block; color: #9BAAC2; font-size: 11px;}
+.pm-payout b {color: #F4F8FF; font-size: 16px;}
+.pm-livebar {margin: 6px 0 10px;} .pm-livebar .lab {font-size: 12px; color: #C5D2E6; margin-bottom: 4px;}
+.pm-livebar .bar {height: 8px; border-radius: 99px; background: rgba(7,11,20,.6); overflow: hidden;}
+.pm-livebar .bar i {display: block; height: 100%; background: linear-gradient(90deg, #38D5F0, #10E8A0);}
+.pm-split-read {font-size: 13px; color: #F4F8FF; margin: 4px 0 8px;}
+@media (max-width: 480px) {
+  .pm-shop-head, .pm-shop-row {grid-template-columns: minmax(0,1.2fr) 58px 44px 48px 46px;}
+  .pm-shop-row em {display: none;}
+  .pm-rhead header {align-items: flex-start;}
+  .pm-rhead-scores {width: 100%; justify-content: flex-start; padding-left: 76px;}
+}
+html body [data-testid="stMain"] .st-key-pm_chips [data-testid="stButtonGroup"] > div {
+  flex-wrap: wrap !important; overflow-x: visible !important;
 }
 @media (max-width: 359px) {
   .pm-card.pm-row {grid-template-columns: minmax(0, 1fr) auto; } .pm-row .pm-ring {display: none;}

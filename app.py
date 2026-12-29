@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "scoreboard", "slip", "ui_guard", "ui_auth", "ui_board", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery", "streaks"))
+freshen.freshen(("teams", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "scoreboard", "slip", "ui_guard", "ui_auth", "ui_board", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "prop_lab", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery", "streaks"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, place_bet, my_bets,
@@ -136,6 +136,7 @@ import appearance  # noqa: E402
 import demo_board  # noqa: E402
 import ui_propsmadness as pm_ui  # noqa: E402
 import prop_slider  # noqa: E402
+import prop_lab  # noqa: E402
 import diamond_finder  # noqa: E402
 import role_shift  # noqa: E402
 import engine_intelligence  # noqa: E402
@@ -2118,6 +2119,7 @@ def parlay_tab(rows, n_games):
     c2, c3 = button_row("parlay_auto")
     c2.button("⚡ Best value", on_click=auto_parlay, args=(rows, n, "ev"), width="stretch")
     c3.button("🛡️ Safest", on_click=auto_parlay, args=(rows, n, "prob"), width="stretch")
+    _smart_parlay_builder(rows)
     leg_map = ui_guard.parlay_legs(st.session_state.get("parlay"))
     st.session_state["parlay"] = leg_map
     legs = list(leg_map.values())
@@ -2162,6 +2164,7 @@ def parlay_tab(rows, n_games):
             ev = detail["ev"] if detail["ev"] is not None else prob * dec - 1
             st.metric(f"Best price ({book})", american(dec))
             st.metric("$10 pays", f"${10 * dec:,.2f}")
+            _parlay_stake_calculator(legs, dec)
             st.metric("Edge", f"{ev:+.1%}", help="Push-correct expected profit per unit: "
                       "pushes refund that leg instead of paying the full payout. "
                       "Positive = good price.")
@@ -2222,6 +2225,54 @@ def parlay_tab(rows, n_games):
                + (f"; push-correct edge {detail['ev']:+.1%}" if book and detail["ev"] is not None else "")
                + ("; includes same-game legs" if same_game else ""))
     parlay_chat_section(legs, summary)
+
+
+def _smart_parlay_builder(rows):
+    """Quick Build: 2-8 legs by BetScore / EV in Standard, SGP, or SGPx mode."""
+    with st.expander("Quick Build", expanded=False):
+        st.caption("Fills the slip from tonight's board using BetScore, then EV. "
+                   "Standard keeps one leg per game. SGP stays in one game. SGPx mixes both.")
+        n = st.slider("Quick Build legs", 2, 8, 3, key="qb_legs")
+        ui_guard.repair_choice_state(st.session_state, "qb_mode", list(prop_lab.PARLAY_MODES), "Standard")
+        mode = st.segmented_control("Mode", list(prop_lab.PARLAY_MODES), key="qb_mode",
+                                    required=True) or "Standard"
+        if st.button("Build slip", key="qb_go", type="primary", width="stretch"):
+            scores = {}
+            prepared = []
+            for row in ui_guard.dict_rows(rows):
+                card = pm_ui.prepare(row, window="L10")
+                row = dict(row)
+                row["bet_score"] = card.get("bet_score")
+                prepared.append(row)
+                scores[prop_lab._row_score_key(row)] = card.get("bet_score")
+            chosen = prop_lab.generate_parlay(prepared, n=n, mode=mode, scores=scores)
+            if not chosen:
+                st.warning("The board didn't have enough priced props for that build.")
+            else:
+                st.session_state["parlay"] = {pk(r): r for r in chosen}
+                st.session_state.pop("poly_combo_result", None)
+                st.rerun()
+
+
+def _parlay_stake_calculator(legs, dec=None):
+    stake = st.number_input("Stake $", min_value=0.0, value=10.0, step=5.0, key="parlay_stake_calc")
+    priced = legs
+    if dec and dec > 1 and legs:
+        # Prefer the slip's combined book price when every leg is offered together.
+        result = prop_lab.parlay_payout(
+            [{"price": None, "best odds": None}] * 0 + list(legs), stake)
+        if result.get("ok"):
+            # Combined book decimal overrides the product of leg prices when known.
+            payout = stake * dec
+            result = {
+                "ok": True, "reason": "", "decimal": dec,
+                "american": american(dec),
+                "breakeven": (1.0 / dec) * 100.0,
+                "payout": payout, "profit": payout - stake, "legs": len(legs),
+            }
+    else:
+        result = prop_lab.parlay_payout(priced, stake)
+    st.markdown(prop_lab.payout_html(result, stake), unsafe_allow_html=True)
 
 
 def _american_int(dec):
@@ -9805,6 +9856,9 @@ _PM_LABELS = {
     "pm_r_window": "Window", "pm_venue": "Home / away", "pm_rest": "Rest",
     "pm_venue_filter": "Home / away", "pm_rest_filter": "Rest",
     "pm_mate": "Teammate",
+    "pm_minutes": "Minutes",
+    "pm_mate_mode": "With / without",
+    "pm_mate_pick": "Teammate",
 }
 
 
@@ -10189,7 +10243,8 @@ def _pm_board(rows, sample, fav_only=False, back="board"):
     quick = _pm_quick()
     cards = pm_ui.filter_board(
         rows, five_gate=quick["five_gate"], confirmed=quick["confirmed"],
-        kalshi_ev=quick["kalshi_ev"], positive_ev=quick["positive_ev"], **filt)
+        kalshi_ev=quick["kalshi_ev"], positive_ev=quick["positive_ev"],
+        discrepancy=quick.get("discrepancy"), **filt)
     _pm_lineup_bar([c["row"] for c in cards], sample, "explore")
     _pm_parlay_bar()
     if cards:
@@ -10574,6 +10629,116 @@ def _prop_line_slider(dist_for, book_for, key_prefix, default_label="Points", sp
         unsafe_allow_html=True)
 
 
+def _pm_accuracy_rows():
+    """Graded props_outcomes for the historical accuracy pill. Cached 10 min."""
+    if DEMO or not SB_ON:
+        return []
+
+    def fetch():
+        try:
+            return core._paged("props_outcomes", {
+                "select": "sport,market,side,result",
+                "result": "in.(win,loss)",
+                "order": "commence_time.desc,pick_key.asc",
+            }, cap=4000, window=True) or []
+        except Exception as exc:
+            try:
+                core.log_fail("app.pm_accuracy", exc)
+            except Exception:
+                pass
+            return []
+    return _session_memo(("pm_accuracy",), 600, fetch)
+
+
+def _pm_espn_path(sport):
+    return (SPORTS.get(sport) or (None, None))[1]
+
+
+def _pm_athlete_id(row, name=None):
+    sport = row.get("sport") if isinstance(row, dict) else None
+    espn = _pm_espn_path(sport)
+    ctx = row.get("ctx") if isinstance(row, dict) and isinstance(row.get("ctx"), dict) else {}
+    who = name or (row.get("selection") if isinstance(row, dict) else "")
+    if not espn or not ctx or not who:
+        return None, espn
+    try:
+        ix = core.player_index(espn, ctx)
+        hit = ix.get(core.pkey(who))
+        return (hit[0] if hit else None), espn
+    except Exception:
+        return None, espn
+
+
+def _pm_season_log(row, name=None):
+    aid, espn = _pm_athlete_id(row, name)
+    if not aid or not espn:
+        return []
+    try:
+        import model as _model
+        log = _model.season_log(espn, aid)
+        if log:
+            return log
+    except Exception:
+        pass
+    try:
+        return core.gamelog(espn, aid) or []
+    except Exception:
+        return []
+
+
+def _pm_enrich_research_row(row, rows, sample):
+    """Attach a full stored game log (minutes, rest, teammate flags) for research.
+
+    Sample slates already carry pm_games. Live boards keep last-10 pairs, so
+    research loads the cached ESPN/season log and degrades to those pairs.
+    """
+    row = dict(row) if isinstance(row, dict) else {}
+    existing = pm_ui.games_of(row)
+    rich = any(g.get("home") is not None or g.get("minutes") is not None for g in existing)
+    if sample or rich:
+        games = existing
+    else:
+        log = _pm_season_log(row)
+        games = prop_lab.logs_to_pm_games(
+            log, row.get("market"), core.stat_value, opp_abbr=pm_ui._opp_abbr(row)
+        ) if log else existing
+    mates = prop_lab.roster_teammates(rows, row)
+    if not sample and mates and games:
+        logs = {}
+        for mate in mates[:12]:
+            got = _pm_season_log(row, mate["name"])
+            if got:
+                logs[mate["name"]] = got
+        if logs:
+            games = prop_lab.attach_teammate_flags(games, logs)
+    row["pm_games"] = games
+    row["_pm_mates"] = mates
+    return row
+
+
+def _pm_mate_market_rows(rows, row):
+    """Teammate Points/Rebounds/Assists (or sport keys) with posted lines."""
+    keys = prop_lab.KEY_MARKETS.get(row.get("sport"), ("Points", "Rebounds", "Assists"))
+    me = str(row.get("selection") or "").strip().lower()
+    team = str(row.get("team") or row.get("abbr") or "").strip().lower()
+    out = []
+    for other in rows or []:
+        if not isinstance(other, dict) or other.get("event_id") != row.get("event_id"):
+            continue
+        who = str(other.get("selection") or "").strip()
+        if not who or who.lower() == me:
+            continue
+        other_team = str(other.get("team") or other.get("abbr") or "").strip().lower()
+        if team and other_team and other_team != team:
+            continue
+        if other.get("market") not in keys:
+            continue
+        if str(other.get("side") or "Over") not in ("Over", "Yes"):
+            continue
+        out.append(other)
+    return out
+
+
 def _pm_research(rows, row, sample, back=None):
     _pm_styles()
     back = back or st.session_state.get("pm_origin") or "board"
@@ -10614,6 +10779,7 @@ def _pm_research(rows, row, sample, back=None):
             chosen = pm_ui.find_row(rows, ids[labels.index(pick)])
             if chosen:
                 row = chosen
+    row = _pm_enrich_research_row(row, rows, sample)
     ui_guard.repair_slider_state(st.session_state, "pm_line_off", -8.0, 8.0, 0.0, 0.5)
     base = pm_ui._num(row.get("point")) or 0.0
     shown_off = pm_ui._num(st.session_state.get("pm_line_off")) or 0.0
@@ -10637,23 +10803,41 @@ def _pm_research(rows, row, sample, back=None):
         window = _pm_choice("pm_r_window", pm_ui.WINDOWS, "L10") or "L10"
         chart_slot = st.container()
         games_all = pm_ui.games_of(row)
-        rich = any(g.get("home") is not None for g in games_all)
+        rich = any(g.get("home") is not None or g.get("minutes") is not None
+                   or g.get("mates") for g in games_all)
         venue, rest, mate, h2h = "All", "All", "All", False
-        if rich:
-            with st.expander("Home / away, rest and teammate splits", expanded=False):
+        mate_name, mate_mode, minutes = "", "All", "All"
+        mates = row.get("_pm_mates") or prop_lab.roster_teammates(rows, row)
+        if rich or mates:
+            with st.expander("Situational splits", expanded=True):
                 venue = _pm_choice("pm_venue", pm_ui.VENUES, "All") or "All"
-                rest = _pm_choice("pm_rest", pm_ui.RESTS, "All") or "All"
+                rest = _pm_choice("pm_rest", prop_lab.RESEARCH_RESTS, "All") or "All"
+                floors = prop_lab.minutes_floors_for(row.get("sport"))
+                if prop_lab.sample_minutes_floor_ok(games_all):
+                    minutes = _pm_choice("pm_minutes", floors, "All") or "All"
                 ui_guard.repair_bool_state(st.session_state, "pm_h2h", False)
                 h2h = st.toggle("Head-to-head vs opponent", key="pm_h2h")
-                if any(g.get("mate") for g in games_all):
+                if mates:
+                    labels_m = ["All"] + [
+                        (f"{m['name']} (OUT)" if m.get("out") else m["name"]) for m in mates]
+                    ui_guard.repair_choice_state(st.session_state, "pm_mate_pick", labels_m, "All")
+                    pick_m = st.selectbox("Teammate", labels_m, key="pm_mate_pick")
+                    if pick_m and pick_m != "All":
+                        mate_name = pick_m.replace(" (OUT)", "")
+                        mate_mode = _pm_choice("pm_mate_mode", ("All", "With", "Without"), "Without") or "Without"
+                elif any(g.get("mate") for g in games_all):
                     mate = _pm_choice("pm_mate", ("All", "On", "Off"), "All") or "All"
+                    mate_name = str(games_all[0].get("mate") or "")
+                    mate_mode = {"On": "With", "Off": "Without"}.get(mate, "All")
         else:
-            st.caption("Home, rest, and teammate splits show up when the saved log has them. "
+            st.caption("Home, rest, minutes, and teammate splits show up when the saved log has them. "
                        "The chart still uses every result on the card.")
     opp = pm_ui._opp_abbr(row)
-    picked = pm_ui.filter_games(games_all, window=window, venue=venue, h2h=h2h,
-                                rest=rest, mate=mate, opp=opp)
-    splits = venue != "All" or rest != "All" or mate != "All" or (bool(h2h) and window != "H2H")
+    picked = prop_lab.filter_research_games(
+        games_all, window=window, venue=venue, rest=rest, minutes=minutes,
+        teammate=mate_name, teammate_mode=mate_mode, h2h=h2h, opp=opp)
+    splits = (venue != "All" or rest != "All" or minutes != "All"
+              or (mate_name and mate_mode != "All") or (bool(h2h) and window != "H2H"))
     summary = pm_ui.window_summary(row, picked, line, window, row.get("side"), splits=splits)
     scratch = dict(row)
     scratch["pm_games"] = picked
@@ -10677,7 +10861,18 @@ def _pm_research(rows, row, sample, back=None):
     elif not posted:
         note = "Run the 100k sim to price this adjusted line."
     sim_p = pm_ui.as_percent(sim.get("prob")) if compare else None
-    head_slot.markdown(pm_ui.research_head(row, line, summary, grade=graded.get("grade")),
+    l5 = pm_ui.board_hit(row, "L5", line=line)
+    l10 = pm_ui.board_hit(row, "L10", line=line)
+    scored = prop_lab.bet_score(row, hit_l5=l5, hit_l10=l10, matchup_score=graded.get("score"),
+                                games=games_all, line=line)
+    acc = prop_lab.market_accuracy(_pm_accuracy_rows(), row.get("sport"), row.get("market"),
+                                   row.get("side"))
+    if sample and (not acc or not acc.get("n")):
+        acc = {"label": "Historical accuracy: sample slate has no graded board history",
+               "rate": None, "small": True, "n": 0}
+    head_slot.markdown(pm_ui.research_head(
+        row, line, summary, grade=graded.get("grade"),
+        bet_score=scored.get("score"), accuracy_html=prop_lab.accuracy_html(acc)),
                        unsafe_allow_html=True)
     who = str(row.get("selection") or "")
     slip_row = dict(row)
@@ -10714,11 +10909,14 @@ def _pm_research(rows, row, sample, back=None):
     with chart_slot:
         st.markdown(pm_ui.chart_html(picked, line, row.get("side"), row.get("market") or ""),
                     unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="pm-split-read">{pm_ui.esc(prop_lab.split_readout(summary, len(picked)))}</div>',
+            unsafe_allow_html=True)
         if splits:
-            # The split controls sit in a closed drawer, so say when one is on.
             on = [x for x in (
-                venue if venue != "All" else "", f"{rest} rest" if rest != "All" else "",
-                f"teammate {mate.lower()}" if mate != "All" else "",
+                venue if venue != "All" else "", rest if rest != "All" else "",
+                f"{minutes} min" if minutes != "All" else "",
+                f"{mate_mode.lower()} {mate_name}" if mate_name and mate_mode != "All" else "",
                 "head-to-head" if h2h else "") if x]
             st.caption(f"Split on: {', '.join(on)}.")
     with st.container(key="pm_deep"):
@@ -10726,6 +10924,13 @@ def _pm_research(rows, row, sample, back=None):
         with price_col:
             st.markdown(pm_ui.prices_html(row, sim_p, compare=compare and posted),
                         unsafe_allow_html=True)
+            other = next((r for r in (sibs or []) if r.get("side") != row.get("side")
+                          and r.get("market") == row.get("market")), None)
+            shop = prop_lab.line_shop_table(row, other)
+            st.markdown(prop_lab.line_shop_html(shop), unsafe_allow_html=True)
+            gap = prop_lab.discrepancy_info(row, other)
+            if gap.get("label"):
+                st.caption(gap["label"])
         with sim_col:
             st.markdown(pm_ui.sim_html(sim, line, note), unsafe_allow_html=True)
             if st.button("Run 100k sim", key=f"pm_run_{hashlib.sha1(cache_key.encode()).hexdigest()[:8]}",
@@ -10760,7 +10965,47 @@ def _pm_research(rows, row, sample, back=None):
         with st.expander("👥 Compare other players in this game", expanded=False):
             st.caption("Same game, market, and side. Each player is shown against their own posted line; these are historical comparisons, not shared-line predictions.")
             st.markdown(pm_ui.peer_compare_html(_peers), unsafe_allow_html=True)
+    _pm_correlated_panel(rows, row, games_all, line, sample)
     _pm_lineup_bar(sibs or [row], sample, "research")
+
+
+def _pm_correlated_panel(rows, row, games_all, line, sample):
+    """Props.cash-style co-hit panel. Hidden when logs cannot support n>=4."""
+    mates = _pm_mate_market_rows(rows, row)
+    packed = []
+    for mate in mates[:18]:
+        games = pm_ui.games_of(mate)
+        if not sample:
+            log = _pm_season_log(row, mate.get("selection"))
+            if log:
+                games = prop_lab.logs_to_pm_games(
+                    log, mate.get("market"), core.stat_value, opp_abbr=pm_ui._opp_abbr(mate))
+        packed.append({
+            "name": mate.get("selection"),
+            "market": mate.get("market"),
+            "line": mate.get("point"),
+            "side": mate.get("side") or "Over",
+            "games": games,
+            "row": mate,
+        })
+    pairs = prop_lab.correlated_teammates(
+        games_all, line, row.get("side"), packed, min_n=prop_lab.CORR_MIN_N)
+    with st.expander("Correlated teammate props", expanded=bool(pairs)):
+        st.caption("When this player clears the active line, how often a teammate's posted "
+                   "Points / Rebounds / Assists (or the sport's key stats) hit in the same games. "
+                   "Pairs need 4+ overlapping games.")
+        st.markdown(prop_lab.correlated_html(pairs[:8]), unsafe_allow_html=True)
+        for i, pair in enumerate(pairs[:8]):
+            mate_row = pair.get("row")
+            if not isinstance(mate_row, dict):
+                continue
+            on_slip, leg_key = _pm_in_slip(mate_row)
+            st.button(
+                ("✓ On slip · " if on_slip else "+ Parlay · ")
+                + f"{pair['name']} {pair['side']} {pair['line']:g} {pair['market']}",
+                key=f"pm_corr_{i}_{hashlib.sha1(str(leg_key).encode()).hexdigest()[:8]}",
+                on_click=_pm_toggle_parlay, args=(leg_key, mate_row),
+                width="stretch")
 
 
 def _pm_tracker(sample):
@@ -10820,6 +11065,32 @@ def _pm_tracker(sample):
     stats = pm_ui.tracker_stats(shown, clv_avg=clv_avg if league == "All" else None)
     st.markdown(pm_ui.tracker_html(stats) + pm_ui.graded_list_html(shown),
                 unsafe_allow_html=True)
+    _pm_tracker_live_bars(shown)
+
+
+def _pm_tracker_live_bars(bets):
+    """Live progress for in-progress tracked props when a box score is available."""
+    open_bets = [b for b in bets or [] if isinstance(b, dict) and not b.get("result")]
+    if not open_bets:
+        return
+    try:
+        now = datetime.now(timezone.utc)
+        pairs = live_scores.bets_live(open_bets, now)
+    except Exception:
+        return
+    live = [(g, p) for g, p in pairs if p and p.get("now") is not None]
+    if not live:
+        return
+    st.markdown("**Live props**")
+    blocks = []
+    for g, p in live:
+        blocks.append(
+            f'<div class="pm-card"><b>{pm_ui.esc(p.get("player"))}</b> '
+            f'{pm_ui.esc(p.get("side"))} {"" if p.get("line") is None else p["line"]}'
+            f'{prop_lab.live_progress_html(p.get("now"), p.get("line"), p.get("side"), p.get("tone"))}'
+            f'<div class="pm-muted">{pm_ui.esc(p.get("status") or "")}</div></div>'
+        )
+    st.markdown("".join(blocks), unsafe_allow_html=True)
 
 
 def _pm_page(which):
@@ -10909,6 +11180,12 @@ def _pm_slip(sample=False):
         f'<div class="sub">{len(legs)} leg{"s" if len(legs) != 1 else ""} on this slip. '
         'Building a Polymarket combo does not place an order.</div></div></div>',
         unsafe_allow_html=True)
+    board = []
+    try:
+        board = _pm_live_rows() if not sample else pm_ui.sample_slate()
+    except Exception:
+        board = pm_ui.sample_slate() if sample else []
+    _smart_parlay_builder(board)
     if not legs:
         st.markdown(pm_ui.empty_html(
             "No legs yet",
@@ -10929,6 +11206,7 @@ def _pm_slip(sample=False):
             unsafe_allow_html=True)
         right.button("✕", key=f"pm_rm_{zlib.crc32(str(key).encode()) & 0xffffffff:x}",
                      on_click=_pm_toggle_parlay, args=(key, leg))
+    _parlay_stake_calculator(legs)
     st.button("Clear parlay", key="pm_clear_slip", on_click=_pm_clear_slip)
     polymarket_combo_panel(legs)
 
@@ -11333,7 +11611,10 @@ def _live_prop_rows(props):
         if p.get("sim") is not None and not p["mine"] and p["pace"] is None:
             extra.append(f"sim {p['sim'] * 100:.0f}%")
         now = "–" if p["now"] is None else f"{p['now']:g}"
-        pct = 0 if (p["now"] is None or not p["line"]) else min(p["now"] / p["line"] * 100, 100)
+        prog = prop_lab.live_progress(p.get("now"), p.get("line"), p.get("side"))
+        pct = 0 if not prog else prog["pct"]
+        if prog:
+            extra.append(f"{prog['pct']:.0f}%")
         out.append(f'<div class="bb-pr t-{p["tone"]}"><div class="p">{_esc(p["player"])}{tag}</div>'
                    f'<div class="n">{now}<span>of {_esc(line)}</span></div>'
                    f'<div class="m">{_esc(" · ".join(sub))}</div>'

@@ -345,7 +345,8 @@ def test_quick_filters_follow_gate_goalie_lineup_and_kalshi_signals():
     assert nba and all(c["row"]["sport"] == "NBA" for c in nba)
     assert all(c["row"]["selection"] != "Connor McDavid" for c in nba)
     labels = [label for _, label in pm.QUICK_FILTERS]
-    assert labels == ["5-Gate plays", "Confirmed goalies / lineups", "+EV Kalshi", "Positive EV"]
+    assert labels == ["5-Gate plays", "Confirmed goalies / lineups", "+EV Kalshi", "Positive EV",
+                      "Discrepancies / +EV"]
 
 
 def test_active_filter_count_ignores_defaults_and_search():
