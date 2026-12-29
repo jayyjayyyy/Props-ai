@@ -31,6 +31,10 @@ Passcode: set `APP_PIN` in the Streamlit secrets, or `APP_LOCK = "off"` to run w
 - `share.py` – shareable pick-card images.
 - `core.py` – the engine: odds, fair prices, ESPN data, the 5 gates, tracking, alerts.
 - `app.py` – the Streamlit app (what the Android app opens).
+- `api/server.py` + `pwa/` – mobile-first PWA and FastAPI JSON/SSE layer. Streamlit stays fully usable beside it.
+- `wave1.py` – bonus-bet conversion, profit-boost EV / Kelly, no-vig fair odds, snapshot line movement, graded-bet diagnostics.
+- `live_pbp.py` – ESPN play-by-play scoring ticker and Kalshi win prices for the Live tab.
+- `scripts/alert_worker.py` – free Kalshi/Polymarket polling, Odds API bursts only in the pre-tip window, ntfy alerts.
 - `jobs/pull.py` + `.github/workflows/pull-odds.yml` – scheduled odds pulls every 30 min
   (8 AM–1 AM ET): opening and pre-game boards for every game, line-movement snapshots,
   push alerts for new PLAY / HIGH % bets, auto-grading.
@@ -44,6 +48,27 @@ Passcode: set `APP_PIN` in the Streamlit secrets, or `APP_LOCK = "off"` to run w
 - `jobs/grade.py` + `.github/workflows/grade-bets.yml` – grading only, every morning at 9 AM and noon ET:
   finished picks, placed bets and saved tickets, plus each finished game's board for learning. No odds
   credits; uses the same `SUPABASE_URL` and `SUPABASE_KEY` secrets.
+
+## PWA + API (optional, beside Streamlit)
+The Streamlit app is unchanged as the main product. The PWA is a faster phone shell over the same boards.
+
+```bash
+pip install -r requirements.txt
+uvicorn api.server:app --host 0.0.0.0 --port 8000
+```
+
+Open http://127.0.0.1:8000. Without `SUPABASE_URL` / `SUPABASE_KEY` the API serves a labeled sample board so the UI still works. Live scores come from ESPN; if that feed is down the Live tab stays empty instead of inventing a score.
+
+Alert worker (free exchange polls all night; The Odds API only from 90 to 60 minutes before tip by default):
+
+```bash
+python3 scripts/alert_worker.py
+# one pass: python3 scripts/alert_worker.py --once
+```
+
+It reuses `NTFY_TOPIC`. `ALERT_WINDOW_START_MIN` / `ALERT_WINDOW_END_MIN` change the burst window.
+
+Wave 1 tools also live in Streamlit under Tools → Promo converter / Line movement, and Tracker / Record show sportsbook, odds-band, time-before-start, and stake diagnostics.
 
 ## Two opinions on every prop
 - **Market** (core.py): sharp-weighted, no-vig fair price across books.

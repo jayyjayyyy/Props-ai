@@ -28,7 +28,7 @@ def compile_all():
     """Syntax-check every module; returns a list of failure labels."""
     failed = []
     patterns = ("*.py", "jobs/*.py", "bsim/*.py", "scripts/*.py",
-                "tools/*.py", "tests/*.py")
+                "tools/*.py", "tests/*.py", "api/*.py")
     for pat in patterns:
         for path in sorted(glob.glob(os.path.join(ROOT, pat))):
             try:

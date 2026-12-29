@@ -6,3 +6,6 @@ google-genai<4
 numpy<3
 pandas<4
 Pillow<14
+fastapi<1
+uvicorn<1
+httpx<1

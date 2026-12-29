@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#070B14">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Better Bets AI</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/static/icon.png">
+  <link rel="stylesheet" href="/pwa/styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="mast">
+      <div>
+        <div class="wm">Better Bets <i>AI</i></div>
+        <div class="sub" id="status-line">Loading board…</div>
+      </div>
+      <button class="ghost" id="install-btn" hidden>Install</button>
+    </header>
+
+    <main>
+      <section id="view-explore" class="view on">
+        <div class="filters">
+          <select id="ex-sport">
+            <option>All</option><option>NBA</option><option>NHL</option><option>NFL</option><option>MLB</option>
+          </select>
+          <select id="ex-sort">
+            <option value="bet_score">BetScore</option>
+            <option value="ev">EV</option>
+            <option value="hit_rate">Hit rate</option>
+            <option value="player">Player</option>
+          </select>
+          <label class="chip"><input type="checkbox" id="ex-gap"> Discrepancy</label>
+        </div>
+        <div class="filters">
+          <input id="ex-q" type="search" placeholder="Player or market">
+          <input id="ex-score" type="number" min="0" max="100" placeholder="Min BetScore">
+        </div>
+        <div id="explore-list" class="stack"></div>
+      </section>
+
+      <section id="view-live" class="view">
+        <div class="filters">
+          <select id="live-sport">
+            <option>NBA</option><option>NHL</option><option>NFL</option><option>MLB</option>
+          </select>
+          <span class="pill" id="live-source">Live</span>
+        </div>
+        <div id="live-list" class="stack"></div>
+      </section>
+
+      <section id="view-slip" class="view">
+        <div class="card">
+          <h2>Smart parlay</h2>
+          <div class="filters">
+            <select id="slip-n"><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select>
+            <select id="slip-mode"><option>Standard</option><option>SGP</option><option>SGPx</option></select>
+            <input id="slip-stake" type="number" min="1" value="10">
+            <button id="slip-build">Quick Build</button>
+          </div>
+          <div id="slip-payout" class="muted"></div>
+          <div id="slip-legs" class="stack"></div>
+          <div id="slip-combo" class="muted"></div>
+        </div>
+      </section>
+
+      <section id="view-tracker" class="view">
+        <div id="tracker-head" class="metrics"></div>
+        <div id="tracker-curve" class="card"></div>
+        <div id="tracker-diag" class="stack"></div>
+      </section>
+
+      <section id="view-tools" class="view">
+        <div class="card">
+          <h2>Bonus bet converter</h2>
+          <div class="filters">
+            <input id="bn-amt" type="number" value="50" placeholder="Bonus $">
+            <input id="bn-odds" type="number" value="150" placeholder="Bonus odds">
+            <input id="bn-hedge" type="number" value="-140" placeholder="Hedge odds">
+            <button id="bn-go">Convert</button>
+          </div>
+          <div id="bn-out" class="muted"></div>
+        </div>
+        <div class="card">
+          <h2>Profit boost EV</h2>
+          <div class="filters">
+            <input id="pb-fair" type="number" value="55" placeholder="Fair %">
+            <input id="pb-odds" type="number" value="-110" placeholder="Base odds">
+            <input id="pb-boost" type="number" value="50" placeholder="Boost %">
+            <input id="pb-bank" type="number" value="1000" placeholder="Bankroll">
+            <button id="pb-go">Price boost</button>
+          </div>
+          <div id="pb-out" class="muted"></div>
+        </div>
+        <div class="card">
+          <h2>No-vig fair odds</h2>
+          <div class="filters">
+            <input id="nv-a" type="number" value="-110" placeholder="Side A">
+            <input id="nv-b" type="number" value="-110" placeholder="Side B">
+            <button id="nv-go">De-vig</button>
+          </div>
+          <div id="nv-out" class="muted"></div>
+        </div>
+        <div class="card">
+          <h2>Line movement</h2>
+          <p class="muted">Saved snapshots only. Public ticket percentages are not stored, so they are not shown.</p>
+          <div id="move-list" class="stack"></div>
+        </div>
+      </section>
+    </main>
+
+    <nav class="tabs">
+      <button data-view="explore" class="on">Explore</button>
+      <button data-view="live">Live</button>
+      <button data-view="slip">Slip</button>
+      <button data-view="tracker">Tracker</button>
+      <button data-view="tools">Tools</button>
+    </nav>
+  </div>
+  <script src="/pwa/app.js"></script>
+</body>
+</html>
