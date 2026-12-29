@@ -531,7 +531,7 @@ DEFAULTS = {"a0": 0.05, "a1": 0.2, "hfa": 0.06, "kShrink": 150, "toiSd": 0.13, "
             "shK": 150, "mw": 0, "oppW": 1, "b2b": 0.04,
             "eng": True, "engPull": 0.65, "engLead": 0.16, "engTrail": 0.06,
             "gkMix": True, "blowToi": 0.04, "prFloor": 0.05, "tierPrior": True, "goalLvl": 0.95, "aOwn": True,
-            "teamLvl": 1.04, "sogLvl": 0.98}
+            "teamLvl": 1.04, "sogLvl": 0.98, "keep_full": False}
 
 
 def _cat(rng, W, mask):
@@ -897,12 +897,13 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
             st = {"hsog": s["hsog"][j], "hg": s["hg"][j], "ha": s["ha"][j], "hpts": s["hpts"][j],
                   "hblk": s["hblk"][j], "hhit": s["hhit"][j], "toi": s["toi"][j]}
             mask = (s.get("played") or [None] * len(s["act"]))[j]
-            if mask is not None and mask.any():
+            if not o.get("keep_full") and mask is not None and mask.any():
                 st = {k: v[mask] for k, v in st.items()}
             stats.append(st)
         s["stats"] = stats
         hsv = s["hsv"]
-        if s.get("goalie_played") is not None and s["goalie_played"].any():
+        if (not o.get("keep_full") and s.get("goalie_played") is not None
+                and s["goalie_played"].any()):
             hsv = hsv[s["goalie_played"]]
         s["gStats"] = {"hsv": hsv}
     # Every full-game market settles on the final score, the shootout winner's goal included

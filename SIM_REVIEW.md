@@ -1514,3 +1514,44 @@ by the morning ESPN job on games from Dec 28 on. One look at 1,000 picks; it pas
 
 A first version of this test measured form against the closing line while betting the opener, which leaks the line move. It
 made "line moved with it" look like +7%. The script now keeps the two apart, and a test checks it.
+
+## Full-roster SGP, ladders, and what-if (Dec 29 2026)
+
+Pricing APIs on top of the shipped full-roster trials. No change to the default
+sim path: `keep_full` is off unless a caller asks for aligned arrays. Dropped
+ideas from earlier rounds (NBA minutes-by-role, blowout-minute stick, pace-
+adjusted opponent rates, power-play tilts, schedule-fatigue splits, officials)
+were not reopened. The 0.80 market blend stays the prior.
+
+**SGP.** `bsim.sgp.price_sgp` counts joints on one game's trial arrays
+(`keep_full=True` so a part-time player's night stays on the same run index).
+A 1-leg ticket equals that leg's single-leg chance. On the synthetic NBA
+roster, teammate points + assists have `corr_multiplier > 1`. On the NFL
+fixture, QB pass yards + WR receiving yards are positively correlated, and
+more so than two WRs sharing targets.
+
+Walk-forward, NBA 2025-26 box scores, sim built from games before each date,
+8 dates 1–8 Mar 2026, 63 games, 700 runs, outs from the box score (same rule
+as `scripts/sim_walkforward.py`). Lines at floor(season average)+0.5.
+
+| Ticket | n | Joint pred | Independent | Actual | Brier joint | Brier independent | Mean corr |
+|---|---|---|---|---|---|---|---|
+| Teammate pts + ast (24+ min) | 124 | 0.266 | 0.249 | 0.258 | 0.1754 | 0.1740 | 1.089 |
+| Same player pts + ast (28+ min) | 122 | 0.286 | 0.255 | 0.262 | 0.1768 | 0.1769 | 1.172 |
+
+The joint is close on the mean (teammate gap −0.008). Independent Brier is a
+thousandth better on the teammate tickets and a tie on the same-player tickets.
+That is not a reason to drop the joint: books already shade SGP prices for
+correlation, and the multiplier is the number a same-game ticket needs. No
+sim coefficient was changed from this slice.
+
+**Ladders.** `bsim.ladders` prices Double-Double / Triple-Double, NFL 100+
+rush/rec, 300+ pass, 2+ TD, Anytime TD, NHL 2+ points, 3+ SOG, Anytime Goal,
+and alt ladders off the same arrays. PTS+REB+AST equals PRA on every trial.
+`P(TD) <= P(DD)` holds. Alt rungs are non-increasing. 1st Basket is not
+priced: the NBA sim has no jump ball or first-possession sequence.
+
+**What-if.** `bsim.whatif.resim` clones the cached context, applies minutes /
+TOI overrides and IN/OUT/Q availability (the existing out map, fill_minutes,
+and starter lift), and takes `market_blend_weight` from 0 to 1 (default 0.80).
+The input dicts are left unchanged.
