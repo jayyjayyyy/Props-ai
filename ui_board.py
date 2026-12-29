@@ -286,7 +286,8 @@ html body .pm-head h2 {margin:0 !important; padding:0 !important; font:800 2.5re
 html body .pm-head h2 * {font:inherit !important;}
 html body .pm-head .sub {font-size:.95rem !important; margin-top:6px !important;}
 /* one sideways row each, so the first prop starts higher on a phone */
-html body [data-testid="stMain"] :is(.st-key-pm_leaguebar,.st-key-pm_chips) [data-testid="stButtonGroup"] > div {display:flex !important; flex-wrap:nowrap !important; gap:6px !important; overflow-x:auto !important; scrollbar-width:none;}
+html body [data-testid="stMain"] .st-key-pm_leaguebar [data-testid="stButtonGroup"] > div {display:flex !important; flex-wrap:nowrap !important; gap:6px !important; overflow-x:auto !important; scrollbar-width:none;}
+html body [data-testid="stMain"] .st-key-pm_chips [data-testid="stButtonGroup"] > div {display:flex !important; flex-wrap:wrap !important; gap:6px !important; overflow:visible !important;}
 html body .st-key-pm_leaguebar [data-testid="stWidgetLabel"] {position:absolute !important; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);}
 
 /* ---- the rest of the list ---- */

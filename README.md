@@ -122,7 +122,10 @@ Optional **Variables**: `PULL_SPORTS` (default `NBA,NHL,NFL,MLB`; add `NCAAB,NCA
 
 ## What else it checks
 - Explore has a **Positive EV** quick filter to isolate props with positive expected value, separately from the stricter five-gate PLAY verdict.
+- Explore cards show a transparent **BetScore (1–100)** built from model chance, EV, L5/L10 hit rate, matchup grade, venue split, and book consensus. Sort Explore by BetScore, or use the **Discrepancies / +EV** chip when books hang different lines or a price is +EV.
 - Player Research can compare other players in the same game, market and side using each player's own posted line and recent hit-rate sample.
+- Player Research adds stackable situational splits (venue, rest, minutes floor, with/without a teammate), a historical accuracy pill from graded `props_outcomes`, a book odds comparison with no-vig fair odds and edge, and correlated teammate props with one-tap + Parlay.
+- Slip & parlay has **Quick Build** (2–8 legs, Standard / SGP / SGPx) and a stake → combined odds / break-even / payout calculator. Live bets and the tracker show a progress bar with current stat vs line and % of the target.
 - Injuries, game info, back-to-backs and news (ESPN), weather at kickoff (Open-Meteo).
 - **Line movement** – opening vs current fair odds and lines (needs Supabase).
 - **Recent form** – each player's last 10 games vs the line (ESPN game logs).
