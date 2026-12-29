@@ -146,3 +146,95 @@ def football_zero(stats, market):
     if stats.get("__played") == "0" or stats.get("__dnp") == "1":
         return None
     return 0.0 if any(not str(k).startswith("__") for k in stats) else None
+
+
+def _settlement_value(v):
+    n = _num(v)
+    if n is None or n < 0:
+        return None
+    if n > 1.5:
+        n = n / 100.0
+    return n if n <= 1 else None
+
+
+def is_kalshi_bet(pick):
+    """True only when the placed/logged bet itself is on Kalshi."""
+    pick = pick if isinstance(pick, dict) else {}
+    book = str(pick.get("book") or "").strip().lower()
+    if book == "kalshi":
+        return True
+    bp = pick.get("book_probs") if isinstance(pick.get("book_probs"), dict) else {}
+    return str(bp.get("book") or "").strip().lower() == "kalshi"
+
+
+def kalshi_pick_ticker(pick):
+    pick = pick if isinstance(pick, dict) else {}
+    bp = pick.get("book_probs") if isinstance(pick.get("book_probs"), dict) else {}
+    return (pick.get("kalshi_ticker") or bp.get("kalshi_ticker")
+            or ((pick.get("kalshi") or {}) if isinstance(pick.get("kalshi"), dict) else {}).get("ticker")
+            or "")
+
+
+def kalshi_settlement_pnl(action, paid, settlement, fee=0.0, contracts=1.0):
+    """P&L per contract from the official Kalshi settlement value.
+
+    YES receives `settlement`; NO receives `1 − settlement`. Cost is the paid
+    price plus fee. None when inputs are unusable.
+    """
+    settle = _settlement_value(settlement)
+    paid = _num(paid)
+    fee = _num(fee) or 0.0
+    contracts = _num(contracts) or 1.0
+    if settle is None or paid is None or not 0 <= paid <= 1 or contracts <= 0:
+        return None
+    action = str(action or "YES").strip().upper()
+    payout = settle if action != "NO" else (1.0 - settle)
+    return payout - paid - (fee / contracts)
+
+
+def kalshi_grade_from_settlement(pick, settlement=None, paid=None, fee=0.0):
+    """(result, actual) from official settlement_value_dollars, or None.
+
+    Binary 0/1 maps to win/loss for the bought side. A fair-price fraction
+    (DNP / never entered) is graded by P&L sign instead of a sportsbook void.
+    """
+    pick = pick if isinstance(pick, dict) else {}
+    settle = _settlement_value(
+        settlement if settlement is not None else pick.get("settlement_value_dollars"))
+    if settle is None:
+        bp = pick.get("book_probs") if isinstance(pick.get("book_probs"), dict) else {}
+        settle = _settlement_value(bp.get("settlement_value_dollars"))
+    if settle is None:
+        k = pick.get("kalshi") if isinstance(pick.get("kalshi"), dict) else {}
+        settle = _settlement_value(k.get("settlement_value_dollars"))
+    if settle is None:
+        return None
+    action = str(pick.get("kalshi_action") or pick.get("action") or "").upper()
+    if action not in ("YES", "NO"):
+        side = str(pick.get("side") or "")
+        action = "NO" if side in ("Under", "No") else "YES"
+        k = pick.get("kalshi") if isinstance(pick.get("kalshi"), dict) else {}
+        if k.get("action") in ("YES", "NO"):
+            action = k["action"]
+    if paid is None:
+        bp = pick.get("book_probs") if isinstance(pick.get("book_probs"), dict) else {}
+        cents = _num(bp.get("kalshi_ask_cents") or pick.get("kalshi_ask_cents"))
+        if cents is not None and 0 < cents < 100:
+            paid = cents / 100.0
+        else:
+            k = pick.get("kalshi") if isinstance(pick.get("kalshi"), dict) else {}
+            paid = _num(k.get("ask"))
+    pnl = kalshi_settlement_pnl(action, paid if paid is not None else 0.5, settle, fee=fee)
+    if settle <= 0.005:
+        result = "loss" if action == "YES" else "win"
+    elif settle >= 0.995:
+        result = "win" if action == "YES" else "loss"
+    elif pnl is None:
+        result = "push"
+    elif pnl > 1e-9:
+        result = "win"
+    elif pnl < -1e-9:
+        result = "loss"
+    else:
+        result = "push"
+    return result, float(settle)

@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "scoreboard", "slip", "ui_guard", "ui_auth", "ui_board", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "prop_lab", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery", "streaks", "wave1", "ui_wave1", "live_pbp"))
+freshen.freshen(("teams", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "scoreboard", "slip", "ui_guard", "ui_auth", "ui_board", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "prop_lab", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery", "streaks", "wave1", "ui_wave1", "live_pbp", "kalshi_scanner"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, place_bet, my_bets,
@@ -10263,6 +10263,36 @@ def _pm_lineup_bar(rows, sample, scope):
             st.markdown(html, unsafe_allow_html=True)
 
 
+def _pm_kalshi_scan(rows, sample):
+    """Show Kalshi ladder flags from quotes already on the slate. Hidden when none."""
+    if sample:
+        quotes = []
+        for r in rows or []:
+            k = r.get("kalshi") if isinstance(r, dict) else None
+            if isinstance(k, dict) and k.get("line") is not None:
+                quotes.append(k)
+    else:
+        quotes = []
+        sports = sorted({str(r.get("sport") or "") for r in rows or [] if isinstance(r, dict)})
+        for sport in sports:
+            if not sport:
+                continue
+            try:
+                quotes.extend(core.kalshi_board(sport) or [])
+            except Exception as exc:
+                try:
+                    core.log_fail("kalshi scan", exc)
+                except Exception:
+                    pass
+    try:
+        import kalshi_scanner
+        html = kalshi_scanner.flags_html(kalshi_scanner.scan_quotes(quotes))
+    except Exception:
+        html = ""
+    if html:
+        st.markdown(html, unsafe_allow_html=True)
+
+
 def _pm_board(rows, sample, fav_only=False, back="board"):
     _pm_styles()
     kicker = "Favorites" if fav_only else "Explore"
@@ -10283,6 +10313,7 @@ def _pm_board(rows, sample, fav_only=False, back="board"):
     _pm_parlay_bar()
     if cards:
         st.markdown(pm_ui.board_summary_html(cards), unsafe_allow_html=True)
+        _pm_kalshi_scan(rows, sample)
     if not cards:
         if not rows:
             title = "No prop data loaded"
@@ -10747,6 +10778,58 @@ def _pm_enrich_research_row(row, rows, sample):
             games = prop_lab.attach_teammate_flags(games, logs)
     row["pm_games"] = games
     row["_pm_mates"] = mates
+    row = _pm_refresh_kalshi_row(row, sample)
+    return row
+
+
+def _pm_refresh_kalshi_row(row, sample):
+    """Live ticker refresh + orderbook walk when a Kalshi card is opened.
+
+    Failures leave the board quote in place. Sample slates skip the network.
+    """
+    row = dict(row) if isinstance(row, dict) else {}
+    quote = row.get("kalshi") if isinstance(row.get("kalshi"), dict) else None
+    if sample or not quote or not quote.get("ticker"):
+        return row
+    ticker = quote.get("ticker")
+    try:
+        import kalshi_client
+        import pricing
+        live = kalshi_client.fetch_market(ticker)
+        if isinstance(live, dict) and (live.get("yes_ask") or live.get("no_ask")):
+            action = str(quote.get("action") or "YES").upper()
+            ask = live.get("yes_ask") if action == "YES" else live.get("no_ask")
+            depth = live.get("yes_depth") if action == "YES" else live.get("no_depth")
+            if ask:
+                refreshed = kalshi_client._order(live, action, ask, depth)
+                refreshed["model_p"] = quote.get("model_p")
+                refreshed["entry"] = kalshi_client.quote_entry_plan(
+                    refreshed, quote.get("model_p"))
+                refreshed["settlement_note"] = kalshi_client.settlement_warning(live, row)
+                refreshed["market_url"] = kalshi_client.market_url(ticker)
+                quote = {**quote, **refreshed, "stale": False}
+        book = kalshi_client.fetch_orderbook(ticker)
+        if book:
+            action = str(quote.get("action") or "YES").upper()
+            levels = kalshi_client.ask_levels_from_book(book, action)
+            stake = 20.0
+            ask = quote.get("ask") or ((quote.get("ask_cents") or 0) / 100.0)
+            contracts = pricing.contracts_for_stake(stake, ask) if ask else 1.0
+            taker_rate, _, _ = pricing.series_fee_rates(
+                quote.get("fee_type"), quote.get("fee_multiplier"))
+            fair = quote.get("model_p")
+            walk = kalshi_client.walk_orderbook(
+                levels, action, contracts, fair, 0.0,
+                lambda price, n: pricing.kalshi_fee(price, n, taker_rate))
+            quote = dict(quote)
+            quote["book"] = book
+            quote["walk"] = walk
+        row["kalshi"] = quote
+    except Exception as exc:
+        try:
+            core.log_fail("research kalshi refresh", exc)
+        except Exception:
+            pass
     return row
 
 
@@ -10771,6 +10854,42 @@ def _pm_mate_market_rows(rows, row):
             continue
         out.append(other)
     return out
+
+
+def _pm_open_kalshi(row):
+    """Copy ticker/side/ask and open Kalshi. Safe no-op when the row has no contract."""
+    quote = row.get("kalshi") if isinstance(row, dict) else None
+    if not isinstance(quote, dict) or not quote.get("ticker"):
+        return
+    ticker = str(quote.get("ticker"))
+    action = str(quote.get("action") or "YES")
+    cents = quote.get("ask_cents")
+    text = f"{ticker} {action} {cents}¢" if cents is not None else f"{ticker} {action}"
+    try:
+        import kalshi_client
+        url = quote.get("market_url") or kalshi_client.market_url(
+            ticker, quote.get("event_ticker"))
+    except Exception:
+        url = "https://kalshi.com/markets"
+    cols = st.columns([1, 1])
+    if cols[0].button("Open in Kalshi", key=f"pm_kx_open_{ticker}", width="stretch"):
+        st.session_state["pm_kx_clip"] = text
+        try:
+            st.components.v1.html(
+                f"""<script>
+                const text = {text!r};
+                const url = {url!r};
+                if (navigator.clipboard) navigator.clipboard.writeText(text);
+                if (window.BBA && window.BBA.kalshi) window.BBA.kalshi(text, url);
+                else window.open(url, "_blank");
+                </script>""",
+                height=0,
+            )
+        except Exception:
+            pass
+        st.caption(f"Copied {text}. Opening Kalshi…")
+    cols[1].markdown(f'<a href="{pm_ui.esc(url)}" target="_blank" rel="noopener">Kalshi market</a>',
+                     unsafe_allow_html=True)
 
 
 def _pm_research(rows, row, sample, back=None):
@@ -10958,6 +11077,7 @@ def _pm_research(rows, row, sample, back=None):
         with price_col:
             st.markdown(pm_ui.prices_html(row, sim_p, compare=compare and posted),
                         unsafe_allow_html=True)
+            _pm_open_kalshi(row)
             other = next((r for r in (sibs or []) if r.get("side") != row.get("side")
                           and r.get("market") == row.get("market")), None)
             shop = prop_lab.line_shop_table(row, other)
