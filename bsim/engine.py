@@ -324,6 +324,8 @@ def prop_checks(sport, rows, home_name, away_name, n=FIRST_RUNS, deep=DEEP_RUNS,
                        starters=starters, benched=benched), rows)
     close = [r for r in priced if close_call(r["rsim"]["prob"] / 100, r.get("price"))]
     if close and deep > n:
+        # The game was played again anyway, so every prop reads off it: pricing only the close
+        # calls left one player's ladder split between two different sets of runs.
         price(run(sport, D, g, L, n=deep, out=line_out, goalie=goalie,
-                  starters=starters, benched=benched), close)
+                  starters=starters, benched=benched), rows)
     return len(priced)

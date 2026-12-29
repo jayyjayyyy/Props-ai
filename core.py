@@ -5710,7 +5710,7 @@ def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_status
     returning the rows read so far, for callers where half the rows would give a wrong answer.
     window: the caller wants only the newest `cap` rows, so reaching it is normal, not a failure.
     slim: applied to each page as it arrives, so the full-size rows are never all held at once."""
-    out = []
+    out, seen_ids = [], set()
     # Keyset paging for the graded-rows order: each page starts after the
     # last row of the one before, instead of making the database sort and
     # skip every earlier row. On props_outcomes (25k rows, Dec 20 2026) a
@@ -5750,7 +5750,6 @@ def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_status
         read += len(got)
         if slim is not None:
             got = slim(got)
-        seen_ids = {r.get("id") for r in out if isinstance(r, dict)}
         for r in got:
             # Offset paging under concurrent inserts shifts rows across
             # page boundaries; the same id twice would double-count.
@@ -6445,8 +6444,11 @@ def learn(force=False):
         # being priced to finish. New ones wait for the lock (see _pricing).
         with _PRICING:
             _PRICING.wait_for(lambda: _PRICING_N[0] == 0, timeout=180)
+        _t = time.time()
         n = _learn_impl()
         done = time.time()
+        if in_scheduled_job():
+            print(f"learned from graded rows in {done - _t:.0f}s", flush=True)
         _LEARN_MEMO.update(t=done, n=n, fp=fp, fit_t=done)
         return n
 
@@ -6502,7 +6504,10 @@ def _learn_impl():
         LEARN_REPORT["sim_cal"] = sim_cal.load_from_setting(setting)
     except Exception as _exc:
         log_fail("sim_cal load", _exc)
+    _t = time.time()
     done = graded = _graded_picks()
+    if in_scheduled_job():
+        print(f"read {len(graded)} graded rows in {time.time() - _t:.0f}s", flush=True)
     # Post-tip boards must never train production parameters.
     done = [p for p in done
             if not pricing.post_tip(p.get("board_pulled_at"), p.get("commence_time"))]

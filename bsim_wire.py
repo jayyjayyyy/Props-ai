@@ -15,7 +15,7 @@ from collections import OrderedDict
 TRIAL_CAP = 2
 UI_RUNS = 4000
 DEMO_RUNS = 1200
-DEFAULT_BLEND = 0.80
+DEFAULT_BLEND = 0.80      # what-if slider's start; None asks the engine for its learned weight
 
 _TRIALS = OrderedDict()
 _TEST_CONTEXT = {}
@@ -478,14 +478,17 @@ def ensure_trials(row, rows=None, demo=False, n=None, seed=7, out=None,
         else:
             return {"ok": False, "reason": "This player isn't on the sim roster yet.", "R": None,
                     "source": source, "D": D, "g": g}
+    runs = int(n if n is not None else (DEMO_RUNS if source == "demo" or demo else UI_RUNS))
+    # The lines and run count are part of the game that was played: without them a moved total, or
+    # a first call that had no total, kept handing back the old trials.
+    lines = ",".join(f"{k}={v}" for k, v in sorted((L or {}).items()))
     sig = lineup_signature(out=out, starters=starters, benched=benched,
-                           extra=f"{source}:{blend if blend is not None else DEFAULT_BLEND}")
+                           extra=f"{source}:{blend}:{runs}:{seed}:{lines}")
     key = cache_key(sport, g.get("id") or game_id_of(row), sig)
     cached = _lru_get(key)
     if isinstance(cached, dict) and cached.get("R") is not None:
         return dict(cached, hit=True)
-    runs = int(n if n is not None else (DEMO_RUNS if source == "demo" or demo else UI_RUNS))
-    mkt = DEFAULT_BLEND if blend is None else float(blend)
+    mkt = None if blend is None else float(blend)
     try:
         from bsim.sgp import run_trials
         R = run_trials(sport, D, g, L=L, n=runs, seed=seed, mkt=mkt, out=out,
@@ -500,6 +503,7 @@ def ensure_trials(row, rows=None, demo=False, n=None, seed=7, out=None,
 
 
 def _asks_from_rows(rows, player, sport):
+    """{stat: {line: YES ask}}. An Under's quote buys NO, so it isn't a price for the rung."""
     asks = {}
     for row in rows or []:
         if not isinstance(row, dict):
@@ -507,14 +511,34 @@ def _asks_from_rows(rows, player, sport):
         if player_of(row).lower() != str(player or "").lower():
             continue
         cents = _row_ask_cents(row)
-        if cents is None:
+        if cents is None or not _is_over(row):
             continue
         stat = stat_of(row)
         line = _num(row.get("point"))
         if stat and line is not None:
             asks.setdefault(stat, {})[line] = cents / 100.0
-            asks[line] = cents / 100.0
     return asks
+
+
+def _is_over(row):
+    return _text((row or {}).get("side") or "Over", 8).lower() in ("over", "yes")
+
+
+def _shipped_prob(row):
+    """The chance on this bet's card (0-1), or None."""
+    try:
+        import pricing
+        p = pricing.canonical_prob(row)
+    except Exception:
+        return None
+    return p if p is not None and 0 < p < 1 else None
+
+
+def _anchored(p, sim_at_line, shipped_over):
+    """A rung's chance moved by however far the card's chance sits from the sim's at the posted
+    line, in log-odds. On 16,061 graded alt lines this beat the sim alone (SIM_REVIEW.md)."""
+    lo = lambda x: math.log(min(0.995, max(0.005, x)) / (1 - min(0.995, max(0.005, x))))
+    return 1 / (1 + math.exp(-(lo(p) + lo(shipped_over) - lo(sim_at_line))))
 
 
 def ladder_table(row, rows=None, demo=False, packed=None):
@@ -539,10 +563,11 @@ def ladder_table(row, rows=None, demo=False, packed=None):
     posted_stat = stat_of(row)
     posted_ask = _row_ask_cents(row)
 
-    def add_rung(label, kind, fair_p, ask_cents, line=None, stat=None):
+    def add_rung(label, kind, fair_p, ask_cents, line=None, stat=None, side=None):
         fair = _fair_cents(fair_p)
         yes_p = _num(fair_p) or 0.0
-        side = "YES" if yes_p >= 0.5 else "NO"
+        # A quote is a price for one side only: judge that side, not whichever is likelier.
+        side = side or ("YES" if yes_p >= 0.5 else "NO")
         side_p = yes_p if side == "YES" else 1.0 - yes_p
         side_fair = _fair_cents(side_p)
         ask, all_in = all_in_cents(ask_cents) if ask_cents is not None else (None, None)
@@ -551,8 +576,6 @@ def ladder_table(row, rows=None, demo=False, packed=None):
         edge = None
         if all_in is not None and side_fair is not None:
             edge = side_fair - all_in
-        elif side_fair is not None:
-            edge = side_fair - 50.0
         out_rows.append({
             "label": label, "kind": kind, "line": line, "stat": stat,
             "side": side, "fair_p": yes_p, "fair_cents": fair,
@@ -570,7 +593,19 @@ def ladder_table(row, rows=None, demo=False, packed=None):
     focus_stat = posted_stat if posted_stat in ladders_map else next(iter(ladders_map), None)
     lad = ladders_map.get(focus_stat) if focus_stat else None
     if isinstance(lad, dict):
-        for rung in lad.get("rungs") or []:
+        rungs = [dict(r) for r in lad.get("rungs") or []]
+        shipped = _shipped_prob(row) if focus_stat == posted_stat and posted_line is not None else None
+        if shipped is not None:
+            try:
+                at = ladders.alt_ladder(R, who, focus_stat, lines=[posted_line], sport=sport)["rungs"][0]
+                over = shipped if _is_over(row) else 1 - shipped
+                if not any(abs(float(r["line"]) - posted_line) < 1e-9 for r in rungs):
+                    rungs = sorted(rungs + [dict(at)], key=lambda r: r["line"])
+                for r in rungs:
+                    r["prob_cal"] = _anchored(r["prob_cal"], at["prob_cal"], over)
+            except Exception:
+                pass
+        for rung in rungs:
             line = rung.get("line")
             ask = None
             if posted_line is not None and line is not None and abs(float(line) - posted_line) < 1e-9:
@@ -579,7 +614,8 @@ def ladder_table(row, rows=None, demo=False, packed=None):
                 # Nearby posted quote is only attached to the matching strike.
                 ask = None
             label = f"{focus_stat} {line:g}+" if line is not None else str(focus_stat)
-            add_rung(label, "alt", rung.get("prob_cal", rung.get("prob")), ask, line=line, stat=focus_stat)
+            add_rung(label, "alt", rung.get("prob_cal", rung.get("prob")), ask, line=line, stat=focus_stat,
+                     side=None if ask is None else "YES" if _is_over(row) else "NO")
     best = None
     alts = [r for r in out_rows if r.get("kind") == "alt"]
     with_ask = [r for r in alts if r.get("ask_cents") is not None and r.get("edge") is not None]
@@ -602,6 +638,30 @@ def ladder_table(row, rows=None, demo=False, packed=None):
         "stat": focus_stat, "source": packed.get("source"), "n": packed.get("n"),
         "board": board,
     }
+
+
+def _team_side(leg):
+    """(side, line) for a moneyline or spread in the sim's terms, or None when the leg's team
+    isn't one of the two. The sim's margin is home minus away, so home -3.5 is margin over 3.5
+    and away +3.5 is margin under 3.5."""
+    home, away = home_away(leg)
+    who = _text(leg.get("side"), 80).lower()
+    names = {"home": True, "away": False}
+    if home:
+        names[home.lower()] = True
+    if away:
+        names[away.lower()] = False
+    if who not in names:
+        who = _text(leg.get("selection"), 80).lower()
+    if who not in names:
+        return None
+    is_home = names[who]
+    if _text(leg.get("market"), 40) == "Moneyline":
+        return ("home" if is_home else "away"), None
+    pt = _num(leg.get("point") if leg.get("point") is not None else leg.get("line"))
+    if pt is None:
+        return None
+    return ("Over", -pt) if is_home else ("Under", pt)
 
 
 def _leg_for_sgp(leg):
@@ -631,14 +691,25 @@ def price_same_game(legs, rows=None, demo=False, n=None, packed=None):
     legs = [lg for lg in (legs or []) if isinstance(lg, dict)]
     if len(legs) < 2:
         return None
-    host = legs[0]
+    host = next((lg for lg in legs if _text(lg.get("market"), 40) not in
+                 ("Game Total", "Spread", "Moneyline", "Team Total")), None)
+    if host is None:
+        return None     # team lines only: sim.joint prices those
     packed = packed or ensure_trials(host, rows=rows or legs, demo=demo, n=n)
     if not packed.get("ok"):
         return None
     parsed = [_leg_for_sgp(lg) for lg in legs]
+    for lg, out in zip(legs, parsed):
+        if out["market"] in ("Moneyline", "Spread"):
+            got = _team_side(lg)
+            if got is None:
+                return None
+            out["side"], out["line"] = got
+            out["point"] = got[1]
     try:
         from bsim.sgp import price_sgp
-        priced = price_sgp(packed["R"], parsed, sport=packed.get("sport") or sport_of(host))
+        priced = price_sgp(packed["R"], parsed, sport=packed.get("sport") or sport_of(host),
+                           leg_probs=[_shipped_prob(lg) for lg in legs])
     except Exception:
         return None
     if not isinstance(priced, dict) or priced.get("joint_prob") is None:
