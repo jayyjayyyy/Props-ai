@@ -18,7 +18,7 @@ def test_team_cards_lead_with_team():
     body = app[app.index("def card(r, highlight"):app.index("SHOW_COLS")]
     # Team markets lead with the team (card_title; see test_card_title.py).
     assert "name, pick = card_title(r)" in body
-    assert "{gm} · {when}" in body and "{r['game']} · {when}" not in body
+    assert "{_esc(gm)} · {_esc(when)}" in body and "{r['game']} · {when}" not in body
 
 
 def test_short_game_uses_abbreviations():

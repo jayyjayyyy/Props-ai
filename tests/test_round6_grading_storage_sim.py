@@ -102,7 +102,7 @@ def _trim(outcomes_for):
             return [{"event_id": "learned"}, {"event_id": "never_graded"}]
         if method == "GET" and table == "props_outcomes":
             eid = params["event_id"].split(".", 1)[1]
-            return [{"pick_key": "k"}] if eid in outcomes_for else []
+            return [{"pick_key": "k", "market": "Points"}] if eid in outcomes_for else []
         if method == "PATCH":
             patches.append((table, params, json))
             return None

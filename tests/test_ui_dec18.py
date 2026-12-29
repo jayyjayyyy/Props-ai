@@ -32,8 +32,9 @@ def test_parlay_legs_wrap_on_phones_instead_of_cutting_the_pick():
 def test_filter_chips_say_what_they_show():
     app = _src("app.py")
     assert 'VIEW_OPTS = ["All", "🔥 + ✅", "✅ only"]' in app          # stored values unchanged
-    assert 'VIEW_LABEL = {"All": "All bets", "🔥 + ✅": "🔥 60%+ and ✅", "✅ only": "✅ Plays"}' in app
-    assert "format_func=VIEW_LABEL.get" in app
+    assert 'BOARD_VIEW_LABEL = {"All": "All bets", "🔥 + ✅": "🔥 60%+ and ✅", "✅ only": "✅ Plays"}' in app
+    assert "BOARD_VIEW_LABEL.get" in app
+    assert "format_func=VIEW_LABEL.get" in app  # nav chips keep their own labels
 
 
 def test_runner_up_parlays_fold_under_the_best_one():
