@@ -8,6 +8,8 @@ raising, so a feed hiccup shows a message rather than crashing the page.
 Parsing is pure (dict in, dict out) so it is testable offline.
 """
 import math
+import threading
+import time
 from datetime import datetime, timedelta
 
 import requests
@@ -609,22 +611,46 @@ def scorecard(props):
 
 
 _GRADED = set()
+_GRADING = set()
+_GRADE_RETRY_AT = {}
+GRADE_RETRY_S = 45
+_GRADE_LOCK = threading.Lock()
 
 
 def grade_now(event_id):
     """Grade a just-finished game's board in the background, once per process,
-    so its outcomes feed learn() and the sim calibration hours sooner."""
-    if not core.SB_ON or not event_id or event_id in _GRADED:
+    so its outcomes feed learn() and the sim calibration hours sooner.
+
+    A (0, 0) miss — game not final yet, empty box, ESPN hiccup — is not
+    treated as done. Those ids wait out a short cooldown and retry."""
+    if not core.SB_ON or not event_id:
         return False
-    _GRADED.add(event_id)
-    import threading
+    now = time.time()
+    with _GRADE_LOCK:
+        if event_id in _GRADED or event_id in _GRADING:
+            return False
+        retry_at = _GRADE_RETRY_AT.get(event_id)
+        if retry_at is not None and now < retry_at:
+            return False
+        _GRADING.add(event_id)
 
     def work():
         try:
-            core.grade_boards(max_games=1, event_id=event_id)
+            games, _saved = core.grade_boards(max_games=1, event_id=event_id)
+            with _GRADE_LOCK:
+                if games:
+                    _GRADED.add(event_id)
+                    _GRADE_RETRY_AT.pop(event_id, None)
+                else:
+                    # Soft miss: do not pin the id in _GRADED.
+                    _GRADE_RETRY_AT[event_id] = time.time() + GRADE_RETRY_S
         except Exception as exc:
-            _GRADED.discard(event_id)  # retry on a later refresh
+            with _GRADE_LOCK:
+                _GRADE_RETRY_AT[event_id] = time.time() + GRADE_RETRY_S
             core.log_fail("live_scores.grade_now", exc)
+        finally:
+            with _GRADE_LOCK:
+                _GRADING.discard(event_id)
     threading.Thread(target=work, name="live-grade", daemon=True).start()
     return True
 

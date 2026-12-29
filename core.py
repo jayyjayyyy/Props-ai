@@ -2923,6 +2923,13 @@ def grade_boards(max_games=20, event_id=None, min_age_h=4):
                 "board_pulled_at": b.get("pulled_at")})
         if espn_down:
             continue  # nothing saved or marked graded; this board is retried on a later run
+        # ESPN sometimes answers 200 with an empty box. Team markets can still
+        # grade from the score, but player props are skipped. Closing the board
+        # here would stamp graded_at and later trim_graded_boards would drop
+        # the rows before those props were ever scored.
+        box_blank = (_player_props_unscored(_brows, boxes)
+                     and not any(isinstance(row, dict) and row.get("market") not in TEAM_MARKETS
+                                 for row in out))
         try:
             for i in range(0, len(out), 500):
                 try:
@@ -2937,6 +2944,9 @@ def grade_boards(max_games=20, event_id=None, min_age_h=4):
                        json=[{k: v for k, v in row.items() if k not in ("ev", "graded_at")}
                              for row in out[i:i + 500]],
                        prefer="resolution=merge-duplicates,return=minimal")
+            if box_blank:
+                saved += len(out)
+                continue  # leave graded_at unset so a later sweep retries
             sb("PATCH", "props_board", params={"event_id": f"eq.{b['event_id']}"},
                json={"graded_at": datetime.now(timezone.utc).isoformat()})
         except Exception as ex:
@@ -2945,6 +2955,18 @@ def grade_boards(max_games=20, event_id=None, min_age_h=4):
         games += 1
         saved += len(out)
     return games, saved
+
+
+def _player_props_unscored(rows, boxes):
+    """True when the board has player props and ESPN's box score came back empty."""
+    props = [r for r in (rows or []) if isinstance(r, dict) and r.get("market")
+             and r.get("selection") and r.get("side")
+             and r.get("market") not in TEAM_MARKETS]
+    if not props:
+        return False
+    if not boxes:
+        return True
+    return all(not bx for bx in boxes.values())
 
 
 RECHECK_AFTER_H, RECHECK_DAYS, RECHECK_GAMES = 12, 3, 80
@@ -2971,6 +2993,7 @@ def recheck_grades(now=None, max_games=RECHECK_GAMES):
         log_fail("recheck grades", _exc)
         return 0, 0
     games = changed = 0
+    changed_keys = []
     for b in boards if isinstance(boards, list) else []:
         if not isinstance(b, dict) or not b.get("event_id") or b.get("sport") not in SPORTS:
             continue
@@ -2999,9 +3022,20 @@ def recheck_grades(now=None, max_games=RECHECK_GAMES):
                 # Last, so a failure above leaves this row to be found again next run.
                 sb("PATCH", "props_outcomes", params=where, json=body)
                 changed += 1
+                if r.get("pick_key"):
+                    changed_keys.append(r["pick_key"])
             games += 1
         except EspnUnavailable:
             continue  # a later run tries this game again
+        except Exception as _exc:
+            log_fail("recheck grades", _exc)
+    if changed_keys:
+        # Placed bets and tickets were copied from the first grade. A later
+        # ESPN correction must rewrite those too, or Record / bankroll / ticket
+        # PnL stay on the stale winner.
+        try:
+            grade_bets(keys=changed_keys)
+            grade_tickets(keys=changed_keys)
         except Exception as _exc:
             log_fail("recheck grades", _exc)
     return games, changed
@@ -3046,9 +3080,24 @@ def trim_graded_boards(max_boards=200, now=None):
             continue
         try:
             have = sb("GET", "props_outcomes", params={
-                "select": "pick_key", "event_id": f"eq.{eid}", "limit": "1"}) or []
+                "select": "pick_key,market", "event_id": f"eq.{eid}", "limit": "500"}) or []
             if not have:
                 continue  # nothing from this board was learned yet: keep it
+            player_learned = any(isinstance(row, dict) and row.get("market")
+                                 and row.get("market") not in TEAM_MARKETS
+                                 for row in have)
+            if not player_learned:
+                # Team markets can grade from the final score while an empty
+                # box leaves player props unscored. Keep the rows until those
+                # props land in props_outcomes (or the board had none).
+                got = sb("GET", "props_board", params={
+                    "select": "rows", "event_id": f"eq.{eid}", "limit": "1"}) or []
+                rows = unpack_board_rows((got[0] or {}).get("rows")) if got and isinstance(got, list) \
+                    and isinstance(got[0], dict) else []
+                if any(isinstance(r, dict) and r.get("market") and r.get("selection")
+                       and r.get("side") and r.get("market") not in TEAM_MARKETS
+                       for r in (rows if isinstance(rows, list) else [])):
+                    continue
             sb("PATCH", "props_board", params={"event_id": f"eq.{eid}", "graded_at": "not.is.null"},
                json={"rows": None}, prefer="return=minimal")
             trimmed += 1
@@ -8194,15 +8243,28 @@ def _restore_lost_picks(bets):
         return 0
 
 
-def grade_bets():
-    """Copy each finished pick's result onto the bets placed on it."""
+def grade_bets(keys=None):
+    """Copy each finished pick's result onto the bets placed on it.
+
+    keys: optional pick_keys whose results just changed (stat correction).
+    Those bets are rewritten even if they were already graded."""
     if not SB_ON:
         return 0
+    want = sorted({k for k in (keys or []) if isinstance(k, str) and k})
     try:
-        bets = sb("GET", "props_bets", params={"select": "id,pick_key,sport,event_id,game,commence_time,"
-                                                         "market,selection,side,point,price,book",
-                                                "result": "is.null",
-                                                "order": "id.asc", "limit": "500"}) or []
+        if want:
+            bets = []
+            for i in range(0, len(want), 40):
+                chunk = ",".join('"' + k.replace('"', '') + '"' for k in want[i:i + 40])
+                bets.extend(sb("GET", "props_bets", params={
+                    "select": "id,pick_key,sport,event_id,game,commence_time,"
+                              "market,selection,side,point,price,book,result",
+                    "pick_key": f"in.({chunk})", "order": "id.asc", "limit": "500"}) or [])
+        else:
+            bets = sb("GET", "props_bets", params={"select": "id,pick_key,sport,event_id,game,commence_time,"
+                                                             "market,selection,side,point,price,book",
+                                                    "result": "is.null",
+                                                    "order": "id.asc", "limit": "500"}) or []
     except Exception as _exc:
         log_fail("core", _exc)
         return 0
@@ -8230,10 +8292,11 @@ def grade_bets():
         for p in found:
             if p.get("result") in ("win", "loss", "push", "void"):
                 res[p["pick_key"]] = p["result"]  # junk result copied onto bets
-    _restore_lost_picks([b for b in bets if b["pick_key"] in missing])
+    if not want:
+        _restore_lost_picks([b for b in bets if b["pick_key"] in missing])
     n = 0
     for b in bets:
-        if b["pick_key"] in res:
+        if b["pick_key"] in res and b.get("result") != res[b["pick_key"]]:
             try:
                 sb("PATCH", "props_bets", params={"id": f"eq.{b['id']}"},
                    json={"result": res[b["pick_key"]], "graded_at": datetime.now(timezone.utc).isoformat()})
@@ -8384,13 +8447,39 @@ def scoreboard_rows(days=14):
     return got if isinstance(got, list) else []
 
 
-def grade_tickets():
-    """A ticket wins when every graded leg wins (pushes drop out), loses on the first lost leg."""
+def _ticket_outcome(legs, res):
+    """Win/loss/push for a ticket from its legs' pick results, or None if still open."""
+    lr = {l_["pick_key"]: res.get(l_["pick_key"]) for l_ in legs if l_.get("pick_key")}
+    if not lr:
+        return None, lr
+    vals = list(lr.values())
+    # Legs with no pick_key can't be graded here; ignoring them
+    # graded a ticket "win" while an unkeyed leg was still live.
+    unkeyed = any(not l_.get("pick_key") for l_ in legs)
+    if "loss" in vals:
+        return "loss", lr
+    if None in vals or unkeyed:
+        return None, lr
+    if all(v in ("push", "void") for v in vals):
+        return "push", lr
+    if all(v in ("win", "push", "void") for v in vals):
+        return "win", lr
+    return None, lr  # unknown result string: never guess a win
+
+
+def grade_tickets(keys=None):
+    """A ticket wins when every graded leg wins (pushes drop out), loses on the first lost leg.
+
+    keys: optional pick_keys whose results just changed. Matching tickets are
+    re-scored even if they were already graded."""
     if not SB_ON:
         return 0
+    want = {k for k in (keys or []) if isinstance(k, str) and k}
     try:
-        tix = sb("GET", "props_tickets", params={"select": "id,legs", "result": "is.null",
-                                                  "order": "id.asc", "limit": "300"}) or []
+        params = {"select": "id,legs,result", "order": "id.asc", "limit": "300"}
+        if not want:
+            params["result"] = "is.null"
+        tix = sb("GET", "props_tickets", params=params) or []
     except Exception as _exc:
         log_fail("core.grade_tickets", _exc, optional=True)
         return 0
@@ -8403,6 +8492,8 @@ def grade_tickets():
     tix = _uniq_t
     for t in tix:
         t["legs"] = [l_ for l_ in t["legs"] if isinstance(l_, dict)]
+    if want:
+        tix = [t for t in tix if any(l_.get("pick_key") in want for l_ in t["legs"])]
     keys = sorted({l_["pick_key"] for t in tix for l_ in t["legs"] if l_.get("pick_key")})
     res = {}
     for i in range(0, len(keys), 40):
@@ -8417,23 +8508,11 @@ def grade_tickets():
             pass
     n = 0
     for t in tix:
-        lr = {l_["pick_key"]: res.get(l_["pick_key"]) for l_ in t["legs"] if l_.get("pick_key")}
-        if not lr:
+        out, lr = _ticket_outcome(t["legs"], res)
+        if not out:
             continue
-        vals = list(lr.values())
-        # Legs with no pick_key can't be graded here; ignoring them
-        # graded a ticket "win" while an unkeyed leg was still live.
-        unkeyed = any(not l_.get("pick_key") for l_ in t["legs"])
-        if "loss" in vals:
-            out = "loss"
-        elif None in vals or unkeyed:
+        if want and t.get("result") == out:
             continue
-        elif all(v in ("push", "void") for v in vals):
-            out = "push"
-        elif all(v in ("win", "push", "void") for v in vals):
-            out = "win"
-        else:
-            continue  # unknown result string: never guess a win
         try:
             sb("PATCH", "props_tickets", params={"id": f"eq.{t['id']}"},
                json={"result": out, "leg_results": lr, "graded_at": datetime.now(timezone.utc).isoformat()})

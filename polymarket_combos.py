@@ -763,11 +763,23 @@ def submit(legs, markets, creds, post=None):
     return planned
 
 
-def fetch_markets(get=None, timeout=8, page=100, pages=4):
-    """Public sports markets. No API key. Raises on transport errors."""
+MARKET_PAGE_CAP = 800
+
+
+def fetch_markets(get=None, timeout=8, page=100, pages=8, cap=MARKET_PAGE_CAP):
+    """Public sports markets. No API key. Raises on transport errors.
+
+    Pages past the old 200-market ceiling up to `cap`. When the catalog is
+    still full at that cap (or at the last requested page), `truncated` is
+    set so the slip can say some listings may be missing."""
     import requests
     get = get or requests.get
     out = []
+    last_full = False
+    truncated = False
+    page = max(1, int(page or 100))
+    pages = max(1, int(pages or 1))
+    cap = max(1, int(cap or MARKET_PAGE_CAP))
     for page_no in range(pages):
         response = get(
             f"{GATEWAY_BASE}/v1/markets",
@@ -782,11 +794,23 @@ def fetch_markets(get=None, timeout=8, page=100, pages=4):
         data = response.json() if hasattr(response, "json") else {}
         batch = data.get("markets") if isinstance(data, dict) else None
         if not isinstance(batch, list) or not batch:
+            last_full = False
             break
         out.extend(m for m in batch if isinstance(m, dict))
-        if len(batch) < page or len(out) >= 800:
+        last_full = len(batch) >= page
+        if len(out) >= cap:
+            truncated = True
+            out = out[:cap]
             break
+        if not last_full:
+            break
+    else:
+        truncated = last_full
+    fetch_markets.truncated = truncated
     return out
+
+
+fetch_markets.truncated = False
 
 
 def _esc(value):

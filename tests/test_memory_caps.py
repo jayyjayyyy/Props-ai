@@ -75,7 +75,8 @@ def test_app_caches_capped_and_no_duplicate_layer():
     assert "_boards_fetch.clear" not in src
     assert "_record_picks_fetch.clear" not in src
     # session memo + pools caps present
-    assert '("boards", 1)' in src
+    assert '([k for k in board_keys if not _limit_scope(k)], 1)' in src
+    assert '([k for k in board_keys if _limit_scope(k)], 4)' in src
     assert "_pool_key[:1] == (sport,)" in src
 
 

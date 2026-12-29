@@ -1266,7 +1266,7 @@ def card(r, highlight, compact=False, score=None, ticket=False):
     sub = " · ".join(x for x in (f"📈 {r['move']}" if r.get("move") else "",
                                  ui_panels.recent_label(r.get("recent"))) if x)
     good = '<span class="pill p-good">Market backing it</span>' if r.get("move_pp", 0) >= 3 else ""
-    warns = "".join(f'<span class="pill p-warn">{a}</span>'
+    warns = "".join(f'<span class="pill p-warn">{_esc(a)}</span>'
                     for a in (r.get("alerts") or "").split(" · ") if a)
     alt = '<span class="pill p-pr">Alt line</span>' if r.get("alt") else ""
     alt += streak_pill(r)
@@ -1309,7 +1309,7 @@ def card(r, highlight, compact=False, score=None, ticket=False):
     <div class="bt-top"><span class="gm">{_esc(where)}</span>{sample_badge}{pill}</div>
     {score_strip_html(score)}
     <div class="bt-main"><div class="tk-who">{img(r.get('head'), 'hs', r.get('selection')) if player else ''}<div style="min-width:0">
-      <div class="tk-name {fit(name, 16, 21)}">{name}</div><div class="tk-pick">{mk}{pick}</div></div></div>
+      <div class="tk-name {fit(name, 16, 21)}">{_esc(name)}</div><div class="tk-pick">{_esc(mk)}{_esc(pick)}</div></div></div>
       {ui_board.price_html(price, book)}</div>
     {ui_board.rail_html(r['prob'], need)}
     {ui_panels.vs_books_html(r)}{notes}
@@ -1317,13 +1317,13 @@ def card(r, highlight, compact=False, score=None, ticket=False):
     <div class="tk-foot">{top_reason(r)}{alt}{good}{warns}{flag_html}{'' if play else gate_board_html(r)}
     {more}</div></div>""")
     return H(f"""<div class="tk v-{vcls}{sample_cls}{' tc' if tv else ''}" style="{tv}">
-    <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{gm} · {when}</span>{sample_badge}{pill}</div>
+    <div class="tk-head"><span class="gm">{img(r.get('logo'), 'lg')}{_esc(gm)} · {_esc(when)}</span>{sample_badge}{pill}</div>
     {score_strip_html(score)}
     <div class="tk-body">
       <div class="sb rg">{ring(r['prob'], sub="to hit", size=112, big=True)}</div>
       <div>
         <div class="tk-who">{img(r.get('head'), 'hs', r.get('selection')) if player else ''}<div style="min-width:0">
-          <div class="tk-name {fit(name, 16, 21)}">{name}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{mk}{pick}</div></div></div>
+          <div class="tk-name {fit(name, 16, 21)}">{_esc(name)}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{_esc(mk)}{_esc(pick)}</div></div></div>
         {ui_panels.vs_books_html(r)}
         <div class="tk-odds">{ui_panels.price_line(r)}</div>
         {ui_panels.kalshi_line(r)}
@@ -1469,11 +1469,26 @@ def _session_memo(key, ttl, fetch):
             if k != key:
                 memo.pop(k, None)
     # Memory cap (Streamlit Cloud OOM, Dec 16): boards are the biggest
-    # objects in the session. Keep the two most recent sports' boards
-    # and only the latest CLV/ticket fingerprint; expired entries for
-    # the big keys go now instead of lingering until revisited.
-    for kind, keep in (("boards", 1), ("cached_clv", 1),
-                       ("ticket_leg_results", 1)):
+    # objects in the session. Keep the open Tonight sport (scoped by
+    # tonight's game ids) alongside Explore's limit-capped boards, so
+    # switching views doesn't re-download Tonight. Other big keys keep
+    # only the latest fingerprint.
+    def _board_at(k):
+        v = memo.get(k)
+        return ui_guard.finite(v[0], 0) if isinstance(v, (list, tuple)) and v else 0
+
+    def _limit_scope(k):
+        return (isinstance(k, tuple) and len(k) > 2 and isinstance(k[2], tuple)
+                and k[2][:1] == ("limit",))
+
+    board_keys = [k for k in memo if isinstance(k, tuple) and k and k[0] == "boards"]
+    for keys, keep in (
+            ([k for k in board_keys if not _limit_scope(k)], 1),
+            ([k for k in board_keys if _limit_scope(k)], 4)):
+        keys.sort(key=_board_at)
+        for k in keys[:-keep] if len(keys) > keep else []:
+            memo.pop(k, None)
+    for kind, keep in (("cached_clv", 1), ("ticket_leg_results", 1)):
         keys = [k for k in memo if isinstance(k, tuple) and k and k[0] == kind]
         keys.sort(key=lambda k: ui_guard.finite(
             memo[k][0] if isinstance(memo.get(k), (list, tuple)) else None, 0) or 0)
@@ -3803,8 +3818,8 @@ def player_html(name, rs, open_):
             (f'<span class="ch c-pend">⏳ {pend_n}</span>' if pend else "")
     body = "".join(market_block(mk, line, sides, alts) for mk, line, sides, alts in market_rows(rs))
     return H(f"""<details class="pl"{" open" if open_ else ""}><summary>
-      {img(r0.get('head'), 'hs', r0.get('selection') or name) if r0.get('market') not in TEAM_MARKETS else img(r0.get('head'), 'hs')}<div class="pn"><b class="{fit(name, 16, 21)}">{name}</b><div>{img(r0.get('logo'), 'lg')}{r0.get('team', '')}
-      · {top_label}: {top['market']} {top['side']} <span style="color:{level_color(top['prob'])}">{top['prob']:.0f}%</span></div></div>
+      {img(r0.get('head'), 'hs', r0.get('selection') or name) if r0.get('market') not in TEAM_MARKETS else img(r0.get('head'), 'hs')}<div class="pn"><b class="{fit(name, 16, 21)}">{_esc(name)}</b><div>{img(r0.get('logo'), 'lg')}{_esc(r0.get('team', ''))}
+      · {_esc(top_label)}: {_esc(top['market'])} {_esc(top['side'])} <span style="color:{level_color(top['prob'])}">{top['prob']:.0f}%</span></div></div>
       <div class="chs">{chips}</div></summary><div class="plb">{body}</div></details>""")
 
 
@@ -3831,7 +3846,7 @@ def game_header(gv, score=None):
 
 
 VIEW_OPTS = ["All", "🔥 + ✅", "✅ only"]
-VIEW_LABEL = {"All": "All bets", "🔥 + ✅": "🔥 60%+ and ✅", "✅ only": "✅ Plays"}   # what the chips say
+BOARD_VIEW_LABEL = {"All": "All bets", "🔥 + ✅": "🔥 60%+ and ✅", "✅ only": "✅ Plays"}   # what the chips say
 
 
 def filter_player_items(items, search):
@@ -3967,7 +3982,7 @@ def game_view(gv, min_prob):
         "✅ only": count("PLAY"),
     }
     _view_labels = {
-        value: f"{VIEW_LABEL.get(value, value)} · {_view_counts[value]}"
+        value: f"{BOARD_VIEW_LABEL.get(value, value)} · {_view_counts[value]}"
         for value in VIEW_OPTS
     }
     # Markets and player search stay in the collapsed drawer so the first
@@ -6270,7 +6285,7 @@ def leg_card(r):
     r["lean"], r["conviction"] = lean, c
     col = LEAN_COL.get(lean, "#64748b")
     li = lambda xs: "".join(
-        f"<li>{ui_guard.text(x, 500)}</li>"
+        f"<li>{_esc(ui_guard.text(x, 500))}</li>"
         for x in (xs if isinstance(xs, (list, tuple)) else [])
         if ui_guard.text(x, 500))
     body = (f'<div class="gw"><b>🔑 Key factors</b><ul>{li(r.get("factors")) or "<li>None stand out</li>"}</ul></div>'
@@ -6281,16 +6296,17 @@ def leg_card(r):
     r.setdefault("market", "Bet")
     r.setdefault("source", "model")
     r.setdefault("prob", 0)
+    shown_pick = pick[len(r['player/team']):].strip() if pick.startswith(r['player/team']) else pick
     return H(f"""<div class="tk v-{'play' if lean in ('Top play', 'Solid play') else 'no'}">
-      <div class="tk-head"><span class="gm">{r.get('game', '')}</span>
-        <span class="vd" style="background:{col}">{lean} · {c}/10</span></div>
+      <div class="tk-head"><span class="gm">{_esc(r.get('game', ''))}</span>
+        <span class="vd" style="background:{col}">{_esc(lean)} · {c}/10</span></div>
       <div class="tk-body">
       <div class="sb rg">{ring(ui_guard.clamp(r.get('true_prob', r.get('prob')), 0, 100, 0), sub="model only" if r.get('model_only') else "true %", size=104, big=True)}</div>
-      <div><div class="tk-name">{r['player/team']}</div>
-      <div class="tk-pick">{pick[len(r['player/team']):].strip() if pick.startswith(r['player/team']) else pick}</div>
-      <div class="tk-odds"><b>{r['best odds']}</b> · {r['market']}</div>
+      <div><div class="tk-name">{_esc(r['player/team'])}</div>
+      <div class="tk-pick">{_esc(shown_pick)}</div>
+      <div class="tk-odds"><b>{_esc(r['best odds'])}</b> · {_esc(r['market'])}</div>
       <div class="pc-sub">{"Full 5-gate read" if r["source"] == "board" else "Stats model read"}</div></div></div>
-      <div class="tk-foot">{read_strip(r)}{f'<div class="xl">ℹ️ {r["note"]}</div>' if r.get("note") else ""}
+      <div class="tk-foot">{read_strip(r)}{f'<div class="xl">ℹ️ {_esc(r["note"])}</div>' if r.get("note") else ""}
       {body}</div></div>""")
 
 
@@ -6390,7 +6406,7 @@ def analyze_tab(sport):
                 st.markdown(leg_card(r), unsafe_allow_html=True)
             else:
                 unread.append(leg)
-                st.markdown(H(f'<div class="tk"><div class="tk-head"><span class="gm">{leg_label(leg)}</span>'
+                st.markdown(H(f'<div class="tk"><div class="tk-head"><span class="gm">{_esc(leg_label(leg))}</span>'
                               f'<span class="vd" style="background:#64748b">No read</span></div><div class="tk-foot">'
                               f'<div class="xl">Not on a pulled board and the stats model can\'t cover it. '
                               f'Open that game in Tonight, then analyze again.</div></div></div>'), unsafe_allow_html=True)
@@ -6431,7 +6447,7 @@ def analyze_tab(sport):
           <div><div class="tk-name">Whole ticket</div>
           <div class="pc-sub">Implied {imp:.1%} · all hit outright {prob:.1%}{" (legs move together)" if abs(prob - indep) > .005 else ""}{f" · {detail['p_no_loss']:.1%} no loss (pushes refund that leg)" if detail["p_no_loss"] > prob + 0.0005 else ""}{f" · {detail['model_only']} model-only leg(s)" if detail["model_only"] else ""}</div>
           <div class="tk-odds">EV <b style="color:{"#2FD17C" if evu > 0 else "#FF5A5F"}">{evu:+.2f} units</b> per 1 unit{" (approx.)" if detail["approximate"] or detail["push_approx"] else ""}</div>
-          <div class="pc-sub">Weakest leg: {ui_guard.text(min(rows, key=lambda r: r["conviction"]).get("player/team"))}</div></div></div></div>"""),
+          <div class="pc-sub">Weakest leg: {_esc(ui_guard.text(min(rows, key=lambda r: r["conviction"]).get("player/team")))}</div></div></div></div>"""),
                     unsafe_allow_html=True)
     if not stale_inputs:
         save_ticket_ui(ab, rows, legs, unread)
@@ -7668,8 +7684,8 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                                                "tonight's games — tap 🔄 Refresh "
                                                "tonight's board for fresh prices.")
         return
-    last[sport] = now_
-    st.session_state["auto_at"] = last
+    # Stamp auto_at only after the credit check and pull succeed. A
+    # transient credit-check error used to lock Tonight out for 15 minutes.
     # Ages only (no rows): the full boards are fetched below just when
     # nothing needs a pull, to seed Tonight. When something is due they
     # were downloaded and thrown away.
@@ -7734,6 +7750,8 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         st.session_state["auto_msg"] = (sport,
             f"Saved {sport} board ready — fresh pull closer to game time." if far_stale
             else f"All {len(games)} {sport} games already pulled and up to date.")
+        last[sport] = now_
+        st.session_state["auto_at"] = last
         return
     checked = odds_key_status(core.odds_key())
     ok, left = False, None
@@ -7752,6 +7770,8 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     if left < AUTO_FLOOR:
         st.session_state["auto_msg"] = (sport, f"⚠️ Skipped the automatic pull: only {left:,} API credits left "
                                                f"(it stops under {AUTO_FLOOR:,}).")
+        last[sport] = now_
+        st.session_state["auto_at"] = last
         return
     est_each = int(ui_guard.clamp(
         credits_per_game(markets, sharp, exchanges, alts), 1, 100000, 1))
@@ -7764,6 +7784,8 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                                                    f"to stay above {AUTO_FLOOR:,} credits ({left:,} left).")
             due = due[:fit]
             if not due:
+                last[sport] = now_
+                st.session_state["auto_at"] = last
                 return
     done, failed = 0, 0
     _tp = ui_guard.repair_bool_state(st.session_state, "team_props", True)
@@ -7815,6 +7837,9 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
     spent = f" · ~{est_each * done} credits" if done else ""
     st.session_state["auto_msg"] = (sport, f"Pulled {done} of {len(due)} {sport} games when you opened the app "
                                            f"({datetime.now(LOCAL_TZ):%-I:%M %p}){spent}.")
+    if done:
+        last[sport] = now_
+        st.session_state["auto_at"] = last
 
 
 # ---------- 🎲 Sim: Betting Sim's full-roster simulator, Flex picks, and totals & moneyline ----------
@@ -10078,7 +10103,10 @@ def _poly_markets():
         return hit[1], hit[2]
     err = ""
     try:
-        markets = polymarket_combos.fetch_markets(timeout=5, pages=2)
+        markets = polymarket_combos.fetch_markets(timeout=5, pages=8)
+        if getattr(polymarket_combos.fetch_markets, "truncated", False):
+            err = ("Showing the first 800 Polymarket sports markets; "
+                   "some listings may be missing.")
     except Exception as exc:
         markets = []
         err = ("Polymarket US market list didn't load, so every leg is marked "
