@@ -1555,3 +1555,64 @@ priced: the NBA sim has no jump ball or first-possession sequence.
 TOI overrides and IN/OUT/Q availability (the existing out map, fill_minutes,
 and starter lift), and takes `market_blend_weight` from 0 to 1 (default 0.80).
 The input dicts are left unchanged.
+
+## Live re-sim, NFL weather holdout, and futures (Dec 29 2026)
+
+Dropped ideas from earlier rounds were not reopened: NBA referee crews,
+MLB wind / bullpen workload, and road / travel / timezone schedule fatigue
+stay off. No UI files were touched.
+
+**Live / halftime re-sim.** `bsim.live.resim` starts from the live score,
+period and clock, the live box, NBA foul trouble, and in-game outs, then
+draws the remaining portion of the game. Counting stats only go up. A
+player already over the line prices at 1.0. A game with 0:00 left returns
+the realized result. A large halftime lead raises live win probability and
+cuts starter remaining minutes. Live ML / spread / total and player props
+return fair American, decimal, and Kalshi cents, plus optional Kalshi
+ask+fee edge. Inputs are not mutated. Historical NBA/NFL/NHL box files in
+the repo have no period or play-by-play split, so the check is the
+monotonicity and sanity tests in `tests/test_bsim_live_futures_weather.py`,
+not a walk-forward on stored halftime scores.
+
+**NFL weather (default sim unchanged).** nflverse `games.csv` already has
+`roof`, `temp`, and `wind`. It has no precipitation; rain and snow stay on
+the live Open-Meteo path. `nfl.weather_fx` was already in the default NFL
+sim (scoring and passing multipliers, plus a pass-rate tilt). Walk-forward
+on weeks 4+ of each season, each prediction from that season's earlier
+weeks only. Baseline is a trailing team / opponent blend. Weather applies
+the shipped `weather_fx` multipliers. Brier is P(over floor(baseline)+0.5).
+
+Team markets, all games:
+
+| Holdout | n | Pass Brier / CRPS | Rush Brier / CRPS | Points Brier / CRPS |
+|---|---|---|---|---|
+| 2024 | 448 | 0.25008 / 40.230 → **0.24847 / 40.063** | 0.25004 / 26.965 → 0.25012 / 26.960 | 0.24988 / 5.382 → **0.24848 / 5.370** |
+| 2025 | 448 | 0.24997 / 38.832 → **0.24736 / 38.480** | 0.25004 / 27.408 → 0.25073 / 27.468 | 0.24922 / 5.328 → 0.24928 / 5.322 |
+| 2026 | 382 | 0.24989 / 40.559 → 0.25009 / 40.577 | 0.25006 / 26.526 → 0.25006 / 26.525 | 0.24954 / 5.349 → 0.24965 / 5.350 |
+
+Player props:
+
+| Holdout | QB pass Brier / CRPS | WR/TE rec Brier / CRPS | RB rush Brier / CRPS |
+|---|---|---|---|
+| 2024 | 0.24993 / 46.010 → **0.24821 / 45.880** (n=464) | 0.25004 / 18.294 → 0.25020 / 18.310 (n=1,391) | 0.25017 / 19.978 → 0.25028 / 19.995 (n=576) |
+| 2025 | 0.25016 / 46.748 → **0.24680 / 46.279** (n=463) | 0.24992 / 18.141 → **0.24940 / 18.134** (n=1,354) | 0.24983 / 20.167 → 0.25059 / 20.207 (n=593) |
+| 2026 | 0.25009 / 44.624 → 0.25029 / 44.643 (n=386) | 0.25004 / 18.873 → 0.25009 / 18.876 (n=1,139) | 0.25006 / 19.688 → 0.25005 / 19.688 (n=497) |
+
+High wind (15+ mph) cut outdoor passing in 2024–25 and the pass adjustment
+helped those games (2025 QB pass Brier 0.25012 → 0.19822, n=41). Rushing
+did not improve. 2026 `games.csv` has wind/temp on only 45 of 239 played
+games, so that season cannot confirm the earlier holdouts. The strict bar
+was a clear beat on held-out weeks across the markets the sim prices.
+Passing improved; rushing got worse; 2025 points Brier ticked the wrong
+way; 2026 is a tie. **No new weather script was wired in. The default NFL
+sim is unchanged**, including the weather_fx path that was already there.
+
+**Futures.** `bsim.futures.simulate` runs 10,000 rest-of-season trials for
+NBA, NHL, NFL, and MLB from current standings, the remaining schedule, and
+bsim team ratings. Each team gets a wins (NHL: points) distribution
+(mean, p10/p50/p90), playoff probability, division / conference seed odds,
+and title probability from a seeded bracket. Win-total over/under uses the
+same trial counts, with Kalshi cents and optional ask+fee edge. Seeds are
+deterministic. Playoff probabilities sum to the league playoff count and
+title probabilities sum to 1. Clinched and eliminated clubs are forced to
+1 and 0. 10,000 trials finish in a few seconds.

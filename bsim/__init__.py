@@ -9,4 +9,6 @@ Full-roster pricing APIs for the UI (do not use sim.joint for these):
   bsim.sgp.price_sgp / price_game_sgp     — multi-leg SGP joints and correlation
   bsim.ladders.player_board / alt_ladder  — milestones and alt ladders, same trials
   bsim.whatif.resim                       — minutes, availability, market-blend overrides
+  bsim.live.resim                         — live / halftime remaining-game re-sim
+  bsim.futures.simulate                   — rest-of-season wins, playoffs, titles
 """
