@@ -6,7 +6,7 @@ import requests
 import zlib
 import streamlit as st
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 
 st.set_page_config(page_title="Better Bets AI", layout="wide",
@@ -79,7 +79,7 @@ import freshen  # noqa: E402
 # a helper: Streamlit keeps the old module in memory after a deploy, so
 # `from logutil import redact` ahead of this line crashed the whole app when redact was
 # added to the already-loaded logutil (PR #93).
-if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "judge", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "role_shift", "role_shift_shadow", "engine_intelligence", "price_first", "bg_refresh", "names", "game_rules", "board_pack", "bettingpros", "system_builder"),
+if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "judge", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "role_shift", "role_shift_shadow", "engine_intelligence", "price_first", "pull_progress", "bg_refresh", "names", "game_rules", "board_pack", "bettingpros", "system_builder"),
                    changed_only=True):
     core.LOADED_AT = 0  # core copies names out of these (pack_board_rows, fmt_odds, ...): rebind them
 try:
@@ -143,6 +143,7 @@ import role_shift  # noqa: E402
 import engine_intelligence  # noqa: E402
 import price_first  # noqa: E402
 import bg_refresh  # noqa: E402
+import pull_progress  # noqa: E402
 import value_discovery  # noqa: E402
 import polymarket_combos  # noqa: E402
 import prop_chat  # noqa: E402
@@ -4519,7 +4520,7 @@ def credits_per_game(markets, sharp, exchanges, alts):
     return n * regions
 
 
-def _pull_games_parallel(jobs, on_done=None, workers=2):
+def _pull_games_parallel(jobs, on_done=None, workers=2, on_tick=None):
     """Run per-game pulls concurrently (network + sim bound), results in
     job order as (gv, None) / (None, exception). Games are independent:
     shared caches are lock-guarded, learn() is memoized under its lock,
@@ -4527,9 +4528,10 @@ def _pull_games_parallel(jobs, on_done=None, workers=2):
     the whole slate before this runs, so parallelism cannot overspend
     beyond the estimate they already approved. Sequential pulls made a
     9-game NBA slate wait on 9 full odds+context+sim pipelines in a row.
-    on_done(done_count, label) fires on the calling thread for progress."""
+    on_done(done_count, label) fires on the calling thread for progress.
+    on_tick() fires there about once a second while games are still running."""
     results = [None] * len(jobs)
-    if len(jobs) <= 1:
+    if len(jobs) <= 1 and on_tick is None:
         for i, (label, fn) in enumerate(jobs):
             try:
                 results[i] = (fn(), None)
@@ -4540,16 +4542,50 @@ def _pull_games_parallel(jobs, on_done=None, workers=2):
         return results
     with ThreadPoolExecutor(min(workers, len(jobs))) as ex:
         futs = {ex.submit(fn): i for i, (_label, fn) in enumerate(jobs)}
-        done = 0
-        for fut in as_completed(futs):
-            i = futs[fut]
+        done, open_ = 0, set(futs)
+        while open_:
+            ended, open_ = wait(open_, timeout=1 if on_tick else None, return_when=FIRST_COMPLETED)
+            for fut in ended:
+                i = futs[fut]
+                try:
+                    results[i] = (fut.result(), None)
+                except Exception as e:
+                    results[i] = (None, e)
+                done += 1
+                if on_done:
+                    on_done(done, jobs[i][0])
+            if on_tick:
+                on_tick()
+    return results
+
+
+def pull_watched(games, run, title, slots=None, workers=2):
+    """Pull `games` with run(game) while a live meter shows each one's progress.
+    Returns _pull_games_parallel's results, in order. The meter clears when it ends."""
+    track = pull_progress.Tracker([(g["id"], pull_progress.short_name(g)) for g in games], workers)
+    head, rows = slots or (st.empty(), st.empty())
+
+    def job(g):
+        def go():
+            track.begin(g["id"])
             try:
-                results[i] = (fut.result(), None)
-            except Exception as e:
-                results[i] = (None, e)
-            done += 1
-            if on_done:
-                on_done(done, jobs[i][0])
+                with pull_progress.watching(track, g["id"]):
+                    gv = run(g)
+            except Exception:
+                track.end(g["id"], pull_progress.FAILED)
+                raise
+            track.end(g["id"])
+            return gv
+        return pull_progress.short_name(g), go
+
+    def draw():
+        snap = track.snapshot()
+        head.markdown(pull_progress.html(snap, title), unsafe_allow_html=True)
+        rows.markdown(pull_progress.rows_html(snap), unsafe_allow_html=True)
+    draw()
+    results = _pull_games_parallel([job(g) for g in games], workers=workers, on_tick=draw)
+    head.empty()
+    rows.empty()
     return results
 
 
@@ -4643,6 +4679,20 @@ def bg_refresh_sync():
 _BG_REDRAW = ("🏟️ Tonight", "🧭 Explore", "🎯 Close shots")
 
 
+def _bg_meter_html(sport, snap):
+    if "progress" not in snap:  # started by the version before this one, seconds after an update
+        return ""
+    return pull_progress.html(snap["progress"], f"Refreshing {SPORT_LABEL.get(sport, sport)}")
+
+
+def _bg_rows(sports):
+    for sp in sports:
+        snap = bg_refresh.snapshot(sp)
+        if snap and not snap["finished"] and "progress" in snap:
+            st.markdown(pull_progress.rows_html(
+                snap["progress"], "Keep using the app. This runs in the background."), unsafe_allow_html=True)
+
+
 def _bg_refresh_body(sports, section):
     seen = st.session_state.get("_bg_seen") or {}
     sel = st.session_state.get("game")
@@ -4659,17 +4709,17 @@ def _bg_refresh_body(sports, section):
         if snap["finished"]:
             st.caption(f"🔄 {SPORT_LABEL.get(sp, sp)}: {bg_refresh.result_line(snap)}")
         else:
-            st.progress(snap["ended"] / max(snap["total"], 1),
-                        f"🔄 Refreshing {SPORT_LABEL.get(sp, sp)}: {snap['ended']} of "
-                        f"{snap['total']} games done. Keep using the app.")
+            st.markdown(_bg_meter_html(sp, snap), unsafe_allow_html=True)
 
 
 def bg_refresh_strip(section):
-    """Progress on every page while boards refresh. Only this strip re-runs, not the page."""
+    """Progress on every page while boards refresh. Only this strip re-runs, not the page.
+    The bar sticks to the top while he scrolls (app_style): the refresh button is far down the list."""
     running = [sp for sp in SPORTS if bg_refresh.active(sp)]
     if running:
         with st.container(key="bg_refresh"):
-            st.fragment(_bg_refresh_body, run_every=3)(running, section)
+            st.fragment(_bg_refresh_body, run_every=2)(running, section)
+        st.fragment(_bg_rows, run_every=2)(running)
 
 
 def sample_banner():
@@ -4687,15 +4737,23 @@ def _pull_missing(sport, missing, markets, sharp, exchanges, stale_min, min_prob
     if st.button(f"⚡ Pull {len(missing)} game{'s' if len(missing) > 1 else ''} without a board (~{cost} credits)",
                  width="stretch", type="primary" if primary else "secondary",
                  key=f"pull_missing_{sport}"):
-        bar = st.progress(0.0, "Pulling…")
-        for i, g in enumerate(missing):
-            bar.progress((i + 1) / len(missing), f"{g['away_team']} @ {g['home_team']}")
+        _tp, stop = st.session_state.get("team_props", True), []
+
+        def _pull_new(g):
+            if stop:  # one game failed: don't spend credits on the rest
+                raise stop[0]
             try:
-                load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=alts,
-                          team_props=st.session_state.get("team_props", True))
-            except requests.HTTPError as e:
+                return load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob,
+                                 alts=alts, team_props=_tp)
+            except Exception as e:
+                stop.append(e)
+                raise
+        for _gv, e in pull_watched(missing, _pull_new, f"Pulling {SPORT_LABEL.get(sport, sport)}", workers=1):
+            if isinstance(e, requests.HTTPError):
                 st.error(f"Odds API error: {redact(e)}")
                 break
+            if e is not None:
+                raise e
         boards_cached.clear()
         st.rerun()
 
@@ -5262,19 +5320,19 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
         if refresh or not gv:
             if refresh:
                 core.evict_cached_odds(sel["id"])
-            _skel = skeleton("Pulling every book's odds, injuries, "
-                             "game logs and matchups…")
-            with st.spinner("Pulling every book's odds, injuries, game logs and matchups, then "
-                            "running the 5 gates…"):
-                try:
-                    fn = core.refresh_game if refresh else load_game
-                    gv = fn(sport, sel, markets, sharp, exchanges, stale_min, min_prob, alts=alts,
-                            team_props=st.session_state.get("team_props", True))
-                except requests.HTTPError as e:
-                    _skel.empty()
-                    st.error(f"Odds API error: {redact(e)}. Check your key or remaining credits.")
-                    return []
+            _meter = (st.empty(), st.empty())
+            _skel = skeleton("Your board shows here when it's ready.")
+            fn, _tp = core.refresh_game if refresh else load_game, st.session_state.get("team_props", True)
+            gv, _err = pull_watched(
+                [sel], lambda g: fn(sport, g, markets, sharp, exchanges, stale_min, min_prob,
+                                    alts=alts, team_props=_tp),
+                "Refreshing this game" if refresh else "Pulling this game", slots=_meter)[0]
             _skel.empty()
+            if isinstance(_err, requests.HTTPError):
+                st.error(f"Odds API error: {redact(_err)}. Check your key or remaining credits.")
+                return []
+            if _err is not None:
+                raise _err
             boards_cached.clear()
             gv = gv if isinstance(gv, dict) else {}
             rf = gv.get("refresh") if isinstance(gv.get("refresh"), dict) else None
@@ -7822,7 +7880,7 @@ def auto_pull_on():
     return v is None or str(v) not in ("0", "false", "False")
 
 
-def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
+def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts, slots=None):
     """Pulls every game of tonight's slate that needs it: games with no pull yet, games starting within
     90 minutes whose pull is over 20 minutes old (re-pulls only the odds that moved; injuries, lineups
     and stats always refresh), and anything older than the 'Reuse a saved pull' setting."""
@@ -7962,23 +8020,20 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                 return
     done, failed = 0, 0
     _tp = ui_guard.repair_bool_state(st.session_state, "team_props", True)
-    with st.status(f"Getting tonight's {sport} games ready: {len(due)} to pull…", expanded=False) as box:
-        bar = st.progress(0.0)
+    _kinds = {g["id"]: kind for g, kind in due}
 
-        def _job(g, kind):
-            def run():
-                if kind == "refresh":
-                    core.evict_cached_odds(g["id"])  # never stamp cached quotes as fresh
-                fn = load_game if kind == "new" else core.refresh_game
-                return fn(sport, g, markets, sharp, exchanges, stale_min, min_prob,
-                          alts=alts, team_props=_tp)
-            return (f"{ui_guard.text(g.get('away_team'))} @ {ui_guard.text(g.get('home_team'))}", run)
-
+    def _run(g):
+        if _kinds[g["id"]] == "refresh":
+            core.evict_cached_odds(g["id"])  # never stamp cached quotes as fresh
+        fn = load_game if _kinds[g["id"]] == "new" else core.refresh_game
+        return fn(sport, g, markets, sharp, exchanges, stale_min, min_prob,
+                  alts=alts, team_props=_tp)
+    # At the top of the page, and open: it used to sit inside a closed box under the games.
+    pulled = pull_watched([g for g, _kind in due], _run,
+                          f"Pulling tonight's {SPORT_LABEL.get(sport, sport)}", slots=slots)
+    with st.status(f"{sport}: finishing up…", expanded=False) as box:
         _left_after = []
-        for (g, _kind), (gv, e) in zip(due, _pull_games_parallel(
-                [_job(g, kind) for g, kind in due],
-                on_done=lambda n, label: bar.progress(
-                    n / len(due), f"{label}: odds, injuries, lineups, matchups"))):
+        for (g, _kind), (gv, e) in zip(due, pulled):
             if e is None:
                 done += 1
                 c = core.parse_credits(
@@ -7999,7 +8054,6 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             box.write("Credit balance unknown after pull.")
         elif _left_after and min(_left_after) < AUTO_FLOOR:
             box.write(f"Credits down to {min(_left_after):,}.")
-        bar.progress(1.0)
         box.update(label=f"{sport}: pulled {done} game{'s' if done != 1 else ''}"
                          + (f", {failed} failed" if failed else "") + " · injuries, lineups and matchups updated",
                    state="complete" if not failed else "error")
@@ -12538,6 +12592,10 @@ for _pool_key in list(pools):
     pools[_pool_key] = ui_guard.render_rows(pools.get(_pool_key))[:300]
 bg_refresh_sync()
 bg_refresh_strip(section)
+# Auto-pull's meter: it runs after the games draw but shows above them.
+with st.container(key="pull_auto"):
+    _pull_head = st.empty()
+_pull_slots = (_pull_head, st.empty())
 if section == "🧭 Explore":
     _pm_page("board")
 elif section == "🔥 Streaks":
@@ -12573,7 +12631,7 @@ elif section == "🏟️ Tonight":
     # just-saved prices appear; auto_at prevents a repeated pull loop.
     _auto_msg_before = st.session_state.get("auto_msg")
     try:
-        auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts)
+        auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts, slots=_pull_slots)
     except Exception as _auto_pull_error:
         core.log_fail(f"{sport} auto-pull orchestration", _auto_pull_error)
         st.session_state["auto_msg"] = (

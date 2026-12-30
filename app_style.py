@@ -2247,5 +2247,28 @@ BASE_CSS = """
     }
   }
 
+  /* Pull meter: how far along a board download is (pull_progress.html). */
+  .bb-pull {padding:12px 14px;border:1px solid var(--bb-border-strong);border-radius:14px;
+    background:var(--bb-surface);box-shadow:0 10px 24px rgba(0,0,0,.4);font-variant-numeric:tabular-nums;}
+  .bb-pull-top {display:flex;align-items:baseline;justify-content:space-between;gap:12px;}
+  .bb-pull-title {font-weight:700;font-size:.95rem;}
+  .bb-pull-pct {font-weight:800;font-size:1.35rem;line-height:1;color:var(--bb-mint);}
+  .bb-pull-bar {height:10px;margin:9px 0 8px;border-radius:6px;overflow:hidden;background:rgba(151,174,207,.18);}
+  .bb-pull-bar i {display:block;height:100%;border-radius:6px;background:var(--bb-mint);transition:width .6s ease-out;}
+  .bb-pull-sum {font-size:.84rem;}
+  .bb-pull-rows {padding:0 14px 4px;}
+  .bb-pull-rows .bb-pull-row:first-child {border-top:0;}
+  /* On Streamlit's wrapper: the keyed box fills it exactly, so it has no room to stick in. */
+  [data-testid="stLayoutWrapper"]:has(> .st-key-bg_refresh .bb-pull) {position:sticky !important;top:6px;z-index:90;}
+  [data-testid="stLayoutWrapper"]:has(> .st-key-pull_auto .bb-pull) {position:sticky !important;top:6px;z-index:90;}
+  .st-key-pull_auto:not(:has(.bb-pull)) {display:none;}
+  .bb-pull-row {display:flex;justify-content:space-between;gap:12px;padding:5px 0;font-size:.8rem;
+    border-top:1px solid var(--bb-border);}
+  .bb-pull-game {font-weight:600;white-space:nowrap;}
+  .bb-pull-step {text-align:right;opacity:.8;}
+  .bb-pull-wait,.bb-pull-note {opacity:.7;}
+  .bb-pull-note {font-size:.76rem;padding-top:4px;}
+  @media (prefers-reduced-motion:reduce) {.bb-pull-bar i {transition:none;}}
+
 </style>
 """
