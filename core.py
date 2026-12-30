@@ -5602,13 +5602,16 @@ def _pgrst_quote(v):
 # scheduled jobs, which price the boards, have the memory for the long one:
 # a fit on 100,000 rows peaks near 880 MB, over what the app's server allows.
 GRADED_WINDOW = 100000
-GRADED_WINDOW_APP = 50000
+# The app shares about 1 GB with every open page. On Dec 29 2026 it died in the middle of
+# reading a full 60,000-row window while a board was loading; the table had only just grown
+# big enough to fill it. The jobs, which price the saved boards, keep the long window.
+GRADED_WINDOW_APP = 30000
 # Past that, only the sports the biggest one crowded out. The window counts lines,
 # and an NBA game brings about 300 of them (alternate lines) against 54 for an NHL
 # game, so a window filled mostly by NBA reached back only about three weeks and
 # NFL (a slate a week) could never build up the games its learners ask for.
 GRADED_OLDER = 40000
-GRADED_OLDER_APP = 10000
+GRADED_OLDER_APP = 6000
 
 
 def graded_window():
@@ -5941,7 +5944,8 @@ def _line_history(events):
             if c and ts(s_["taken_at"]) >= ts(c):
                 continue
             hist[(s_["event_id"], s_["market"], s_["selection"], s_["side"], num(s_["point"]))].append(
-                (s_.get("taken_at"), float(s_["fair_prob"])))
+                (sys.intern(str(s_["taken_at"])), float(s_["fair_prob"])))   # one pull stamps many lines
+        del snaps
     return dict(hist)
 
 
