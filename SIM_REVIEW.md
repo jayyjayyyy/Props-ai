@@ -1820,3 +1820,32 @@ orders hold the same 120 picks and share one record; a separate one would add no
 against +11.3% on 99 picks a day earlier, still inside luck.
 
 Not tested: alt lines as their own list. They rarely have four other books, so almost none qualify.
+
+## NFL prices kept outside the database; code check (Dec 30 2026, nothing in the sim changed)
+
+`scripts/nfl_closes.py`, every morning (`nfl-closes.yml`), file on the `nfl-closes-data` branch. For each finished NFL
+game it copies what the board pulls already saved: the books' no-vig chance on the last board before kickoff, the last
+saved look at the line with its age, the best price, the stats model's and the sim's chance, and the result. No odds
+credits. A saved game is never replaced by a thinner copy, so games stay after the database is trimmed.
+
+First file: 35 games (Dec 13-28), 7,909 graded sides, 4,306 of them on a board pulled inside 90 minutes of kickoff.
+ESPN's free feed has no NFL prices, which is why NFL had not been set against the books before.
+
+First read, Overs on yardage and reception props, pushes left out. This is the sim's number as saved before the game
+(before its learned Over/Under lean), on every posted line, so one player's ladder counts several times:
+
+| | Games | Lines | Brier books | Brier sim | Sim share real (95%) | Over hit | Books said | Sim said |
+|---|---|---|---|---|---|---|---|---|
+| Board inside 90 min | 20 | 2,021 | 0.2455 | 0.2538 | +0.20 (-0.28 to +0.68) | 0.510 | 0.500 | 0.454 |
+| Any board | 35 | 3,557 | 0.2460 | 0.2551 | +0.25 (-0.09 to +0.59) | 0.505 | 0.499 | 0.445 |
+
+The books beat the sim, as in the NBA and NHL. The sim sits about 5 points low on Overs (rushing yards 8 points:
+0.417 said, 0.507 hit, 1,015 lines). Graded rows are players who played, and the sim prices a questionable player's
+chance of sitting, so part of that gap is expected; the learned Over/Under lean is the piece meant to take up the
+rest. 35 games is too few to change the sim on. Read it again at about 80 games.
+
+Code check the same day: every file compiles; every module imports, and the scheduled jobs' modules import with only
+`jobs/requirements.txt` installed; every name `app.py` takes from `from core import *` exists; every script a workflow
+runs exists; the two injury-status word lists match. Lint (pyflakes, ruff bug rules) found no errors. Two harmless
+leftovers were tidied: a local named `same_team` that hid the imported function inside `leg_corr_kind`, and a
+`client = client` line in `kalshi_portfolio.clv_for_bets`.
