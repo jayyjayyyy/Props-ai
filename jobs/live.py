@@ -35,6 +35,8 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import core  # noqa: E402
 import news_repull  # noqa: E402
+import price_first  # noqa: E402
+import propline  # noqa: E402
 import live_scores  # noqa: E402
 
 LEDGER_KEY = "live_alert_ledger_v1"
@@ -311,6 +313,28 @@ def queue_news(queue, now, dispatch=None):
     return len(added)
 
 
+def start_propline(by_sport, now, dispatch=None):
+    """Start the PropLine trial (propline.py) when a game is within 45 minutes. True if started.
+    Off until its key is saved; off again once its days are up and its finds are graded."""
+    if os.environ.get("PROPLINE_ON") != "true":
+        return False
+    try:
+        near = any(g["state"] == "pre" and g.get("start")
+                   and now < g["start"] <= now + timedelta(minutes=price_first.ALERT_MIN)
+                   for s in propline.SPORTS for g in by_sport.get(s) or [])
+        if not near:
+            return False
+        state = propline.clean_state(core.setting(propline.STATE_KEY), now)
+        if propline.over(state, now) and not propline.to_grade(state, now):
+            return False
+        ok = (dispatch or news_repull.dispatch_pull)(workflow="propline-trial.yml")
+        print("PropLine trial", "started" if ok else "could not be started")
+        return bool(ok)
+    except Exception as e:
+        print("PropLine trial check failed:", core.redact(e))
+        return False
+
+
 def main(now=None):
     if not core.SB_ON:
         print("Supabase isn't set up (SUPABASE_URL / SUPABASE_KEY); nothing to monitor.")
@@ -330,6 +354,7 @@ def main(now=None):
     out = {"live": live_n, "final": final_n, "soon": soon_n, "pushes": 0, "scratches": 0, "boards": 0}
     # Its own window and board read, so it runs even when ESPN's slate didn't load.
     out["lineups"] = auto_lineups(now)
+    start_propline(by_sport, now)
     if not live_n and not final_n and not soon_n:
         return out
     ledger = load_ledger(now)

@@ -42,6 +42,9 @@ Passcode: set `APP_PIN` in the Streamlit secrets, or `APP_LOCK = "off"` to run w
 - `bg_refresh.py` – **Refresh tonight's board** runs here on its own thread, so opening a game or changing pages doesn't stop it
 - `streaks.py` – the Streaks page (NBA, NHL, NFL), from stored box scores and saved boards; no odds credits
 - `lineup_auto.py` – lineup and weather check about an hour before each game, run by both scheduled jobs; Explore and Research show it
+- `propline.py` + `jobs/propline_trial.py` + `.github/workflows/propline-trial.yml` – paper-only 14-day test of a second
+  odds feed. Off until the `PROPLINE_API_KEY` GitHub secret is set (free key from prop-line.com)
+- `rush_under.py` – paper-only record of NFL rushing yards Unders at real prices
 - `jobs/live.py` + `.github/workflows/live-monitor.yml` – live monitor every 10 min in game hours
   (5 PM–3 AM ET, plus Sunday afternoons): late-scratch pushes before tip for your bets and PLAY/HIGH
   picks, pushes when a placed bet locks, busts or goes void mid-game,

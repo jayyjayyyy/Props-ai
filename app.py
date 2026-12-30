@@ -79,7 +79,7 @@ import freshen  # noqa: E402
 # a helper: Streamlit keeps the old module in memory after a deploy, so
 # `from logutil import redact` ahead of this line crashed the whole app when redact was
 # added to the already-loaded logutil (PR #93).
-if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "judge", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "role_shift", "role_shift_shadow", "engine_intelligence", "price_first", "bg_refresh", "names", "game_rules", "board_pack", "bettingpros", "system_builder"),
+if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "judge", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "role_shift", "role_shift_shadow", "engine_intelligence", "price_first", "rush_under", "propline", "bg_refresh", "names", "game_rules", "board_pack", "bettingpros", "system_builder"),
                    changed_only=True):
     core.LOADED_AT = 0  # core copies names out of these (pack_board_rows, fmt_odds, ...): rebind them
 try:
@@ -142,6 +142,8 @@ import diamond_finder  # noqa: E402
 import role_shift  # noqa: E402
 import engine_intelligence  # noqa: E402
 import price_first  # noqa: E402
+import propline  # noqa: E402
+import rush_under  # noqa: E402
 import bg_refresh  # noqa: E402
 import value_discovery  # noqa: E402
 import polymarket_combos  # noqa: E402
@@ -9242,16 +9244,7 @@ def price_first_section(sport):
     if rep is not None and not rep["n"]:
         st.info("No results yet. Picks are added as games finish and get graded.")
     elif rep is not None:
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Practice picks", f'{rep["n"]:,}', f'{rep["games"]:,} games', delta_color="off")
-        c2.metric("Hit rate", "—" if rep["hit"] is None else f'{rep["hit"]:.1%}',
-                  None if rep["breakeven"] is None else f'needs {rep["breakeven"]:.1%} to break even',
-                  delta_color="off")
-        c3.metric("Return per bet", f'{rep["roi"]:+.1%}', f'{rep["units"]:+.1f} units', delta_color="off")
-        note = price_first.STATUS_TEXT[rep["status"]]
-        if rep["low"] is not None and rep["status"] != "early":
-            note += f' Likely range: {rep["low"]:+.1%} to {rep["high"]:+.1%} per bet.'
-        st.caption(f"All sports together, equal stakes. {note}")
+        practice_record(rep, f"All sports together, equal stakes. {price_first.STATUS_TEXT[rep['status']]}")
     if st.toggle(f"Show {sport} lines that qualify now", key="price_first_now"):
         now = price_first.upcoming(boards_cached(sport, limit=8), core.BOOK_WEIGHT, signals.stale_flag)
         if not now:
@@ -9263,6 +9256,65 @@ def price_first_section(sport):
             "Market": r["market"], "Book": r["book"], "Price": fmt_odds(r["price"]),
             "Edge": f'{r["ev_price"]:.1f}%'} for r in now[:50]], width="stretch", hide_index=True)
         st.caption("Practice only. The record uses the last prices saved before each game, so this list can change.")
+
+
+def practice_record(rep, note):
+    """Three numbers and a plain sentence for a practice-only record."""
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Practice picks", f'{rep["n"]:,}', f'{rep["games"]:,} games', delta_color="off")
+    c2.metric("Hit rate", "—" if rep["hit"] is None else f'{rep["hit"]:.1%}',
+              None if rep["breakeven"] is None else f'needs {rep["breakeven"]:.1%} to break even',
+              delta_color="off")
+    c3.metric("Return per bet", f'{rep["roi"]:+.1%}', f'{rep["units"]:+.1f} units', delta_color="off")
+    if rep["low"] is not None and rep["status"] != "early":
+        note += f' Likely range: {rep["low"]:+.1%} to {rep["high"]:+.1%} per bet.'
+    st.caption(note)
+
+
+def rush_under_section():
+    """Paper-only record of NFL rushing yards Unders (rush_under.py)."""
+    st.subheader("🏈 Rushing Unders test")
+    st.caption("Practice picks only, no bets. Rushing yards Overs lost more than half the time this season. "
+               "This checks if the Under pays at your books' real prices, one line per player per game.")
+    if not SB_ON:
+        return
+    try:
+        rep = rush_under.report(core.rush_under_rows())
+    except Exception as exc:
+        st.warning("The rushing Unders record couldn't be read. Please try again shortly.")
+        core.log_fail("rush_under_section", exc)
+        return
+    if not rep["n"]:
+        st.info("No results yet. It counts NFL games from December 30 on.")
+        return
+    practice_record(rep, {
+        "early": f"Too early to tell: it needs {rush_under.MIN_BETS} picks, so probably not before next season.",
+        "ahead": "Ahead so far, by more than luck usually explains.",
+        "behind": "Losing so far, by more than luck usually explains.",
+        "unclear": "Could still be luck either way."}[rep["status"]])
+
+
+def propline_section():
+    """Paper-only record of the second odds feed (propline.py)."""
+    st.subheader("📡 Second odds feed test")
+    st.caption("Practice picks only, no bets. PropLine checks prices every 2 minutes in the last 45 minutes "
+               "before games. This counts the good prices it finds and how many your main feed missed.")
+    if not SB_ON:
+        return
+    state = propline.clean_state(core.setting(propline.STATE_KEY),
+                                 datetime.now(timezone.utc))
+    if not state["since"]:
+        st.info("Not started. It begins once the PropLine key is saved in GitHub.")
+        return
+    rep = propline.report(state)
+    c1, c2 = st.columns(2)
+    c1.metric("Good prices found", f'{rep["found"]:,}')
+    c2.metric("Your main feed missed", f'{rep["found_missed"]:,}')
+    if rep["missed"]["n"]:
+        st.markdown("**The ones your main feed missed**")
+        practice_record(rep["missed"], price_first.STATUS_TEXT[rep["missed"]["status"]])
+    elif rep["found"]:
+        st.caption("None of the missed ones are graded yet.")
 
 
 def engine_health_tab(sport):
@@ -12614,6 +12666,11 @@ elif section == "📡 Role-Shift Radar":
     role_shift_radar_tab(sport)
 elif section == "📊 Engine Health":
     price_first_section(sport)
+    st.divider()
+    if sport == "NFL":
+        rush_under_section()
+        st.divider()
+    propline_section()
     st.divider()
     engine_health_tab(sport)
 elif section == "🧠 Shadow Trainer":

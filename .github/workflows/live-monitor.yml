@@ -41,4 +41,5 @@ jobs:
           WAREHOUSE_TOKEN: ${{ github.token }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           GH_DISPATCH_TOKEN: ${{ github.token }}
+          PROPLINE_ON: ${{ secrets.PROPLINE_API_KEY != '' }}   # propline-trial.yml, once its key exists
           PULL_SPORTS: ${{ vars.PULL_SPORTS }}
