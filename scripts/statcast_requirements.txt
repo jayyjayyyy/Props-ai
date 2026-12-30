@@ -1,0 +1,6 @@
+# Only for scripts/statcast_trial.py. The app does not install these.
+pybaseball==2.2.7
+pyarrow<28
+pandas<3
+numpy<3
+requests<3

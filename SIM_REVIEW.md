@@ -1773,3 +1773,22 @@ Finds are graded from `props_outcomes`; a player who isn't there after 4 days is
 **Rushing yards Unders** (`rush_under.py`). Overs won 45.4% of 1,450 DraftKings lines this season, saved without prices. Before
 fixing the rule, the priced record we do have was checked: Dec 7-28, 201 picks at his books, 104-97, -3.6 units (-1.8% a bet).
 So the lean has not paid yet. Those games are left out; the test counts from Dec 30.
+## Statcast in the MLB sim (Dec 30 2026, nothing changed)
+
+`scripts/statcast_trial.py`, data through pybaseball. The sim got the same box-score lines with luck taken out: hits by
+type blended with what each batted ball's exit speed and angle usually become, strikeouts blended with what the
+player's swinging strikes, called strikes and fouls usually become. Tables fitted on 2024, blend picked on 2025 (971
+games: 0.3 for both), then 2026 scored once. The rule was committed before any data was downloaded: the average gain
+over the three markets the app prices needs a 95% range above 0.
+
+| 2026, 1,961 games from May | Lines | Brier now | With Statcast | Gain (95%) |
+|---|---|---|---|---|
+| Hits | 70,592 | 0.20080 | 0.20078 | +0.00003 (-0.00008 to +0.00014) |
+| Total Bases | 35,296 | 0.22454 | 0.22442 | +0.00012 (-0.00003 to +0.00027) |
+| Strikeouts | 11,766 | 0.22792 | 0.22794 | -0.00002 (-0.00059 to +0.00055) |
+| **All three** | | | | **+0.00004 (-0.00017 to +0.00025)** |
+
+**Did not pass, so nothing changes.** The strikeout gain seen on 2025 (0.22736 to 0.22610) did not repeat. Home runs,
+which the app does not price from this sim and the rule left out, gained +0.00011 (+0.00003 to +0.00018): real-looking
+but about 0.1% of the Brier score. Worth testing on 2027 games only if home run props are added. 2026 is now used up
+for this question.
