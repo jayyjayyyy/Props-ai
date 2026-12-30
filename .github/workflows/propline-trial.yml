@@ -1,0 +1,33 @@
+name: PropLine trial
+
+# Paper-only test of a second odds feed (propline.py). The live monitor starts it when a game is
+# within 45 minutes. Does nothing until the PROPLINE_API_KEY secret exists; stops itself after 14 days.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: propline-trial
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: jobs/requirements.txt
+      - run: pip install -r jobs/requirements.txt
+      - run: python jobs/propline_trial.py
+        env:
+          PYTHONUNBUFFERED: "1"
+          PROPLINE_API_KEY: ${{ secrets.PROPLINE_API_KEY }}
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}   # only for the free game list
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}

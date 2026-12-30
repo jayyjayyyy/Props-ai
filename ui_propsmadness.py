@@ -1770,10 +1770,22 @@ def _card_text(card):
     }
 
 
+def _ev_record(ev):
+    """What the record of past flagged bets backs for this EV, as "+1.9%", or "" (core.ev_backed)."""
+    try:
+        import core as _core
+        note = _core.ev_backed({"ev": ev})
+    except Exception:
+        return ""
+    return note.strip(" ()").replace("record backs ", "")
+
+
 def _ev_html(ev):
     if ev is None:
         return ""
-    return f'<span class="{"up" if ev >= 0 else "down"}">{_esc_signed(ev)} EV</span>'
+    rec = _ev_record(ev)
+    rec = f'<span class="book" title="What bets shown as value have really paid">record {esc(rec)}</span>' if rec else ""
+    return f'<span class="{"up" if ev >= 0 else "down"}">{_esc_signed(ev)} EV</span>{rec}'
 
 
 def _kalshi_pill(card):
@@ -1933,7 +1945,8 @@ def _form_tile(row, window, label):
 
 
 def _ev_tile(ev, label="EV"):
-    return (label, _esc_signed(ev), "up" if (ev or 0) >= 0 else "down")
+    rec = _ev_record(ev)
+    return (f"{label} · record {rec}" if rec else label, _esc_signed(ev), "up" if (ev or 0) >= 0 else "down")
 
 
 def hero_html(card):

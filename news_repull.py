@@ -112,8 +112,8 @@ def due(event_id, age_min, mins_to_start, news):
     return m is not None and age_min is not None and mins_to_start > 0 and age_min > m + 1
 
 
-def dispatch_pull(token=None, repo=None, ref="main", post=None):
-    """Start the odds pull now (GitHub workflow_dispatch). True if GitHub took it."""
+def dispatch_pull(token=None, repo=None, ref="main", post=None, workflow="pull-odds.yml"):
+    """Start a workflow, the odds pull unless told otherwise, now (GitHub workflow_dispatch). True if GitHub took it."""
     import os
     token = token or os.environ.get("GH_DISPATCH_TOKEN")
     repo = repo or os.environ.get("GITHUB_REPOSITORY")
@@ -123,7 +123,7 @@ def dispatch_pull(token=None, repo=None, ref="main", post=None):
         import requests
         post = requests.post
     try:
-        r = post(f"https://api.github.com/repos/{repo}/actions/workflows/pull-odds.yml/dispatches",
+        r = post(f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/dispatches",
                  headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
                  json={"ref": ref}, timeout=20)
         return getattr(r, "status_code", 0) == 204

@@ -1714,6 +1714,65 @@ model's last fit had 221 NBA and 230 NHL games from this season and none from th
 `jobs/grade.py`, twice a day) fills that in once, then compares the last 10 days with ESPN every day. Effect on accuracy: not
 measured yet; the refit after the fill keeps game_cal's own rule that a new half-life has to beat the shipped one.
 
+## Faster open, shared downloads, app watch, and the record of flagged bets (Dec 30 2026)
+Four changes from the Dec 30 review. None changes a chance, a verdict or a saved EV.
+
+**Saved learning.** Every time the app's server restarted it read about 36,000 graded rows and refit everything the jobs had
+already fit: about 3 minutes and 37 pages of rows on Dec 30, and the likely cause of the Dec 29 crash. Now each scheduled
+job that learns saves the result (`learned_state.py`, 64 values, about 70 KB packed) and the app loads it. Measured on 27,598
+realistic rows: learn in the app 18 s and about 360 MB at peak; load 0.006 s after one small download. Checks: a real learning
+run changed 59 module values and every learned one is in the save (the rest are memos and unrelated settings); wiping the
+stores and loading gives back exactly what was saved; a save from different code (hash of nine files) or over a day old is
+ignored and the app learns for itself as before. Fitted curves are saved as their steps and rebuilt by the same function.
+
+**Shared downloads.** `core.cache` let every thread that missed together fetch the same thing: 110 game-log requests for 55
+players on Dec 30. Now one thread fetches and the rest wait for it (up to 90 s, then fetch for themselves; the same if the
+first one fails).
+
+**Player lookup index.** The app's one-player lookup (league, player_id, newest first) had no matching index and walked the
+league's whole primary key: 558 pages, 0.8 s for a 14-game player. `supabase/fast_open.sql` adds that index and drops two
+others: the player_key index (4 reads ever) and `props_snapshots_lookup` (19 MB, a copy of `props_snapshots_event_idx`
+without the line; every query filters by event, at most market). Not run until approved.
+
+**App watch.** `jobs/app_watch.py` runs with every odds pull, asks Streamlit for the app's status, and after two "down"
+answers in a row opens a GitHub issue (and a push when NTFY_TOPIC is set). Known from one observation only: status 5 means
+running. Not yet run on GitHub.
+
+**Record of flagged bets.** `learn.flagged_record` scores every graded line that showed +2% EV or better at his books,
+games as the unit. All graded history to Dec 30 (unweighted count from the database): 1,913 lines, 240 games, shown +6.2%,
+returned +0.4% per $1, standard error 2.9. The shown figure sits at the top edge of the 95% range (-5.4 to +6.1 against 6.2), so
+the markdown is 2% and tells nothing yet; the line on the Results page states the record either way. The rule: the top of
+the range over the shown EV, between 0 and 1, and only after 60 games. It marks the display only. Not established: that
+these bets lose. The earlier -4% figure included Bovada, which is no longer among his books.
+
+**Sim calibration refit only when grades change (Dec 30 2026, same PR).** `sim_cal.refit_from_core` read the whole graded
+table on every pull, grade and live run: 17,830 page reads at 220 ms, the largest load on the database, three times the
+learning read. It now compares the newest grade time with the one it last refit on and skips the read when they match
+(refits anyway after 12 hours, or when the time can't be read). Same rows give the same fit, so no result changes.
+
+**Checked, nothing to build.** NBA rebound unders hit 2.1 points above the books' chance (two halves: +2.1 ± 1.7 and
++2.1 ± 1.3, 122 games) but returned +0.3% and +1.3% per $1 at the posted prices: inside the vig, and one of 16 groups looked
+at. The sim's own calibration refit is working as built: no sport or bucket beat the current curve on held-out games by more
+than 0.0004 log-loss against the 0.002 it needs.
+
+**Lead that did not hold.** NBA overs since Dec 14, sim against books (Brier x1000, games as the unit) looked worse with a
+teammate out (6.8 +/- 1.8, 69 games) than with the full team (1.9 +/- 2.6, 46 games). Split by market it is not about
+absences: with the full team the sim is behind on Points (4.6 +/- 2.6) and Assists (7.3 +/- 4.1) and level on Rebounds
+(-3.4 +/- 2.9) and PRA (-0.2 +/- 4.0); with teammates out it is behind by 3.5 to 13.7 in every market. The sim's average
+chance matches the books' within 2 points everywhere; it differs from them by about 6 points line by line, and where they
+differ the books are closer. That is spread, not a lean, and the 80/20 book/sim mix and the calibration fit (NBA slope
+0.85, not adopted: +0.0004 held-out against 0.002 needed) already answer it. Nothing to build from this.
+## Second odds feed and rushing Unders, both paper only (Dec 29 2026)
+
+**PropLine trial** (`propline.py`). Prices on the main feed are pulled every 30 minutes; most good ones are gone by the last
+board. PropLine's free plan returns a whole sport in one request, so it can be asked every 2 minutes in the last 45. Its answer
+goes through the same `core.analyze` and `price_first.edge`, so both feeds are judged by one rule. Question to answer: do the
+lines the main feed never showed make money? It has no BetMGM or Pinnacle props, so fewer lines will have four other books.
+Finds are graded from `props_outcomes`; a player who isn't there after 4 days is void. Not yet run against the live service.
+
+**Rushing yards Unders** (`rush_under.py`). Overs won 45.4% of 1,450 DraftKings lines this season, saved without prices. Before
+fixing the rule, the priced record we do have was checked: Dec 7-28, 201 picks at his books, 104-97, -3.6 units (-1.8% a bet).
+So the lean has not paid yet. Those games are left out; the test counts from Dec 30.
 ## Statcast in the MLB sim (Dec 30 2026, nothing changed)
 
 `scripts/statcast_trial.py`, data through pybaseball. The sim got the same box-score lines with luck taken out: hits by
