@@ -104,8 +104,39 @@ def one_per_bet(rows):
     return [r for _, r in best.values()]
 
 
-def upcoming(boards, weight, stale_flag):
-    """Lines that qualify on saved boards for games still to start, best edge first."""
+def fair(price, ev):
+    """The other books' chance for a qualifying line, read back from its price and edge
+    (edge = chance x decimal price - 1), so graded rows need nothing new saved."""
+    price, ev = _num(price), _num(ev)
+    if price is None or ev is None or abs(price) < 100:
+        return None
+    p = (1 + ev / 100) / pricing.decimal(price)
+    return p if 0 < p < 1 else None
+
+
+def likeliest_per_bet(rows):
+    """Keep the line the other books call most likely per bet, among lines that already
+    qualify on price. Same bets as one_per_bet, a different rung of the ladder: the edge
+    floor is unchanged, so this trades size of edge for chance of winning and nothing
+    else. The result is never looked at; ties go to the bigger edge, then the lower pick_key."""
+    best = {}
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        ev = _num(r.get("ev_price"))
+        p = fair(r.get("price"), ev)
+        if p is None:
+            continue
+        rank = (-round(p, 6), -ev, str(r.get("pick_key") or ""))
+        k = _bet_key(r)
+        if k not in best or rank < best[k][0]:
+            best[k] = (rank, r)
+    return [r for _, r in best.values()]
+
+
+def upcoming(boards, weight, stale_flag, pick=None):
+    """Lines that qualify on saved boards for games still to start, best edge first
+    (pick=likeliest_per_bet: the likeliest qualifying line per bet, likeliest first)."""
     out = []
     for eid, gv in (boards or {}).items():
         game = gv.get("game") if isinstance(gv, dict) and isinstance(gv.get("game"), dict) else {}
@@ -117,7 +148,10 @@ def upcoming(boards, weight, stale_flag):
                             "market": r.get("market"), "selection": r.get("selection"),
                             "side": r.get("side"), "point": r.get("point"), "price": r.get("price"),
                             "book": r.get("book"), "ev_price": ev, "row": r,
+                            "fair": fair(r.get("price"), ev),
                             "pick_key": f"{eid}|{r.get('market')}|{r.get('selection')}|{r.get('side')}|{r.get('point')}"})
+    if pick is likeliest_per_bet:
+        return sorted(pick(out), key=lambda x: (-(x["fair"] or 0), -x["ev_price"], x["pick_key"]))
     return sorted(one_per_bet(out), key=lambda x: (-x["ev_price"], x["pick_key"]))
 
 
@@ -138,6 +172,12 @@ ALL_SHOWN = {"n": 609, "roi": 0.010, "low": -0.065, "high": 0.088}
 GONE_BY_LAST = 0.82
 # Pushes wait for the last pull: the graded record is prices saved about 10-20 minutes before the
 # start, and lines bet when they first showed up lost money (above).
+# "Most likely" order (likeliest_per_bet), written Dec 30 2026 after he asked for the
+# highest chance of hitting without giving up price. It is an order, not a new rule:
+# every line still clears MIN_EV. On the 120 graded picks at his books (Dec 25-29, 59
+# games) no bet had two qualifying rungs, so both orders hold the same picks and share
+# one record. By the other books' chance: top third said 61.5%, hit 65.0% (40 picks,
+# +9.5% a bet, range -16% to +35%); bottom third said 50.5%, hit 42.5%. Too few to prove.
 ALERT_MIN = 45                       # minutes
 WINDOW_H = 3.0                       # hours; the same window a PLAY is judged in
 
@@ -148,7 +188,7 @@ def worst_price(price, ev):
     return math.ceil((dec - 1) * 100) if dec >= 2 else -math.floor(100 / (dec - 1))
 
 
-def tonight(boards, weight, stale_flag, now):
+def tonight(boards, weight, stale_flag, now, pick=None):
     """Qualifying lines you could still bet: the game hasn't started and he isn't ruled out.
     "early" marks a price saved more than WINDOW_H before the start (or at an unknown time)."""
     live, early = {}, set()
@@ -164,7 +204,7 @@ def tonight(boards, weight, stale_flag, now):
             early.add(eid)
         live[eid] = {**gv, "rows": [r for r in gv.get("rows") or []
                                     if isinstance(r, dict) and r.get("verdict") != "OUT"]}
-    out = upcoming(live, weight, stale_flag)
+    out = upcoming(live, weight, stale_flag, pick)
     for r in out:
         r["down_to"] = worst_price(r["price"], r["ev_price"])
         r["early"] = r["event_id"] in early
@@ -203,11 +243,12 @@ def alert_push(found, sent, now, cap=5):
     return title, "\n".join(lines), {**keep, **{bet_id(r): now.isoformat() for r in new}}
 
 
-def report(rows):
+def report(rows, pick=None):
     """Flat one-unit results. The range is a 95% interval that treats each game
-    as one observation, because bets in a game tend to win or lose together."""
+    as one observation, because bets in a game tend to win or lose together.
+    pick chooses the one line per bet (default: the biggest edge)."""
     bets, games = [], {}
-    for r in one_per_bet(rows):
+    for r in (pick or one_per_bet)(rows):
         price, result = _num(r.get("price")), r.get("result")
         if price is None or abs(price) < 100 or result not in ("win", "loss", "push"):
             continue

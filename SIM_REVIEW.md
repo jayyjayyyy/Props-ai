@@ -1792,3 +1792,31 @@ over the three markets the app prices needs a 95% range above 0.
 which the app does not price from this sim and the rule left out, gained +0.00011 (+0.00003 to +0.00018): real-looking
 but about 0.1% of the Brier score. Worth testing on 2027 games only if home run props are added. 2026 is now used up
 for this question.
+## Highest chance of hitting without giving up price (Dec 30 2026, display only)
+
+He asked for every way to get props and moneylines hitting as often as possible without giving up anything major. The list
+(calibration by sport and market, alt lines, steadier stats, sim and books agreeing, minutes, small-sample shrink, officials,
+rest, weather, closing price as the yardstick, short parlays) was checked against this file first. All of it is built or was
+tested and dropped above, and the closing price still beats the sim, so nothing there was reopened. What was missing is a
+way to read the one list that is chosen on price by chance of hitting.
+
+**Built.** Best prices has a second order, "Most likely to hit" (`price_first.likeliest_per_bet`). Every line still pays
+2.5-10% more than the other books say it is worth; the order only puts the ones those books rate likeliest first and shows
+that chance. Where one bet qualifies at two lines it keeps the likelier one, not the bigger edge. No chance, verdict, stake,
+alert or saved value changes.
+
+Graded picks at his seven books, Dec 25-29, last saved price, one per bet, split by the other books' chance:
+
+| | Picks | Games | Books said | Hit | Needed | Return per bet (95%, by game) |
+|---|---|---|---|---|---|---|
+| Likeliest third | 40 | 32 | 61.5% | 65.0% | 59.1% | +9.5% (-16% to +35%) |
+| Middle | 40 | 29 | 56.5% | 55.0% | 54.2% | +1.2% (-21% to +23%) |
+| Least likely third | 40 | 27 | 50.5% | 42.5% | 48.8% | -5.6% (-45% to +33%) |
+| All | 120 | 59 | 56.1% | 54.2% | 54.0% | +1.7% (-17% to +20%) |
+
+The likeliest third hits more often, which is all the order promises. Whether it also pays more is not shown: every range
+covers zero and the thirds were cut after the results were in. No bet in the record had two qualifying lines, so the two
+orders hold the same 120 picks and share one record; a separate one would add nothing. The whole record is +1.7% now
+against +11.3% on 99 picks a day earlier, still inside luck.
+
+Not tested: alt lines as their own list. They rarely have four other books, so almost none qualify.

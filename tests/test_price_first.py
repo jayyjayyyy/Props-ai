@@ -52,6 +52,38 @@ def test_a_ladder_counts_once_and_the_result_never_picks_the_line():
         == {r["pick_key"] for r in kept}
 
 
+def test_most_likely_keeps_the_same_bets_and_only_changes_the_rung():
+    assert abs(pf.fair(100, 4.0) - 0.52) < 1e-9 and abs(pf.fair(-150, 5.0) - 0.63) < 1e-9
+    for bad in ((None, 3), (100, None), (50, 3), (float("nan"), 3), (100, 150), (True, 3)):
+        assert pf.fair(*bad) is None, bad
+    # one bet, two rungs: +120 at 4% (47% to hit) and -150 at 3% (62% to hit)
+    rows = [_g("e", "A", 4.0, "loss", 120, key="hi-edge"), _g("e", "A", 3.0, "win", -150, key="likely"),
+            _g("e", "B", 3.0, "win", key="b"), _g("e", "C", None, "win", key="no-edge"), None]
+    assert {r["pick_key"] for r in pf.one_per_bet(rows)} == {"hi-edge", "b"}
+    kept = pf.likeliest_per_bet(rows)
+    assert {r["pick_key"] for r in kept} == {"likely", "b"} == {r["pick_key"] for r in pf.likeliest_per_bet(rows[::-1])}
+    # same chance: the bigger edge wins, then the lower key; the result is never read
+    tie = [_g("e", "A", 3.0, "win", key="z"), _g("e", "A", 3.0, "loss", key="a")]
+    assert [r["pick_key"] for r in pf.likeliest_per_bet(tie)] == ["a"]
+    assert pf.report(rows, pf.likeliest_per_bet)["wins"] == 2 and pf.report(rows)["wins"] == 1
+    assert pf.report(rows, pf.likeliest_per_bet)["n"] == pf.report(rows)["n"] == 2
+
+
+def test_upcoming_most_likely_order_changes_no_edge():
+    game = {"home_team": "H", "away_team": "A", "commence_time": "2099-01-01T00:00:00Z"}
+    strong = {k: 0.62 for k in FAIR}
+    boards = {"e": {"game": game, "rows": [
+        {**_line(price=105), "market": "Points", "selection": "P1", "side": "Over", "point": 1.5},
+        {**_line(price=-150, book_probs=strong), "market": "Points", "selection": "P2", "side": "Over", "point": 9.5}]}}
+    by_edge = pf.upcoming(boards, {}, lambda r: False)
+    by_chance = pf.upcoming(boards, {}, lambda r: False, pf.likeliest_per_bet)
+    assert [r["selection"] for r in by_edge] == ["P1", "P2"]
+    assert [r["selection"] for r in by_chance] == ["P2", "P1"]
+    assert {r["selection"]: r["ev_price"] for r in by_edge} == {r["selection"]: r["ev_price"] for r in by_chance}
+    assert all(pf.MIN_EV <= r["ev_price"] < pf.MAX_EV and 0 < r["fair"] < 1 for r in by_chance)
+    assert abs(by_chance[0]["fair"] - 0.62) < 1e-3
+
+
 def test_report_counts_and_verdict():
     assert pf.report([])["n"] == 0 and pf.report([])["status"] == "early"
     r = pf.report([_g("a", "A", 3, "win", 150), _g("a", "B", 3, "loss"), _g("b", "C", 3, "push"),
