@@ -32,6 +32,7 @@ import price_first
 import rush_under
 import pricing
 import profiles
+import pull_progress
 import signals as signals_mod
 import usage_feeds
 import bettingpros as _bp_mod
@@ -243,6 +244,9 @@ def trim_memory():
         pass
 
 
+FLIGHT_WAIT_S = 90   # longest one thread waits for another's identical call before making its own
+
+
 def cache(ttl, max_entries=128, max_bytes=8 * 1024 * 1024):
     """Thread-safe TTL cache, LRU-capped by entries AND resident bytes.
 
@@ -258,6 +262,10 @@ def cache(ttl, max_entries=128, max_bytes=8 * 1024 * 1024):
     def deco(fn):
         store, lock = OrderedDict(), threading.Lock()
         budget = max(65536, int(max_bytes))
+        # key -> (Event, thread) for a call that is running now. A board prices its players
+        # side by side, and threads that missed the cache together each fetched the same
+        # thing: on Dec 30 2026 the app made 110 game-log requests for 55 players.
+        flights = {}
 
         def _pack(val):
             # pickle once: measure the same bytes we may compress, instead
@@ -285,21 +293,45 @@ def cache(ttl, max_entries=128, max_bytes=8 * 1024 * 1024):
                 return _pickle.loads(_zlib.decompress(payload))
             return copy.deepcopy(payload)
 
+        def _hit(key, now):
+            hit = store.get(key)
+            if hit and now - hit[0] < ttl:
+                store.move_to_end(key)
+                return hit[1]
+            if hit:
+                store.pop(key, None)
+            return None
+
         def wrapper(*args, **kw):
             key = (args, tuple(sorted(kw.items())))
             now = time.time()
+            me, mine, other = threading.get_ident(), None, None
             with lock:
-                hit = store.get(key)
-                if hit and now - hit[0] < ttl:
-                    store.move_to_end(key)
-                    packed = hit[1]
-                else:
-                    if hit:
-                        store.pop(key, None)
-                    packed = None
+                packed = _hit(key, now)
+                if packed is None:
+                    other = flights.get(key)
+                    if other is None:
+                        mine = flights[key] = (threading.Event(), me)
+            if packed is None and other is not None and other[1] != me:
+                # The same call is already running on another thread: wait for its answer.
+                # If it fails, is too big to keep, or takes too long, fetch it here after all.
+                other[0].wait(FLIGHT_WAIT_S)
+                now = time.time()
+                with lock:
+                    packed = _hit(key, now)
+                    if packed is None and key not in flights:
+                        mine = flights[key] = (threading.Event(), me)
             if packed is not None:
                 return _unpack(packed)
-            val = fn(*args, **kw)
+            try:
+                val = fn(*args, **kw)
+            finally:
+                if mine is not None:
+                    with lock:
+                        if flights.get(key) is mine:
+                            flights.pop(key, None)
+                    mine[0].set()
+            now = time.time()
             packed, size = _pack(val)
             if size <= budget:
                 with lock:
@@ -1032,6 +1064,7 @@ BIG_SETTING_KEYS = frozenset({
     "history_warehouse_v1", "auto_backfill_5wk_v1",
     "lineup_auto_v1",  # lineup_auto.py: a full slate is a few dozen KB
     "propline_trial_v1",  # propline.py: every line the trial found
+    "learned_state_v1",  # learned_state.py: what the last job learned, read once per change
 })
 _BIG_SETTINGS = {}  # name -> (fetched_at, value)
 
@@ -3346,6 +3379,7 @@ def price_gate(r, p, ev_min, bar=""):
 
 def apply_checks(rows, sport, ctx, inj, min_prob):
     """Run every row through the 5 gates. Adds gates, verdict, units, risks and form."""
+    pull_progress.step("stats")
     espn = SPORTS[sport][1]
     injury_report_available = isinstance(inj, list)
     inj_rows = inj if injury_report_available else []
@@ -3511,6 +3545,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             for r in rows:
                 if r["event_id"] == eid:
                     r["goalie_uncertain"] = uncertain
+    pull_progress.step("sim")
     import sim
     def team_of(r):
         h = idx[r["event_id"]].get(pkey(r["selection"])) if r["market"] not in TEAM_MARKETS else None
@@ -3579,6 +3614,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         m["prob_pre_sim"] = m["prob"]
         m["prob"] = round((1 - w) * m["prob"] + w * adj_pct, 1)
 
+    pull_progress.step("checks")
     order_ladders(rows)
     for r in rows:
         c = ctx.get(r["event_id"], {})
@@ -5604,13 +5640,16 @@ def _pgrst_quote(v):
 # scheduled jobs, which price the boards, have the memory for the long one:
 # a fit on 100,000 rows peaks near 880 MB, over what the app's server allows.
 GRADED_WINDOW = 100000
-GRADED_WINDOW_APP = 50000
+# The app shares about 1 GB with every open page. On Dec 29 2026 it died in the middle of
+# reading a full 60,000-row window while a board was loading; the table had only just grown
+# big enough to fill it. The jobs, which price the saved boards, keep the long window.
+GRADED_WINDOW_APP = 30000
 # Past that, only the sports the biggest one crowded out. The window counts lines,
 # and an NBA game brings about 300 of them (alternate lines) against 54 for an NHL
 # game, so a window filled mostly by NBA reached back only about three weeks and
 # NFL (a slate a week) could never build up the games its learners ask for.
 GRADED_OLDER = 40000
-GRADED_OLDER_APP = 10000
+GRADED_OLDER_APP = 6000
 
 
 def graded_window():
@@ -5696,7 +5735,9 @@ def _read_page(table, page):
     4,000 of 44,000 rows)."""
     for i, size in enumerate(PAGE_TRIES):
         try:
-            return sb("GET", table, params={**page, "limit": str(size)}) or [], size
+            got = sb("GET", table, params={**page, "limit": str(size)}) or []
+            pull_progress.page_read()
+            return got, size
         except Exception as exc:
             if i + 1 == len(PAGE_TRIES) or not _passing_db_error(exc):
                 raise
@@ -5856,7 +5897,7 @@ def tier_picks():
 def _graded_picks():
     return graded_rows("sport,prob,result,book_probs,model_prob,model_checks,"
                        "event_id,commence_time,market,selection,side,point,price,verdict",
-                       optional=("market_prob", "board_pulled_at", "sim_prob"))
+                       optional=("market_prob", "board_pulled_at", "sim_prob", "book"))
 
 
 @cache(3600, max_entries=1, max_bytes=4*1024*1024)
@@ -5956,7 +5997,8 @@ def _line_history(events):
             if c and ts(s_["taken_at"]) >= ts(c):
                 continue
             hist[(s_["event_id"], s_["market"], s_["selection"], s_["side"], num(s_["point"]))].append(
-                (s_.get("taken_at"), float(s_["fair_prob"])))
+                (sys.intern(str(s_["taken_at"])), float(s_["fair_prob"])))   # one pull stamps many lines
+        del snaps
     return dict(hist)
 
 
@@ -6277,6 +6319,7 @@ LEARN_REPORT = {"close": {}, "corr": {}, "momentum": {}, "skew": {}, "trials": {
 # Per (sport, market): EV points added to the bar when that market's plays keep losing to the
 # closing line (learn.market_clv). Empty until a market has enough plays to show it.
 EV_BUMP = {}
+FLAGGED_RECORD = {}  # how lines shown as value have paid at his books (learn.flagged_record)
 PLAY_BUMP = {}  # sport -> extra EV points while its newest PLAYs lose to the books (learn.fit_play_check)
 
 
@@ -6444,6 +6487,13 @@ def learn(force=False):
         now = time.time()
         if not force and _LEARN_MEMO["t"] and now - _LEARN_MEMO["t"] < LEARN_TTL:
             return _LEARN_MEMO["n"]
+        if not force and not in_scheduled_job():
+            # The app reads what the last job learned instead of learning again: about a second
+            # and one small download, against minutes and tens of thousands of rows in memory.
+            n = _restore_learned(now)
+            if n is not None:
+                _LEARN_MEMO.update(t=now, n=n, fit_t=now)
+                return n
         # Read before fitting, so grades that land mid-fit still trigger the next one.
         fp = _graded_fingerprint()
         if (not force and _LEARN_MEMO["t"] and fp is not None and fp == _LEARN_MEMO.get("fp")
@@ -6460,12 +6510,121 @@ def learn(force=False):
         with _PRICING:
             _PRICING.wait_for(lambda: _PRICING_N[0] == 0, timeout=180)
         _t = time.time()
-        n = _learn_impl()
+        with pull_progress.learning():
+            n = _learn_impl()
         done = time.time()
         if in_scheduled_job():
             print(f"learned from graded rows in {done - _t:.0f}s", flush=True)
+            _save_learned(n, fp)
         _LEARN_MEMO.update(t=done, n=n, fp=fp, fit_t=done)
+        LEARN_REPORT["learned_by"] = {"where": "here", "rows": n}
         return n
+
+
+_LEARNED_FROM = {"at": None, "n": 0}
+
+
+def _save_learned(n, fp):
+    """Scheduled jobs: save what this run learned, for the app (learned_state.py). Never raises."""
+    try:
+        import learned_state as ls
+        meta = {"at": datetime.now(timezone.utc).isoformat(), "version": ls.code_version(),
+                "n": int(n or 0), "fp": list(fp) if fp else None}
+        blob = ls.pack(ls.capture(), meta)
+        save_setting(ls.KEY, blob)
+        _BIG_SETTINGS.pop(ls.KEY, None)          # the job has no use for its own copy
+        save_setting(ls.META, json.dumps({**meta, "bytes": len(blob)}))
+        print(f"saved what was learned for the app ({len(blob) // 1024} KB)", flush=True)
+        return True
+    except Exception as _exc:
+        log_fail("save learned state", _exc)
+        return False
+
+
+def _restore_learned(now):
+    """The app: load what the last scheduled job learned. Returns how many graded rows it
+    learned from, or None when there is nothing this code can use: none saved, saved by other
+    code, or more than a day old. Then the app learns for itself, as it always did."""
+    try:
+        import learned_state as ls
+        raw = setting(ls.META)
+        meta = json.loads(raw) if isinstance(raw, str) else raw
+        version = ls.code_version()
+        if not isinstance(meta, dict) or meta.get("version") != version:
+            return None
+        if not -600 <= now - datetime.fromisoformat(meta["at"]).timestamp() < ls.MAX_AGE_S:
+            return None
+        if _LEARNED_FROM["at"] == meta["at"]:
+            return _LEARNED_FROM["n"]             # already loaded, and still the newest
+        _BIG_SETTINGS.pop(ls.KEY, None)
+        got = ls.unpack(setting(ls.KEY))
+        _BIG_SETTINGS.pop(ls.KEY, None)           # don't keep the packed copy in memory
+        if not got or got[0].get("version") != version:
+            return None
+        # Like a refit, this swaps the learned weights: wait for boards being priced to finish.
+        with _PRICING:
+            _PRICING.wait_for(lambda: _PRICING_N[0] == 0, timeout=180)
+        if not ls.restore(got[1]):
+            return None
+    except Exception as _exc:
+        log_fail("load learned state", _exc)
+        return None
+    n = int(got[0].get("n") or 0)
+    _LEARNED_FROM.update(at=got[0].get("at"), n=n)
+    # The two fits a learning run reads from their own saved settings, the same way it does.
+    try:
+        import sim_cal
+        LEARN_REPORT["sim_cal"] = sim_cal.load_from_setting(setting)
+    except Exception as _exc:
+        log_fail("sim_cal load", _exc)
+    try:
+        import game_cal
+        _how, _specs = game_cal.maybe_refit(sys.modules[__name__], allow_refit=False)
+        LEARN_REPORT["game_cal"] = {"how": _how, "applied": dict(game_cal.APPLIED)}
+    except Exception as _exc:
+        log_fail("game cal", _exc)
+    with _BLEND_LOCK:
+        _BLEND_MEMO.update(t=time.time(), with_close=True)   # the blend came with it
+    LEARN_REPORT["learned_by"] = {"where": "scheduled job", "at": got[0].get("at"), "rows": n}
+    return n
+
+
+def flagged_line():
+    """One plain line on how bets shown as value have paid at his books, or ""."""
+    rec = FLAGGED_RECORD
+    if not rec.get("lines") or rec.get("real") is None:
+        return ""
+    line = (f"Bets shown at +{learn_mod.FLAGGED_MIN_EV:g}% EV or better at your books: "
+            f"{rec['lines']:,} graded over {rec['games']} games. They showed "
+            f"{rec['shown'] * 100:+.1f}% on average and returned {rec['real'] * 100:+.1f}% per $1")
+    if rec.get("se") is not None:
+        line += f" (give or take {1.96 * rec['se'] * 100:.1f})"
+    keep = rec.get("keep")
+    if keep is None:
+        return line + f". Too few games to mark shown EV down yet (needs {learn_mod.FLAGGED_MIN_GAMES})."
+    if keep >= 0.995:
+        return line + ". The shown EV is inside that range, so it is not marked down."
+    return line + f". Shown EV is marked down to {keep * 100:.0f}% of itself next to each bet."
+
+
+def learned_by_line():
+    """Where the app's learning came from this time, or ""."""
+    by = LEARN_REPORT.get("learned_by") or {}
+    if by.get("where") == "scheduled job":
+        return f"Loaded what the scheduled job learned from {by.get('rows', 0):,} graded bets."
+    if by.get("where") == "here":
+        return f"Learned in the app from {by.get('rows', 0):,} graded bets."
+    return ""
+
+
+def ev_backed(r):
+    """" (record backs +1.9%)" for a row whose shown EV the record of past flagged bets marks
+    down, else "". The EV itself is never changed: checks, sorting and saved boards read it."""
+    keep = FLAGGED_RECORD.get("keep")
+    ev = _num(r.get("ev")) if isinstance(r, dict) else None
+    if keep is None or ev is None or ev < learn_mod.FLAGGED_MIN_EV or keep >= 0.995:
+        return ""
+    return f" (record backs {ev * keep:+.1f}%)"
 
 
 _PRICING = threading.Condition()
@@ -6488,6 +6647,8 @@ def _pricing(fn):
     """Keep the learned weights still while fn prices a board."""
     @functools.wraps(fn)
     def run(*a, **k):
+        if not _LEARN_MEMO.get("fit_t") or pull_progress.is_learning():
+            pull_progress.step("learn")
         with _LEARN_LOCK:
             _learn_for_pricing()
             with _PRICING:
@@ -6760,6 +6921,15 @@ def _learn_impl():
     except Exception as _exc:
         log_fail("edge ceiling", _exc)
     LEARN_REPORT["clv"] = {f"{s} {m}": v for (s, m), v in MARKET_CLV.items()}
+    # How lines shown as value have paid, at books he can bet at. ev_backed() marks a shown EV down by it.
+    try:
+        _mine = my_books()
+        _rec = learn_mod.flagged_record(
+            graded, {t for t, k in price_first.BOOKS.items() if not _mine or k in _mine})
+        FLAGGED_RECORD.clear()
+        FLAGGED_RECORD.update(_rec)
+    except Exception as _exc:
+        log_fail("flagged record", _exc)
     # How much should the stats model move the market number? Picked per sport on older
     # bets and kept only when the newest bets agree (learn.pick_blend, prior = market only).
     by_sport = defaultdict(list)
@@ -7290,6 +7460,7 @@ def refresh_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=
 @_pricing
 def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=None):
     """Everything after the odds: fair prices, context, the 5 gates, the sim. Uses no credits."""
+    pull_progress.step("news")
     espn = SPORTS[sport][1]
     g = dict(g, _start=ts(g["commence_time"]))
     if isinstance(ev, dict) and not ev.get("commence_time"):
@@ -7330,6 +7501,7 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
     # times in the record. Every other row still refreshes, so a line
     # highlighted before it stopped being the headline (or downgraded)
     # stops counting as a PLAY instead of lingering in the record.
+    pull_progress.step("save")
     _cards = combine_cards(rows)
     _headline_pks = {pk(r) for r in _cards}
     save_error = log_picks(

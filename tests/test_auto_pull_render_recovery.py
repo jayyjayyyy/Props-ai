@@ -11,7 +11,7 @@ def test_tonight_renders_saved_slate_before_auto_pull():
     # There must be no eager auto-pull before the page/view dispatcher.
     dispatcher = src.index('if section == "🏟️ Tonight":')
     eager = src.find(
-        "auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts)",
+        "auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts",
         src.index("if not show_sport_nav(section):"),
         dispatcher,
     )
@@ -23,7 +23,7 @@ def test_tonight_renders_saved_slate_before_auto_pull():
     render_at = branch.index("tonight_tab(")
     pool_at = branch.index('pools[(sport, "tonight")]')
     pull_at = branch.index(
-        "auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts)"
+        "auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts"
     )
     assert render_at < pool_at < pull_at
 

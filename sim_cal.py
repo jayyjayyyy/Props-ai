@@ -36,7 +36,7 @@ so the curve can be refit on what actually happened -- but carefully:
 """
 import math
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import learn as learn_mod
 from pricing import instant, time_key
@@ -709,13 +709,52 @@ def load_from_setting(setting_fn):
     return saved.get("report") or {"adopted_buckets": sorted(saved.get("cal") or {})}
 
 
+SEEN_KEY = "sim_cal_seen_v1"
+SEEN_MAX_AGE_H = 12       # refit at least this often: the rows it keeps depend on the date too
+SEEN_VERSION = 1          # raise when the fit itself changes, so the next run refits
+
+
+def _seen_key(core):
+    """What the graded tables look like now, as a saveable list, or None when unknown."""
+    try:
+        fp = core._graded_fingerprint()
+    except Exception:
+        return None
+    if not fp or not any(fp):
+        return None
+    return [SEEN_VERSION, *fp]
+
+
+def _unchanged(core, fp):
+    try:
+        seen = core.setting(SEEN_KEY)
+        if not isinstance(seen, dict) or seen.get("fp") != fp:
+            return False
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(str(seen.get("at")))
+        return timedelta(0) <= age < timedelta(hours=SEEN_MAX_AGE_H)
+    except Exception:
+        return False
+
+
 def refit_from_core(core):
     """Scheduled-job entry: refit from graded rows, save adopted CAL +
     report to props_settings, install locally. Never raises."""
     try:
+        # Nothing graded since the last refit means the same rows and the same answer. Every
+        # pull used to read the whole graded table here anyway: its 17,830 page reads were the
+        # largest load on the database (pg_stat_statements, Dec 30 2026).
+        fp = _seen_key(core)
+        if fp and _unchanged(core, fp):
+            print("sim CAL refit: no new grades since the last one; keeping saved CAL")
+            return load_from_setting(core.setting)
         rows = core.graded_rows(
             "sport,market,side,result,book_probs,event_id,commence_time,selection,point",
             optional=("sim_prob", "board_pulled_at"))
+        if fp and rows:
+            try:
+                core.save_setting(SEEN_KEY, {"fp": fp, "at": datetime.now(timezone.utc).isoformat()})
+            except Exception:
+                pass
         try:
             prev = core.setting(SETTING_KEY)
         except Exception:

@@ -67,7 +67,7 @@ def test_learning_reads_past_the_old_limit():
         core.in_scheduled_job = lambda: True
         assert core.graded_window() == 100000
         core.in_scheduled_job = lambda: False     # the app's server has less memory
-        assert core.graded_window() == 50000
+        assert core.graded_window() == 30000
     finally:
         core.in_scheduled_job = old
     rows, fails = _with_db(3000, lambda: core.graded_rows("sport,prob,result,book_probs"))
