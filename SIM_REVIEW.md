@@ -1705,3 +1705,11 @@ Three things that would have fooled it, and what stops them:
   Opening weeks are left out (`SETTLE_DAYS`).
 - Stand-in lines built from the same 20 games the model reads misjudged the spread setting (+0.10, real lines +0.76).
   They now come from the games either side (+0.45).
+
+## Every final score this season (Dec 29 2026)
+
+The nightly saving of finals works: all 3,233 finished games in the database have a score and box score. But the history began
+five weeks before it was switched on, so opening day to Nov 10 was never saved: 285 NHL, 154 NBA, 136 NFL games. The score
+model's last fit had 221 NBA and 230 NHL games from this season and none from this NFL season. `finals_audit.py` (from
+`jobs/grade.py`, twice a day) fills that in once, then compares the last 10 days with ESPN every day. Effect on accuracy: not
+measured yet; the refit after the fill keeps game_cal's own rule that a new half-life has to beat the shipped one.
