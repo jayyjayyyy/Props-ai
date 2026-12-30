@@ -1,0 +1,44 @@
+name: Statcast trial
+
+# Backtest: do Statcast pitch and batted-ball numbers make the MLB sim's props better?
+# (scripts/statcast_trial.py, where the pass rule is written down.) No odds credits, no database,
+# no secrets, and nothing the app reads. The result is on the run's summary page.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/statcast_trial.py
+      - scripts/statcast_requirements.txt
+      - .github/workflows/statcast-trial.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: statcast-trial
+  cancel-in-progress: true
+
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: scripts/statcast_requirements.txt
+      - run: pip install -r scripts/statcast_requirements.txt
+      - name: Reuse downloaded seasons
+        uses: actions/cache@v4
+        with:
+          path: statcast-cache
+          key: statcast-${{ github.run_id }}
+          restore-keys: statcast-
+      - run: python scripts/statcast_trial.py statcast-cache --out result.md
+      - run: cat result.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: statcast-trial
+          path: result.md
