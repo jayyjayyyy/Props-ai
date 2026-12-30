@@ -3,13 +3,9 @@ name: Statcast trial
 # Backtest: do Statcast pitch and batted-ball numbers make the MLB sim's props better?
 # (scripts/statcast_trial.py, where the pass rule is written down.) No odds credits, no database,
 # no secrets, and nothing the app reads. The result is on the run's summary page.
+# Scored once on Dec 30 2026 and did not pass (SIM_REVIEW.md). By hand only, so 2026 is not reused by accident.
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - scripts/statcast_trial.py
-      - scripts/statcast_requirements.txt
-      - .github/workflows/statcast-trial.yml
 
 permissions:
   contents: read
