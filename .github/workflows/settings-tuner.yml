@@ -1,0 +1,80 @@
+name: Settings tuner
+
+# Looks for better stats-model settings and tries them on new games (scripts/settings_tuner.py).
+# Keeps its notes on the tuner-data branch. No odds credits, no database. The app never reads that
+# branch: a setting that passes becomes a pull request, and nothing changes unless it is merged.
+on:
+  schedule:
+    - cron: "40 16 * * 2"   # Tuesdays, 11:40 AM Eastern, after the ESPN lines are saved
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: settings-tuner
+  cancel-in-progress: false
+
+jobs:
+  tune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: espn-props-data
+          path: espn
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Open the notes
+        run: |
+          code=0
+          git ls-remote --exit-code --heads origin tuner-data || code=$?
+          if [ "$code" = 0 ]; then
+            git fetch -q --depth 1 origin tuner-data
+            git worktree add -q -B tuner-data notes FETCH_HEAD
+          elif [ "$code" = 2 ]; then   # 2 = the branch does not exist yet, so this is the first run
+            git worktree add -q --orphan -b tuner-data notes
+          else
+            exit "$code"
+          fi
+      - run: python scripts/settings_tuner.py notes espn --out "$RUNNER_TEMP/tuned.json"
+        env:
+          WAREHOUSE_TOKEN: ${{ github.token }}
+      - name: Save the notes
+        working-directory: notes
+        run: |
+          cat README.md >> "$GITHUB_STEP_SUMMARY"
+          git add -A
+          git diff --cached --quiet && exit 0
+          git -c user.name=github-actions -c user.email=actions@github.com commit -qm "Settings tuner"
+          git push -q origin tuner-data   # never forced, so the record of what was tried stays
+      - name: Ask before changing anything
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          new="$RUNNER_TEMP/tuned.json"
+          [ -f "$new" ] || { echo "Nothing passed, nothing to ask."; exit 0; }
+          branch="tuned-settings-$(sha256sum "$new" | cut -c1-8)"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "Already asked: $branch"; exit 0
+          fi
+          cp "$new" tuned_settings.json
+          python tests/run_all.py   # pull requests opened by a workflow do not start the Tests workflow
+          git checkout -q -b "$branch"
+          git add tuned_settings.json
+          git -c user.name=github-actions -c user.email=actions@github.com commit -qm "Better stats-model settings, proved on new games"
+          git push -q origin "$branch"
+          title="Better stats-model settings passed their trial"
+          # Falls back to an issue when the repo does not let workflows open pull requests.
+          gh pr create --base main --head "$branch" --title "$title" --body-file notes/README.md || {
+            { echo "Open the change here: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1"; echo; cat notes/README.md; } > "$RUNNER_TEMP/body.md"
+            gh issue create --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          }
