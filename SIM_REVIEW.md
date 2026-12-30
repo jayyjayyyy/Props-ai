@@ -1755,7 +1755,10 @@ learning read. It now compares the newest grade time with the one it last refit 
 at. The sim's own calibration refit is working as built: no sport or bucket beat the current curve on held-out games by more
 than 0.0004 log-loss against the 0.002 it needs.
 
-**Lead, not acted on.** NBA overs since Dec 14, sim against books, Brier ×1000, games as the unit: with a teammate out and
-priced within 3 hours the sim is behind by 6.8 ± 1.8 (69 games); with the full team, 1.9 ± 2.6 (46 games). The sim is
-clearly behind when a teammate is out and not distinguishable from the books otherwise; the difference between the two
-groups (4.9 ± 3.1) is itself not established. Next step: replay those 69 games with and without the absence adjustment.
+**Lead that did not hold.** NBA overs since Dec 14, sim against books (Brier x1000, games as the unit) looked worse with a
+teammate out (6.8 +/- 1.8, 69 games) than with the full team (1.9 +/- 2.6, 46 games). Split by market it is not about
+absences: with the full team the sim is behind on Points (4.6 +/- 2.6) and Assists (7.3 +/- 4.1) and level on Rebounds
+(-3.4 +/- 2.9) and PRA (-0.2 +/- 4.0); with teammates out it is behind by 3.5 to 13.7 in every market. The sim's average
+chance matches the books' within 2 points everywhere; it differs from them by about 6 points line by line, and where they
+differ the books are closer. That is spread, not a lean, and the 80/20 book/sim mix and the calibration fit (NBA slope
+0.85, not adopted: +0.0004 held-out against 0.002 needed) already answer it. Nothing to build from this.
