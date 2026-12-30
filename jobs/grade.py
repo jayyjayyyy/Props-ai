@@ -8,6 +8,8 @@ when GitHub skips scheduled pulls. Boards graded over a week ago then have their
 Last comes the nightly check (judge.py): last night against the week before, the safety switch, and
 the judge's report. The judge needs GEMINI_API_KEY; without it the numbers are still saved.
 
+Then finals_audit.py makes sure every finished game this season is saved with its box score.
+
 Needs the same repo secrets as the odds pull: SUPABASE_URL, SUPABASE_KEY.
 """
 import os
@@ -36,6 +38,12 @@ def main():
     except Exception as e:
         print("sim CAL refit failed (will retry):", e)
     nightly_check()
+    # Last, so a slow ESPN can't hold up the grading above: every final score and box score this season.
+    try:
+        import finals_audit
+        finals_audit.run(core)
+    except Exception as e:
+        print("finals check failed (next run will retry):", core.redact(e))
 
 
 def nightly_check(tries=2, wait_s=90):

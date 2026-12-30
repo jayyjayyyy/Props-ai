@@ -581,7 +581,7 @@ MIN_PLAYER_ROWS = {"NBA": 10, "NCAAB": 10, "NHL": 24, "NFL": 30,
 
 def run_backfill(leagues=None, weeks=5, end=None, days=None, dry_run=False, include_players=True,
                  max_games=None, delay=0.25, batch_size=500, fetch_json=None,
-                 upsert=None, sleep=time.sleep, log=print, skip_events=None):
+                 upsert=None, sleep=time.sleep, log=print, skip_events=None, skip_season_types=()):
     """Fetch the window league by league, day by day; upsert as we go so a
     long NCAAB run that dies halfway keeps its progress (re-run to resume).
 
@@ -685,6 +685,8 @@ def run_backfill(leagues=None, weeks=5, end=None, days=None, dry_run=False, incl
                     log(f"  {league} {day} event parse FAILED: {e}")
                     continue
                 if game is None or game["espn_event_id"] in seen_events:
+                    continue
+                if str(game["season_type"]) in {str(x) for x in skip_season_types}:
                     continue
                 seen_events.add(game["espn_event_id"])
                 stats["games"] += 1
