@@ -70,8 +70,8 @@ create index if not exists props_game_results_home_idx
     on public.props_game_results (league, home_team_id, game_date desc);
 create index if not exists props_game_results_away_idx
     on public.props_game_results (league, away_team_id, game_date desc);
-create index if not exists props_player_game_logs_player_idx
-    on public.props_player_game_logs (league, player_key, game_date desc);
+create index if not exists props_player_game_logs_pid_idx
+    on public.props_player_game_logs (league, player_id, game_date desc);
 create index if not exists props_player_game_logs_team_idx
     on public.props_player_game_logs (league, team_id, game_date desc);
 create index if not exists props_player_game_logs_date_idx

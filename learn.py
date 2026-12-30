@@ -155,6 +155,23 @@ def fit_platt(ps, ys, steps=30, weights=None, prior_strength=8.0, lean=True):
     return a, b
 
 
+def isotonic_from(tops, vals):
+    """The step curve fit_isotonic found: p up to tops[i] reads vals[i]. Its two lists ride on
+    the function as .steps, so a fitted curve can be saved and rebuilt (learned_state.py)."""
+    tops, vals = [float(x) for x in tops], [float(x) for x in vals]
+
+    def predict(p):
+        p = _prob(p)
+        if p is None:
+            return 0.5
+        for hi, v in zip(tops, vals):
+            if p <= hi + 1e-12:
+                return min(0.995, max(0.005, v))
+        return min(0.995, max(0.005, vals[-1])) if vals else p
+    predict.steps = (tops, vals)
+    return predict
+
+
 def fit_isotonic(ps, ys, weights=None):
     """Pool-adjacent-violators on (probability, hit). Returns a function p → calibrated p.
     weights: optional weight per bet (the counts below become sums of weights)."""
@@ -189,16 +206,8 @@ def fit_isotonic(ps, ys, weights=None):
     for i in range(1, len(smooth)):
         smooth[i] = max(smooth[i], smooth[i - 1])
 
-    def predict(p):
-        p = _prob(p)
-        if p is None:
-            return 0.5
-        for (_, _, hi), v in zip(blocks, smooth):
-            if p <= hi + 1e-12:
-                return min(0.995, max(0.005, v))
-        return min(0.995, max(0.005, smooth[-1])) if smooth else p
+    return isotonic_from([b[2] for b in blocks], smooth)
 
-    return predict
 
 
 # 20% model, 80% pure market anchor, until a held-out slice says otherwise. Rechecked Dec 20
@@ -246,6 +255,56 @@ def _ou_family(market, side=None):
     mk = _key(market).lower()
     return not (mk in ("moneyline", "spread")
                 or mk.endswith(" moneyline") or mk.endswith(" spread"))
+
+
+FLAGGED_MIN_EV = 2.0       # percent: a line shown at this much EV or more counts as flagged
+FLAGGED_MIN_GAMES = 60     # games before the record is allowed to mark a shown EV down
+
+
+def flagged_record(rows, books=None):
+    """How the lines the app showed as value actually paid.
+
+    rows: graded rows with prob (the shipped chance), price and result. books: book names to
+    count, or None for all. A line is flagged when its chance at its price showed
+    FLAGGED_MIN_EV or more. Stale quotes are left out: nobody could have bet them.
+
+    Returns {"lines", "games", "shown", "real", "se", "keep"}: average EV shown and average
+    return per $1, both as fractions, the return's standard error with games as the unit, and
+    keep, the share of a shown EV the record supports: the top of the return's 95% range over
+    the EV shown, held between 0 and 1. keep is None until FLAGGED_MIN_GAMES games are in, so
+    a thin record changes nothing."""
+    picked, shown, paid = [], [], []
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("result") not in ("win", "loss"):
+            continue
+        if books is not None and r.get("book") not in books:
+            continue
+        p, price = _prob(r.get("prob")), _finite(r.get("price"))
+        if p is None or not price or abs(price) < 100:
+            continue
+        bp = r.get("book_probs")
+        if isinstance(bp, dict) and bp.get("_meta_stale"):
+            continue
+        win = price / 100.0 if price > 0 else 100.0 / -price
+        ev = p * (1 + win) - 1
+        if ev * 100 < FLAGGED_MIN_EV:
+            continue
+        picked.append(r)
+        shown.append(ev)
+        paid.append(win if r["result"] == "win" else -1.0)
+    out = {"lines": len(picked), "games": 0, "shown": None, "real": None, "se": None, "keep": None}
+    if not picked:
+        return out
+    gw = group_weights(picked)            # twenty alternate lines for one player count once
+    groups = [r.get("event_id") or None for r in picked]
+    real, se, games = game_se(paid, gw, groups)
+    tot = sum(gw)
+    avg_shown = sum(e * w for e, w in zip(shown, gw)) / tot if tot > 0 else 0.0
+    out.update(games=games, shown=round(avg_shown, 4), real=round(real, 4),
+               se=round(se, 4) if se != float("inf") else None)
+    if games >= FLAGGED_MIN_GAMES and avg_shown > 0 and se != float("inf"):
+        out["keep"] = round(min(1.0, max(0.0, (real + 1.96 * se) / avg_shown)), 3)
+    return out
 
 
 def group_weights(rows):

@@ -1713,3 +1713,34 @@ five weeks before it was switched on, so opening day to Nov 10 was never saved: 
 model's last fit had 221 NBA and 230 NHL games from this season and none from this NFL season. `finals_audit.py` (from
 `jobs/grade.py`, twice a day) fills that in once, then compares the last 10 days with ESPN every day. Effect on accuracy: not
 measured yet; the refit after the fill keeps game_cal's own rule that a new half-life has to beat the shipped one.
+
+## Faster open, shared downloads, app watch, and the record of flagged bets (Dec 30 2026)
+Four changes from the Dec 30 review. None changes a chance, a verdict or a saved EV.
+
+**Saved learning.** Every time the app's server restarted it read about 36,000 graded rows and refit everything the jobs had
+already fit: about 3 minutes and 37 pages of rows on Dec 30, and the likely cause of the Dec 29 crash. Now each scheduled
+job that learns saves the result (`learned_state.py`, 64 values, about 70 KB packed) and the app loads it. Measured on 27,598
+realistic rows: learn in the app 18 s and about 360 MB at peak; load 0.006 s after one small download. Checks: a real learning
+run changed 59 module values and every learned one is in the save (the rest are memos and unrelated settings); wiping the
+stores and loading gives back exactly what was saved; a save from different code (hash of nine files) or over a day old is
+ignored and the app learns for itself as before. Fitted curves are saved as their steps and rebuilt by the same function.
+
+**Shared downloads.** `core.cache` let every thread that missed together fetch the same thing: 110 game-log requests for 55
+players on Dec 30. Now one thread fetches and the rest wait for it (up to 90 s, then fetch for themselves; the same if the
+first one fails).
+
+**Player lookup index.** The app's one-player lookup (league, player_id, newest first) had no matching index and walked the
+league's whole primary key: 558 pages, 0.8 s for a 14-game player. `supabase/fast_open.sql` adds that index and drops two
+others: the player_key index (4 reads ever) and `props_snapshots_lookup` (19 MB, a copy of `props_snapshots_event_idx`
+without the line; every query filters by event, at most market). Not run until approved.
+
+**App watch.** `jobs/app_watch.py` runs with every odds pull, asks Streamlit for the app's status, and after two "down"
+answers in a row opens a GitHub issue (and a push when NTFY_TOPIC is set). Known from one observation only: status 5 means
+running. Not yet run on GitHub.
+
+**Record of flagged bets.** `learn.flagged_record` scores every graded line that showed +2% EV or better at his books,
+games as the unit. All graded history to Dec 30 (unweighted count from the database): 1,913 lines, 240 games, shown +6.2%,
+returned +0.4% per $1, standard error 2.9. The shown figure sits at the top edge of the 95% range (-5.4 to +6.1 against 6.2), so
+the markdown is 2% and tells nothing yet; the line on the Results page states the record either way. The rule: the top of
+the range over the shown EV, between 0 and 1, and only after 60 games. It marks the display only. Not established: that
+these bets lose. The earlier -4% figure included Bovada, which is no longer among his books.
