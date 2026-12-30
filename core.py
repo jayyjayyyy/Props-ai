@@ -31,6 +31,7 @@ import learn as learn_mod
 import price_first
 import pricing
 import profiles
+import pull_progress
 import signals as signals_mod
 import usage_feeds
 import bettingpros as _bp_mod
@@ -3376,6 +3377,7 @@ def price_gate(r, p, ev_min, bar=""):
 
 def apply_checks(rows, sport, ctx, inj, min_prob):
     """Run every row through the 5 gates. Adds gates, verdict, units, risks and form."""
+    pull_progress.step("stats")
     espn = SPORTS[sport][1]
     injury_report_available = isinstance(inj, list)
     inj_rows = inj if injury_report_available else []
@@ -3541,6 +3543,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
             for r in rows:
                 if r["event_id"] == eid:
                     r["goalie_uncertain"] = uncertain
+    pull_progress.step("sim")
     import sim
     def team_of(r):
         h = idx[r["event_id"]].get(pkey(r["selection"])) if r["market"] not in TEAM_MARKETS else None
@@ -3609,6 +3612,7 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
         m["prob_pre_sim"] = m["prob"]
         m["prob"] = round((1 - w) * m["prob"] + w * adj_pct, 1)
 
+    pull_progress.step("checks")
     order_ladders(rows)
     for r in rows:
         c = ctx.get(r["event_id"], {})
@@ -5729,7 +5733,9 @@ def _read_page(table, page):
     4,000 of 44,000 rows)."""
     for i, size in enumerate(PAGE_TRIES):
         try:
-            return sb("GET", table, params={**page, "limit": str(size)}) or [], size
+            got = sb("GET", table, params={**page, "limit": str(size)}) or []
+            pull_progress.page_read()
+            return got, size
         except Exception as exc:
             if i + 1 == len(PAGE_TRIES) or not _passing_db_error(exc):
                 raise
@@ -6489,7 +6495,8 @@ def learn(force=False):
         with _PRICING:
             _PRICING.wait_for(lambda: _PRICING_N[0] == 0, timeout=180)
         _t = time.time()
-        n = _learn_impl()
+        with pull_progress.learning():
+            n = _learn_impl()
         done = time.time()
         if in_scheduled_job():
             print(f"learned from graded rows in {done - _t:.0f}s", flush=True)
@@ -6625,6 +6632,8 @@ def _pricing(fn):
     """Keep the learned weights still while fn prices a board."""
     @functools.wraps(fn)
     def run(*a, **k):
+        if not _LEARN_MEMO.get("fit_t") or pull_progress.is_learning():
+            pull_progress.step("learn")
         with _LEARN_LOCK:
             _learn_for_pricing()
             with _PRICING:
@@ -7436,6 +7445,7 @@ def refresh_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=
 @_pricing
 def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=None):
     """Everything after the odds: fair prices, context, the 5 gates, the sim. Uses no credits."""
+    pull_progress.step("news")
     espn = SPORTS[sport][1]
     g = dict(g, _start=ts(g["commence_time"]))
     if isinstance(ev, dict) and not ev.get("commence_time"):
@@ -7476,6 +7486,7 @@ def process_game(sport, g, ev, credits, markets, stale_min, min_prob, save, raw=
     # times in the record. Every other row still refreshes, so a line
     # highlighted before it stopped being the headline (or downgraded)
     # stops counting as a PLAY instead of lingering in the record.
+    pull_progress.step("save")
     _cards = combine_cards(rows)
     _headline_pks = {pk(r) for r in _cards}
     save_error = log_picks(

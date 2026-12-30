@@ -15,6 +15,8 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
+import pull_progress
+
 WAITING, RUNNING, DONE, FAILED, SKIPPED = "waiting", "running", "done", "failed", "skipped"
 ENDED = (DONE, FAILED, SKIPPED)
 
@@ -25,10 +27,11 @@ _JOBS = globals().get("_JOBS") or {}          # sport -> its newest Job
 
 
 class Job:
-    def __init__(self, sport, games, total_due, left, floor, limited, cost):
+    def __init__(self, sport, games, total_due, left, floor, limited, cost, workers=2):
         self.id = uuid.uuid4().hex
         self.sport = sport
         self.status = {str(g["id"]): WAITING for g in games}
+        self.track = pull_progress.Tracker([(g["id"], pull_progress.short_name(g)) for g in games], workers)
         self.total_due, self.floor, self.limited = total_due, floor, limited
         self.left, self.cost = left, max(int(cost or 0), 0)
         self.error = ""
@@ -38,7 +41,8 @@ class Job:
     def snapshot(self):
         with self.lock:
             status = dict(self.status)
-            return {"id": self.id, "sport": self.sport, "status": status, "total": len(status),
+            return {"progress": self.track.snapshot(),
+                    "id": self.id, "sport": self.sport, "status": status, "total": len(status),
                     "ended": sum(v in ENDED for v in status.values()),
                     "done": sum(v == DONE for v in status.values()),
                     "failed": sum(v == FAILED for v in status.values()),
@@ -53,14 +57,17 @@ class Job:
             running = sum(v == RUNNING for v in self.status.values())
             if self.left - self.cost * (running + 1) < self.floor:
                 self.status[gid] = SKIPPED
+                self.track.end(gid, SKIPPED)
                 self.limited = self.limited or f"stopped to stay above {self.floor:,} credits"
                 return False
             self.status[gid] = RUNNING
+            self.track.begin(gid)
             return True
 
     def _end(self, gid, left=None, error=None):
         with self.lock:
             self.status[gid] = FAILED if error else DONE
+            self.track.end(gid, self.status[gid])
             if error:
                 self.error = error
             if left is not None:
@@ -80,14 +87,15 @@ def start(sport, games, pull, *, left, floor=0, cost=0, total_due=None, limited=
         if cur is not None and cur.finished_at is None:
             return cur, False
         job = _JOBS[sport] = Job(sport, games, total_due if total_due is not None else len(games),
-                                 left, floor, limited, cost)
+                                 left, floor, limited, cost, workers)
 
     def one(g):
         gid = str(g["id"])
         if not job._begin(gid):
             return
         try:
-            gv = pull(g)
+            with pull_progress.watching(job.track, gid):
+                gv = pull(g)
             job._end(gid, left=credits_of(gv) if credits_of else None)
         except Exception as e:
             try:
