@@ -1679,3 +1679,29 @@ DraftKings closes from Oct 20 to Dec 15, so no lean was added.
 
 **Time.** 100,000 runs of a game take about 1.5 s, so the sim isn't the slow part. Scheduled pulls get their first price
 about 2.5 minutes after starting; the job log now prints how long reading and learning from graded rows takes.
+
+## The stats model's own settings, searched and put on trial (Dec 29 2026, nothing changed yet)
+
+`scripts/settings_tuner.py`, every Tuesday (`settings-tuner.yml`). `learn.py` refits how the numbers are mixed; nothing
+revisited the settings inside the stats model. Now a fixed list of 14 is tried on three finished seasons and this one, the
+best is frozen, and it is scored once on new games at DraftKings' lines. A pass opens a pull request; `tuned_settings.json`
+is empty until one is merged, which is today's model exactly.
+
+First search, error saved per 1,000 lines (opening weeks left out):
+
+| | Best setting | 3 finished seasons | This season | Mixed 20/80 with the close |
+|---|---|---|---|---|
+| NHL | last 60 games, half-life 360 days (now 20 and 120) | +1.23 / +2.24 / +2.94 | +4.36 | +0.33 |
+| NBA | results spread x1.08 | +0.36 / +0.34 / +0.36 | +0.56 | +0.02 |
+| NFL | results spread x1.08 | +0.42 / +0.30 / +0.46 | +0.81 | no prices saved |
+
+On 23,186 real NHL lines this season the stats model's Brier goes 0.2365 to 0.2321; the closing price is 0.2288. So it gets
+closer to the books, not past them. `archive_fit.py` had found the NHL "flat past 120 days" because it read the whole log;
+the app only reads 20 games, so that limit was never tested.
+
+Three things that would have fooled it, and what stops them:
+- `model.evaluate` looked up today's defense tables while pricing old games. `quiet()` blocks every live lookup.
+- Remembering last season longer looked great for the NBA (+1.56), nearly all from October (+6.83; December +0.18).
+  Opening weeks are left out (`SETTLE_DAYS`).
+- Stand-in lines built from the same 20 games the model reads misjudged the spread setting (+0.10, real lines +0.76).
+  They now come from the games either side (+0.45).
