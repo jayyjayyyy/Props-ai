@@ -1065,7 +1065,19 @@ _DVP_ROWS = {}
 _DVP_ROWS_LOCK = _threading.Lock()
 
 
+_DVP_FETCH = {}   # league -> lock, so only one thread downloads a league at a time
+
+
 def _dvp_rows(league):
+    """_dvp_load, one download per league at a time. A board's players are priced side by side, and
+    before Dec 29 2026 each thread that found nothing saved fetched its own copy of the league."""
+    with _DVP_ROWS_LOCK:
+        lock = _DVP_FETCH.setdefault(league, _threading.Lock())
+    with lock:
+        return _dvp_load(league)
+
+
+def _dvp_load(league):
     """League game-log rows fetched ONCE per league (6h), shared by every
     (group, market) DvP table. Before, each combo re-downloaded up to 60k
     rows. Stable order (date, event, player) so paging can't shuffle rows
