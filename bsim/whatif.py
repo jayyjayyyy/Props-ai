@@ -77,6 +77,7 @@ def apply_overrides(sport, D, g=None, out=None, minutes_overrides=None,
                     out2[pid] = False
                     p["out"] = False
                     p["q"] = True
+                    p["force_q"] = True
                     p.setdefault("pp", 0.70)
         # MLB: drop OUT batters only when a replacement id is supplied as
         # {"id": "OUT", "replace": "other_id"} — a nine-man lineup cannot

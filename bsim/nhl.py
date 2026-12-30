@@ -5,7 +5,7 @@ from datetime import date
 
 import numpy as np
 
-from .common import num, z, r2, parse_csv, days_between, jsum, today_et
+from .common import num, z, r2, parse_csv, days_between, jsum, still_questionable, today_et
 
 KEYS = ["hsog", "hpts", "hg", "ha", "hblk", "hhit", "hsv"]
 LABEL = {"hsog": "Shots on goal", "hpts": "Points", "hg": "Goals", "ha": "Assists", "hblk": "Blocked shots",
@@ -585,6 +585,7 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
     rng = np.random.default_rng(seed)
     L, out = D["lg"], out or {}
     is_out = lambda p: out[p["id"]] if p["id"] in out else p.get("out")
+    is_q = lambda p: still_questionable(p, out)     # a posted lineup settles a questionable tag
     sides = [{"t": g["home"], "o": g["away"]}, {"t": g["away"], "o": g["home"]}]
     for s in sides:
         T, O = D["teams"][s["t"]], D["teams"][s["o"]]
@@ -622,7 +623,7 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         q_share = 0.0
         if o.get("qMix", True):
             q_share = sum(_shot_share(p_) * (1 - float(p_.get("pp") or 0.75))
-                          for p_ in s["act"] if p_.get("q")) / total_share
+                          for p_ in s["act"] if is_q(p_)) / total_share
         s["shots"] *= max(0.82, 1.0 - 0.35 * lost_share - 0.35 * q_share)
         s["eGoals"] = s["shots"] * s["pGoal"]
     if o["mw"] > 0 and g.get("total") is not None and not o.get("_pilot"):
@@ -658,7 +659,7 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         # With injuries already taken out, a skater whose record says he dresses 60-85% of the
         # time is in the lineup 87-89% of the time: the floor is what those skaters did.
         pr_lo = float(o.get("prFloor", DEFAULTS["prFloor"]))
-        pr = [min(1.0, max(pr_lo, float(p.get("pr", 1.0)))) if o.get("dress", True) and not p.get("q") else 1.0
+        pr = [min(1.0, max(pr_lo, float(p.get("pr", 1.0)))) if o.get("dress", True) and not is_q(p) else 1.0
               for p in act]
         for pos in ("F", "D"):
             idx = [i for i, p in enumerate(act) if p["pos"] == pos]
@@ -719,7 +720,7 @@ def simulate(D, g, n=10000, seed=None, out=None, goalie=None, **kw):
         played = [None] * P
         if o.get("qMix", True):
             for j, p_ in enumerate(s["act"]):
-                pp = float(p_.get("pp") or 0.75) if p_.get("q") else 1.0
+                pp = float(p_.get("pp") or 0.75) if is_q(p_) else 1.0
                 if pp < 1.0:
                     on = rng.random(N) < pp
                     played[j] = on

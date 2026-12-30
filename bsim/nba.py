@@ -4,7 +4,7 @@ from datetime import date
 
 import numpy as np
 
-from .common import num, z, r2, parse_csv, days_between, jsum, today_et
+from .common import num, z, r2, parse_csv, days_between, jsum, still_questionable, today_et
 
 STATS = ["pts", "reb", "ast", "fg3m", "stl", "blk", "tov"]
 TEAMS = {"Atlanta Hawks": "ATL", "Boston Celtics": "BOS", "Brooklyn Nets": "BKN", "Charlotte Hornets": "CHA",
@@ -230,16 +230,20 @@ def build(csv, today=None, decay=0.97, prior=None):
 # - ptsLean 0.2: the scoring night leans toward bad nights. With all three, points beat
 #   the sim's median 52.4% of the time before and 50.7% after, and the Over chance went
 #   from 2.3 points low to 1.0.
+# Dec 30 2026, when a teammate is out (SIM_REVIEW.md "Who gets an absent player's minutes"):
+# - posTilt 0.4 / posPad 30: his minutes lean toward the bench at his own position, fit on
+#   2024-25 and 2025-26 and held out on 2026-27. 0.8 and up made minutes worse.
+# - qPlan: on the runs a questionable player sits, teammates are planned as if he were out.
 # OLD_SHAPE is the set before both passes, kept so scripts can replay it side by side.
 OLD_SHAPE = {"minSd": 0.13, "minBell": False, "ptsBell": False, "rot": False,
              "minAbs": None, "ptsLean": 0.0, "elastic": None, "prLift": 0.0, "outShare": 0.6, "astUp": 0.0, "fg3Up": 0.0, "rateHalf": False,
              "minSlope": 0.0, "minHi": 1.0, "ptsRole": 0.0, "statRole": 0.0, "leanRole": 0.0, "ptsTilt": 0.0,
-             "gk": {"pts": 6.1, "reb": 11.5, "ast": 11.6, "fg3m": 8.6, "stl": 4.3, "blk": 4.8, "tov": 7.8}, "gameSd": 0.0, "sideSd": 0.0}
+             "gk": {"pts": 6.1, "reb": 11.5, "ast": 11.6, "fg3m": 8.6, "stl": 4.3, "blk": 4.8, "tov": 7.8}, "gameSd": 0.0, "sideSd": 0.0, "posTilt": 0.0, "qPlan": False}
 DEFAULTS = {"hfa": 2.4, "b2b": 0.75, "mw": 0, "injF": 0, "injM": 0.5, "kShrink": 40, "recW": 0.35, "minSd": 0.22, "exitP": 0.02,
             "minBell": True, "ptsBell": True, "rot": True,
             "minAbs": 5.2, "ptsLean": 0.2, "elastic": (30.0, 0.7), "prLift": 2.0, "outShare": 0.0, "astUp": 0.75, "fg3Up": 0.75, "rateHalf": True,
             "minSlope": 0.14, "minHi": 0.55, "ptsRole": 1.5, "statRole": 2.0, "leanRole": 1.5, "ptsTilt": 0.03,
-            "blow": 0.60, "benchBlow": 0.15,
+            "blow": 0.60, "benchBlow": 0.15, "posTilt": 0.4, "posPad": 30.0, "qPlan": True,
             "gk": {"pts": 11.0, "reb": 17.25, "ast": 17.4, "fg3m": 12.9, "stl": 6.45, "blk": 7.2, "tov": 11.7},
             "teamK": 40,
             "ppSd": 0.065, "possSd": 3.5, "oppW": 1, "freshN": 1,
@@ -330,6 +334,32 @@ def fill_minutes(m, pr, target, elastic, lift=0.0):
     return [x * float(np.exp(lc * e)) for x, e in zip(m, el)], [float(q_) for q_ in rates(lc)]
 
 
+def vacated(act, out_p, pad=0.0):
+    """Share of each position's minutes left open by the players who are out (0-1).
+
+    An absence already in the teammates' averages counts less: after k missed games his
+    old minutes are MIN_DECAY ** k of what their recency-weighted averages still reflect."""
+    open_, left = {}, {}
+    for p in act:
+        left[p["pos"]] = left.get(p["pos"], 0.0) + p["min"]
+    for q in out_p:
+        open_[q["pos"]] = open_.get(q["pos"], 0.0) + q["min"] * MIN_DECAY ** (q.get("missed") or 0)
+    return {k: v / max(v + left.get(k, 0.0) + pad, 1.0) for k, v in open_.items()}
+
+
+def position_tilt(m, act, out_p, tilt, elastic, pad=0.0):
+    """Lean an absent player's minutes toward teammates at his position, the bench more
+    than the starters (same role curve as fill_minutes). The team total is refit after."""
+    v = vacated(act, out_p, pad) if tilt and out_p else {}
+    if not v:
+        return m
+    e0, e1 = elastic
+    tot = jsum(m) or 1.0
+    mean = jsum(x * v.get(p["pos"], 0.0) for x, p in zip(m, act)) / tot
+    return [x * float(np.exp(tilt * min(3.5, max(0.1, e0 / max(x, 1.0) - e1)) * (v.get(p["pos"], 0.0) - mean)))
+            for x, p in zip(m, act)]
+
+
 def out_share(o, q):
     """Share of an absent player's minutes handed to teammates at his position."""
     return float(o.get("outShare", 0.0) or 0.0)
@@ -371,6 +401,51 @@ def minutes_cap(ot):
     return 48.0 + 5.0 * np.asarray(ot, dtype=float)
 
 
+def plan_minutes(act, out_p, o, is_q, kw):
+    """Expected minutes and play rates for the players available, given who is out."""
+    m = [p["min"] for p in act]
+    for q in out_p:
+        same = [i for i, p in enumerate(act) if p["pos"] == q["pos"]]
+        tot = jsum(m[i] for i in same)
+        if tot > 0:
+            add = [out_share(o, q) * q["min"] * m[i] / tot for i in same]
+            for i, a in zip(same, add):
+                m[i] += a
+    # Bench players who do not play every night count for the share of nights
+    # they do (rot), so the 240 minutes go to the players who will be on the floor.
+    pr = [float(p.get("pr", 1.0)) if o.get("rot", True) and not is_q(p) else 1.0 for p in act]
+    pr = [min(1.0, max(0.05, x)) for x in pr]
+    # A posted lineup: confirmed starters play, and (if startLift > 0) their
+    # minutes move toward a starter's night while the confirmed bench gives
+    # some back. The team total is refit just below, so the nudge is a share.
+    starters = set(o.get("starters") or ())
+    benched = set(o.get("benched") or ())
+    # 0.25: posted starters' minutes and points Brier improved on 6 of 8
+    # walk-forward dates (Dec 21 2026). 0.5 and 1.0 won fewer dates.
+    # Passed startLift overrides this, including 0.
+    if "startLift" in kw:
+        lift = float(kw.get("startLift") or 0)
+    else:
+        lift = 0.25 if (starters or benched) else 0.0
+    if starters or benched:
+        for i, p in enumerate(act):
+            if p["id"] in starters:
+                pr[i] = 1.0
+                if lift and m[i] < 28:
+                    m[i] = m[i] + lift * (28 - m[i])
+            elif p["id"] in benched and lift and m[i] > 22:
+                m[i] = max(8.0, m[i] - lift * 0.4 * (m[i] - 18))
+    if o.get("elastic"):
+        m = position_tilt(m, act, out_p, float(o.get("posTilt", 0) or 0), o["elastic"],
+                          float(o.get("posPad", 0) or 0))
+        m, pr = fill_minutes(m, pr, ROT_LISTED, o["elastic"], float(o.get("prLift", 0) or 0))
+    else:
+        sm = jsum(x * q_ for x, q_ in zip(m, pr)) or 1
+        m = [x * ROT_LISTED / sm for x in m]
+    m = [min(42, x) for x in m]
+    return m, pr
+
+
 def simulate(D, g, n=10000, seed=None, out=None, **kw):
     """One game played n times. g may carry total/spread (home favored by) for the market blend (mw)."""
     o = {**DEFAULTS, **kw}
@@ -380,6 +455,8 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
     rng = np.random.default_rng(seed)
     L, out = D["lg"], out or {}
     is_out = lambda p: out[p["id"]] if p["id"] in out else p.get("out")
+    # Questionable until the posted lineup settles it: out[id] False means he is in.
+    is_q = lambda p: still_questionable(p, out)
     sides = [{"t": g["home"], "o": g["away"], "home": 1}, {"t": g["away"], "o": g["home"], "home": 0}]
     for s in sides:
         T, O = D["teams"][s["t"]], D["teams"][s["o"]]
@@ -420,45 +497,8 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
     PA = D["posAvg"]
     for s in sides:
         act, T = s["act"], D["teams"].get(s["o"]) or {}
-        m = [p["min"] for p in act]
         out_p = [p for p in D["players"].get(s["t"], []) if p["missed"] <= 6 and is_out(p)]
-        for q in out_p:
-            same = [i for i, p in enumerate(act) if p["pos"] == q["pos"]]
-            tot = jsum(m[i] for i in same)
-            if tot > 0:
-                add = [out_share(o, q) * q["min"] * m[i] / tot for i in same]
-                for i, a in zip(same, add):
-                    m[i] += a
-        # Bench players who do not play every night count for the share of nights
-        # they do (rot), so the 240 minutes go to the players who will be on the floor.
-        pr = [float(p.get("pr", 1.0)) if o.get("rot", True) and not p.get("q") else 1.0 for p in act]
-        pr = [min(1.0, max(0.05, x)) for x in pr]
-        # A posted lineup: confirmed starters play, and (if startLift > 0) their
-        # minutes move toward a starter's night while the confirmed bench gives
-        # some back. The team total is refit just below, so the nudge is a share.
-        starters = set(o.get("starters") or ())
-        benched = set(o.get("benched") or ())
-        # 0.25: posted starters' minutes and points Brier improved on 6 of 8
-        # walk-forward dates (Dec 21 2026). 0.5 and 1.0 won fewer dates.
-        # Passed startLift overrides this, including 0.
-        if "startLift" in kw:
-            lift = float(kw.get("startLift") or 0)
-        else:
-            lift = 0.25 if (starters or benched) else 0.0
-        if starters or benched:
-            for i, p in enumerate(act):
-                if p["id"] in starters:
-                    pr[i] = 1.0
-                    if lift and m[i] < 28:
-                        m[i] = m[i] + lift * (28 - m[i])
-                elif p["id"] in benched and lift and m[i] > 22:
-                    m[i] = max(8.0, m[i] - lift * 0.4 * (m[i] - 18))
-        if o.get("elastic"):
-            m, pr = fill_minutes(m, pr, ROT_LISTED, o["elastic"], float(o.get("prLift", 0) or 0))
-        else:
-            sm = jsum(x * q_ for x, q_ in zip(m, pr)) or 1
-            m = [x * ROT_LISTED / sm for x in m]
-        m = [min(42, x) for x in m]
+        m, pr = plan_minutes(act, out_p, o, is_q, kw)
         s["mExp"] = np.array(m, dtype=float)
         s["pr"] = pr
         rate = []
@@ -497,6 +537,22 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
         # Short-handed, the players left also pass and shoot threes more, not only score more.
         up = min(max(s["e"] / e_pts, 0.8), 1.5)
         s["astUp"], s["fg3Up"] = up ** float(o.get("astUp", 0) or 0), up ** float(o.get("fg3Up", 0) or 0)
+        # On the nights a questionable player sits, his teammates get the minutes, points,
+        # passes and threes they would get if he were listed out (qPlan). Rescaling
+        # everyone alike handed starters about 3 minutes too many and the bench 2 too few.
+        s["sit"] = {}
+        if o.get("qPlan", True) and o.get("qMix", True) and o.get("elastic"):
+            for j, q in enumerate(act):
+                if not is_q(q) or float(q.get("pp") or 1.0) >= 1.0:
+                    continue
+                keep = [i for i in range(len(act)) if i != j]
+                m2, pr2 = plan_minutes([act[i] for i in keep], out_p + [q], o, is_q, kw)
+                e2 = jsum(rate[i]["pts"] * x * y for i, x, y in zip(keep, m2, pr2)) or 1
+                e1 = jsum(rate[i]["pts"] * m[i] * pr[i] for i in range(len(act))) or 1
+                r_m, r_pr = np.ones(len(act)), np.ones(len(act))
+                for i, x, y in zip(keep, m2, pr2):
+                    r_m[i], r_pr[i] = x / max(m[i], 0.1), y / max(pr[i], 0.01)
+                s["sit"][j] = {"min": r_m, "pr": r_pr, "up": min(max(e1 / e2, 0.8), 1.5)}
 
     N = n
     pz = rng.standard_normal(N)
@@ -546,18 +602,31 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
             x = mexp * np.exp(o["minSd"] * rng.standard_normal((P, N)) - o["minSd"] ** 2 / 2)
         played = [None] * P
         if o.get("qMix", True):
+            up_run = np.ones(N)
+            m_run, pr_run = np.ones((P, N)), np.ones((P, N))
             for j, p_ in enumerate(act):
-                pp = float(p_.get("pp") or 1.0) if p_.get("q") else 1.0
+                pp = float(p_.get("pp") or 1.0) if is_q(p_) else 1.0
                 if pp < 1.0:
                     on = rng.random(N) < pp
                     played[j] = on
                     # If he plays, minutes are usually reduced.
                     x[j] = np.where(on, x[j] * 0.85, 0.0)
-                elif s["pr"][j] < 1.0:
+                    alt = s["sit"].get(j)
+                    if alt:
+                        m_run *= np.where(on, 1.0, alt["min"][:, None])
+                        pr_run *= np.where(on, 1.0, alt["pr"][:, None])
+                        up_run *= np.where(on, 1.0, alt["up"])
+            x = x * m_run
+            for j in range(P):
+                if played[j] is None and s["pr"][j] < 1.0:
                     # A coach's-decision night: he sits and the others share his minutes.
-                    on = rng.random(N) < s["pr"][j]
+                    on = rng.random(N) < s["pr"][j] * pr_run[j]
                     played[j] = on
                     x[j] = np.where(on, x[j], 0.0)
+        else:
+            up_run = 1.0
+        up_run = np.minimum(up_run, 1.5)
+        pass_up, three_up = up_run ** float(o.get("astUp", 0) or 0), up_run ** float(o.get("fg3Up", 0) or 0)
         s["played"] = played
         # Dec 21 2026: giving the cut minutes to the 16-26 minute tier before this
         # rescale (so the cut would stick) was swept at blow 0.15-0.60. It did not
@@ -605,10 +674,10 @@ def simulate(D, g, n=10000, seed=None, out=None, **kw):
                 return _gamma(rng, kk, N)
             lam = lambda v: np.where(on, np.maximum(v, 0), 0)
             st = {"min": mj.astype(np.float32)}
-            st["pts"] = np.minimum(255, rng.poisson(lam(R["pts"] * mj * s["ptsScale"] * sF * night * hot)))
-            st["fg3m"] = np.minimum(255, rng.poisson(lam(R["fg3m"] * mj * s["env"]["fg3m"] * s["fg3Up"] * pace_f * night * hot ** 0.8 * g_("fg3m"))))
+            st["pts"] = np.minimum(255, rng.poisson(lam(R["pts"] * mj * s["ptsScale"] * up_run * sF * night * hot)))
+            st["fg3m"] = np.minimum(255, rng.poisson(lam(R["fg3m"] * mj * s["env"]["fg3m"] * s["fg3Up"] * three_up * pace_f * night * hot ** 0.8 * g_("fg3m"))))
             st["reb"] = np.minimum(255, rng.poisson(lam(R["reb"] * mj * s["env"]["reb"] * pace_f * g_("reb"))))
-            st["ast"] = np.minimum(255, rng.poisson(lam(R["ast"] * mj * s["env"]["ast"] * s["astUp"] * pace_f * night * g_("ast"))))
+            st["ast"] = np.minimum(255, rng.poisson(lam(R["ast"] * mj * s["env"]["ast"] * s["astUp"] * pass_up * pace_f * night * g_("ast"))))
             st["stl"] = rng.poisson(lam(R["stl"] * mj * pace_f * g_("stl")))
             st["blk"] = rng.poisson(lam(R["blk"] * mj * pace_f * g_("blk")))
             st["tov"] = rng.poisson(lam(R["tov"] * mj * pace_f * g_("tov")))
