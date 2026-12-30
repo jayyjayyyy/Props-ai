@@ -1820,3 +1820,45 @@ orders hold the same 120 picks and share one record; a separate one would add no
 against +11.3% on 99 picks a day earlier, still inside luck.
 
 Not tested: alt lines as their own list. They rarely have four other books, so almost none qualify.
+
+
+## Who gets an absent player's minutes (Dec 30 2026)
+
+Checked on 823 real games (public box scores, sim rebuilt from what was known that morning, the
+real absences given to it): 261 from 2024-25, 374 from 2025-26, 188 from 2026-27. NBA only.
+
+**What was already right.** Regulars' points, rebounds, assists and threes were close to zero error
+on nights a big rebounder or passer sat, so no extra per-minute bump was added (same finding as `vacU`).
+
+**1. Position (changed, `posTilt` 0.4, `posPad` 30).** Minutes were handed out by role only. In all three
+seasons a 12-22 minute man at the absent player's own position played 1.4 to 2.1 minutes more than the
+sim said, while the other positions got a little too much. Strength was picked on 2024-25 and 2025-26;
+2026-27 was scored once. CRPS improvement, 12+ minute players, z by game in brackets:
+
+| Players | Minutes | Points | Rebounds | Assists | Pts+Reb+Ast |
+|---|---|---|---|---|---|
+| 2026-27 (held out), same position as a 20+ minute man out | +1.00% (2.4) | +0.24% (1.4) | +0.20% (0.8) | +0.09% (0.5) | +0.31% (1.4) |
+| 2026-27 (held out), any 20+ minute man out | +0.63% (2.5) | +0.24% (2.2) | +0.17% (1.2) | +0.09% (0.8) | +0.28% (2.1) |
+| 2026-27 (held out), every game | +0.27% (2.3) | +0.12% (2.0) | +0.03% (0.4) | -0.01% (-0.1) | +0.11% (1.6) |
+
+Stronger settings (0.8 and up with no pad) made minutes and points worse in both fitting seasons.
+
+**2. Questionable players (fixed, `qPlan`).** On the runs where a questionable player sat, everyone's
+minutes were stretched by the same percentage, which gave starters about 3 minutes and 1 point too many
+and the bench about 2 minutes too few. Those runs now use the same plan as a player listed out. Real
+sitters (26+ minutes) handed to the sim as questionable, teammates scored on the runs he sat:
+
+| Season | Minutes CRPS | Points | Rebounds | Assists | Pts+Reb+Ast | 26+ min teammates, actual minus sim minutes |
+|---|---|---|---|---|---|---|
+| 2024-25 | +7.1% | +0.8% | +1.8% | +0.9% | +1.6% | -2.77 -> +0.02 |
+| 2025-26 | +8.0% | +1.2% | +1.5% | +0.4% | +1.9% | -2.84 -> -0.33 |
+| 2026-27 | +11.2% | +1.8% | +3.4% | -0.5% | +2.5% | -3.60 -> -0.69 |
+
+This covers only the runs where he sits, about 1 in 4, so the effect on a posted price is about a quarter of that.
+
+**3. Confirmed active (fixed, NBA and NHL).** Once the posted lineup had a questionable player active, the
+sim still sat him in about a quarter of its runs and cut his minutes. The lineup now settles it. A
+what-if marked Q still keeps him questionable (`force_q`).
+
+Not changed: the NHL gives teammates no extra shots on the runs a questionable skater sits. The NFL
+already leans an absent player's targets and carries toward his position (`vacPos`).

@@ -173,3 +173,9 @@ def jsum(it):
     for x in it:
         s += x
     return s
+
+
+def still_questionable(p, out):
+    """True while a player's status is open. A posted lineup that has him active
+    (out[id] is False) settles it, unless a what-if asked for him to be questionable."""
+    return bool(p.get("q")) and ((out or {}).get(p["id"]) is not False or bool(p.get("force_q")))
