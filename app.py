@@ -1316,7 +1316,7 @@ def card(r, highlight, compact=False, score=None, ticket=False):
       <div class="tk-name {fit(name, 16, 21)}">{_esc(name)}</div><div class="tk-pick">{_esc(mk)}{_esc(pick)}</div></div></div>
       {ui_board.price_html(price, book)}</div>
     {ui_board.rail_html(r['prob'], need)}
-    {ui_panels.vs_books_html(r)}{notes}
+    {ui_panels.vs_books_html(r)}{ui_panels.hit_read_html(r)}{notes}
     {f'<div class="pc-sub">{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
     <div class="tk-foot">{top_reason(r)}{alt}{good}{warns}{flag_html}{'' if play else gate_board_html(r)}
     {more}</div></div>""")
@@ -1328,7 +1328,7 @@ def card(r, highlight, compact=False, score=None, ticket=False):
       <div>
         <div class="tk-who">{img(r.get('head'), 'hs', r.get('selection')) if player else ''}<div style="min-width:0">
           <div class="tk-name {fit(name, 16, 21)}">{_esc(name)}</div><div class="tk-pick {fit(mk + pick, 14, 20)}">{_esc(mk)}{_esc(pick)}</div></div></div>
-        {ui_panels.vs_books_html(r)}
+        {ui_panels.vs_books_html(r)}{ui_panels.hit_read_html(r)}
         <div class="tk-odds">{ui_panels.price_line(r)}</div>
         {ui_panels.kalshi_line(r)}
         {bp_note_html(r)}
