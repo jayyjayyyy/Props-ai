@@ -1637,6 +1637,49 @@ published until the engine's running proof reaches 20x; it stands at 1.9x.
 `nfl-engine-data` branch. The live app does not read it.
 Rerun: `python scripts/nfl_engine_backtest.py`.
 
+## Best prices at books he can bet at, and a Kalshi version (Dec 29 2026)
+
+BetRivers and Hard Rock have no Massachusetts license but were in the default book list, and BetRivers was the headline on
+half the price-first picks. The default is now the seven licensed books. Graded lines Dec 25-28, one per bet, 95% range by game:
+
+| Where the price was | Bets | Games | Return per bet |
+|---|---|---|---|
+| All books in the old list | 190 | 56 | +17.6% (+3.8% to +31.4%) |
+| Massachusetts books | 99 | 47 | +11.3% (-5.9% to +28.5%) |
+| BetRivers | 97 | 38 | +26.1% (+4.9% to +47.2%) |
+
+The two lower rows are picked separately, so they add to more than 190. At the books he can use it is still inside luck.
+
+**Kalshi (not built).** The same rule on the last saved Kalshi ask within an hour of the start (29-71 cents, 7% fee, 2.5-10%
+better than four or more books, Kalshi left out): 53 bets in 33 games, -8.5% (-36% to +19%), and negative in both halves of
+Dec 14-28. Every contract bought blind lost 5.0% (4,186). Faster free Kalshi polling has nothing to act on yet.
+
+## Pre-merge pass (Dec 29 2026): parlays and ladders used the raw sim
+
+Graded props Dec 16-28 (Overs; NBA 101 games, NHL 63, NFL 32), log loss per 1,000 against the books' consensus.
+
+| | NBA | NHL | NFL |
+|---|---|---|---|
+| Shipped chance | -0.3 ± 0.9 | -1.0 ± 2.3 | +0.1 ± 4.1 |
+| Raw sim | -8.1 ± 7.0 | -5.8 ± 5.9 | -14.3 ± 13.9 |
+| Stats model | -10.5 ± 5.2 | -11.9 ± 7.9 | -25.0 ± 14.1 |
+
+Where the raw sim was 10+ points over the books (5,062 lines, both sides) it said 55.9%, the books said 41.1%, and 44.4% hit.
+
+**Fixed.** Full-roster same-game parlays (since PR #358) used those raw chances for every leg, and read every moneyline as
+the away team and a home spread with the wrong sign. Legs now keep their shipped chance and the trials supply only how they
+move together. The ladder is moved to meet the card at the posted line: on 16,061 graded alt lines that beat the sim alone
+by 6.5 ± 5.9. A Kalshi quote is compared with the side it buys, a moved line replays the game, and a board's props all
+read off one set of runs.
+
+**Tried, nothing changed.** Ten other ways to weight the books (no Novig/ProphetX, no BetRivers, no Underdog, equal,
+Pinnacle x2 or x0.5, FanDuel x2, median...): none cleared its own error. A slope and lean refit on one week and scored on the
+other lost or tied in every league. NBA rebound Overs ran 3.4 ± 2.5 points under price here, but 0.5 ± 1.4 on 5,054
+DraftKings closes from Oct 20 to Dec 15, so no lean was added.
+
+**Time.** 100,000 runs of a game take about 1.5 s, so the sim isn't the slow part. Scheduled pulls get their first price
+about 2.5 minutes after starting; the job log now prints how long reading and learning from graded rows takes.
+
 ## The stats model's own settings, searched and put on trial (Dec 29 2026, nothing changed yet)
 
 `scripts/settings_tuner.py`, every Tuesday (`settings-tuner.yml`). `learn.py` refits how the numbers are mixed; nothing

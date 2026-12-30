@@ -39,6 +39,7 @@ Passcode: set `APP_PIN` in the Streamlit secrets, or `APP_LOCK = "off"` to run w
 - `jobs/pull.py` + `.github/workflows/pull-odds.yml` – scheduled odds pulls every 30 min
   (8 AM–1 AM ET): opening and pre-game boards for every game, line-movement snapshots,
   push alerts for new PLAY / HIGH % bets, auto-grading.
+- `bg_refresh.py` – **Refresh tonight's board** runs here on its own thread, so opening a game or changing pages doesn't stop it
 - `streaks.py` – the Streaks page (NBA, NHL, NFL), from stored box scores and saved boards; no odds credits
 - `lineup_auto.py` – lineup and weather check about an hour before each game, run by both scheduled jobs; Explore and Research show it
 - `jobs/live.py` + `.github/workflows/live-monitor.yml` – live monitor every 10 min in game hours
@@ -123,6 +124,8 @@ Wave 1 tools also live in Streamlit under Tools → Promo converter / Line movem
 GitHub → Settings → Secrets and variables → Actions → **Secrets**:
 `ODDS_API_KEY`, `SUPABASE_URL`, `SUPABASE_KEY` (secret key), `NTFY_TOPIC` (alerts, optional).
 Alerts: install the free **ntfy** app and subscribe to the same topic name.
+Pulls also push **Best prices** in the last 45 minutes before the start (one per bet; turn off in ⚙️ Settings → Phone alerts). The rule
+is still a test (`price_first.py`), not PLAYs.
 Optional **Variables**: `PULL_SPORTS` (default `NBA,NHL,NFL,MLB`; add `NCAAB,NCAAF` for college), `PROPS_EVERY_MIN` (360),
 `PREGAME_MIN` (45), `PULL_TEAM_PROPS` (0), `PULL_MARKETS_<SPORT>`, `MIN_CREDITS` (1500 – stops pulling below this), `MIN_PROB` (60),
 `ALERT_HIGH` (1), `PULL_SHARP` (1), `PULL_EXCHANGES` (1 since Dec 17 2026: adds the exchange books to the named-book list; set 0 to save credits), `PULL_ALTS` (0).
@@ -255,6 +258,11 @@ always captured for CLV without manual entry.
 Tonight digest: PLAY / HIGH % / pending counts, steam (line moving with a
 side) and possible stale-book flags, and remaining API credits at the top of
 Tonight. Flags are display-only; they don't change verdicts or probabilities.
+
+## Books and bet links
+"Best price" only counts books you can use: by default the seven licensed in Massachusetts. Change it in ⚙️ Settings →
+Books you can bet at (for example add BetRivers for a trip to New York). Pulls ask The Odds API for bet links
+(`includeLinks`); **Open** buttons go to the betslip, market or game page, whichever the book gives. **Placed** saves the bet.
 
 ## Bankroll & exposure
 Set bankroll, unit dollars, and caps in ⚙️ Settings (saved in the existing

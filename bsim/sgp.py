@@ -9,7 +9,7 @@ import numpy as np
 from . import engine, mlb, trials
 from .common import FIRST_RUNS
 from .trials import (
-    blend_prob, book_edge, fair_odds, hit_mask, kalshi_edge, leg_values,
+    blend_prob, book_edge, fair_odds, hit_mask, hit_mask_at, kalshi_edge, leg_values,
     n_runs, parse_leg, single_prob, sport_of,
 )
 
@@ -58,8 +58,12 @@ def _corr(a, b):
 
 
 def price_sgp(R, legs, sport=None, book_price=None, kalshi_ask=None,
-              market_prob=None, market_blend_weight=None):
+              market_prob=None, market_blend_weight=None, leg_probs=None):
     """Price a multi-leg SGP off one game's trial arrays.
+
+    leg_probs: each leg's shipped chance (0-1), or None to use the sim's own. The raw sim runs
+    far more sure than results back up (SIM_REVIEW.md, Dec 29 2026), so callers that have a
+    shipped chance pass it and the trials supply only how the legs move together.
 
     Returns joint_prob (all legs hit on the same run, conditioned on every
     involved player having played), independent_prob (product of the
@@ -73,14 +77,19 @@ def price_sgp(R, legs, sport=None, book_price=None, kalshi_ask=None,
     N = n_runs(R)
     hits, values, eligibles, singles, labels = [], [], [], [], []
     eligible = np.ones(N, dtype=bool)
-    for lg in parsed:
+    targets = list(leg_probs) if leg_probs is not None else [None] * len(parsed)
+    if len(targets) != len(parsed):
+        raise ValueError("leg_probs needs one entry per leg")
+    for lg, target in zip(parsed, targets):
         vals, elig, kind = leg_values(R, lg, sport)
-        hit = hit_mask(vals, elig, lg["line"], lg["side"], kind)
+        hit = hit_mask(vals, elig, lg["line"], lg["side"], kind) if target is None else \
+            hit_mask_at(vals, elig, lg["line"], lg["side"], kind, target, lg["label"])
         hits.append(hit)
         values.append(np.asarray(vals, dtype=float))
         eligibles.append(elig)
         eligible &= elig
-        singles.append(single_prob(vals, elig, lg["line"], lg["side"], kind))
+        singles.append(single_prob(vals, elig, lg["line"], lg["side"], kind)
+                       if target is None else float(target))
         labels.append(lg["label"])
     n_ok = int(eligible.sum())
     if n_ok == 0:

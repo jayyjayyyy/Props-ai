@@ -37,6 +37,8 @@ import credit_pace  # noqa: E402
 from logutil import redact  # noqa: E402
 import ease  # noqa: E402
 import watchlist  # noqa: E402
+import price_first  # noqa: E402
+import signals  # noqa: E402
 
 env = lambda k, d: os.environ.get(k) or d
 SPORTS = list(dict.fromkeys(s.strip().upper() for s in env("PULL_SPORTS", "NBA,NHL,NFL,MLB").split(",") if s.strip()))  # dupes would pull/alert twice
@@ -327,6 +329,23 @@ def send_alerts(rows, watch_hits, prefs, notify, app_url="", sent_rows=None):
     return 0, []
 
 
+PRICE_ALERT_KEY = "price_alerts_v1"
+
+
+def push_prices(boards, prefs, now, notify, app_url=""):
+    """Push the price-first lines on boards pulled this run. Remembered only once the push went
+    out, so a failed one tries again next run. Returns how many pushes were sent."""
+    if prefs.get("mode") == "off" or not prefs.get("price", True) or not boards:
+        return 0
+    found = price_first.tonight(boards, core.BOOK_WEIGHT, signals.stale_flag, now)
+    title, body, sent = price_first.alert_push(
+        found, credit_pace.as_dict(core.setting_fresh(PRICE_ALERT_KEY)), now)
+    if not title or not notify(title, body, tags="moneybag", click=app_url):
+        return 0
+    core.save_setting(PRICE_ALERT_KEY, sent)
+    return 1
+
+
 def _heartbeat_gap():
     """Minutes since the last successful pull, or None when there isn't one yet."""
     raw = core.setting("pull_ok_at")
@@ -532,6 +551,7 @@ def main():
         print("news queue read failed:", redact(e))
         news = {}
     _watch_rows, _closing_ids, _alert_rows = [], set(), []
+    _price_boards = {}
     failures = []
     # Seed balance with the FREE key check before any spend; unknown
     # balance skips odds work but grading/backfill still run below.
@@ -735,6 +755,8 @@ def main():
                 print(sport, "credit header missing after board; balance unknown")
         snapshot_rows_saved += gv.get("snapshots_saved", 0)
         _watch_rows.extend(gv.get("rows", []))
+        if 0 < mins_to_start <= price_first.ALERT_MIN:
+            _price_boards[g["id"]] = {k: gv.get(k) for k in ("game", "rows", "pulled")}
         if g["id"] in tracked and mins_to_start <= PREGAME_MIN:
             _closing_ids.add(g["id"])
         # Collect, don't push yet: one digest for the whole run (all
@@ -831,6 +853,14 @@ def main():
     except Exception as e:
         print("alert/watchlist check failed:", redact(e))
         failures.append(f"alerts: {redact(e)}")  # a silent alert outage kept heartbeat green
+
+    try:
+        if push_prices(_price_boards, ease.parse_alert_prefs(core.setting(ease.ALERT_SETTING_KEY)),
+                       datetime.now(timezone.utc), core.notify, APP_URL):
+            print("best-price push sent")
+    except Exception as e:
+        print("best-price push failed:", redact(e))
+        failures.append(f"best prices: {redact(e)}")
 
     # Lineup check for games about an hour out. The live monitor does this every
     # 10 minutes in the evening; this covers weekday afternoons.

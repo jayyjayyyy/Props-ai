@@ -10,7 +10,7 @@ import copy
 
 import numpy as np
 
-from .common import norm, over_prob
+from .common import norm, over_prob, game_seed
 
 SPORTS = ("NBA", "NHL", "NFL", "MLB")
 
@@ -296,6 +296,25 @@ def hit_mask(values, eligible, line, side, kind="player"):
     else:
         hit = v > float(line)
     return ok & hit
+
+
+def hit_mask_at(values, eligible, line, side, kind, p, key=""):
+    """Hits for a leg held to chance `p` (0-1) among eligible trials.
+
+    The best-scoring share p of runs hit, so the leg keeps its shipped chance and only how it
+    moves with the other legs comes from the sim. Ties are broken by a draw fixed by `key`, so the
+    order legs are listed in can't change the price."""
+    v = np.asarray(values, dtype=float)
+    ok = np.asarray(eligible, dtype=bool)
+    s = str(side or "Over").strip().lower()
+    down = s not in ("home", "h", "1") if kind == "ml" else s in ("under", "u", "no", "n")
+    score = np.where(np.isfinite(v), -v if down else v, -np.inf)[ok]
+    rng = np.random.default_rng(game_seed("leg", key))
+    order = np.lexsort((rng.random(len(score)), score))
+    top = order[len(score) - int(round(float(p) * len(score))):]
+    hit = np.zeros(len(v), dtype=bool)
+    hit[np.flatnonzero(ok)[top]] = True
+    return hit
 
 
 def single_prob(values, eligible, line, side, kind="player"):

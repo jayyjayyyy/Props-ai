@@ -152,7 +152,8 @@ def test_the_read_asks_for_this_rule_only_and_fails_loudly():
         getattr(core.price_first_rows, "clear", lambda: None)()
     assert seen["table"] == "props_outcomes" and seen["strict"] is True
     assert seen["book_probs->>_meta_price_first"] == "eq.v1"
-    assert windows and pf.START[:10] in windows[0] and '"Hard Rock Bet"' in windows[0]
+    assert windows and pf.START[:10] in windows[0] and '"theScore Bet"' in windows[0]
+    assert '"BetRivers"' not in windows[0]   # only books he can bet at
     ends = [w.split("commence_time.lt.")[1].split(",")[0] for w in windows]
     assert all(f"commence_time.gte.{e}," in w for e, w in zip(ends, windows[1:]))   # no gap between weeks
     assert core.ts(ends[-1].strip('"')) >= datetime.now(timezone.utc)

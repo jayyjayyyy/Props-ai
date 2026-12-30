@@ -547,8 +547,10 @@ BOOK_WEIGHT["underdog"] = 0.5
 # offshore outlier price you cannot take is noise in the headline. Setting
 # "my_books" (Settings -> Books you can bet at) overrides; empty = all.
 MY_BOOKS_DEFAULT = {  # Odds API keys; Justin bets from Massachusetts
-    "justin": ("draftkings", "fanduel", "betmgm", "williamhill_us", "betrivers",
-               "fanatics", "espnbet", "ballybet", "hardrockbet"),
+    # The seven books licensed in Massachusetts (checked Dec 29 2026; espnbet is theScore Bet).
+    # BetRivers and Hard Rock aren't, and BetRivers was half of the best-price picks.
+    "justin": ("draftkings", "fanduel", "betmgm", "williamhill_us",
+               "fanatics", "espnbet", "ballybet"),
     "standard": (),
 }
 _MY_BOOKS_MEMO = {"t": 0.0, "v": None}
@@ -1236,7 +1238,7 @@ def one_sided_quotes(one_sided, quotes):
         p = min(0.99, implied(o["price"]) / hold)
         out.append({"_key": (mk, desc, "Yes"), "book": bk["key"], "title": bk.get("title") or bk["key"],
                     "point": o.get("point"), "p": p, "price": o["price"], "w": w * ONE_SIDED_W,
-                    "alt": alt, "one_sided": True})
+                    "alt": alt, "one_sided": True, "link": o.get("link")})
     return out
 
 
@@ -1424,7 +1426,8 @@ def analyze(event, sport, stale_min):
                 groups[(o.get("description", ""), gpt)].append(o)
             for (desc, _), outs in groups.items():
                 if len(outs) == 1 and outs[0].get("name") == "Yes" and mkey in ONE_SIDED_OK:
-                    one_sided.append((bk, mkey, desc, outs[0], w, mkey != m["key"]))
+                    one_sided.append((bk, mkey, desc, {**outs[0], "link": bet_link(outs[0], m, bk)},
+                                      w, mkey != m["key"]))
                     continue
                 if len(outs) != 2:
                     continue
@@ -1432,7 +1435,7 @@ def analyze(event, sport, stale_min):
                     quotes[(mkey, desc, o["name"])].append(
                         {"book": bk["key"], "title": bk.get("title") or bk["key"], "point": o.get("point"),
                          "p": p, "price": o["price"], "w": w, "alt": mkey != m["key"],
-                         "stamp": stamp(bk, m)})
+                         "stamp": stamp(bk, m), "link": bet_link(o, m, bk)})
     for q in one_sided_quotes(one_sided, quotes):
         quotes[q.pop("_key")].append(q)
     # A feed that is off on the whole board never reaches the fair chance.
@@ -1552,6 +1555,8 @@ def analyze(event, sport, stale_min):
                 "best odds": fmt_odds(best["price"]),
                 "book": best["title"],
                 "book_bettable": book_bettable,
+                **({"bet_link": {"url": best["link"], "book": best["title"], "point": P}}
+                   if bettable and best.get("link") else {}),
                 "ev": round((1 - (push_prob({"market": market, "point": P,
                                             "sport": sport,
                                             "proj": proj.get((mk, desc))
@@ -5705,7 +5710,7 @@ def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_status
     returning the rows read so far, for callers where half the rows would give a wrong answer.
     window: the caller wants only the newest `cap` rows, so reaching it is normal, not a failure.
     slim: applied to each page as it arrives, so the full-size rows are never all held at once."""
-    out = []
+    out, seen_ids = [], set()
     # Keyset paging for the graded-rows order: each page starts after the
     # last row of the one before, instead of making the database sort and
     # skip every earlier row. On props_outcomes (25k rows, Dec 20 2026) a
@@ -5745,7 +5750,6 @@ def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_status
         read += len(got)
         if slim is not None:
             got = slim(got)
-        seen_ids = {r.get("id") for r in out if isinstance(r, dict)}
         for r in got:
             # Offset paging under concurrent inserts shifts rows across
             # page boundaries; the same id twice would double-count.
@@ -5862,7 +5866,10 @@ def price_first_rows():
     # A week at a time, plain columns before the JSON one: the stamp sits in
     # book_probs, and one scan of every row took 3.7 s at 45,000 rows.
     out, at, now = [], ts(price_first.START), datetime.now(timezone.utc)
-    titles = ",".join(f'"{b}"' for b in price_first.BOOKS)
+    mine = my_books()  # a record at books he can't bet at says nothing about his bets
+    titles = ",".join(f'"{b}"' for b, k in price_first.BOOKS.items() if not mine or k in mine)
+    if not titles:
+        return []
     while at < now:
         end = at + timedelta(days=7)
         out += _paged("props_outcomes", {
@@ -6437,8 +6444,11 @@ def learn(force=False):
         # being priced to finish. New ones wait for the lock (see _pricing).
         with _PRICING:
             _PRICING.wait_for(lambda: _PRICING_N[0] == 0, timeout=180)
+        _t = time.time()
         n = _learn_impl()
         done = time.time()
+        if in_scheduled_job():
+            print(f"learned from graded rows in {done - _t:.0f}s", flush=True)
         _LEARN_MEMO.update(t=done, n=n, fp=fp, fit_t=done)
         return n
 
@@ -6494,7 +6504,10 @@ def _learn_impl():
         LEARN_REPORT["sim_cal"] = sim_cal.load_from_setting(setting)
     except Exception as _exc:
         log_fail("sim_cal load", _exc)
+    _t = time.time()
     done = graded = _graded_picks()
+    if in_scheduled_job():
+        print(f"read {len(graded)} graded rows in {time.time() - _t:.0f}s", flush=True)
     # Post-tip boards must never train production parameters.
     done = [p for p in done
             if not pricing.post_tip(p.get("board_pulled_at"), p.get("commence_time"))]
@@ -7153,7 +7166,7 @@ def load_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=Fal
     mk = wanted_markets(sport, markets, alts, team_props)
     regions = regions_for(sharp, exchanges)
     ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=odds_key(),
-                      **scope_params(regions), markets=",".join(mk), oddsFormat="american")
+                      **scope_params(regions), markets=",".join(mk), oddsFormat="american", includeLinks="true")
     if not isinstance(ev, dict):            # an odd reply reads as a game with no prices yet
         ev = {"id": g["id"], "home_team": g.get("home_team"), "away_team": g.get("away_team"),
               "commence_time": g.get("commence_time"), "bookmakers": []}
@@ -7169,12 +7182,38 @@ def wanted_markets(sport, markets, alts=False, team_props=None):
     return mk
 
 
+BET_STATE = "ma"        # fills the {state} some books' links carry
+
+
+def bet_link(outcome, market, book):
+    """The deepest https link the feed gave for a price: betslip, then market, then the game."""
+    for src in (outcome, market, book):
+        url = src.get("link") if isinstance(src, dict) else None
+        if isinstance(url, str) and re.match(r"https://[^\s<>\"'()]+$", url) and len(url) < 1000:
+            return url.replace("{state}", BET_STATE)
+    return None
+
+
+def row_link(r):
+    """This row's bet link, or None when its line or book is no longer the one linked
+    (cards copy a row and move its line)."""
+    k = r.get("bet_link") if isinstance(r, dict) else None
+    if isinstance(k, dict) and k.get("url") and k.get("book") == r.get("book") \
+            and k.get("point") == r.get("point"):
+        return k["url"]
+    return None
+
+
 def slim_raw(ev, regions):
-    """Just the odds analyze() needs, kept with the board so a refresh can re-pull only what moved."""
+    """Just the odds analyze() needs, kept with the board so a refresh can re-pull only what moved.
+    Links are kept only for books he can bet at: the other books' would double the size."""
+    mine = my_books()
+    link = lambda o, m, b: ({"link": u} if b["key"] in mine and (u := bet_link(o, m, b)) else {})
     return {"regions": regions, "bookmakers": [
         {"key": b["key"], "title": b["title"], "last_update": b.get("last_update"),
          "markets": [{"key": m["key"], "last_update": m.get("last_update"),
-                      "outcomes": [{k: o[k] for k in ("name", "description", "price", "point") if k in o}
+                      "outcomes": [{**{k: o[k] for k in ("name", "description", "price", "point") if k in o},
+                                    **link(o, m, b)}
                                    for o in m.get("outcomes", [])]} for m in b.get("markets", [])]}
         for b in (ev or {}).get("bookmakers", [])]}
 
@@ -7218,7 +7257,7 @@ def refresh_game(sport, g, markets, sharp, exchanges, stale_min, min_prob, alts=
     changed = [m for m in mk if m in moved or (m not in have and m in offered)]
     if changed:
         ev, credits = get(f"{BASE}/{key}/events/{g['id']}/odds", apiKey=odds_key(), **scope_params(regions),
-                          markets=",".join(changed), oddsFormat="american")
+                          markets=",".join(changed), oddsFormat="american", includeLinks="true")
         new = slim_raw(ev, regions)
         books = {b["key"]: dict(b, markets=[m for m in b["markets"] if m["key"] not in changed])
                  for b in raw["bookmakers"]}
