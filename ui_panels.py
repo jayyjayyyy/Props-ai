@@ -215,6 +215,63 @@ def vs_books_html(r):
     return f'<div class="vb">Books say <b>{b:.0f}%</b>{sharp_note(r, b)}{gap}</div>'
 
 
+HIT_READ_GAP = 2.0   # points the combined chance must sit off the books to make a call
+
+
+def hit_read(r):
+    """The sim checked against the books for this bet, and the call.
+
+    sim = the game simulation's chance (after its learned Over/Under lean),
+    books = the books' no-vig chance, combined = the card's one shipped
+    chance (already the learned mix of the two). The call compares the
+    combined number with the books: 'more' / 'less' only when the sim
+    leans the same way, 'same' inside HIT_READ_GAP points, else 'split'.
+    None when the sim or the books' number is missing, so nothing is
+    invented for a row the sim never ran on."""
+    if not isinstance(r, dict):
+        return None
+    sm = r.get("sim") if isinstance(r.get("sim"), dict) else {}
+    sim = ui_guard.finite(sm.get("prob_adj"), None)
+    if sim is None:
+        sim = ui_guard.finite(sm.get("prob"), None)
+    books = books_pct(r)
+    comb = ui_guard.finite(r.get("prob"), None)
+    if sim is None or books is None or comb is None \
+            or not 0 < sim < 100 or not 0 < books < 100 or not 0 < comb < 100:
+        return None
+    d_comb, d_sim = comb - books, sim - books
+    if abs(d_comb) < HIT_READ_GAP:
+        call = "same"
+    elif d_comb > 0 and d_sim > 0:
+        call = "more"
+    elif d_comb < 0 and d_sim < 0:
+        call = "less"
+    else:
+        call = "split"
+    return {"sim": sim, "books": books, "combined": comb,
+            "gap": round(d_comb, 1), "call": call}
+
+
+_HIT_READ_TEXT = {
+    "more": ("#2FD17C", "More likely to hit than the books say"),
+    "less": ("#FF5A5F", "Less likely to hit than the books say"),
+    "same": ("#F2EFE6", "About as likely as the books say"),
+    "split": ("#F5B841", "Sim and books disagree, no clear call"),
+}
+
+
+def hit_read_html(r):
+    """One card line: sim vs books, the combined chance, and the call."""
+    h = hit_read(r)
+    if not h:
+        return ""
+    color, text = _HIT_READ_TEXT[h["call"]]
+    gap = f" ({h['gap']:+.0f} pts)" if h["call"] in ("more", "less") else ""
+    return (f'<div class="vb">Sim <b>{h["sim"]:.0f}%</b> vs books <b>{h["books"]:.0f}%</b>'
+            f' · combined <b>{h["combined"]:.0f}%</b> · '
+            f'<b style="color:{color}">{text}{gap}</b></div>')
+
+
 def sharp_note(r, books=None):
     """' · Pinnacle/exchanges 58%' when a sharp book priced the line and its number
     differs from the books' blended chance; '' otherwise. Lets a card show what the
