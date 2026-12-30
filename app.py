@@ -9230,14 +9230,20 @@ def _engine_health_data(sport):
 
 def best_prices_section(boards, limit=6, show_empty=False):
     """Lines one of your books pays noticeably more for than the others (price_first)."""
+    likely = st.session_state.get("bp_order") == "Most likely to hit"
     try:
-        found = price_first.tonight(boards, core.BOOK_WEIGHT, signals.stale_flag, datetime.now(timezone.utc))
+        found = price_first.tonight(boards, core.BOOK_WEIGHT, signals.stale_flag, datetime.now(timezone.utc),
+                                    price_first.likeliest_per_bet if likely else None)
     except Exception as exc:
         core.log_fail("best_prices_section", exc)
         return
     if not found and not show_empty:
         return
     st.subheader("💲 Best prices")
+    if found:
+        # Same lines either way: every one still pays more than the other books say it's worth.
+        st.radio("Order", ["Biggest edge", "Most likely to hit"], key="bp_order", horizontal=True,
+                 label_visibility="collapsed")
     try:
         rep = price_first.report(core.price_first_rows())
     except Exception as exc:
@@ -9262,7 +9268,8 @@ def best_prices_section(boards, limit=6, show_empty=False):
         side = "" if r["side"] in (None, r["selection"]) else str(r["side"])
         pt = "" if r["point"] is None else f'{r["point"]:g}'
         pick = " ".join(x for x in (who, side, pt, str(r["market"] or "")) if x)
-        return (f'- **{pick}** {fmt_odds(r["price"])} at {r["book"]} · {r["ev_price"]:.1f}% better · '
+        chance = f'others say {r["fair"]:.0%} to hit · ' if likely and r.get("fair") else ""
+        return (f'- **{pick}** {fmt_odds(r["price"])} at {r["book"]} · {chance}{r["ev_price"]:.1f}% better · '
                 f'skip below {fmt_odds(r["down_to"])}')
     for i, r in enumerate(found[:limit]):
         st.markdown(line(r))
