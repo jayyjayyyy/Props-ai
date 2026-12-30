@@ -3594,6 +3594,9 @@ def track_record():
         n = st.session_state.get("_learn_n", 0)
         st.markdown(learned_card_html(core.learn_summary()), unsafe_allow_html=True)
         st.caption(core.learn_mod.blend_line())
+        for _ln in (core.flagged_line(), core.learned_by_line()):
+            if _ln:
+                st.caption(_ln)
         try:
             _train_lines = core.training_report()
         except Exception as e:
@@ -3832,7 +3835,7 @@ def side_detail(r, breakdown=True, other=None):
     extra = f" · season {f['season'][1]}/{f['season'][2]}" if f.get("season") and f["season"][2] else ""
     xl = "".join(f'<div class="xl">{x}</div>' for x in extra_lines(r))
     return H(f"""<div class="gw" style="margin-top:6px"><b>{r['pick']} —
-    app {r['prob']:.0f}%{f" · books {ui_panels.books_pct(r):.0f}%" if ui_panels.books_pct(r) is not None else ""} · {r['ev']:+.1f}% EV at {ui_panels.price_vs(r)}</b>{extra}</div>{xl}{gates_html(r)}{model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')), compact=True) if breakdown else _mirror_note(r, other)}""")
+    app {r['prob']:.0f}%{f" · books {ui_panels.books_pct(r):.0f}%" if ui_panels.books_pct(r) is not None else ""} · {r['ev']:+.1f}% EV{core.ev_backed(r)} at {ui_panels.price_vs(r)}</b>{extra}</div>{xl}{gates_html(r)}{model_table(r.get('model'), (r.get('selection', ''), r.get('market', '')), compact=True) if breakdown else _mirror_note(r, other)}""")
 
 
 def _mirror_note(r, other):
