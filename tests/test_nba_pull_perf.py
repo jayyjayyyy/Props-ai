@@ -145,6 +145,6 @@ def test_slate_pull_wiring_parallel_and_selective():
     assert "core.evict_cached_odds(g[\"id\"])" in refresh
     assert "core.get.clear()" not in refresh
     auto = app.split("def auto_pull(sport")[1].split("# ---------- 🎲 Sim")[0]
-    assert "_pull_games_parallel" in auto
+    assert "pull_watched(" in auto  # two at a time, through _pull_games_parallel
     assert "core.evict_cached_odds(g[\"id\"])" in auto
     assert "core.get.clear()" not in auto
