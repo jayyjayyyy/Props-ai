@@ -253,3 +253,41 @@ def test_record_line_reads_plainly():
         assert "98%" in line
     finally:
         core.FLAGGED_RECORD.clear(); core.FLAGGED_RECORD.update(old)
+
+
+# ---------- sim calibration: no refit when nothing new was graded ----------
+
+class _Core:
+    def __init__(self):
+        self.store, self.reads, self.fp = {}, 0, ("2026-12-30T01:00:00+00:00", None)
+
+    def _graded_fingerprint(self):
+        return self.fp
+
+    def setting(self, k, *a):
+        return self.store.get(k)
+
+    def save_setting(self, k, v):
+        self.store[k] = v
+
+    def graded_rows(self, *a, **k):
+        self.reads += 1
+        return [{"sport": "NBA", "result": "win"}]
+
+
+def test_sim_refit_reads_graded_rows_only_when_grades_changed():
+    import sim_cal
+    c = _Core()
+    sim_cal.refit_from_core(c)
+    assert c.reads == 1 and c.store[sim_cal.SEEN_KEY]["fp"][1] == c.fp[0]
+    sim_cal.refit_from_core(c)
+    assert c.reads == 1                                   # nothing new graded: no read
+    c.fp = ("2026-12-30T04:00:00+00:00", None)
+    sim_cal.refit_from_core(c)
+    assert c.reads == 2                                   # a new grade: refit
+    c.store[sim_cal.SEEN_KEY]["at"] = "2026-12-01T00:00:00+00:00"
+    sim_cal.refit_from_core(c)
+    assert c.reads == 3                                   # stale marker: refit anyway
+    c.fp = None
+    sim_cal.refit_from_core(c)
+    assert c.reads == 4                                   # can't tell: refit as before

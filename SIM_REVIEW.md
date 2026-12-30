@@ -1744,3 +1744,18 @@ returned +0.4% per $1, standard error 2.9. The shown figure sits at the top edge
 the markdown is 2% and tells nothing yet; the line on the Results page states the record either way. The rule: the top of
 the range over the shown EV, between 0 and 1, and only after 60 games. It marks the display only. Not established: that
 these bets lose. The earlier -4% figure included Bovada, which is no longer among his books.
+
+**Sim calibration refit only when grades change (Dec 30 2026, same PR).** `sim_cal.refit_from_core` read the whole graded
+table on every pull, grade and live run: 17,830 page reads at 220 ms, the largest load on the database, three times the
+learning read. It now compares the newest grade time with the one it last refit on and skips the read when they match
+(refits anyway after 12 hours, or when the time can't be read). Same rows give the same fit, so no result changes.
+
+**Checked, nothing to build.** NBA rebound unders hit 2.1 points above the books' chance (two halves: +2.1 ± 1.7 and
++2.1 ± 1.3, 122 games) but returned +0.3% and +1.3% per $1 at the posted prices: inside the vig, and one of 16 groups looked
+at. The sim's own calibration refit is working as built: no sport or bucket beat the current curve on held-out games by more
+than 0.0004 log-loss against the 0.002 it needs.
+
+**Lead, not acted on.** NBA overs since Dec 14, sim against books, Brier ×1000, games as the unit: with a teammate out and
+priced within 3 hours the sim is behind by 6.8 ± 1.8 (69 games); with the full team, 1.9 ± 2.6 (46 games). The sim is
+clearly behind when a teammate is out and not distinguishable from the books otherwise; the difference between the two
+groups (4.9 ± 3.1) is itself not established. Next step: replay those 69 games with and without the absence adjustment.
