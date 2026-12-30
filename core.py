@@ -29,6 +29,7 @@ import judge
 import kalshi_client
 import learn as learn_mod
 import price_first
+import rush_under
 import pricing
 import profiles
 import pull_progress
@@ -1062,6 +1063,7 @@ BIG_SETTING_KEYS = frozenset({
     "shadow_trainer_v1", "alert_ledger",
     "history_warehouse_v1", "auto_backfill_5wk_v1",
     "lineup_auto_v1",  # lineup_auto.py: a full slate is a few dozen KB
+    "propline_trial_v1",  # propline.py: every line the trial found
     "learned_state_v1",  # learned_state.py: what the last job learned, read once per change
 })
 _BIG_SETTINGS = {}  # name -> (fetched_at, value)
@@ -5896,6 +5898,19 @@ def _graded_picks():
     return graded_rows("sport,prob,result,book_probs,model_prob,model_checks,"
                        "event_id,commence_time,market,selection,side,point,price,verdict",
                        optional=("market_prob", "board_pulled_at", "sim_prob", "book"))
+
+
+@cache(3600, max_entries=1, max_bytes=4*1024*1024)
+def rush_under_rows():
+    """Graded NFL rushing yards Unders at his books since rush_under.START. Raises on a failed read."""
+    mine = my_books()
+    titles = ",".join(f'"{b}"' for b, k in price_first.BOOKS.items() if not mine or k in mine)
+    if not SB_ON or not titles:
+        return []
+    return _paged("props_outcomes", {
+        "select": "pick_key,event_id,commence_time,market,selection,side,point,price,book,market_prob,result",
+        "sport": "eq.NFL", "market": "eq.Rush Yds", "side": "eq.Under", "book": f"in.({titles})",
+        "commence_time": f"gte.{rush_under.START}", "order": "commence_time.desc,pick_key.asc"}, strict=True)
 
 
 @cache(3600, max_entries=1, max_bytes=4*1024*1024)

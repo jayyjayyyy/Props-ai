@@ -1762,3 +1762,14 @@ absences: with the full team the sim is behind on Points (4.6 +/- 2.6) and Assis
 chance matches the books' within 2 points everywhere; it differs from them by about 6 points line by line, and where they
 differ the books are closer. That is spread, not a lean, and the 80/20 book/sim mix and the calibration fit (NBA slope
 0.85, not adopted: +0.0004 held-out against 0.002 needed) already answer it. Nothing to build from this.
+## Second odds feed and rushing Unders, both paper only (Dec 29 2026)
+
+**PropLine trial** (`propline.py`). Prices on the main feed are pulled every 30 minutes; most good ones are gone by the last
+board. PropLine's free plan returns a whole sport in one request, so it can be asked every 2 minutes in the last 45. Its answer
+goes through the same `core.analyze` and `price_first.edge`, so both feeds are judged by one rule. Question to answer: do the
+lines the main feed never showed make money? It has no BetMGM or Pinnacle props, so fewer lines will have four other books.
+Finds are graded from `props_outcomes`; a player who isn't there after 4 days is void. Not yet run against the live service.
+
+**Rushing yards Unders** (`rush_under.py`). Overs won 45.4% of 1,450 DraftKings lines this season, saved without prices. Before
+fixing the rule, the priced record we do have was checked: Dec 7-28, 201 picks at his books, 104-97, -3.6 units (-1.8% a bet).
+So the lean has not paid yet. Those games are left out; the test counts from Dec 30.
