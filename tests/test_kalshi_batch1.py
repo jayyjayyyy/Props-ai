@@ -279,7 +279,9 @@ def test_ladder_scanner_flags_inverted_locked_and_stale_without_ui_when_clean():
     # Easier YES 40¢ + harder NO 48¢ = 88¢ before fees; after fees still under $1.
     assert "locked" in kinds
     html = kalshi_scanner.flags_html(flags)
-    assert "Kalshi ladder scan" in html and "inverted" in html
+    assert "Saddiq Bey Points" in html and "after fees" in html and "richer than" in html
+    assert "stale" not in html
+    assert kalshi_scanner.flags_html([f for f in flags if f["kind"] in ("stale", "outlier")]) == ""
     clean = [
         {"ticker": "A", "sport": "NBA", "event_ticker": "E", "kind": "player", "market": "Points",
          "player": "X", "team": "", "line": 19.5, "yes_ask": 0.60, "no_ask": 0.42,

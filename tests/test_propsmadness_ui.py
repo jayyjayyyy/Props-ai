@@ -106,7 +106,6 @@ def test_tonight_is_the_home_view_and_old_sections_stay():
     assert page.index("_pm_research") < page.index("fav_only=True")
     live = app[app.index("def _pm_live_rows"):app.index("_PM_LABELS")]
     assert live.count("return pm_ui.dedupe_rows") == 1
-    assert "LEAGUE_CAP" in live
     sim = app[app.index("def _pm_run_sim"):app.index("def _pm_research")]
     assert 'sport == "MLB"' in sim and "mlb_props" in sim
     assert '"sim": None' in sim
@@ -114,15 +113,24 @@ def test_tonight_is_the_home_view_and_old_sections_stay():
     assert "persist" in star and "DEMO" in star
 
 
-def test_each_league_keeps_its_own_cap():
-    rows = ([{"sport": "NBA", "selection": f"N{i}", "market": "Points", "side": "Over", "ev": 1}
-             for i in range(300)]
-            + [{"sport": "NHL", "selection": "McDavid", "market": "Points", "side": "Over", "ev": 3}]
-            + [{"sport": "MLB", "selection": "Ohtani", "market": "Hits", "side": "Over", "ev": 2}])
-    kept = pm.cap_by_league(rows, cap=80)
-    assert sum(r["sport"] == "NBA" for r in kept) == 80
-    assert any(r["selection"] == "McDavid" for r in kept)
-    assert any(r["selection"] == "Ohtani" for r in kept)
+def test_explore_shows_every_game():
+    """An 80-prop limit per league once showed one NBA game and hid the rest of the night."""
+    import types
+    src = _src("app.py")
+    src = src[src.index("def _pm_read_rows"):src.index("_PM_LABELS")]
+    boards = {f"g{g}": {"id": f"g{g}", "rows": [
+        {"sport": "NBA", "event_id": f"g{g}", "selection": f"P{g}-{i}", "market": "Points", "side": "Over",
+         "alt": i == 0} for i in range(100)]} for g in range(5)}
+    boards["bad"] = None
+    ns = {"st": types.SimpleNamespace(session_state={}), "SPORTS": {"NBA": 1, "NHL": 1}, "pm_ui": pm,
+          "core": types.SimpleNamespace(prefetch_boards=lambda x: None, log_fail=lambda *a, **k: None),
+          "boards_cached": lambda sp, limit=None: boards if sp == "NBA" else {},
+          "ui_guard": __import__("ui_guard"), "TEAM_MARKETS": {"Moneyline"},
+          "_pm_auto_lineup": lambda eid, pulled, rows: rows}
+    exec(src, ns)
+    rows = ns["_pm_read_rows"]()
+    assert len(rows) == 5 * 99 and {r["event_id"] for r in rows} == {f"g{g}" for g in range(5)}
+    assert ns["st"].session_state["pm_auto_games"] == 5
 
 
 def test_season_and_h2h_use_the_saved_form_summary():
@@ -300,7 +308,7 @@ def test_kalshi_ask_fee_and_net_edge():
     assert "FanDuel" in pm.prices_html(bare, sim_prob=60, compare=True)
     assert "Kalshi" not in pm.card_html(pm.prepare(bare))
     demo = next(r for r in pm.sample_slate() if r["selection"] == "Jayson Tatum" and r["market"] == "Points")
-    demo_view = pm.kalshi_view(demo, pm.prepare(demo)["sim"])
+    demo_view = pm.kalshi_view(demo, pm.final_chance(demo))
     demo_card = pm.card_html(pm.prepare(demo))
     assert f"{demo_view['net']:+.1f}% net" in demo_card
     blob = "\n".join(pm.card_html(pm.prepare(r)) for r in pm.sample_slate())
@@ -332,11 +340,11 @@ def test_quick_filters_follow_gate_goalie_lineup_and_kalshi_signals():
 
     plus = pm.filter_board(rows, kalshi_ev=True)
     assert plus
-    assert all(pm.kalshi_plus(c["row"], c["sim"]) for c in plus)
+    assert all(pm.kalshi_plus(c["row"]) for c in plus)
     short = {"selection": "A", "market": "Points", "side": "Over", "point": 10,
-             "price": -110, "sport": "NBA", "sim": {"prob": 40},
+             "price": -110, "sport": "NBA", "prob": 40, "sim": {"prob": 95},
              "kalshi": {"ask_cents": 70, "action": "YES"}}
-    rich = dict(short, sim={"prob": 80})
+    rich = dict(short, prob=80)
     assert pm.filter_board([short], kalshi_ev=True) == []
     assert pm.kalshi_plus(rich)
     assert pm.filter_board([rich], kalshi_ev=True)
