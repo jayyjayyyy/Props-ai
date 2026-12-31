@@ -141,6 +141,39 @@ def test_rows_are_real_buttons_with_a_visible_focus():
     assert "backdrop-filter: blur" not in pm.GLASS_CSS and "@keyframes" not in pm.GLASS_CSS
 
 
+def test_board_groups_keep_playable_props_above_scratches():
+    cards = _cards()
+    passing, missed, out = pm.board_groups(cards)
+    assert len(passing) + len(missed) + len(out) == len(cards)
+    assert all(pm.passes_five_gates(c["row"]) for c in passing)
+    assert not any(pm._row_flagged(c["row"]) for c in passing + missed)
+    assert {"Giannis Antetokounmpo", "Joonas Korpisalo"} <= {c["row"]["selection"] for c in out}
+
+
+def test_card_chance_is_the_one_its_ev_comes_from():
+    card = pm.prepare(_row("Jayson Tatum"))
+    html = pm.card_html(card)
+    assert f"{pm.final_chance(card['row']):.0f}%</b> chance to hit" in html
+    assert "needs 53%" in html and ">O</small>" in html
+
+
+def test_hit_strip_matches_its_window():
+    row = _row("Jayson Tatum")
+    assert pm.hit_strip_html(pm.prepare(row, "L10")).count("<i class=") == 10
+    assert pm.hit_strip_html(pm.prepare(row, "L5")).count("<i class=") == 5
+    season = pm.hit_strip_html(pm.prepare(row, "Season"))
+    assert "Season Hit" in season and "strip10 bar" in season
+    assert "No game log" in pm.hit_strip_html(pm.prepare({"selection": "A B", "market": "Points", "point": 10}))
+
+
+def test_team_circle_uses_the_players_own_team():
+    import team_colors
+    assert ">BOS<" in pm._face_html(_row("Jayson Tatum"))
+    assert team_colors.color("NBA", "BOS") != team_colors.DEFAULT
+    assert team_colors.color("NBA", "ZZZ") == team_colors.DEFAULT
+    assert all(len(c) == 6 for t in team_colors.COLORS.values() for c in t.values())
+
+
 if __name__ == "__main__":
     for name, fn in sorted(list(globals().items())):
         if name.startswith("test_"):

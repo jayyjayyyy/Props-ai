@@ -1822,26 +1822,95 @@ def _kalshi_settle_badge(row):
     return f'<span class="pm-pill no" title="{esc(note)}">Kalshi settle</span>'
 
 
-def card_html(card):
-    """One compact row on the board. The whole row opens Research."""
+def _side_letter(side):
+    side = str(side or "").strip().lower()
+    return "O" if side in ("over", "higher", "yes") else "U" if side in ("under", "lower", "no") else ""
+
+
+def _face_html(row):
+    """The player's team as a colored circle. Initials when the team isn't known."""
+    import team_colors
+    teams = _team_abbrs(row)
+    ab = ""
+    if teams:
+        opp = _opp_team(row)
+        ab = teams[3] if opp and _same_team(opp, teams[0]) else teams[1] if opp and _same_team(opp, teams[2]) else ""
+    if not ab:
+        raw = str(row.get("abbr") if isinstance(row.get("abbr"), str) else "").strip()
+        ab = raw.upper() if 2 <= len(raw) <= 4 else ""
+    text = ab or "".join(w[0] for w in _player(row).split()[:2]).upper()
+    return f'<i class="face" style="background:#{team_colors.color(row.get("sport"), ab)}" aria-hidden="true">{esc(text)}</i>'
+
+
+def hit_strip_html(card):
+    """"L10 Hit" and one dash per game, newest on the right. Longer windows get a plain bar."""
+    hit = card["hit"]
+    window = str(card.get("window") or "L10")
+    if not hit.get("n"):
+        return '<div class="hits"><span class="lab">No game log yet</span></div>'
+    size = {"L5": 5, "L10": 10}.get(window)
+    marks = ten_marks(card["row"])[-size:] if size else []
+    if marks:
+        strip = "".join(f'<i class="{_mark_class(m)}"></i>' for m in marks)
+        strip = f'<span class="strip10" style="--n:{len(marks)}" aria-hidden="true">{strip}</span>'
+    else:
+        strip = f'<span class="strip10 bar" aria-hidden="true"><i class="hit" style="width:{hit["rate"] * 100:.0f}%"></i></span>'
+    tone = "up" if hit["rate"] >= .55 else "down" if hit["rate"] <= .45 else ""
+    return (f'<div class="hits"><span class="lab">{esc(window)} Hit</span>{strip}'
+            f'<b class="{tone}">{hit["hits"]}/{hit["n"]}</b>'
+            f'<span class="gr">Matchup <span class="badge {grade_class(card["grade"])}">{esc(card["grade"])}</span></span></div>')
+
+
+def need_html(card, bar=False):
+    """The chance to hit next to what the price needs. EV is worked out from this same final chance."""
     row = card["row"]
-    grade = card["grade"]
+    pct, word = final_chance(row), "chance to hit"
+    if pct is None and card.get("sim") is not None:
+        pct, word = card["sim"], "chance in the sim"
+    ev = _ev_html(card["ev"])
+    if pct is None:
+        return f'<div class="need"><span></span><span class="ev">{ev}</span></div>' if ev else ""
+    need, _ = breakeven(row)
+    needs = "" if need is None else f'<span class="nd">needs {need:.0f}%</span>'
+    line = ""
+    if bar:
+        mark = "" if need is None else f'<em style="left:{need:.1f}%"></em>'
+        line = f'<div class="nbar"><i style="width:{max(0, min(100, pct)):.1f}%"></i>{mark}</div>'
+    return (f'<div class="need"><span><b>{pct:.0f}%</b> {word}{needs}</span><span class="ev">{ev}</span></div>{line}')
+
+
+def _odds_key_html(row, t):
+    letter = _side_letter(row.get("side"))
+    side = f'<small class="{letter.lower()}">{letter}</small>' if letter else ""
+    return f'<span class="key">{side}<b class="odds">{esc(t["odds"] or "—")}</b></span>'
+
+
+def _kalshi_line(card):
+    """Kalshi in one quiet line: price, net after fee, and the settlement warning."""
+    row = card["row"]
+    return f'{_kalshi_pill(card)}{_kalshi_settle_badge(row)}'
+
+
+def card_html(card):
+    """One prop: who, how often it hit, the chance against the price, then the line and odds.
+
+    The whole card opens Research; app.py lays the + (add to parlay) button over its corner.
+    """
+    row = card["row"]
     t = _card_text(card)
     star = '<span class="pm-star">★</span>' if card.get("starred") else ""
     note, tone = gate_note(row)
+    flagged = " out" if _row_flagged(row) else ""
+    side = "" if _side_letter(row.get("side")) else f'{esc(t["side"])} '
     return (
-        f'<article class="pm-card pm-row">'
-        f'<div class="body"><div class="name">{esc(t["who"])}{star}'
-        f'<span class="badge {grade_class(grade)}" title="Matchup grade">{esc(grade)}</span>'
-        f'{_betscore_badge(card)}</div>'
-        f'<div class="pick"><span class="side">{esc(t["side"])}</span> <b>{esc(t["line"])}</b> {esc(t["market"])}</div>'
-        f'<div class="sub" title="{esc(_matchup(row))}">{esc(_short_matchup(row))}</div></div>'
-        f'<div class="price"><b class="odds">{esc(t["odds"])}</b><span class="book">{esc(t["book"])}</span>'
-        f'{_ev_html(card["ev"])}</div>'
-        f'{_card_ring(card)}'
-        f'<div class="foot">{gate_segs_html(row)}<span class="note {tone}">{esc(note)}</span>'
-        f'<span class="form">{dots_html(ten_marks(row))}<b>{esc(t["hits"])}</b> {esc(t["window"])}</span></div>'
-        f'<div class="tags">{pills_html(row)}{_kalshi_pill(card)}{_kalshi_settle_badge(row)}{_kalshi_open_chip(row)}{_gap_badge(row)}</div>'
+        f'<article class="pm-card pm-row{flagged}">'
+        f'<div class="who">{_face_html(row)}<div class="t"><div class="name">{esc(t["who"])}{star}</div>'
+        f'<div class="sub" title="{esc(_matchup(row))}">{esc(_short_matchup(row))}</div></div>{_betscore_badge(card)}</div>'
+        f'{hit_strip_html(card)}{need_html(card)}'
+        f'<div class="foot">{gate_segs_html(row)}<span class="note {tone}">{esc(note)}</span></div>'
+        f'<div class="tags">{pills_html(row)}{_kalshi_line(card)}{_gap_badge(row)}</div>'
+        f'<div class="line"><div class="ln"><b>{side}{esc(t["line"])}</b> {esc(t["market"])}'
+        f'<small>{esc(t["book"])}</small></div>{_odds_key_html(row, t)}<span class="plus" aria-hidden="true"></span></div>'
         f'</article>'
     )
 
@@ -1950,18 +2019,15 @@ def _ev_tile(ev, label="EV"):
 
 
 def hero_html(card):
-    """The featured pick at the top of the board."""
+    """The featured pick at the top of the board: the same card, larger, with its checks named."""
     row = card["row"]
     t = _card_text(card)
     states = gate_states(row)
     passed = sum(1 for _, state in states if state == "pass")
     full = bool(states) and passed == len(states)
     proj = _projection(row)
-    when = str(row.get("time") or "").strip()
-    sub = " · ".join(x for x in (
-        str(row.get("sport") or ""), when, f"Projected {proj:g}" if proj is not None else "") if x)
+    sub = " · ".join(x for x in (_short_matchup(row), f"Projected {proj:g}" if proj is not None else "") if x)
     star = '<span class="pm-star">★</span>' if card.get("starred") else ""
-    middle = f'<div class="mid"><h3>{esc(t["who"])}{star}</h3><small>{esc(sub)}</small></div>'
     checks = ""
     if states:
         checks = (f'<div class="chk"><span>Checks passed</span><b>{passed} / 5</b></div>'
@@ -1969,34 +2035,41 @@ def hero_html(card):
     # The best grade on a weak night is still not a bet, so it says so.
     label = ("Top pick, all 5 checks pass" if full else
              "Top graded pick" if effective_verdict(row) == "PLAY" else "Top graded pick, not a play")
+    side = "" if _side_letter(row.get("side")) else f'{esc(t["side"])} '
     return (
-        f'<article class="pm-card pm-hero"><div class="top">'
-        f'<span>{label}</span>'
-        f'<span class="badge {grade_class(card["grade"])}" title="Matchup grade">{esc(card["grade"])}</span>'
-        f'{_betscore_badge(card)}</div>'
-        f'{_teams_html(row, middle)}{pills_html(row)}'
-        f'<div class="bet">{_card_ring(card, 76)}<div class="box"><div><b>{esc(t["side"])} {esc(t["line"])}</b>'
-        f'<small>{esc(t["market"])}</small></div><div class="r"><b class="odds">{esc(t["odds"])}</b>'
-        f'<small>{esc(t["book"])}</small></div></div></div>'
-        + stat_tiles([_form_tile(row, "L5", "Last 5"), _form_tile(row, "L10", "Last 10"),
-                      _form_tile(row, "Season", "Season"), _ev_tile(card["ev"])])
-        + f'<div class="tags">{_kalshi_pill(card)}{_kalshi_settle_badge(row)}{_kalshi_open_chip(row)}</div>{checks}</article>'
+        f'<article class="pm-card pm-row pm-hero"><div class="top"><span>{label}</span>{_betscore_badge(card)}</div>'
+        f'<div class="who">{_face_html(row)}<div class="t"><h3 class="name">{esc(t["who"])}{star}</h3>'
+        f'<div class="sub">{esc(sub)}</div></div></div>'
+        f'{hit_strip_html(card)}{need_html(card, bar=True)}'
+        f'<div class="line"><div class="ln"><b>{side}{esc(t["line"])}</b> {esc(t["market"])}'
+        f'<small>{esc(t["book"])}</small></div>{_odds_key_html(row, t)}</div>{checks}'
+        f'<div class="tags">{pills_html(row)}{_kalshi_line(card)}{_gap_badge(row)}</div></article>'
     )
 
 
+def board_groups(cards):
+    """(passing, missed, out): props that pass all five checks, the rest, and players flagged out.
+
+    Each group keeps the order the person sorted by. A flagged player never sits above a playable prop.
+    """
+    passing, missed, out = [], [], []
+    for c in cards or []:
+        (out if _row_flagged(c["row"]) else passing if passes_five_gates(c["row"]) else missed).append(c)
+    return passing, missed, out
+
+
 def board_summary_html(cards):
-    """Props shown, how many pass all five checks, and the best EV among them."""
+    """One line over the board: how many pass all five checks, of how many, and the best EV."""
     cards = cards or []
     if not cards:
         return ""
     # A scratched player's price is stale, so it can't be the board's best value.
     evs = [c["ev"] for c in cards if c["ev"] is not None and not _row_flagged(c["row"])]
-    passing = sum(1 for c in cards if passes_five_gates(c["row"]))
-    pairs = [("Prop" if len(cards) == 1 else "Props", str(len(cards)), ""),
-             ("Pass all 5", str(passing), "up" if passing else "")]
-    if evs:
-        pairs.append(_ev_tile(max(evs), "Best EV"))
-    return stat_tiles(pairs)
+    passing = len(board_groups(cards)[0])
+    head = (f'{passing} prop{"s pass" if passing != 1 else " passes"} all 5 checks' if passing
+            else "Nothing passes all 5 checks")
+    best = f' · best EV <b class="{"up" if max(evs) >= 0 else "down"}">{_esc_signed(max(evs))}</b>' if evs else ""
+    return f'<div class="pm-more first"><div class="big" role="heading" aria-level="3">{head}</div><span>of {len(cards)}{best}</span></div>'
 
 
 def breakeven(row):
@@ -2143,8 +2216,7 @@ def chart_html(games, line, side, market):
             f'rx="5" fill="{fill}"{edge}/>'
             f'<text x="{x + bw / 2:.1f}" y="{label_y:.1f}" text-anchor="middle" '
             f'style="fill:{label_fill};font-size:{num_size}px" class="v{" in" if inside else ""}">{esc(lab)}</text>'
-            f'<text x="{x + bw / 2:.1f}" y="{height - 16}" text-anchor="middle" style="font-size:{opp_size}px" class="o">{esc(opp)}</text>'
-            f'<text x="{x + bw / 2:.1f}" y="{height - 5}" text-anchor="middle" fill="#6B7C96" font-size="7" class="d">{esc(date)}</text></g>'
+            f'<text x="{x + bw / 2:.1f}" y="{height - 12}" text-anchor="middle" style="font-size:{opp_size}px" class="o">{esc(opp)}</text></g>'
         )
     avg = sum(vals) / len(vals)
     rate = (hits / graded) if graded else 0
@@ -2401,11 +2473,9 @@ def research_head(row, line, window_hit, grade=None, bet_score=None, accuracy_ht
     badge, tone = status_badge(row)
     rate = window_hit or {}
     who = _player(row)
-    initials = "".join(w[0] for w in who.split()[:2]).upper()
     when = str(row.get("time") or "").strip()
     sub = " · ".join(x for x in (_matchup(row), when) if x)
     hit = "" if not rate.get("n") else f"{rate['hits']}/{rate['n']}"
-    pct = "" if not rate.get("n") else f"{rate['rate'] * 100:.0f}%"
     avg = rate.get("avg")
     proj = _projection(row)
     import prop_lab
@@ -2415,14 +2485,14 @@ def research_head(row, line, window_hit, grade=None, bet_score=None, accuracy_ht
     big = f'{big}{score_html}'
     posted = same_line(line, row.get("point"))
     odds = fmt_odds(row.get("price")) or str(row.get("best odds") or "")
-    tiles = [("Hit rate", hit, ""), ("Clears", pct, ""),
+    tiles = [("Hit rate", hit, ""),
              ("Average", "" if avg is None else f"{avg:.1f}", ""),
              ("Projected", "" if proj is None else f"{proj:g}", "")]
     if posted:
         tiles += [_ev_tile(_num(row.get("ev"))),
                   (book_name(row.get("book")) or "Price", odds, "gold")]
     return (
-        f'<section class="pm-card pm-hero pm-rhead"><header><i class="face">{esc(initials)}</i>'
+        f'<section class="pm-card pm-hero pm-rhead"><header>{_face_html(row)}'
         f'<div class="t"><h2>{esc(who)}</h2><div class="sub">{esc(sub)}</div></div>'
         f'<div class="pm-rhead-scores">{big}</div></header>'
         f'<div class="pm-line-read"><b>{esc(str(row.get("side") or "Over"))} {esc(fmt_line(line))}</b>'
@@ -3606,10 +3676,10 @@ CSS = """
   flex-wrap: wrap !important; gap: 6px !important;
 }
 @media (max-width: 700px) {
-  .st-key-pm_grid [data-testid="stHorizontalBlock"] {flex-direction: column !important;}
-  .st-key-pm_grid [data-testid="stColumn"] {width: 100% !important; flex: 1 1 100% !important; min-width: 0 !important;}
-  .st-key-pm_grid [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] {flex-direction: row !important;}
-  .st-key-pm_grid [class*="st-key-btnrow"] [data-testid="stColumn"] {
+  [class*="st-key-pm_grid_"] [data-testid="stHorizontalBlock"] {flex-direction: column !important;}
+  [class*="st-key-pm_grid_"] [data-testid="stColumn"] {width: 100% !important; flex: 1 1 100% !important; min-width: 0 !important;}
+  [class*="st-key-pm_grid_"] [class*="st-key-btnrow"] [data-testid="stHorizontalBlock"] {flex-direction: row !important;}
+  [class*="st-key-pm_grid_"] [class*="st-key-btnrow"] [data-testid="stColumn"] {
     width: auto !important; flex: 0 0 auto !important; min-width: 0 !important;}
   .st-key-pm_split [data-testid="stHorizontalBlock"] {flex-direction: column !important;}
   .st-key-pm_split [data-testid="stColumn"] {width: 100% !important; flex: 1 1 auto !important; min-width: 0 !important;}
@@ -3641,7 +3711,7 @@ CSS = """
   padding-left: 12px !important; padding-right: 12px !important;}
 [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stColumn"]:first-child button {
   min-width: 44px !important; min-height: 44px !important; padding-left: 0 !important; padding-right: 0 !important;}
-.st-key-pm_grid [class*="st-key-btnrow"] {margin-top: -4px; margin-bottom: 8px;}
+[class*="st-key-pm_grid_"] [class*="st-key-btnrow"] {margin-top: -4px; margin-bottom: 8px;}
 /* The layout wrapper around the bar is only as tall as the bar, so sticky
    would scroll away with it. Drop that box and stick the bar in the page column. */
 [data-testid="stLayoutWrapper"]:has(.st-key-pm_backbar) {display: contents;}
@@ -3696,6 +3766,8 @@ CSS = """
   overflow: visible !important; mask-image: none !important; -webkit-mask-image: none !important;
   gap: 6px !important;}
 [data-testid="stPopoverBody"] [data-testid="stVerticalBlock"] {padding-bottom: 8px;}
+/* Under half the screen, so it fits above or below the button and its first row is never cut off. */
+html body [data-testid="stPopoverBody"]:has(.st-key-pm_chips) {max-height: min(640px, 44dvh) !important; overflow-y: auto !important;}
 @media (max-width: 800px) {
   .pm-head {margin-bottom: 2px;}
   .pm-note {padding: 8px 10px; margin: 0 0 6px;}
@@ -3874,41 +3946,73 @@ GLASS_CSS = """
 .pm-ring b {font-size: 15px; color: #F4F8FF;} .pm-ring small {font-size: 11px;}
 .pm-hero .pm-ring .v {stroke: #4FDDF3;} .pm-hero .pm-ring b {font-size: 19px;} .pm-hero .pm-ring small {font-size: 12px;}
 
-/* compact board row */
-.pm-card.pm-row {display: grid; grid-template-columns: minmax(0, 1fr) auto 62px; gap: 4px 12px; align-items: center;
-  padding: 12px 14px; margin: 0;}
-.pm-row .name {font-size: 17px; line-height: 1.25;}
-.pm-row .name .badge {font-size: 12px; min-width: 0; padding: 1px 6px; border-radius: 7px; margin-left: 7px; vertical-align: 2px;}
-.pm-row .pick {font-size: 14.5px; color: #F4F8FF; margin-top: 2px;}
-.pm-row .side {color: inherit; text-transform: none; font-size: inherit; letter-spacing: 0;}
-.pm-row .sub {font-size: 12.5px;}
-.pm-row .price {text-align: right; font-size: 13px; font-weight: 600;}
-.pm-row .price > * {display: block; line-height: 1.35;}
-.pm-row .price .odds {font-size: 18px;} .pm-row .price .book {font-size: 12.5px; font-weight: 400;}
-.pm-row .foot {grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; font-size: 13px;}
+/* prop card: who, hit strip, chance, checks, then the line and odds */
+.pm-card.pm-row {display: flex; flex-direction: column; gap: 10px; padding: 13px 14px; margin: 0; border-radius: 14px;}
+html body .pm-card.pm-row:not(.pm-hero) {background: #0D1523 !important; box-shadow: none !important; border-color: #223049;}
+.pm-row .who {display: flex; align-items: center; gap: 11px; min-width: 0;}
+.pm-row .who .t {flex: 1; min-width: 0;}
+.pm-row .face {flex: none; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; font-style: normal; color: #fff;
+  font: 700 15px/1 "Barlow Condensed", sans-serif; border: 2px solid rgba(255,255,255,.28);}
+.pm-row .name {font-size: 16.5px; line-height: 1.2; font-weight: 700; color: #F4F8FF; overflow-wrap: anywhere;}
+.pm-row .sub {font-size: 13px; margin-top: 2px;}
+.pm-row .hits {display: flex; align-items: center; gap: 9px; font-size: 13px; color: #F4F8FF;}
+.pm-row .hits .lab {flex: none; font-weight: 600;}
+.pm-row .hits > b {flex: none; font-size: 14px; font-variant-numeric: tabular-nums;}
+.pm-row .strip10 {flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(var(--n, 10), minmax(0, 1fr)); gap: 3px;}
+.pm-row .strip10 i {display: block; height: 5px; border-radius: 3px; background: var(--g-mint);}
+.pm-row .strip10 i.miss {background: var(--g-red);} .pm-row .strip10 i.push {background: #64748B;}
+.pm-row .strip10.bar {display: block; height: 5px; border-radius: 3px; background: #2A3B55; overflow: hidden;}
+.pm-row .hits .gr {flex: none; display: inline-flex; align-items: center; gap: 6px; padding-left: 10px; border-left: 1px solid var(--g-edge); color: var(--g-dim);}
+.pm-row .hits .badge {font-size: 13px; min-width: 0; padding: 2px 7px; border-radius: 6px;}
+.pm-row .need {display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 14px; color: #F4F8FF;}
+.pm-row .need .nd {margin-left: 7px; color: var(--g-gold);}
+.pm-row .need .ev {font-weight: 700; text-align: right;} .pm-row .need .book {margin-left: 6px; font-size: 12px; font-weight: 400;}
+.pm-row .nbar {position: relative; height: 9px; margin-top: -4px; border-radius: 5px; background: rgba(2,10,18,.62);}
+.pm-row .nbar i {position: absolute; inset: 0 auto 0 0; border-radius: 5px; background: var(--g-mint);}
+.pm-row .nbar em {position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--g-gold);}
+.pm-row .foot {display: flex; align-items: center; gap: 9px; font-size: 13px;}
 .pm-row .note.ok {color: var(--g-mint);} .pm-row .note.no {color: var(--g-red);} .pm-row .note.wait {color: var(--g-gold);} .pm-row .note.na {color: var(--g-dim);}
-.pm-row .form {margin-left: auto; display: inline-flex; align-items: center; gap: 5px; color: var(--g-dim);}
-.pm-row .form b {color: #F4F8FF;}
-.pm-row .pm-dots i {width: 6px; height: 6px; box-shadow: none;}
-.pm-row .pm-dots i.miss {background: transparent; border: 1.5px solid #F27782;}
-.pm-row .tags {grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px;}
-.pm-row .tags:empty {display: none;} .pm-row .pm-pills {margin: 0;}
+.pm-row .tags {display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;}
+.pm-row .tags:empty {display: none;} .pm-row .pm-pills {margin: 0; gap: 4px 12px;}
+/* tags are quiet text on a card; the color still says good or bad */
+html body .pm-row .tags :is(.pm-pill, .pm-kx-pill, .pm-gap-pill) {padding: 0 !important; margin: 0; border: 0 !important; background: none !important; min-height: 0 !important; box-shadow: none; font-size: 12.5px; font-weight: 500; color: var(--g-dim);}
+html body .pm-row .tags .pm-pill.go {color: var(--g-mint);} html body .pm-row .tags .pm-pill.cy {color: #7BD8F5;}
+html body .pm-row .tags .pm-pill.no {color: var(--g-red);} html body .pm-row .tags .pm-gap-pill {color: var(--g-gold);}
+.pm-row .line {display: flex; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid var(--g-edge);}
+.pm-row .line .ln {flex: 1; min-width: 0; font-size: 14px; color: #D5E0EF; line-height: 1.25; overflow-wrap: anywhere;}
+.pm-row .line .ln b {font-size: 18px; color: #F4F8FF;} .pm-row .line .ln small {display: block; font-size: 12.5px;}
+.pm-row .key {flex: none; display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 0 14px; border-radius: 11px; background: var(--g-btn);}
+.pm-row .key .odds {font-size: 17px; font-variant-numeric: tabular-nums;} .pm-row .key small {font-size: 14px; font-weight: 700;}
+.pm-row .key small.o {color: var(--g-mint);} .pm-row .key small.u {color: var(--g-red);}
+.pm-row .plus {flex: none; width: 44px;}
+.pm-row.out:not(.pm-hero) {border-color: rgba(242,119,130,.45);}
+.pm-row.out:not(.pm-hero) :is(.face, .hits, .need, .line) {opacity: .62;}
 .pm-kx-pill, .pm-pill {font-size: 12px; padding: 2px 9px;}
+/* the + button, sitting in the space the card leaves for it */
+[class*="st-key-pmrow_"] [class*="st-key-pmadd_"] {position: absolute !important; right: 15px; bottom: 14px; width: 44px !important; height: 44px !important; z-index: 3; gap: 0 !important;}
+html body [data-testid="stMain"]:has(.pm) [class*="st-key-pmrow_"] [class*="st-key-pmadd_"] .stButton button {
+  width: 44px !important; height: 44px !important; min-height: 44px !important; padding: 0 !important; border-radius: 50% !important; background: var(--g-btn) !important; color: #F4F8FF !important;}
+[class*="st-key-pmadd_"] .stButton button::before {content: "+"; position: absolute; inset: 0; display: grid; place-items: center; font: 500 24px/1 "DM Sans", system-ui, sans-serif;}
+html body [data-testid="stMain"]:has(.pm) [class*="st-key-pmrow_"] [class*="st-key-pmadd_on"] .stButton button {background: var(--g-mint) !important; color: #04130D !important;}
+[class*="st-key-pmadd_on"] .stButton button::before {content: "✓"; font-size: 19px; font-weight: 700;}
 
 .pm-tiles {margin: 0;} .pm-head h2 {padding: 0 !important;}
 .pm-vs h3 *, .pm-rhead h2 * {font-family: inherit !important; font-size: inherit; letter-spacing: 0 !important;}
 .pm-vs h3 .pm-star {font-size: 18px; vertical-align: 4px;}
 [data-testid="stHeaderActionElements"] {display: none;}
 [data-testid="stMarkdownContainer"]:has(> .pm-tiles), [data-testid="stMarkdownContainer"]:has(> .pm-more), [data-testid="stMarkdownContainer"]:has(> .pm-hero) {margin-bottom: 0 !important;}
+.pm-more.first {margin-top: 2px; align-items: baseline;}  .pm-more b {font-weight: 700;}
 .pm-more {display: flex; justify-content: space-between; align-items: baseline; margin: 6px 4px 0;}
 .pm-more h3 {margin: 0; padding: 0 !important; font-size: 18px !important; font-family: "DM Sans", system-ui, sans-serif; color: #F4F8FF;}
+.pm-more.first {flex-wrap: wrap; gap: 2px 10px;} .pm-more.first span {white-space: nowrap;}
+.pm-more .big {font-size: 18px; font-weight: 700; line-height: 1.2; color: #F4F8FF;}
 .pm-more span {font-size: 13px; color: #B1C3D9;}
 
 /* the whole row is one real button laid over the card */
 [class*="st-key-pmrow_"] {position: relative; gap: 0 !important; margin-bottom: 2px;}
 [class*="st-key-pmrow_"] [data-testid="stElementContainer"], [class*="st-key-pmrow_"] [data-testid="stMarkdownContainer"] {margin-bottom: 0 !important;}
-.st-key-pm_grid, .st-key-pm_grid [data-testid="stVerticalBlock"] {gap: 10px !important;}
-.st-key-pm_grid [class*="st-key-pmrow_"] {gap: 0 !important;}
+[class*="st-key-pm_grid_"], [class*="st-key-pm_grid_"] [data-testid="stVerticalBlock"] {gap: 10px !important;}
+[class*="st-key-pm_grid_"] [class*="st-key-pmrow_"] {gap: 0 !important;}
 [class*="st-key-pmrow_"] [data-testid="stElementContainer"]:has(.stButton) {position: absolute !important; inset: 0; width: 100% !important; height: 100% !important; margin: 0 !important; z-index: 2;}
 [class*="st-key-pmrow_"] .stButton, [class*="st-key-pmrow_"] .stButton > div {width: 100%; height: 100%;}
 [class*="st-key-pmrow_"] .stButton button {width: 100% !important; height: 100% !important; min-height: 44px !important;
@@ -3922,7 +4026,9 @@ GLASS_CSS = """
 .pm-card.pm-hero {background: var(--g-hero); border-color: #2A97A0; border-radius: 22px; padding: 16px; display: flex; flex-direction: column; gap: 13px;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.38), 0 14px 30px rgba(0,0,0,.42);}
 .pm-hero .top {display: flex; justify-content: space-between; align-items: center; color: #7BEBF6; font-weight: 700; font-size: 14px;}
-.pm-hero .top .badge {font-size: 16px; padding: 3px 10px;}
+.pm-hero .who .face {width: 54px; height: 54px; font-size: 19px;}
+html body .pm-hero .who h3.name {margin: 0 !important; padding: 0 !important; font: 800 30px/1.02 "Barlow Condensed", sans-serif !important; letter-spacing: 0 !important;}
+.pm-hero .need {font-size: 15px;} .pm-hero .need b {font-size: 20px;} .pm-hero .line .ln b {font-size: 22px;}
 .pm-vs {display: grid; grid-template-columns: 70px minmax(0, 1fr) 70px; align-items: center; gap: 4px;}
 .pm-vs.solo {grid-template-columns: 1fr;}
 .pm-vs .tm {text-align: center; font-size: 13px; font-weight: 600; min-width: 0;}
@@ -3931,7 +4037,7 @@ GLASS_CSS = """
   font-family: "Barlow Condensed", sans-serif; font-weight: 800; font-size: 19px; text-shadow: 0 1px 3px rgba(0,0,0,.8);
   border: 2px solid #7FB8F5; box-shadow: 0 6px 14px rgba(0,0,0,.45);
   background: radial-gradient(90% 60% at 50% 8%, rgba(255,255,255,.6), rgba(255,255,255,0) 72%), #1B4A86;}
-.pm-vs .tm.home i, .pm-rhead .face {background: radial-gradient(90% 60% at 50% 8%, rgba(255,255,255,.6), rgba(255,255,255,0) 72%), #0B6B4F; border-color: #5CEDB9;}
+.pm-vs .tm.home i {background: radial-gradient(90% 60% at 50% 8%, rgba(255,255,255,.6), rgba(255,255,255,0) 72%), #0B6B4F; border-color: #5CEDB9;}
 .pm-vs .mid {text-align: center; min-width: 0;}
 .pm-vs h3 {margin: 0; padding: 0 !important; font-family: "Barlow Condensed", sans-serif !important; font-weight: 800 !important; font-size: 30px !important; line-height: 1.02 !important; letter-spacing: 0 !important; color: #F4F8FF; overflow-wrap: anywhere;}
 .pm-vs .mid small {display: block; margin-top: 5px; font-size: 13.5px;}
@@ -3951,7 +4057,7 @@ GLASS_CSS = """
 .pm-rhead .pm-line-read {margin: 0; align-items: center; background: var(--g-key); border-color: #3A8593; box-shadow: inset 0 1px 0 rgba(255,255,255,.26);}
 .pm-rhead .pm-line-read .badge {margin-left: auto; color: inherit; font-size: 12px;}
 .pm-rhead .pm-line-read .badge.ok {color: var(--g-mint);} .pm-rhead .pm-line-read .badge.warn {color: var(--g-gold);} .pm-rhead .pm-line-read .badge.bad {color: var(--g-red);}
-.pm-rhead .pm-tiles {grid-template-columns: repeat(3, minmax(0, 1fr));}
+.pm-rhead .pm-tiles {grid-template-columns: repeat(auto-fit, minmax(68px, 1fr));}
 
 /* chance bars */
 .pm-chance .ln {display: grid; grid-template-columns: 58px minmax(0, 1fr) 42px; gap: 10px; align-items: center; font-size: 14px; margin: 0 0 11px;}
@@ -3989,7 +4095,6 @@ html body [data-testid="stMain"] [class*="st-key-row_pm_line_step"] [data-testid
 html body [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stHorizontalBlock"] {width: 100% !important;}
 html body [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stColumn"]:nth-child(2) {flex: 1 1 auto !important;}
 html body [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([class*="btnrow_pm_line"]):not([class*="btnrow_pm_nav"]):not([class*="btnrow_pm_research"]) [data-testid="stColumn"]:nth-child(2) :is([data-testid="stElementContainer"], .stButton, button) {width: 100% !important;}
-@media (max-width: 480px) {.pm-row .pm-dots {display: none;}}
 @media (max-width: 700px) {
   .pm-rhead h2 {font-size: 28px !important;}
   .pm-chart {padding: 12px 10px;}
@@ -4064,9 +4169,7 @@ html body [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([clas
 html body [data-testid="stMain"] .st-key-pm_chips [data-testid="stButtonGroup"] > div {
   flex-wrap: wrap !important; overflow-x: visible !important;
 }
-@media (max-width: 359px) {
-  .pm-card.pm-row {grid-template-columns: minmax(0, 1fr) auto; } .pm-row .pm-ring {display: none;}
-}
+@media (max-width: 359px) {.pm-row .hits .gr {font-size: 0; gap: 0; padding-left: 8px;}}
 """
 
 CSS += GLASS_CSS
