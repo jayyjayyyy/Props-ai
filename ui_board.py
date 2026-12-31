@@ -137,9 +137,6 @@ html body [data-testid="stElementContainer"]:is(:has(.bb-topbar),:has(.bb-hide-s
 /* ---- navigation: tabs, leagues, pages ---- */
 html body .st-key-nav_top {gap:10px !important;}
 html body .st-key-nav_views {margin:0 !important; padding:0 !important; border:0 !important; border-radius:0 !important; background:none !important; box-shadow:none !important;}
-html body [data-testid="stMain"] .st-key-nav_views [data-testid="stButtonGroup"] > div {display:flex !important; flex-wrap:nowrap !important; gap:clamp(3px,1.4vw,8px) !important; overflow-x:auto !important; scrollbar-width:none; background:none !important; border:0 !important; padding:0 !important; mask-image:none !important;}
-html body [data-testid="stMain"] .st-key-nav_views [data-testid="stButtonGroup"] button {flex:0 0 auto !important; min-height:44px !important; padding:0 clamp(6px,2.2vw,16px) !important; border:1px solid transparent !important; border-radius:22px !important; background:none !important; box-shadow:none !important;}
-html body [data-testid="stMain"] .st-key-nav_views [data-testid="stButtonGroup"] button p {font:600 clamp(.8rem,3.55vw,1rem)/1.4 var(--body) !important; color:var(--fog) !important; -webkit-text-fill-color:var(--fog) !important; white-space:nowrap;}
 
 /* every other chip row: quiet until picked, then cyan glass */
 html body [data-testid="stButtonGroup"]:not(.st-key-nav_views *) button {border-radius:22px !important; border:1px solid var(--line) !important; background:transparent !important; box-shadow:none !important;}
@@ -153,9 +150,23 @@ html body [data-testid="stButtonGroup"] button::before, html body [data-testid="
 html body [data-testid="stMarkdownContainer"]:has(> :is(section,.tk,.mu,.status-strip)) {margin-bottom:0 !important;}
 html body [data-testid="stMain"] [data-testid="stButtonGroup"]:not(.st-key-nav_views *):not(.st-key-nav_pages *) button {flex:0 0 auto !important; width:auto !important; max-width:none !important;}
 html body .st-key-sport_nav {margin:0 !important;}
-html body .st-key-sport_nav [data-testid="stButtonGroup"] > div {display:flex !important; flex-wrap:nowrap !important; overflow-x:auto !important; gap:8px !important; padding:2px 0 !important; mask-image:none !important; scrollbar-width:none;}
-html body .st-key-sport_nav [data-testid="stButtonGroup"] button {flex:0 0 auto !important; min-height:42px !important; padding:0 14px !important;}
-html body .st-key-sport_nav button p {font-size:.9rem !important;}
+/* Page and league: two equal drop-downs on one line; either fills the line alone. */
+html body .st-key-nav_pick {display:flex !important; flex-flow:row nowrap !important; gap:8px !important; width:100% !important;}
+html body .st-key-nav_pick > * {flex:1 1 0 !important; min-width:0 !important; width:auto !important;}
+html body .st-key-nav_pick > *:not(:has([data-testid="stSelectbox"])), html body [data-testid="stMain"]:has(.bb-hide-sports) .st-key-nav_pick > *:has(.st-key-sport_nav) {display:none !important;}
+/* Drop-downs: the arrow is part of the field, not a button of its own, and the whole field is a thumb tall. */
+html body [data-testid="stSelectbox"] .react-aria-ComboBox > [role="group"] {min-height:44px !important; border-radius:14px !important;}
+html body [data-testid="stSelectbox"] .react-aria-ComboBox button {flex:0 0 36px !important; width:36px !important; min-width:0 !important; min-height:0 !important; padding:0 !important; border:0 !important; border-radius:0 !important; background:none !important; box-shadow:none !important; outline:0 !important;}
+html body [data-testid="stSelectbox"] .react-aria-ComboBox button svg {flex:none !important; width:20px !important;}
+html body [data-testid="stSelectbox"] .react-aria-ComboBox input {outline:0 !important; box-shadow:none !important; text-overflow:ellipsis; min-width:0;}
+html body .st-key-nav_pick input {font-weight:600 !important; padding-right:0 !important;}
+html body .st-key-nav_pick .react-aria-ComboBox button {flex-basis:28px !important;}
+html body [data-testid="stSelectboxVirtualDropdown"], html body [data-testid="stSelectboxVirtualDropdown"] > div {max-height:min(460px,60vh) !important;}
+/* A narrow phone keeps "needs 53%" and the EV whole. */
+html body .need :is(.nd,.ev) {white-space:nowrap !important;}
+@media (max-width:380px) {html body .need {font-size:.84rem !important;} html body .need b {font-size:1.05rem !important;}}
+/* Chips and tabs wrap onto another line instead of running off the screen. */
+html body [data-testid="stMain"] [data-testid="stButtonGroup"]:not(.st-key-nav_pages *) > div, html body [data-testid="stMain"] [data-testid="stTabs"] [role="tablist"] {flex-wrap:wrap !important; overflow:visible !important; mask-image:none !important; -webkit-mask-image:none !important;}
 
 html body .st-key-nav_pages {border:0 !important; border-top:1px solid var(--line) !important; border-radius:0 !important; background:var(--deep) !important; box-shadow:none !important; backdrop-filter:none !important;
   left:0 !important; right:0 !important; bottom:0 !important; transform:none !important; width:100% !important; max-width:none !important;
@@ -330,7 +341,6 @@ html body [class*="st-key-gametile_"] .stButton button p {position:absolute; wid
 @media (max-width:767.98px) {
   html body :is(.st-key-best_head,.st-key-games_head) h3 {font-size:1.45rem !important;}
   html body :is(.st-key-best_head,.st-key-games_head) [data-testid="stPopover"] button p {font-size:.86rem !important;}
-  html body .st-key-sport_nav [data-testid="stButtonGroup"] > div {mask-image:linear-gradient(90deg,#000 92%,transparent) !important;}
   html body [data-testid="stHeader"] {height:0 !important; min-height:0 !important;}
   html body:has(.bb-menu-open) [data-testid="stHeader"] {visibility:hidden;}
   html body [data-testid="stMain"] .block-container {padding:14px 14px calc(7.5rem + env(safe-area-inset-bottom,0px)) !important;}
