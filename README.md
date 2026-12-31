@@ -11,11 +11,11 @@ Learned from 5,519 finished games. **In charge: books.** Proof for the other sid
 | 2026-12-31 | BAL @ CIN | CIN | 85% | 84% |
 | 2027-01-02 | KC @ LAC | KC | 79% | 79% |
 | 2027-01-02 | WAS @ JAX | JAX | 74% | 74% |
-| 2027-01-03 | IND @ CLE | CLE | 73% | 73% |
+| 2027-01-03 | IND @ CLE | CLE | 74% | 73% |
 | 2027-01-03 | LV @ ARI | LV | 70% | 70% |
 | 2027-01-03 | DET @ CHI | CHI | 69% | 68% |
-| 2027-01-03 | LA @ TB | LA | 64% | 65% |
 | 2027-01-03 | MIN @ NYJ | MIN | 64% | 66% |
+| 2027-01-03 | LA @ TB | LA | 64% | 65% |
 | 2027-01-03 | SEA @ CAR | SEA | 64% | 64% |
 | 2027-01-04 | HOU @ GB | GB | 62% | 61% |
 | 2027-01-03 | NYG @ DAL | DAL | 60% | 59% |
