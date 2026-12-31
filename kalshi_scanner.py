@@ -3,6 +3,8 @@
 Uses quotes already downloaded for the slate. No extra API calls.
 Flags inverted ladders, locked YES/NO pairs, and outlier or stale quotes.
 """
+from html import escape
+
 from pricing import instant, kalshi_fee, series_fee_rates
 
 
@@ -170,21 +172,23 @@ def _stale(quotes, stale_gap_s):
     return flags
 
 
-def flags_html(flags, limit=8):
-    """Compact HTML panel. Empty string when nothing is flagged."""
-    flags = [f for f in flags or [] if isinstance(f, dict)]
+def flags_html(flags, limit=6):
+    """Ladder mistakes worth a look. Empty string when there are none.
+
+    Stale and far-from-median quotes stay out: every tall ladder has them, and one night's
+    board showed 220 lines of ticker codes nobody could act on (Dec 31 2026).
+    """
+    flags = sorted((f for f in flags or [] if isinstance(f, dict) and f.get("kind") in ("locked", "inverted")),
+                   key=lambda f: (f["kind"] != "locked", -(f.get("edge") or 0)))
     if not flags:
         return ""
-    items = []
-    for f in flags[:limit]:
-        kind = str(f.get("kind") or "flag")
-        items.append(
-            f'<li><b>{kind}</b> · {f.get("detail") or ""}</li>'
-        )
+    items = "".join(
+        f'<li><b>{escape(str(f.get("player") or "Game"))} {escape(str(f.get("market") or ""))}</b>: '
+        f'{escape(str(f.get("detail") or ""))}</li>' for f in flags[:limit])
     extra = "" if len(flags) <= limit else f"<small>+{len(flags) - limit} more</small>"
     return (
-        '<section class="pm-block pm-kx-scan"><h3>Kalshi ladder scan</h3>'
-        f'<ul>{"".join(items)}</ul>{extra}'
-        '<p>These flags reuse the quotes already on the slate. They are not PLAY signals.</p>'
+        '<section class="pm-block pm-kx-scan"><h3>Kalshi prices that don\'t line up</h3>'
+        f'<ul>{items}</ul>{extra}'
+        '<p>Check the live price first: these can be gone in seconds. They are not PLAY signals.</p>'
         '</section>'
     )

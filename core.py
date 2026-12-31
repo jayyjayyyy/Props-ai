@@ -5770,6 +5770,9 @@ def _paged(table, params, cap=20000, quiet_400=False, strict=False, quiet_status
                 keyset = False   # a row without a time: offset paging from here, as before
             else:
                 page.pop("offset")
+                # The "or" alone can't use the time index, so each page re-read every newer
+                # row first: 133 ms a page at 46,000 rows deep, 10 ms with this bound (Dec 31 2026).
+                page["commence_time"] = [x for x in (params.get("commence_time"), f"lte.{ct}") if x]
                 page["or"] = (f"(commence_time.lt.{_pgrst_quote(ct)},"
                               f"and(commence_time.eq.{_pgrst_quote(ct)},pick_key.gt.{_pgrst_quote(pk)}))")
         try:
