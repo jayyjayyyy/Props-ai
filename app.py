@@ -10190,10 +10190,7 @@ def _pm_live_rows():
 
 
 def _pm_read_rows():
-    """Player props already on a saved board. No new odds pull.
-
-    Each league keeps its own cap, so a full NBA slate cannot hide NHL, NFL, or MLB.
-    """
+    """Player props on every saved board. No new odds pull."""
     import lineup_check
     found = []
     st.session_state["pm_auto_lineup"], games = {}, 0
@@ -10201,13 +10198,11 @@ def _pm_read_rows():
     extra = st.session_state.get("sport")
     if extra in SPORTS and extra not in sports:
         sports.append(extra)
-    cap = pm_ui.LEAGUE_CAP
     try:
         core.prefetch_boards([(sp, None, 16) for sp in sports])
     except Exception:
         pass  # each league is read below either way
     for sp in sports:
-        got = 0
         try:
             boards = boards_cached(sp, limit=16)
         except Exception:
@@ -10215,14 +10210,14 @@ def _pm_read_rows():
         if not isinstance(boards, dict):
             continue
         for gv in list(boards.values())[:16]:
-            if got >= cap or not isinstance(gv, dict):
-                break
+            if not isinstance(gv, dict):
+                continue
             board_ctx = gv.get("ctx") if isinstance(gv.get("ctx"), dict) else None
             props = [row for row in ui_guard.dict_rows(gv.get("rows"))
                      if row.get("market") not in TEAM_MARKETS and not row.get("alt")
                      and ui_guard.text(row.get("selection"), 120)]
             # Context goes on first: the check adds to it.
-            props = [pm_ui.attach_board_context(row, board_ctx) for row in props[:cap - got]]
+            props = [pm_ui.attach_board_context(row, board_ctx) for row in props]
             # A lineup reprice needs this game's total and spread, which aren't props.
             props = lineup_check.with_game_lines(
                 props, gv.get("rows"), (gv.get("game") or {}).get("home_team"))
@@ -10232,10 +10227,7 @@ def _pm_read_rows():
                     props = _pm_auto_lineup(gv.get("id"), gv.get("pulled"), props)
                 except Exception as exc:
                     core.log_fail("app.auto_lineup", exc)  # the board still shows as pulled
-            for row in props:
-                # Context lives on the board, not the row. Copy so a shared cache stays put.
-                found.append(row)
-                got += 1
+            found += props
     st.session_state["pm_auto_games"] = games
     return pm_ui.dedupe_rows(found)
 
@@ -10707,7 +10699,10 @@ def _pm_board(rows, sample, fav_only=False, back="board"):
     _pm_lineup_bar([c["row"] for c in cards], sample, "explore")
     _pm_kalshi_scan(rows, sample)
     room = max(6, 23 - len(passing))
-    for title, group, key, cap in (("Missed a check", missed, "miss", room), ("Out or in doubt", out, "out", 6)):
+    good, dear = pm_ui.split_by_price(missed)
+    for title, group, key, cap in (("Slight edge, not a play", good, "good", room),
+                                   ("Price too high", dear, "miss", max(6, room - len(good))),
+                                   ("Out or in doubt", out, "out", 6)):
         if not group:
             continue
         count = f"Showing {cap} of {len(group)}" if len(group) > cap else str(len(group))
@@ -11670,7 +11665,7 @@ def _pm_page(which):
         st.session_state["pm_scroll_top"] = True
         _pm_scroll_reset()
     row = pm_ui.find_row(rows, st.session_state.get("pm_open"))
-    if not row:   # opened from Streaks, which lists props past this board's cap
+    if not row:   # opened from Streaks, and gone from this board since
         row = pm_ui.find_row([st.session_state.get("pm_extra_row")], st.session_state.get("pm_open"))
         rows = rows + [row] if row else rows
     if row:

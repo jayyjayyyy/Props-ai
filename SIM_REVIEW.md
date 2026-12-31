@@ -1911,3 +1911,36 @@ added to the sim, the grade or the picks.
 **Display changes the same day, no pick changed.** The hit rate's color is now judged against what the price needs, and is
 green only when the app's own chance clears the price too. On a saved Spurs-Hornets board (442 props) 175 showed green
 under the old 55% rule; 12 do now. Research has a "Both sides" panel built only from facts already on the card.
+
+## Which checks earn their place, and does the app's EV pay? (Dec 31 2026, no pick changed)
+
+**Explore hid most of the night.** It kept 80 props per league and stopped, so on five NBA games from Dec 30 it showed 80 props
+of one game and none of the other four (444 of 524 hidden). The limit is gone.
+
+**App's EV against results**, every graded two-sided line Dec 14-30 with a price, 65,700 lines:
+
+| App's EV | Lines | Return at the posted price |
+|---|---|---|
+| Zero or less | 55,711 | -5.9% |
+| Above zero | 10,014 | -2.8% |
+
+A positive EV loses about half as much, but it still loses. At 5%+ EV and a 55%+ chance, Dec 14-23, the app said 61.7%, the
+books 57.5%, and 54.5% won. So the PLAY rules were not loosened.
+
+**The blocking checks**, NBA Dec 18-30, 98 games, won minus the books' chance in points (95%):
+
+| Check | Passed | Failed |
+|---|---|---|
+| Last 5 | -0.8 (1.7) | +0.6 (1.2) |
+| Last 10 | +0.1 (1.9) | 0.0 (0.9) |
+| Season | 0.0 (2.0) | 0.0 (1.1) |
+| Head to head | -0.5 (1.9) | +0.3 (1.2) |
+| Teammates out | -0.7 (1.9) | +0.4 (1.0) |
+| Opponent defense | +0.5 (1.0) | -0.9 (1.9) |
+
+None separates winners from losers. No PLAY has been graded since Dec 16. On seven Dec 30 boards (2,234 lines) no line came within one
+check of passing; with the five hit-rate checks shown but not blocking, one would have (Warriors +4.5 at +100). Left as is.
+
+**Unders at the close.** On DraftKings closes since Oct 20 NBA PRA Unders won 2.5 and 1.6 points more than priced (first 60%, last
+40% of nights), rebounds 1.0 and 2.2, NHL assists 1.2 and 2.5. Every one still lost at the posted price (-1.7% to -5.2%), and the
+app's blend of books showed no such lean on NHL assists or NBA points, so no lean was added.

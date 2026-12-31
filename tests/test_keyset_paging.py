@@ -71,8 +71,22 @@ def test_keyset_matches_offset_paging():
             assert len(got) == n + nulls
             if n > 1000 and not nulls:
                 assert any("or" in p for p in log) and not any("or" in p for p in log2)
+                # Each later page carries the plain time bound the index can use.
+                assert all(p["commence_time"][-1].startswith("lte.") for p in log if "or" in p)
     finally:
         core.sb = orig
+
+
+def test_keyset_bound_keeps_the_callers_own_time_filter():
+    log, orig = [], core.sb
+    core.sb = _fake_db(_rows(1500, seed=3), log)
+    try:
+        core._paged("props_outcomes", {"select": "pick_key,commence_time", "order": ORDER,
+                                       "commence_time": "gte.2026-12-01"}, cap=50000)
+    finally:
+        core.sb = orig
+    assert log[0]["commence_time"] == "gte.2026-12-01"
+    assert log[1]["commence_time"][0] == "gte.2026-12-01" and log[1]["commence_time"][1].startswith("lte.2026-12-1")
 
 
 def test_keyset_needs_the_columns_and_no_other_or():

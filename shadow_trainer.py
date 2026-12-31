@@ -1029,7 +1029,7 @@ def board_shadow_rows(sb, now, deadline, clock=time.monotonic):
         "book_probs->>_meta_shadow_prob": "not.is.null",
         "result": "in.(win,loss)",
         "commence_time": f"gte.{since}",
-        "order": "commence_time.asc",
+        "order": "commence_time.asc,pick_key.asc",   # tied tip times need a tie-breaker, or pages repeat and skip rows
     }, cap=BOARD_SHADOW_CAP, deadline=deadline, clock=clock)
     out = []
     for r in rows:
@@ -1081,7 +1081,7 @@ def role_shift_board_rows(sb, now, deadline, clock=time.monotonic):
         "book_probs->>_meta_shadow_prob": "not.is.null",
         "result": "in.(win,loss)",
         "commence_time": f"gte.{since}",
-        "order": "commence_time.desc",
+        "order": "commence_time.desc,pick_key.asc",
     }, cap=ROLE_SHIFT_SHADOW_CAP, deadline=deadline, clock=clock)
     out = []
     for row in rows:

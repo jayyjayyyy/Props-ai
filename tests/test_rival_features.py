@@ -84,3 +84,16 @@ def test_panel_escapes_and_disappears_without_a_chance():
 def test_similar_players_leaves_him_out():
     faced = [("me", "G", 20, 30, 25), ("a", "G", 21, 31, 18), ("b", "C", 20, 30, 9), ("c", "G", 40, 30, 9), ("d", "G", 20, 12, 9)]
     assert similar(faced, "me", "G", 20, 30) == [(18, 21)]
+
+
+def test_kalshi_net_uses_the_chance_the_card_shows():
+    r = row(prob=56, kalshi={"ask_cents": 58, "action": "NO"}, sim={"prob": 80})
+    net = pm.kalshi_view(r, 56)["net"]
+    assert net < 0 and f"Kalshi NO 58¢ · {net:+.1f}% net" in pm.card_html(pm.prepare(r))
+    assert not pm.kalshi_plus(r)
+
+
+def test_good_prices_lead_when_nothing_passes():
+    cards = [{"ev": -5, "id": 1}, {"ev": 2, "id": 2}, {"ev": None, "id": 3}, {"ev": 1, "id": 4}]
+    good, dear = pm.split_by_price(cards)
+    assert [c["id"] for c in good] == [2, 4] and [c["id"] for c in dear] == [1, 3]

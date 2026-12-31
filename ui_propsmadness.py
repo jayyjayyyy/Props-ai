@@ -594,13 +594,10 @@ def confirmed_listing(row):
     return bool(lineup and lineup.get("label") in ("Starter lift", "Lineup confirmed"))
 
 
-def kalshi_plus(row, sim_prob=None):
-    """True when the Kalshi net edge (sim minus ask minus taker fee) is positive."""
+def kalshi_plus(row):
+    """True when the app's final chance beats the Kalshi ask after the taker fee."""
     row = row if isinstance(row, dict) else {}
-    if sim_prob is None:
-        sim = row.get("sim") if isinstance(row.get("sim"), dict) else {}
-        sim_prob = as_percent(sim.get("prob"))
-    view = kalshi_view(row, sim_prob)
+    view = kalshi_view(row, final_chance(row))
     net = None if not view else view.get("net")
     return net is not None and net > 0
 
@@ -786,7 +783,7 @@ def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
             continue
         if confirmed and not confirmed_listing(row):
             continue
-        if kalshi_ev and not kalshi_plus(row, card.get("sim")):
+        if kalshi_ev and not kalshi_plus(row):
             continue
         # Generic sportsbook EV is expressed in percentage points by core.
         # This filter is a price screen, not a replacement for the 5 gates.
@@ -815,30 +812,6 @@ def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
             return (card["line"] if card["line"] is not None else -1, card["score"])
         return (card["hit"]["rate"] if card["hit"]["rate"] is not None else -1, card["score"])
     out.sort(key=key, reverse=True)
-    return out
-
-
-LEAGUE_CAP = 80
-
-
-def cap_by_league(rows, cap=LEAGUE_CAP, leagues=("NBA", "NHL", "NFL", "MLB")):
-    """Keep up to `cap` props from each league. One league cannot fill the slate."""
-    buckets = {lg: [] for lg in leagues}
-    other = []
-    cap = max(int(cap or 0), 0)
-    for row in rows or []:
-        if not isinstance(row, dict):
-            continue
-        sport = row.get("sport")
-        if sport in buckets:
-            if len(buckets[sport]) < cap:
-                buckets[sport].append(row)
-        elif len(other) < cap:
-            other.append(row)
-    out = []
-    for lg in leagues:
-        out.extend(buckets[lg])
-    out.extend(other)
     return out
 
 
@@ -1793,7 +1766,8 @@ def _ev_html(ev):
 
 
 def _kalshi_pill(card):
-    view = kalshi_view(card["row"], card.get("sim"))
+    # The chance the card shows, not the raw sim: a 56% card once said "+20% net" on a 58¢ ask.
+    view = kalshi_view(card["row"], final_chance(card["row"]))
     return f'<span class="pm-kx-pill">{esc(kalshi_label(view))}</span>' if view else ""
 
 
@@ -2081,6 +2055,12 @@ def board_groups(cards):
     for c in cards or []:
         (out if _row_flagged(c["row"]) else passing if passes_five_gates(c["row"]) else missed).append(c)
     return passing, missed, out
+
+
+def split_by_price(cards):
+    """(the app's chance beats the price, it doesn't), each in the order given."""
+    good = [c for c in cards or [] if (c["ev"] or 0) > 0]
+    return good, [c for c in cards or [] if (c["ev"] or 0) <= 0]
 
 
 def board_summary_html(cards):
@@ -3720,14 +3700,14 @@ CSS = """
 .pm-book-shop li {display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; font-size: 12px; padding: 3px 0;}
 .pm-book-shop li span {overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #D6E0EF;}
 .pm-book-shop li b {font-size: 12px; color: #F4F8FF;}
-.pm-book-shop li em {font-style: normal; font-size: 9px; font-weight: 800; color: #2FD17C;}
+.pm-book-shop li em {font-style: normal; font-size: 11px; font-weight: 800; color: #2FD17C;}
 .pm-line-move {margin-top: 10px; padding: 9px 10px; border-radius: 10px; background: rgba(7,11,20,.34);}
 .pm-line-move-grid {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;}
 .pm-line-move-grid div {min-width: 0;}
-.pm-line-move-grid small, .pm-line-move > small {display: block; color: #9BAAC2; font-size: 10px;}
+.pm-line-move-grid small, .pm-line-move > small {display: block; color: #9BAAC2; font-size: 11px;}
 .pm-line-move-grid b {display: block; color: #F4F8FF; font-size: 14px; overflow-wrap: anywhere;}
-.pm-line-move-grid span {display: block; color: #9BAAC2; font-size: 10px;}
-.pm-line-move p {margin: 5px 0 0; color: #8292AA; font-size: 10px;}
+.pm-line-move-grid span {display: block; color: #9BAAC2; font-size: 11px;}
+.pm-line-move p {margin: 5px 0 0; color: #9BAAC2; font-size: 11px;}
 .pm-band {position: relative; height: 10px; margin: 12px 8px 22px; background: #161f30; border-radius: 99px;}
 .pm-band i {position: absolute; top: -3px; width: 2px; height: 16px; background: #f5b942;}
 .pm-band b {position: absolute; top: -2px; width: 8px; height: 14px; margin-left: -4px; border-radius: 2px; background: #e8eef7;}
@@ -4182,6 +4162,8 @@ html body .pm-hero .who h3.name {margin: 0 !important; padding: 0 !important; fo
 .pm-rhead .pm-line-read .badge {margin-left: auto; color: inherit; font-size: 12px;}
 .pm-rhead .pm-line-read .badge.ok {color: var(--g-mint);} .pm-rhead .pm-line-read .badge.warn {color: var(--g-gold);} .pm-rhead .pm-line-read .badge.bad {color: var(--g-red);}
 .pm-rhead .pm-tiles {grid-template-columns: repeat(auto-fit, minmax(68px, 1fr));}
+.pm-rhead .pm-tiles:has(> :nth-child(5):last-child) {grid-template-columns: repeat(5, minmax(0, 1fr));}
+.pm-rhead .pm-tiles:has(> :nth-child(5):last-child) b {font-size: 17px;} .pm-rhead .pm-tiles:has(> :nth-child(5):last-child) small {font-size: 11px;}
 
 /* chance bars */
 .pm-chance .ln {display: grid; grid-template-columns: 58px minmax(0, 1fr) 42px; gap: 10px; align-items: center; font-size: 14px; margin: 0 0 11px;}
@@ -4226,7 +4208,7 @@ html body [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([clas
 .pm-betscore {display: inline-flex; align-items: baseline; gap: 4px; margin-left: 6px;
   padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(148,178,224,.28);
   background: rgba(7,11,20,.45); vertical-align: middle; flex: none; white-space: nowrap;}
-.pm-betscore small {font-size: 9px; letter-spacing: .04em; text-transform: uppercase; color: #9BAAC2;}
+.pm-betscore small {font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: #9BAAC2;}
 .pm-betscore b {font-size: 13px; color: #F4F8FF;}
 .pm-betscore.large {padding: 6px 10px; margin-left: 0; width: auto; height: auto;}
 .pm-betscore.large b {font-size: 20px;}
@@ -4244,8 +4226,8 @@ html body [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([clas
 .pm-shop-fair {color: #9BAAC2; font-size: 12px; margin: 0 0 8px;}
 .pm-shop-head, .pm-shop-row {display: grid; grid-template-columns: minmax(0,1.4fr) 64px 48px 52px 52px auto;
   gap: 6px; align-items: center; font-size: 12px; padding: 6px 0; border-bottom: 1px solid rgba(148,178,224,.12);}
-.pm-shop-head {color: #9BAAC2; text-transform: uppercase; letter-spacing: .04em; font-size: 10px;}
-.pm-shop-row.best b {color: #10E8A0;} .pm-shop-row em {color: #10E8A0; font-style: normal; font-size: 10px;}
+.pm-shop-head {color: #9BAAC2; text-transform: uppercase; letter-spacing: .04em; font-size: 11px;}
+.pm-shop-row.best b {color: #10E8A0;} .pm-shop-row em {color: #10E8A0; font-style: normal; font-size: 11px;}
 .pm-shop-row .up {color: #10E8A0;} .pm-shop-row .down {color: #FF4D6A;}
 .pm-corr-row {display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 8px 0;
   border-bottom: 1px solid rgba(148,178,224,.16); font-size: 13px;}
@@ -4271,7 +4253,7 @@ html body [data-testid="stMain"]:has(.pm) [class*="st-key-btnrow_pm_"]:not([clas
 .pm-b2-row {display: grid; grid-template-columns: minmax(0,1.6fr) 48px 52px 58px 62px;
   gap: 6px; align-items: center; font-size: 12px; padding: 6px 0;
   border-bottom: 1px solid rgba(148,178,224,.12); color: #F4F8FF;}
-.pm-b2-row.head {color: #9BAAC2; text-transform: uppercase; letter-spacing: .04em; font-size: 10px;}
+.pm-b2-row.head {color: #9BAAC2; text-transform: uppercase; letter-spacing: .04em; font-size: 11px;}
 .pm-b2-row.best {background: rgba(16,232,160,.08); border-radius: 8px; padding-left: 6px; padding-right: 6px;}
 .pm-b2-row.best span:first-child {color: #10E8A0; font-weight: 700;}
 .pm-b2-row.three {grid-template-columns: minmax(0,1.4fr) 1fr 1fr;}
