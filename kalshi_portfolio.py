@@ -589,36 +589,39 @@ def advise_positions(positions, quotes=None, board_rows=None, live_fairs=None):
 
 
 def persist_bets_to_supabase(bets):
-    """Best-effort insert of new synced fills. Missing columns fall back."""
+    """Save new synced fills, and the result of saved ones that have settled since. Returns how many were added."""
     try:
         import core
     except Exception:
         return 0
     if not getattr(core, "SB_ON", False):
         return 0
-    saved = 0
-    existing_ids = set()
     try:
-        rows = core.sb("GET", "props_bets", params={
-            "select": "kalshi_fill_id,pick_key", "book": "eq.Kalshi", "limit": "1000"}) or []
-    except Exception:
-        try:
-            rows = core.sb("GET", "props_bets", params={
-                "select": "pick_key", "book": "eq.Kalshi", "limit": "1000"}) or []
-        except Exception:
-            rows = []
-    for r in rows:
-        if isinstance(r, dict):
-            if r.get("kalshi_fill_id"):
-                existing_ids.add(str(r["kalshi_fill_id"]))
-            if r.get("pick_key"):
-                existing_ids.add(str(r["pick_key"]))
+        # Every saved row, past Supabase's 1000-row pages. If this read fails, save nothing:
+        # guessing "none saved yet" would add every bet a second time.
+        saved_rows = core._paged("props_bets", {"select": "id,pick_key,result", "book": "eq.Kalshi",
+                                                "order": "id.asc"}, strict=True)
+    except Exception as exc:
+        core.log_fail("kalshi sync save", exc)
+        return 0
+    results = {str(r["pick_key"]): r.get("result") for r in saved_rows if r.get("pick_key")}
+    saved = 0
     for bet in bets or []:
-        fid = str(bet.get("kalshi_fill_id") or "")
-        if fid and (fid in existing_ids or bet.get("pick_key") in existing_ids):
+        key = str(bet.get("pick_key") or "")
+        if not key:
+            continue
+        # These bets have no pick to grade from, so Kalshi's own settlement is their result.
+        graded = {"result": bet["result"], "graded_at": bet.get("graded_at")} if bet.get("result") else {}
+        if key in results:
+            if graded and not results[key]:
+                try:
+                    core.sb("PATCH", "props_bets", params={"pick_key": f"eq.{key}"}, json=graded)
+                    results[key] = bet["result"]
+                except Exception as exc:
+                    core.log_fail("kalshi sync save", exc)
             continue
         row = {
-            "pick_key": bet.get("pick_key"),
+            "pick_key": key,
             "sport": bet.get("sport") or "NBA",
             "event_id": bet.get("event_id"),
             "game": bet.get("game"),
@@ -636,6 +639,7 @@ def persist_bets_to_supabase(bets):
             "fill_cents": bet.get("fill_cents"),
             "fill_fee": bet.get("fill_fee"),
             "is_taker": bet.get("is_taker"),
+            **graded,
         }
         try:
             try:
@@ -645,11 +649,12 @@ def persist_bets_to_supabase(bets):
                     raise
                 slim = {k: v for k, v in row.items() if k in (
                     "pick_key", "sport", "event_id", "game", "market", "selection",
-                    "side", "point", "price", "book", "stake", "executed_at")}
+                    "side", "point", "price", "book", "stake", "executed_at", "result", "graded_at")}
                 core.sb("POST", "props_bets", prefer="return=minimal", json=[slim])
             saved += 1
-        except Exception:
-            continue
+            results[key] = bet.get("result")
+        except Exception as exc:
+            core.log_fail("kalshi sync save", exc)
     return saved
 
 
@@ -704,6 +709,7 @@ def sync(client=None, store=None, persist=True):
         if result in ("yes", "no"):
             bet["result"] = "win" if result == side else "loss"
             bet["settled_payout"] = st.get("revenue")
+            bet["graded_at"] = st.get("settled_time") or datetime.now(timezone.utc).isoformat()
     data = {
         "fills": merged,
         "positions": positions,

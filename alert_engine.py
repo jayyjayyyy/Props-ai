@@ -6,7 +6,7 @@ Alerts reuse the same +EV, discrepancy, and steam ideas as the board.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 DEFAULT_WINDOW_START_MIN = 90
 DEFAULT_WINDOW_END_MIN = 60
@@ -197,20 +197,3 @@ def format_ntfy(alert):
     }.get(alert.get("kind"), "dart")
     return {"title": title, "body": body, "tags": tags}
 
-
-def next_odds_poll_at(games, now=None, start_min=DEFAULT_WINDOW_START_MIN):
-    """When the next game enters the burst window, or None if none upcoming."""
-    now = now or datetime.now(timezone.utc)
-    soonest = None
-    for game in games or []:
-        start = parse_when((game or {}).get("commence_time") or (game or {}).get("start"))
-        if start is None:
-            continue
-        enter = start - timedelta(minutes=float(start_min))
-        if enter <= now:
-            if minutes_to_tip(start, now) is not None and minutes_to_tip(start, now) >= 0:
-                return now
-            continue
-        if soonest is None or enter < soonest:
-            soonest = enter
-    return soonest

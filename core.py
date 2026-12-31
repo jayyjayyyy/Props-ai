@@ -8976,12 +8976,6 @@ def my_bets():
         return []
 
 
-def kalshi_sync_status():
-    """Read-only Kalshi credential status. Never returns key material."""
-    import kalshi_portfolio
-    return kalshi_portfolio.setup_status()
-
-
 def sync_kalshi_bets():
     """Pull Kalshi fills/positions/settlements. Read-only; never places orders."""
     import kalshi_portfolio

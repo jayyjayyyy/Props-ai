@@ -24,10 +24,6 @@ SIT = {"out", "ir", "scratched", "suspended", "doubtful"}
 _TIME = {"NBA": "min", "NHL": "toi"}
 
 
-def button_key(scope):
-    return RESEARCH_KEY if scope == "research" else EXPLORE_KEY
-
-
 def failed_result(notice):
     return {
         "ok": False, "demo": False, "notice": notice, "games": [],

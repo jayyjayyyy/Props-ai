@@ -191,64 +191,6 @@ def normalize_standings(sport, standings, teams=None):
     return out
 
 
-def standings_from_log(sport, log):
-    """Build W-L-(OTL) from a bsim log of (day, team, opp, pf, pa) home rows, or game dicts."""
-    sport = str(sport).upper()
-    teams = league_teams(sport)
-    st = {t: _blank_standing() for t in teams}
-    if not log:
-        return st
-    for row in log:
-        if isinstance(row, dict):
-            home, away = row.get("home"), row.get("away")
-            hs, aws = row.get("home_score"), row.get("away_score")
-            ot = bool(row.get("ot") or row.get("overtime"))
-        elif isinstance(row, (tuple, list)) and len(row) >= 5:
-            # bsim NBA/NHL logs store home games as (day, team, opp, pf, pa)
-            _, home, away, hs, aws = row[:5]
-            ot = False
-        else:
-            continue
-        if home not in st or away not in st or hs is None or aws is None:
-            continue
-        hs, aws = float(hs), float(aws)
-        st[home]["gp"] += 1
-        st[away]["gp"] += 1
-        if hs > aws:
-            st[home]["w"] += 1
-            if ot and sport == "NHL":
-                st[away]["otl"] += 1
-            else:
-                st[away]["l"] += 1
-        elif aws > hs:
-            st[away]["w"] += 1
-            if ot and sport == "NHL":
-                st[home]["otl"] += 1
-            else:
-                st[home]["l"] += 1
-        else:
-            st[home]["t"] += 1
-            st[away]["t"] += 1
-    if sport == "NHL":
-        for t in st:
-            st[t]["pts"] = 2 * st[t]["w"] + st[t]["otl"]
-    return st
-
-
-def remaining_from_schedule(schedule, played_ids=None):
-    """Upcoming games as {home, away} from bsim D['games'] or a full schedule list."""
-    played_ids = set(played_ids or [])
-    out = []
-    for g in schedule or []:
-        if g.get("id") in played_ids:
-            continue
-        if g.get("home_score") not in (None, "") and g.get("away_score") not in (None, ""):
-            continue
-        if g.get("home") and g.get("away"):
-            out.append({"home": g["home"], "away": g["away"], "id": g.get("id")})
-    return out
-
-
 def _rank_keys(sport, wins, losses, otl, pts, strength):
     """Higher is better. Tiny strength term breaks ties without changing a real gap."""
     sport = str(sport).upper()
@@ -258,11 +200,6 @@ def _rank_keys(sport, wins, losses, otl, pts, strength):
         gp = np.maximum(wins + losses, 1)
         return (wins + 0.5 * 0) / gp * 1000.0 + wins * 10.0 + strength
     return wins * 1000.0 - losses + strength
-
-
-def _conference_seeds(sport, teams_idx, rank, n_playoff_conf):
-    """Boolean mask (n, n_teams_in_conf) of playoff teams. NFL uses division winners."""
-    return rank < n_playoff_conf  # filled by caller with conference ranks
 
 
 def simulate(sport, standings, remaining, ratings=None, D=None, n=None, seed=7,

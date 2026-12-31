@@ -282,11 +282,6 @@ def bet_score(row, hit_l5=None, hit_l10=None, matchup_score=None, games=None, li
     return {"score": score, "parts": parts, "used": sum(1 for p in parts if p["used"])}
 
 
-def bet_score_label(score):
-    n = _int(score)
-    return "" if n is None else str(n)
-
-
 # ----- Historical accuracy ----------------------------------------------
 
 def market_accuracy(outcomes, sport, market, side=None, min_n=ACCURACY_MIN_SHOW):
