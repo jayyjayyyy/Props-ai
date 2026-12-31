@@ -11789,15 +11789,13 @@ def _pm_demo():
         _pm_slip(sample=True)
         return
     _pm_styles()
-    with st.container(key="btnrow_pm_nav"):
-        a, b, c = st.columns(3)
-        a.button("Explore", key="pm_nav_board", on_click=_pm_demo_go, args=("board",))
-        b.button("Favorites", key="pm_nav_fav", on_click=_pm_demo_go, args=("favorites",))
-        c.button("Tracker", key="pm_nav_tr", on_click=_pm_demo_go, args=("tracker",))
-        d, e = st.columns(2)
-        d.button("Slip", key="pm_nav_slip", on_click=_pm_demo_go, args=("slip",))
-        e.button("Live", key="pm_nav_live", on_click=_pm_demo_go, args=("live",))
     view = st.session_state.get("pm_demo_view") or "board"
+    pages = {"board": "Explore", "favorites": "Favorites", "tracker": "Tracker", "slip": "Slip", "live": "Live"}
+    st.session_state["pm_demo_pick"] = view if view in pages else "board"
+    with st.container(key="demo_nav"):
+        st.selectbox("Page", list(pages), key="pm_demo_pick", format_func=pages.get,
+                     label_visibility="collapsed", filter_mode=None,
+                     on_change=lambda: _pm_demo_go(st.session_state["pm_demo_pick"]))
     if view == "live":
         try:
             import ui_bsim
@@ -11900,14 +11898,20 @@ def sport_chip(sp):
 _nav_slot = st.container(key="nav_top")
 with _nav_slot:
     _topbar = st.empty()
+    # Which page and which league: two drop-downs side by side, so no choice
+    # runs off the edge of a phone.
+    with st.container(key="nav_pick", horizontal=True):
+        _view_slot = st.container(key="nav_views")
+        _sport_slot = st.container(key="sport_nav")
 ui_guard.repair_choice_state(st.session_state, "sport_pills",
                              list(SPORTS), st.session_state.sport)
-# default= only on first render: passing it while repair_choice_state has
+# index= only on first render: passing it while repair_choice_state has
 # already set the key made Streamlit warn on every rerun.
-_pill_kw = {} if "sport_pills" in st.session_state else {"default": st.session_state.sport}
-with st.container(key="sport_nav"):
-    picked = st.pills("Sport", list(SPORTS), format_func=sport_chip, key="sport_pills",
-                      label_visibility="collapsed", **_pill_kw)
+_pill_kw = {} if "sport_pills" in st.session_state else {"index": list(SPORTS).index(st.session_state.sport)}
+with _sport_slot:
+    # filter_mode=None: a tap opens the list, not the phone's keyboard.
+    picked = st.selectbox("League", list(SPORTS), format_func=sport_chip, key="sport_pills",
+                          label_visibility="collapsed", filter_mode=None, **_pill_kw)
 if picked in SPORTS and picked != st.session_state.sport:
     st.session_state.sport = picked
     save_ui_prefs(sport=picked)
@@ -12652,9 +12656,9 @@ ui_guard.repair_choice_state(st.session_state, "section", views,
                              _last_section if _last_section in views else
                              (_page_last if _page_last in views else views[0]))
 if len(views) > 1:
-    with _nav_slot, st.container(key="nav_views"):
-        section = st.segmented_control("View", views, key="section", format_func=VIEW_LABEL.get,
-                                       label_visibility="collapsed", width="stretch", required=True)
+    with _view_slot:
+        section = st.selectbox("Page", views, key="section", format_func=VIEW_LABEL.get,
+                               label_visibility="collapsed", filter_mode=None)
 else:
     section = views[0]
     st.session_state.section = section

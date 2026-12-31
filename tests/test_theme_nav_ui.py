@@ -189,3 +189,13 @@ def test_best_prop_search_and_verdict_filters_do_not_change_parlay_pool():
     assert "filters affect this list only" in best
     assert "auto_parlay(pool" in best
     assert "No top-ranked props match those filters" in best
+
+
+def test_page_and_league_are_drop_downs_that_fit_a_phone():
+    app = _src("app.py")
+    for key in ('key="section"', 'key="sport_pills"', 'key="pm_demo_pick"'):
+        start = app.rindex("st.selectbox(", 0, app.index(key, app.index("st.selectbox(")))
+        call = app[start:start + 400]
+        assert key in call, key
+        assert "filter_mode=None" in call, "a tap must not open the keyboard"
+    assert 'key="nav_pick", horizontal=True' in app
