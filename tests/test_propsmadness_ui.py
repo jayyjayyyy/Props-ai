@@ -56,7 +56,7 @@ def test_board_filters_and_ten_game_strip():
     assert len(marks) == 10
     assert any(m == "hit" for m in marks) and any(m == "miss" for m in marks)
     html = pm.card_html(pm.prepare(rows[0]))
-    assert "pm-dots" in html and "pm-card" in html and "Jayson Tatum" in html
+    assert "strip10" in html and "pm-card" in html and "Jayson Tatum" in html
 
 
 def test_chart_uses_green_red_and_a_dashed_line():
