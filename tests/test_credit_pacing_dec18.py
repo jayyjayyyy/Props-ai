@@ -164,6 +164,55 @@ def test_plan_lasts_to_the_refill_with_the_reserve():
     assert run(False) >= 4 and run(True) == 0
 
 
+def test_opening_the_app_follows_the_daily_budget():
+    # Dec 30 2026: 6,252 to start, 18 days to the refill. Budget 250, 100 kept for closing lines.
+    state, today = {"day": "2026-12-30", "start_left": 6252, "reset_day": 18}, date(2026, 12, 30)
+    fit = lambda left, n=11: cp.games_that_fit(state, today, left, 40, n, 1500, reserve=100)
+    assert fit(6252) == 3 and fit(6252, 2) == 2
+    assert fit(6022) == 0          # 230 spent already
+    assert cp.games_that_fit(state, date(2026, 12, 31), 4791, 40, 11, 1500, reserve=0) == 4   # new day, new budget
+    assert cp.games_that_fit({}, today, 1400, 40, 11, 1500) == 0                             # under the floor
+
+
+def test_auto_pull_stops_when_the_budget_is_used():
+    from types import SimpleNamespace as NS
+    import requests
+    import ui_guard
+    src = open(os.path.join(os.path.dirname(core.__file__), "app.py"), encoding="utf-8").read()
+    code = src[src.index("def credit_day("):src.index("# ---------- 🎲 Sim: Betting")]
+    now, pulled = datetime.now(timezone.utc), []
+    today = now.astimezone(core.LOCAL_TZ).date()
+    games = [{"id": str(i), "commence_time": (now + timedelta(hours=5 + i / 10)).isoformat(),
+              "away_team": "A", "home_team": "B"} for i in range(6)]
+    for spent, want in ((0, ["0", "1", "2", "3", "4"]), (400, [])):
+        settings = {"credit_pace": {"day": today.isoformat(), "start_left": 1500 + 200 * cp.days_left(today, 18), "reset_day": 18},
+                    "pull_coverage": {"min_credits": 1500, "pace": {"closing_reserve": 0}}}
+        left, state = settings["credit_pace"]["start_left"] - spent, {}
+        class Stop(Exception):
+            pass
+
+        def pull_watched(gs, *a, **k):
+            pulled.extend(g["id"] for g in gs)
+            raise Stop
+        ns = dict(core=NS(setting=settings.get, odds_key=lambda: "k", board_ages=lambda *a: {}, parse_credits=lambda v: v,
+                          log_fail=lambda *a, **k: None),
+                  credit_pace=cp, ui_guard=ui_guard, datetime=datetime, timezone=timezone, LOCAL_TZ=core.LOCAL_TZ,
+                  SPORTS=core.SPORTS, SPORT_LABEL={}, SB_ON=True, auto_pull_on=lambda: True, bg_refresh=NS(active=lambda s: False),
+                  st=NS(session_state=state), tonight_games=lambda e: ("", games), list_events=lambda s: [], ts=core.ts,
+                  load_boards=lambda *a: {}, odds_key_status=lambda k: (True, left), credits_per_game=lambda *a: 40,
+                  board_age_min=lambda b: 0, requests=requests, pull_watched=pull_watched, load_game=None,
+                  AUTO_FLOOR=1000, AUTO_EVERY_MIN=15, AUTO_NEAR_MIN=90, AUTO_NEAR_AGE=20, AUTO_FAR_H=12)
+        exec(code, ns)
+        pulled.clear()
+        try:
+            ns["auto_pull"]("NBA", [], True, True, 30, 60, False)
+        except Stop:
+            pass
+        assert pulled == want, (spent, pulled)
+        if not want:
+            assert "400 spent, 200 a day" in state["auto_msg"][1]
+
+
 def test_tonight_reserve_survives_a_failed_games_list():
     start = (NOW + timedelta(hours=9)).isoformat()
 

@@ -134,6 +134,13 @@ def allows(state, today, left, est, floor, mins_to_start, env_reset_day=None, re
     return spent + max(0, est) + max(0, reserve) <= budget(state, today, floor, env_reset_day)
 
 
+def games_that_fit(state, today, left, est, n, floor, reserve=0):
+    """How many of n games, at est credits each, today's budget still covers."""
+    state, _ = roll(state, today, left)
+    return sum(allows(state, today, left, est * k, floor, None, reserve=reserve)
+               for k in range(1, n + 1))
+
+
 def summary(state, today, left, floor, env_reset_day=None):
     """Small dict for pull_coverage / the app's status line."""
     st = as_dict(state)

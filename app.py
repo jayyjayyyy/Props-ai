@@ -79,7 +79,7 @@ import freshen  # noqa: E402
 # a helper: Streamlit keeps the old module in memory after a deploy, so
 # `from logutil import redact` ahead of this line crashed the whole app when redact was
 # added to the already-loaded logutil (PR #93).
-if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "judge", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "role_shift", "role_shift_shadow", "engine_intelligence", "price_first", "rush_under", "propline", "pull_progress", "bg_refresh", "names", "game_rules", "board_pack", "bettingpros", "system_builder"),
+if freshen.freshen(("logutil", "pricing", "profiles", "grading", "learn", "judge", "gates", "kalshi_client", "feeds", "signals", "usage_feeds", "role_shift", "role_shift_shadow", "engine_intelligence", "price_first", "rush_under", "propline", "pull_progress", "bg_refresh", "credit_pace", "names", "game_rules", "board_pack", "bettingpros", "system_builder"),
                    changed_only=True):
     core.LOADED_AT = 0  # core copies names out of these (pack_board_rows, fmt_odds, ...): rebind them
 try:
@@ -145,6 +145,7 @@ import price_first  # noqa: E402
 import propline  # noqa: E402
 import rush_under  # noqa: E402
 import bg_refresh  # noqa: E402
+import credit_pace  # noqa: E402
 import pull_progress  # noqa: E402
 import value_discovery  # noqa: E402
 import polymarket_combos  # noqa: E402
@@ -4145,7 +4146,7 @@ def game_view(gv, min_prob):
             _tl = ""
         if _tl:
             st.caption(_tl)
-    st.caption(f"✅ PLAY = every check passed. 🔥 HIGH = {min_prob}%+ to hit, but the price is short of +2.5% EV.")
+    st.caption(f"✅ PLAY = every check passed, but not proven: 19-35 through Dec 16, 2026. 🔥 HIGH = {min_prob}%+ to hit, but the price is short of +2.5% EV.")
     # Lowest-loss bets: only when the learned rule held up on the newest nights.
     _safe = core.safest_bets([r for r in cards if keep(r)])
     if _safe:
@@ -4832,7 +4833,11 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
     age = max((board_age_min(gv) or 0) for gv in have.values())
     ok_, left_, _, _ = odds_key_status(core.odds_key())
     left_n = core.parse_credits(left_)
-    credits = f" · {left_n:,} credits" if left_n is not None else ""
+    credits = ""
+    if left_n is not None:
+        _pace, _today, _floor, _ = credit_day(left_n)
+        _day = credit_pace.summary(_pace, _today, left_n, _floor)
+        credits = f" · {left_n:,} credits left · {_day['spent']:,} used today (budget {_day['budget']:,})"
     mins_to_start = min((ts(g["commence_time"]) - datetime.now(timezone.utc)).total_seconds() / 60
                         for g in games) if games else None
     far = mins_to_start is not None and mins_to_start > 180
@@ -7885,6 +7890,16 @@ def auto_pull_on():
     return v is None or str(v) not in ("0", "false", "False")
 
 
+def credit_day(left):
+    """(pace state, today, the scheduled pull's floor, credits it keeps for tonight's closing lines)."""
+    cov = credit_pace.as_dict(core.setting("pull_coverage"))
+    floor = ui_guard.finite(cov.get("min_credits"), None)
+    reserve = ui_guard.finite(credit_pace.as_dict(cov.get("pace")).get("closing_reserve"), 0)
+    today = datetime.now(LOCAL_TZ).date()
+    state, _ = credit_pace.roll(core.setting(credit_pace.STATE_KEY), today, left)
+    return state, today, int(1500 if floor is None else floor), int(reserve or 0)
+
+
 def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts, slots=None):
     """Pulls every game of tonight's slate that needs it: games with no pull yet, games starting within
     90 minutes whose pull is over 20 minutes old (re-pulls only the odds that moved; injuries, lineups
@@ -8023,6 +8038,20 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts, slots
                 last[sport] = now_
                 st.session_state["auto_at"] = last
                 return
+    # Opening the app shares the scheduled pull's daily budget. It used to ignore it: on Dec 30 2026
+    # it spent 1,100+ credits against a budget of 250, on course to leave no closing lines for weeks.
+    pace, today, floor, reserve = credit_day(left)
+    fit = credit_pace.games_that_fit(pace, today, left, est_each, len(due), floor, reserve)
+    if fit < len(due):
+        due = sorted(due, key=lambda gd: gd[0]["commence_time"])[:fit]
+        if not due:
+            day = credit_pace.summary(pace, today, left, floor)
+            st.session_state["auto_msg"] = (sport, f"Showing saved {sport} prices: today's odds budget is used or kept "
+                                                   f"for closing lines ({day['spent']:,} spent, {day['budget']:,} a day). "
+                                                   "Tap 🔄 Refresh for fresh ones.")
+            last[sport] = now_
+            st.session_state["auto_at"] = last
+            return
     done, failed = 0, 0
     _tp = ui_guard.repair_bool_state(st.session_state, "team_props", True)
     _kinds = {g["id"]: kind for g, kind in due}

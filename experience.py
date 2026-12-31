@@ -926,7 +926,7 @@ def _sent(t):
 def bottom_line(r, stake_dollars=None):
     """One plain-English sentence: what to do with this bet and the one reason why.
 
-    PLAY  -> "Bet it: 71% to hit, and this price only needs 48%. Every check passed. Suggested stake: $15 (1.5% of bankroll)."
+    PLAY  -> "Model pick, not proven: 71% to hit, and this price only needs 48%. Every check passed. Suggested stake: $15 (1.5% of bankroll)."
     HIGH  -> "Likely (66%), but not at this price: it needs 68%. Worth it at -150 or better."
     NO    -> "Skip: <the first check it failed>."
     PENDING -> "Wait: <the news it's waiting on>."
@@ -954,7 +954,7 @@ def bottom_line(r, stake_dollars=None):
         elif r.get("day_capped"):
             stake = " Stronger plays already use today's stake limit, so no stake is suggested."
         need = f", and this price only needs {be:.0f}%" if be is not None else ""
-        return f"Bet it: {prob_s} to hit{need}. Every check passed.{stake}"
+        return f"Model pick, not proven: {prob_s} to hit{need}. Every check passed.{stake}"
     if v == "HIGH":
         # Only blame the price when the price is what's short.
         if be is not None and p is not None and p < be + 0.5:
