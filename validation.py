@@ -223,18 +223,6 @@ def edge_realization(rows, min_n=100):
     return {"app": slope(xs, ys), "model": slope(mx, ys)}
 
 
-def _mean_ci(values):
-    """Normal 95% CI for independent paired differences."""
-    values = [float(v) for v in values if isinstance(v, (int, float)) and math.isfinite(v)]
-    n = len(values)
-    if n < 2:
-        return None
-    mean = sum(values) / n
-    variance = sum((v - mean) ** 2 for v in values) / (n - 1)
-    half = 1.96 * math.sqrt(variance / n)
-    return [round(mean - half, 4), round(mean + half, 4)]
-
-
 def _cluster_mean_ci(values, groups):
     """Cluster-robust 95% CI centered on the row-weighted point estimate.
 

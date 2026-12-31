@@ -8,7 +8,6 @@ has P(over) = 1, and a game with no time left returns the realized result.
 Inputs are never mutated. Fair American / decimal / Kalshi-cents prices reuse
 the same helpers as the SGP pricer.
 """
-from copy import deepcopy
 
 import numpy as np
 
@@ -673,6 +672,3 @@ def _priced(p, kalshi_ask=None, book_price=None, **meta):
         row["book"] = book_edge(p, book_price)
     return row
 
-
-def clone_state(state):
-    return deepcopy(state or {})

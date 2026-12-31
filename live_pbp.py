@@ -77,16 +77,6 @@ def fetch_summary(sport, event_id, get=None):
     return fetch_json(f"{ESPN}/{path}/summary", {"event": str(event_id)}, get=get)
 
 
-def fetch_scoreboard(sport, day=None, get=None):
-    path = SPORT_PATHS.get(str(sport or "").upper())
-    if not path:
-        return {}
-    params = {"limit": 500}
-    if day is not None:
-        params["dates"] = day.strftime("%Y%m%d") if hasattr(day, "strftime") else str(day)
-    return fetch_json(f"{ESPN}/{path}/scoreboard", params, get=get)
-
-
 def _athlete_name(play):
     play = play if isinstance(play, dict) else {}
     for key in ("participants", "athletesInvolved"):
@@ -217,43 +207,6 @@ def highlight_slip_players(plays, names):
         row["on_slip"] = on_slip
         out.append(row)
     return out
-
-
-def parse_clock_board(summary, sport=""):
-    """Score, period, and clock from a summary or scoreboard competition."""
-    summary = summary if isinstance(summary, dict) else {}
-    header = summary.get("header") if isinstance(summary.get("header"), dict) else {}
-    comps = header.get("competitions") if isinstance(header.get("competitions"), list) else []
-    comp = comps[0] if comps and isinstance(comps[0], dict) else {}
-    if not comp:
-        box = summary.get("boxscore") if isinstance(summary.get("boxscore"), dict) else {}
-        teams = box.get("teams") if isinstance(box.get("teams"), list) else []
-        status = ((summary.get("header") or {}).get("competitions") or [{}])
-        comp = {"competitors": []}
-        _ = (teams, status, sport)
-    status = (comp.get("status") or header.get("status") or {})
-    stype = status.get("type") if isinstance(status.get("type"), dict) else {}
-    competitors = [c for c in (comp.get("competitors") or []) if isinstance(c, dict)]
-    sides = {}
-    for c in competitors:
-        team = c.get("team") if isinstance(c.get("team"), dict) else {}
-        ha = c.get("homeAway")
-        if ha in ("home", "away"):
-            sides[ha] = {
-                "abbr": _text(team.get("abbreviation")),
-                "name": _text(team.get("displayName") or team.get("shortDisplayName")),
-                "score": _text(c.get("score")),
-            }
-    situation = comp.get("situation") if isinstance(comp.get("situation"), dict) else {}
-    return {
-        "state": _text(stype.get("state") or "pre").lower(),
-        "detail": _text(stype.get("shortDetail") or stype.get("detail")),
-        "clock": _text(status.get("displayClock") or situation.get("lastPlay", {}).get("clock")
-                       if isinstance(situation.get("lastPlay"), dict) else status.get("displayClock")),
-        "period": status.get("period"),
-        "away": sides.get("away") or {},
-        "home": sides.get("home") or {},
-    }
 
 
 def kalshi_win_prob(game, quotes):

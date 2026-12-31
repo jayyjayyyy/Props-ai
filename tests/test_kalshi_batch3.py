@@ -263,6 +263,40 @@ def test_pwa_js_filters_locally_and_sw_writes_board_cache():
     assert node_sw.returncode == 0, node_sw.stderr
 
 
+def test_kalshi_sync_saves_each_fill_once_with_its_result():
+    import core
+    db, down = [], [False]
+
+    def sb(method, table, params=None, json=None, prefer=None):
+        if down[0]:
+            raise RuntimeError("timeout")
+        if method == "GET":
+            start = int(params.get("offset") or 0)
+            return [dict(r) for r in db[start:start + min(1000, int(params["limit"]))]]
+        if method == "PATCH":
+            for r in db:
+                if "eq." + r["pick_key"] == params["pick_key"]:
+                    r.update(json)
+            return None
+        db.extend({**r, "id": len(db) + 1} for r in json)
+
+    bets = [{"pick_key": f"kalshi|f{i}", "kalshi_fill_id": f"f{i}", "stake": 5} for i in range(1200)]
+    old = core.sb, core.SB_ON
+    core.sb, core.SB_ON = sb, True
+    try:
+        assert kp.persist_bets_to_supabase(bets) == 1200
+        assert kp.persist_bets_to_supabase(bets) == 0 and len(db) == 1200   # past the 1000-row page
+        down[0] = True
+        assert kp.persist_bets_to_supabase(bets) == 0
+        down[0] = False
+        assert len(db) == 1200                                              # a failed read adds nothing
+        bets[3].update(result="win", graded_at="2026-12-30T00:00:00+00:00")
+        kp.persist_bets_to_supabase(bets)
+        assert db[3]["result"] == "win" and db[3]["graded_at"] and not db[4].get("result")
+    finally:
+        core.sb, core.SB_ON = old
+
+
 def test_android_offline_snapshot_keeps_bridges():
     java = open(os.path.join(ROOT, "android", "app", "src", "main", "java", "com", "jayy",
                              "propsai", "MainActivity.java"), encoding="utf-8").read()

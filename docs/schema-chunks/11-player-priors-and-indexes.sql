@@ -56,6 +56,10 @@ create index if not exists props_board_ungraded_idx on public.props_board (comme
 create index if not exists props_snapshots_event_idx
   on public.props_snapshots (event_id, market, selection, side, point, taken_at);
 create index if not exists props_bets_result_idx on public.props_bets (result, created_at desc);
+-- One row per Kalshi fill. An older sync could save the same fill twice, so the copies go first (the oldest stays).
+delete from public.props_bets a using public.props_bets b
+  where a.kalshi_fill_id = b.kalshi_fill_id and a.id > b.id;
+create unique index if not exists props_bets_kalshi_fill_idx on public.props_bets (kalshi_fill_id);
 create index if not exists props_tickets_result_idx on public.props_tickets (result, created_at desc);
 create index if not exists props_watchlist_event_idx on public.props_watchlist (event_id) where active;
 create index if not exists props_game_results_league_date_idx on public.props_game_results (league, game_date desc);
