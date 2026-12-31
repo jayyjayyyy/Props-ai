@@ -8160,11 +8160,11 @@ def leg_corr_kind(a, b):
         ma, mb = a["market"], b["market"]
         related = ma in mb or mb in ma or "+" in ma + mb
         return (0.75 if related else 0.35) * _dir(a) * _dir(b), ("player_related" if related else "player_other")
-    same_team = a.get("team") and a.get("team") == b.get("team")
-    if same_team and ((a["market"] in PASS_CATCH[0] and b["market"] in PASS_CATCH[1]) or
+    teammates = a.get("team") and a.get("team") == b.get("team")
+    if teammates and ((a["market"] in PASS_CATCH[0] and b["market"] in PASS_CATCH[1]) or
                       (b["market"] in PASS_CATCH[0] and a["market"] in PASS_CATCH[1])):
         return 0.45 * _dir(a) * _dir(b), "pass_catch"
-    if same_team:
+    if teammates:
         return (-0.08 if a["market"] == b["market"] else 0.03) * _dir(a) * _dir(b), "teammates"
     return 0.08 * _dir(a) * _dir(b), "opponents"  # opponents: shared pace
 

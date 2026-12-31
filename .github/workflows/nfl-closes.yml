@@ -1,0 +1,42 @@
+name: NFL closing prices
+
+# Copies every finished NFL game's book prices, sim chance and result from the database to the
+# nfl-closes-data branch, so the NFL sim can be tested against the books after the database is
+# trimmed. Reads what the board pulls already saved: no odds credits, nothing the live app reads.
+on:
+  schedule:
+    - cron: "40 15 * * *"   # 10:40 AM Eastern
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nfl-closes
+  cancel-in-progress: false
+
+jobs:
+  save:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: nfl-closes-data   # stops here if the saved games can't be read, so they are never overwritten
+          path: data
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install "requests<3"
+      - run: python scripts/nfl_closes.py data | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      - name: Save
+        working-directory: data
+        run: |
+          git checkout -q --orphan next
+          git add -A
+          git -c user.name=github-actions -c user.email=actions@github.com commit -qm "NFL closing prices"
+          git push -qf origin next:nfl-closes-data

@@ -735,7 +735,6 @@ def sync(client=None, store=None, persist=True):
 def clv_for_bets(bets, snapshots=None, client=None, commence_by_ticker=None):
     """True-fill CLV rows. Uses candlesticks when a snapshot close is missing."""
     commence_by_ticker = commence_by_ticker or {}
-    client = client
     out = []
     for bet in bets or []:
         if not isinstance(bet, dict):
