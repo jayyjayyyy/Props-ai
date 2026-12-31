@@ -4792,6 +4792,7 @@ def best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts
         st.subheader("Tonight's best bets", width="content", help=(
             "Ranked across the full saved slate. Search, verdict and order only change "
             "what is shown; filters affect this list only, not parlay building or engine rankings."))
+    st.caption("Model picks. Not proven: in our own tests they haven't beaten the books' closing price.")
     scope_opts = [f"{SPORT_LABEL.get(sport, sport)} only", "⭐ Every sport"]
     ui_guard.repair_choice_state(st.session_state, "best_scope",
                                  scope_opts, scope_opts[0])
@@ -5444,8 +5445,9 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
                                      if isinstance(boards.get(g["id"]), dict)})
     if _lineup_line:
         st.caption(_lineup_line)
-    rows = best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min)
+    # Price first: it's the only part of a bet's value that doesn't need the model to be right (SIM_REVIEW.md).
     best_prices_section(boards, show_empty=bool(boards))
+    rows = best_tonight(sport, games, boards, min_prob, markets, sharp, exchanges, alts, stale_min)
     today = datetime.now(LOCAL_TZ).date()
     _games_head = st.container(key="games_head", horizontal=True, vertical_alignment="center",
                                horizontal_alignment="distribute")

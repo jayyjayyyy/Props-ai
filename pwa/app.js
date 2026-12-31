@@ -38,6 +38,7 @@ function setOfflineBanner(savedAt) {
 
 async function getJSON(url, opts) {
   const resp = await fetch(url, opts);
+  if (resp.status === 401) location.replace("/"); // signed out: the server shows the passcode page there
   const savedAt = resp.headers.get("X-Saved-At");
   if (savedAt && (resp.headers.get("X-Offline-Cache") || !navigator.onLine)) {
     setOfflineBanner(savedAt);

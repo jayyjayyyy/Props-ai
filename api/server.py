@@ -11,19 +11,72 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from pathlib import Path
 
-from fastapi import FastAPI, Query
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from urllib.parse import parse_qs
+
+from fastapi import FastAPI, Query, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from api import data
+import ui_auth
 import wave1
 
 ROOT = Path(__file__).resolve().parent.parent
 PWA = ROOT / "pwa"
 
 app = FastAPI(title="Better Bets AI", version="wave1")
+
+LOGIN = """<!doctype html><html lang="en"><meta charset="utf-8"><title>Better Bets AI</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<body style="font-family:system-ui;background:#070B14;color:#F4F8FF;padding:48px 24px;max-width:360px;margin:auto">
+<h1 style="font-size:24px">Better Bets AI</h1><p role="alert">%s</p>
+<form method="post" action="/login"><label>Passcode<br><input name="code" type="password" required autofocus
+ autocomplete="current-password" style="font-size:18px;padding:12px;width:100%%;box-sizing:border-box;margin:8px 0 16px"></label>
+<button style="font-size:18px;padding:12px 24px">Unlock</button></form></body></html>"""
+
+
+def _locked(cookie):
+    """True when this is real data and the visitor hasn't entered the app's passcode (ui_auth, same as Streamlit).
+    With no APP_PIN set nobody gets in; sample data and APP_LOCK = "off" stay open."""
+    if not data.supabase_on() or data.demo_forced() or ui_auth.lock_off():
+        return False
+    return not ui_auth.token_ok(cookie or "", ui_auth._remember_key())
+
+
+@app.middleware("http")
+async def passcode(request: Request, call_next):
+    path = request.url.path
+    # The page's look and icons hold no bets, and the phone needs them to open the app.
+    if path in ("/login", "/manifest.json", "/sw.js") or path.startswith(("/pwa/", "/static/")) \
+            or not await run_in_threadpool(_locked, request.cookies.get(ui_auth.COOKIE)):
+        return await call_next(request)
+    if path == "/":
+        return HTMLResponse(LOGIN % "Enter your passcode.", status_code=401, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"error": "Locked. Enter the passcode."}, status_code=401)
+
+
+@app.post("/login")
+async def login(request: Request):
+    who = request.client.host if request.client else "unknown"
+    code = parse_qs((await request.body())[:1000].decode("utf-8", "replace")).get("code", [""])[0]
+    if ui_auth._wait(who):
+        return HTMLResponse(LOGIN % "Too many tries. Wait 15 minutes.", status_code=429)
+    key = await run_in_threadpool(ui_auth._remember_key)
+    if not key:
+        return HTMLResponse(LOGIN % "Can't unlock: APP_PIN isn't set, or the database can't be reached.", status_code=503)
+    if not ui_auth.pin_ok(code):
+        ui_auth._FAILS.setdefault(who, []).append(time.time())
+        return HTMLResponse(LOGIN % "That passcode didn't work.", status_code=401)
+    ui_auth._FAILS.pop(who, None)
+    reply = RedirectResponse("/", status_code=303)
+    https = "https" in (request.url.scheme, request.headers.get("x-forwarded-proto"))
+    reply.set_cookie(ui_auth.COOKIE, ui_auth.make_token(key), max_age=ui_auth.REMEMBER_DAYS * 86400,
+                     httponly=True, samesite="lax", secure=https)
+    return reply
 
 
 @app.get("/api/health")
@@ -69,7 +122,7 @@ async def live_stream(sport: str = "NBA", slip: str = "", demo: bool = False):
 
     async def gen():
         while True:
-            payload = data.live_payload(sport=sport, slip_names=names, demo=demo)
+            payload = await run_in_threadpool(data.live_payload, sport, names, demo)
             yield f"data: {json.dumps(payload, default=str)}\n\n"
             await asyncio.sleep(data.LIVE_SNAPSHOT_TTL_S)
 
@@ -138,7 +191,7 @@ def tools_novig(payload: dict):
 def index():
     index_path = PWA / "index.html"
     if index_path.exists():
-        return FileResponse(index_path)
+        return FileResponse(index_path, headers={"Cache-Control": "no-cache"})
     return JSONResponse({"ok": True, "pwa": False})
 
 
