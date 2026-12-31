@@ -6,6 +6,10 @@ secondaryBackgroundColor = "#0C1425"
 textColor = "#F4F8FF"
 font = "sans serif"
 
+[runner]
+# The app never uses "magic" (bare values written to the page). Rewriting app.py for it slowed the first open.
+magicEnabled = false
+
 [client]
 # Hides the Deploy button and developer menu on phones; the header strip stays for the sidebar toggle.
 toolbarMode = "minimal"

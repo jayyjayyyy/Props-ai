@@ -11,6 +11,40 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 client = TestClient(app)
 
 
+def test_real_data_needs_the_passcode():
+    import api.data as api_data
+    import ui_auth
+    old = (api_data.supabase_on, api_data.demo_forced, api_data.tracker_payload, ui_auth._base_secret, dict(os.environ))
+    api_data.supabase_on, api_data.demo_forced = (lambda: True), (lambda: False)
+    api_data.tracker_payload = lambda: {"bets": ["mine"]}
+    ui_auth._base_secret = lambda create=True: "k"
+    os.environ.pop("APP_PIN_HASH", None)
+    os.environ.pop("APP_LOCK", None)
+    os.environ["APP_PIN"] = "river42"
+    ui_auth._FAILS.clear()
+    try:
+        c = TestClient(app)
+        assert c.get("/api/tracker").status_code == 401 and c.get("/openapi.json").status_code == 401
+        assert "Passcode" in c.get("/").text and c.get("/sw.js").status_code == 200
+        assert c.post("/login", content="code=nope").status_code == 401
+        assert c.get("/api/tracker").status_code == 401
+        assert c.post("/login", content="code=river42", follow_redirects=False).status_code == 303
+        assert c.get("/api/tracker").json() == {"bets": ["mine"]}
+        stranger = TestClient(app)
+        for _ in range(5):
+            stranger.post("/login", content="code=x")
+        assert stranger.post("/login", content="code=river42").status_code == 429
+        os.environ.pop("APP_PIN")
+        assert TestClient(app).get("/api/tracker").status_code == 401   # no passcode set: closed, not open
+        os.environ["APP_LOCK"] = "off"
+        assert TestClient(app).get("/api/tracker").status_code == 200
+    finally:
+        (api_data.supabase_on, api_data.demo_forced, api_data.tracker_payload, ui_auth._base_secret) = old[:4]
+        os.environ.clear()
+        os.environ.update(old[4])
+        ui_auth._FAILS.clear()
+
+
 def test_health_and_explore_demo_fallback():
     health = client.get("/api/health")
     assert health.status_code == 200
