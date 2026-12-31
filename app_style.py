@@ -1614,7 +1614,9 @@ BASE_CSS = """
     }
   }
   @media (max-width: 640px) {
-    [data-testid="stAlert"] {padding: 10px 12px !important;}
+    /* The colored box inside gets the padding, so its edges line up with the cards. */
+    [data-testid="stAlert"] {padding: 0 !important;}
+    [data-testid="stAlertContainer"] {padding: 10px 12px !important; border-radius: 12px !important;}
     [data-testid="stDataFrame"], [data-testid="stTable"] {font-size: .86rem;}
     /* Let the best-prop context use two readable lines instead of truncating
        almost all of it on narrow phones. Keep status chips from shrinking. */

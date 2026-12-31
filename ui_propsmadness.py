@@ -1787,17 +1787,15 @@ def _kalshi_open_chip(row):
 
 
 def _kalshi_settle_badge(row):
-    view = kalshi_view(row)
-    note = (view or {}).get("settlement_note") or ""
-    if not note:
-        try:
-            import kalshi_client
-            note = kalshi_client.settlement_warning(row.get("kalshi") or {}, row)
-        except Exception:
-            note = ""
-    if not note:
-        return ""
-    return f'<span class="pm-pill no" title="{esc(note)}">Kalshi settle</span>'
+    """Only when this player might sit. Kalshi's general rule is spelled out on Research; as a red
+    tag on every card it warned about nothing in particular."""
+    try:
+        import kalshi_client
+        who = " ".join(str(row.get(k) or "") for k in ("alerts", "injury_status"))
+        note = kalshi_view(row) and kalshi_client.settlement_warning({}, {"injury_status": who})
+    except Exception:
+        note = ""
+    return f'<span class="pm-pill no" title="{esc(note)}">Questionable: check Kalshi rules</span>' if note else ""
 
 
 def _side_letter(side):
@@ -1885,7 +1883,7 @@ def _odds_key_html(row, t):
 
 
 def _kalshi_line(card):
-    """Kalshi in one quiet line: price, net after fee, and the settlement warning."""
+    """Kalshi in one quiet line: price, net after fee, and a warning when the player might sit."""
     row = card["row"]
     return f'{_kalshi_pill(card)}{_kalshi_settle_badge(row)}'
 
@@ -3640,7 +3638,7 @@ CSS = """
 .pm-kx-entry span, .pm-kx-entry p, .pm-kx-settle, .pm-kx-open small {color: #9BAAC2; font-size: 12px; line-height: 1.35;}
 .pm-kx-settle {margin: 0 0 8px; padding: 6px 8px; border-radius: 8px; background: rgba(255,184,48,.12); color: #FFD166;}
 .pm-kx-open {display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 8px;}
-.pm-kx-open a {color: #7DD3FC; font-weight: 700; text-decoration: none;}
+.pm-kx-open a {display: inline-flex; align-items: center; min-height: 44px; color: #7DD3FC; font-weight: 700; text-decoration: none;}
 .pm-kx-scan ul {margin: 0; padding-left: 18px;}
 .pm-kx-scan li {margin: 0 0 4px; color: #F4F8FF; font-size: 13px;}
 .pm-card .mkt {margin-top: 8px; font-size: 13.5px; color: #F4F8FF; display: flex; flex-wrap: wrap;
@@ -3697,9 +3695,9 @@ CSS = """
 .pm-book-shop {margin-top: 9px; padding: 9px 10px; border-radius: 10px; background: rgba(7,11,20,.34);}
 .pm-book-shop > small {display: block; color: #9BAAC2; font-size: 11px; margin-bottom: 5px;}
 .pm-book-shop ul {list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px;}
-.pm-book-shop li {display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; font-size: 12px; padding: 3px 0;}
+.pm-book-shop li {display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; padding: 3px 0;}
 .pm-book-shop li span {overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #D6E0EF;}
-.pm-book-shop li b {font-size: 12px; color: #F4F8FF;}
+.pm-book-shop li b {order: 2; margin-left: auto; font-size: 12px; color: #F4F8FF;}
 .pm-book-shop li em {font-style: normal; font-size: 11px; font-weight: 800; color: #2FD17C;}
 .pm-line-move {margin-top: 10px; padding: 9px 10px; border-radius: 10px; background: rgba(7,11,20,.34);}
 .pm-line-move-grid {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;}
@@ -3763,7 +3761,7 @@ CSS = """
 }
 @media (max-width: 420px) {
   .br.bet {grid-template-columns: minmax(0, 1fr) auto auto;}
-  .br.bet span:nth-child(2) {grid-column: 1 / -1; white-space: normal;}
+  .br.bet span:nth-child(2) {grid-column: 1 / -1; order: 2; white-space: normal; color: #9BAAC2;}
 }
 @media (min-width: 800px) {
   .pm-kpis {grid-template-columns: repeat(4, minmax(0, 1fr));}
@@ -3869,7 +3867,7 @@ CSS = """
 /* Under half the screen, so it fits above or below the button and its first row is never cut off. */
 html body [data-testid="stPopoverBody"]:has(.st-key-pm_chips) {max-height: min(640px, 44dvh) !important; overflow-y: auto !important;}
 @media (max-width: 800px) {
-  .pm-head {margin-bottom: 2px;}
+  .pm-head {margin-bottom: 10px;}
   .pm-note {padding: 8px 10px; margin: 0 0 6px;}
 }
 .st-key-pm_narrow_sync, .st-key-pm_scroll {

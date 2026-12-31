@@ -627,7 +627,9 @@ FEED_NAMES = {"core.read_chunk": "saved boards", "core.load_boards": "saved boar
               "core.news": "ESPN news", "core.roster_info": "ESPN rosters",
               "core.gamelog": "ESPN game logs", "core.team_games": "ESPN schedules",
               "core.box_stats": "ESPN box scores", "core.injuries": "injury report",
-              "core.weather": "weather", "core.kalshi_board": "Kalshi prices"}
+              "core.weather": "weather", "core.kalshi_board": "Kalshi prices",
+              "polymarket_combos.fetch": "Polymarket prices", "live_scores.fetch": "live scores",
+              "lineup_check.fetch": "lineups", "lineup_check.injuries": "injury report"}
 
 
 def health_banner():
