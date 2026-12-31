@@ -63,9 +63,10 @@ async def passcode(request: Request, call_next):
 async def login(request: Request):
     who = request.client.host if request.client else "unknown"
     code = parse_qs((await request.body())[:1000].decode("utf-8", "replace")).get("code", [""])[0]
+    key = await run_in_threadpool(ui_auth._remember_key)
+    # No await from here to the count below: guesses sent together must each see the ones before them.
     if ui_auth._wait(who):
         return HTMLResponse(LOGIN % "Too many tries. Wait 15 minutes.", status_code=429)
-    key = await run_in_threadpool(ui_auth._remember_key)
     if not key:
         return HTMLResponse(LOGIN % "Can't unlock: APP_PIN isn't set, or the database can't be reached.", status_code=503)
     if not ui_auth.pin_ok(code):

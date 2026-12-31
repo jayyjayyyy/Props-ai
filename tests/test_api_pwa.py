@@ -108,3 +108,26 @@ def test_pwa_shell_files_and_index():
     html = open(os.path.join(ROOT, "pwa/index.html"), encoding="utf-8").read()
     for tab in ("Explore", "Live", "Slip", "Tracker", "Tools"):
         assert tab in html
+
+
+def test_login_lockout_holds_when_guesses_arrive_together():
+    """200 guesses sent at once were all checked: each passed the lockout before any was counted."""
+    import asyncio
+    import httpx
+    import ui_auth
+    checked, real, wait = [], ui_auth.pin_ok, ui_auth._remember_key
+    ui_auth.pin_ok = lambda code: bool(checked.append(code))
+    ui_auth._remember_key = lambda create=True: b"k"
+    ui_auth._FAILS.clear()
+
+    async def burst():
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            return await asyncio.gather(*[c.post("/login", data={"code": f"{i:04d}"}) for i in range(40)])
+    try:
+        replies = asyncio.run(burst())
+    finally:
+        ui_auth.pin_ok, ui_auth._remember_key = real, wait
+        ui_auth._FAILS.clear()
+    assert len(checked) == ui_auth.LOCK_AFTER, len(checked)
+    assert sum(r.status_code == 429 for r in replies) == 40 - ui_auth.LOCK_AFTER

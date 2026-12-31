@@ -226,3 +226,42 @@ def test_tonight_reserve_survives_a_failed_games_list():
         assert pull.tonight_reserve(set(), NOW) == 15 + 2 * 6
     finally:
         core.list_events = old
+
+
+def test_first_open_of_the_day_starts_the_tally():
+    """Opened before the day's first scheduled pull, the app restarted the budget at every check:
+    each pull looked like the first of the day. The scheduled pull's newer state is never overwritten."""
+    from types import SimpleNamespace as NS
+    import ui_guard
+    src = open(os.path.join(os.path.dirname(core.__file__), "app.py"), encoding="utf-8").read()
+    code = src[src.index("def credit_day("):src.index("def auto_pull(")]
+    today = datetime.now(timezone.utc).astimezone(core.LOCAL_TZ).date()
+    old = {"day": (today - timedelta(days=1)).isoformat(), "start_left": 5000, "reset_day": 18}
+
+    def app(cached, db):
+        saves = []
+
+        def save(k, v):
+            saves.append(v); cached[k] = db[k] = v
+        ns = dict(core=NS(setting=cached.get, setting_fresh=db.get, save_setting=save, SB_ON=True,
+                          log_fail=lambda *a, **k: None),
+                  credit_pace=cp, ui_guard=ui_guard, datetime=datetime, LOCAL_TZ=core.LOCAL_TZ)
+        exec(code, ns)
+        return ns["credit_day"], saves
+    day, saves = app({cp.STATE_KEY: old}, {cp.STATE_KEY: old})
+    assert day(4600)[0]["start_left"] == 4600 and not saves            # only showing the number saves nothing
+    assert day(4600, save=True)[0]["start_left"] == 4600 and len(saves) == 1
+    assert day(4440, save=True)[0]["start_left"] == 4600 and len(saves) == 1   # 160 spent, still counted
+    newer = {"day": today.isoformat(), "start_left": 4700, "reset_day": 18}
+    day, saves = app({cp.STATE_KEY: old}, {cp.STATE_KEY: newer})
+    assert day(4600, save=True)[0]["start_left"] == 4700 and not saves
+    # An unreadable setting must not be saved over: it would lose the learned refill day (the 18th),
+    # and the budget would spread to the 1st instead.
+    day, saves = app({}, {})
+    day(4600, save=True)
+    assert not saves
+    day, saves = app({cp.STATE_KEY: old}, {})
+    assert day(4600, save=True)[0]["reset_day"] == 18 and not saves   # keeps the copy it had
+    # auto_pull is the caller that spends, so it is the one that saves
+    body = src[src.index("def auto_pull("):src.index("# ---------- 🎲 Sim: Betting")]
+    assert "credit_day(left, save=True)" in body

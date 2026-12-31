@@ -7892,13 +7892,26 @@ def auto_pull_on():
     return v is None or str(v) not in ("0", "false", "False")
 
 
-def credit_day(left):
-    """(pace state, today, the scheduled pull's floor, credits it keeps for tonight's closing lines)."""
+def credit_day(left, save=False):
+    """(pace state, today, the scheduled pull's floor, credits it keeps for tonight's closing lines).
+    save: this caller is about to spend, so a new day's starting balance is written down. Without it,
+    every check before the day's first scheduled pull started the budget over."""
     cov = credit_pace.as_dict(core.setting("pull_coverage"))
     floor = ui_guard.finite(cov.get("min_credits"), None)
     reserve = ui_guard.finite(credit_pace.as_dict(cov.get("pace")).get("closing_reserve"), 0)
     today = datetime.now(LOCAL_TZ).date()
-    state, _ = credit_pace.roll(core.setting(credit_pace.STATE_KEY), today, left)
+    state, new_day = credit_pace.roll(core.setting(credit_pace.STATE_KEY), today, left)
+    if save and new_day:
+        try:
+            # The scheduled pull may have started the day since this copy was read: its state wins.
+            # Nothing read back means the read failed; saving then would forget the plan's refill day.
+            fresh = credit_pace.as_dict(core.setting_fresh(credit_pace.STATE_KEY))
+            if fresh and core.SB_ON:
+                state, new_day = credit_pace.roll(fresh, today, left)
+                if new_day:
+                    core.save_setting(credit_pace.STATE_KEY, state)
+        except Exception as e:
+            core.log_fail("credit pace save", e)
     return state, today, int(1500 if floor is None else floor), int(reserve or 0)
 
 
@@ -8042,7 +8055,7 @@ def auto_pull(sport, markets, sharp, exchanges, stale_min, min_prob, alts, slots
                 return
     # Opening the app shares the scheduled pull's daily budget. It used to ignore it: on Dec 30 2026
     # it spent 1,100+ credits against a budget of 250, on course to leave no closing lines for weeks.
-    pace, today, floor, reserve = credit_day(left)
+    pace, today, floor, reserve = credit_day(left, save=True)
     fit = credit_pace.games_that_fit(pace, today, left, est_each, len(due), floor, reserve)
     if fit < len(due):
         due = sorted(due, key=lambda gd: gd[0]["commence_time"])[:fit]
