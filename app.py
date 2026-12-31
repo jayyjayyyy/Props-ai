@@ -5410,9 +5410,9 @@ def tonight_tab(sport, markets, sharp, exchanges, stale_min, min_prob, alts):
             if isinstance(e, requests.HTTPError):
                 st.error(f"Odds API error: {redact(e)}. Check your key.")
             else:
-                st.error(f"Couldn't reach the Odds API just now "
-                         f"({type(e).__name__}), and no saved board to "
-                         "fall back on. Try again in a minute.")
+                st.error("Couldn't get tonight's odds, and there's no saved "
+                         "board to show instead. Check your connection and try "
+                         "again in a minute.")
             return []
         try:
             day = ts(games[0]["commence_time"]).astimezone(LOCAL_TZ).date()
@@ -10664,7 +10664,7 @@ def _pm_board(rows, sample, fav_only=False, back="board"):
     kicker = "Favorites" if fav_only else "Explore"
     st.markdown(
         f'<div class="pm-head"><div>'
-        f'<h2>{kicker}</h2><div class="sub">Tonight\'s props, graded and filterable.</div></div></div>',
+        f'<h2>{kicker}</h2><div class="sub">{"Props you starred, still on the board." if fav_only else "Tonight&#39;s props, graded and filterable."}</div></div></div>',
         unsafe_allow_html=True)
     if sample:
         sample_banner()
@@ -11249,8 +11249,7 @@ def _pm_open_kalshi(row):
             ticker, quote.get("event_ticker"))
     except Exception:
         url = "https://kalshi.com/markets"
-    cols = st.columns([1, 1])
-    if cols[0].button("Open in Kalshi", key=f"pm_kx_open_{ticker}", width="stretch"):
+    if st.button("Copy ticker and open Kalshi", key=f"pm_kx_open_{ticker}", width="stretch"):
         st.session_state["pm_kx_clip"] = text
         try:
             st.components.v1.html(
@@ -11266,8 +11265,6 @@ def _pm_open_kalshi(row):
         except Exception:
             pass
         st.caption(f"Copied {text}. Opening Kalshi…")
-    cols[1].markdown(f'<a href="{pm_ui.esc(url)}" target="_blank" rel="noopener">Kalshi market</a>',
-                     unsafe_allow_html=True)
 
 
 @st.fragment

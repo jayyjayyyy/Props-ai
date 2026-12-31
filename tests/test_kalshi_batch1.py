@@ -225,13 +225,15 @@ def test_parse_market_keeps_rules_and_settlement_and_warning_badge():
     assert q["settlement_value_dollars"] == 0.41
     note = kc.settlement_warning(q, {"injury_status": "Questionable"})
     assert "fair price" in note
-    html = pm.card_html(pm.prepare({
+    row = {
         "sport": "NBA", "selection": "Saddiq Bey", "market": "Points", "side": "Over",
         "point": 24.5, "price": -110, "book": "FanDuel", "prob": 60, "ev": 3,
         "kalshi": {**q, "ask_cents": 54, "action": "YES", "settlement_note": note},
         "pm_games": [], "sim": {"prob": 60},
-    }))
-    assert "Kalshi settle" in html
+    }
+    # The red tag is for a player who might sit, not for the rule every contract carries.
+    assert "check Kalshi rules" not in pm.card_html(pm.prepare(row))
+    assert "check Kalshi rules" in pm.card_html(pm.prepare({**row, "alerts": "Questionable (ankle)"}))
 
 
 def test_kalshi_dnp_grades_from_official_settlement_sportsbook_still_voids():

@@ -90,4 +90,5 @@ def test_diagnostics_break_down_book_odds_time_and_stake():
     assert stakes["$50 or more"]["n"] == 1
     assert diag["curve"]
     rows = wave1.diagnostics_table_rows(diag["by_book"])
+    assert all(r[k] == round(r[k], 2) for r in rows for k in ("Profit", "Units"))
     assert rows[0]["W-L-P"]

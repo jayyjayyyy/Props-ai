@@ -511,8 +511,8 @@ def diagnostics_table_rows(groups):
             "W-L-P": row.get("record") or "0-0",
             "Win %": "—" if win is None else f"{win:.1%}",
             "ROI": "—" if roi is None else f"{roi:+.1%}",
-            "Profit": row.get("profit") or 0.0,
-            "Units": row.get("units") or 0.0,
+            "Profit": round(row.get("profit") or 0.0, 2),
+            "Units": round(row.get("units") or 0.0, 2),
             "N": row.get("n") or 0,
         })
     return out

@@ -53,19 +53,19 @@ def ladder_html(table):
         '<p class="pm-b2-lead">One best rung is highlighted. Other strikes on the same player '
         "are the same night, not extra bets.</p>"
         '<div class="pm-b2-table" role="table">'
-        '<div class="pm-b2-row head"><span>Strike</span><span>Side</span><span>Fair</span>'
-        "<span>All-in</span><span>Max buy</span></div>"
+        '<div class="pm-b2-row head" role="row"><span role="columnheader">Strike</span><span role="columnheader">Side</span>'
+        '<span role="columnheader">Fair</span><span role="columnheader">All-in</span><span role="columnheader">Max buy</span></div>'
     )
     body = []
     for item in rows:
         cls = "pm-b2-row best" if item.get("best") else "pm-b2-row"
         mark = " · best" if item.get("best") else ""
         body.append(
-            f'<div class="{cls}"><span>{esc(item.get("label"))}{mark}</span>'
-            f'<span>{esc(item.get("side"))}</span>'
-            f'<span>{_cents(item.get("side_fair_cents") or item.get("fair_cents"))}</span>'
-            f'<span>{_cents(item.get("all_in_cents"))}</span>'
-            f'<span>{_cents(item.get("max_buy_cents"))}</span></div>'
+            f'<div class="{cls}" role="row"><span role="cell">{esc(item.get("label"))}{mark}</span>'
+            f'<span role="cell">{esc(item.get("side"))}</span>'
+            f'<span role="cell">{_cents(item.get("side_fair_cents") or item.get("fair_cents"))}</span>'
+            f'<span role="cell">{_cents(item.get("all_in_cents"))}</span>'
+            f'<span role="cell">{_cents(item.get("max_buy_cents"))}</span></div>'
         )
     foot = ""
     if best:
@@ -204,7 +204,6 @@ def _demo_flag():
 
 @st.fragment
 def research_ladder_fragment(row, rows, sample=False):
-    st.markdown("#### Kalshi Alt Ladder & Milestones")
     with st.spinner("Pricing alt strikes from full-roster trials…"):
         table = wire.ladder_table(row, rows=rows, demo=bool(sample or _demo_flag()))
     st.markdown(ladder_html(table), unsafe_allow_html=True)
