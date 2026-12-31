@@ -10684,8 +10684,12 @@ def _pm_board(rows, sample, fav_only=False, back="board"):
     if top:
         _pm_card_actions(top, sample, back=back)
     passing, missed, out = pm_ui.board_groups([c for c in cards if not top or c["id"] != top["id"]])
+    more = len(passing) - 23
     passing = passing[:23]
     _pm_card_grid(passing, "pass", back)
+    if more > 0:
+        st.caption(f"{more} more prop{'s' if more != 1 else ''} pass{'es' if more == 1 else ''} all 5 checks. "
+                   "Pick a league or use Filters to see them.")
     # Fresh lineups and Kalshi flags sit between the picks and the rest, not above the first pick.
     _pm_lineup_bar([c["row"] for c in cards], sample, "explore")
     _pm_kalshi_scan(rows, sample)
@@ -11420,6 +11424,7 @@ def _pm_research(rows, row, sample, back=None):
                      on_click=_pm_toggle_parlay, args=(leg_key, slip_row))
     with right:
         st.markdown(pm_ui.chance_html(row, sim_p, line=line, posted=posted)
+                    + (pm_ui.both_sides_html(row, graded.get("grade") if not splits else None) if posted else "")
                     + pm_ui.gates_html(row), unsafe_allow_html=True)
         prop_chat.render(
             row, line=line, window=window, summary=summary,

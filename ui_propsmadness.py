@@ -15,6 +15,7 @@ import copy
 import hashlib
 import html
 import random
+import re
 from datetime import datetime, timedelta, timezone
 
 from signals import effective_verdict
@@ -55,7 +56,7 @@ BOARD_WINDOWS = ("L5", "L10", "L15", "L30", "Season", "H2H")
 LEAGUES = ("All", "NBA", "NHL", "NFL", "MLB")
 ODDS_CHIPS = ("Any", "Favored", "Near even", "Plus money")
 GRADE_FILTERS = ("Any", "A+", "A or better", "B or better", "C or better")
-SORTS = ("Hit rate", "BetScore", "Matchup grade", "Sim edge", "Best EV", "Line")
+SORTS = ("Hit rate", "Hit rate vs price", "BetScore", "Matchup grade", "Sim edge", "Best EV", "Line")
 VENUES = ("All", "Home", "Away")
 RESTS = ("All", "0D", "1D", "2D", "3D+")
 # One-tap Explore chips. Keys are filter_board flags; labels are the chips.
@@ -798,6 +799,9 @@ def filter_board(rows, league="All", window="L10", min_hit=0, grade="Any",
         card["starred"] = who.strip().lower() in names
         out.append(card)
     def key(card):
+        if sort == "Hit rate vs price":
+            gap = hit_gap(card)
+            return (gap if gap is not None else -999, card["score"])
         if sort == "BetScore":
             return (card.get("bet_score") if card.get("bet_score") is not None else -1, card["score"])
         if sort == "Matchup grade":
@@ -1842,6 +1846,27 @@ def _face_html(row):
     return f'<i class="face" style="background:#{team_colors.color(row.get("sport"), ab)}" aria-hidden="true">{esc(text)}</i>'
 
 
+def hit_gap(card):
+    """Points the hit rate sits above what the price needs (below: negative). None without both."""
+    rate, need = (card.get("hit") or {}).get("rate"), breakeven(card["row"])[0]
+    return None if rate is None or need is None else rate * 100.0 - need
+
+
+def hit_tone(card):
+    """Hit rate color, judged against the price: 6 of 10 is good at +120 and bad at -200.
+
+    Green also needs the app's own chance to clear the price. Ten games is a small sample and books
+    price hot runs in (SIM_REVIEW.md, "Do streaks beat the price?"), so 10/10 on a losing price stays plain.
+    """
+    gap = hit_gap(card)
+    if gap is None:
+        return ""
+    chance, need = final_chance(card["row"]), breakeven(card["row"])[0]
+    if gap >= 5:
+        return "up" if chance is None or chance >= need else ""
+    return "down" if gap <= -5 else ""
+
+
 def hit_strip_html(card):
     """"L10 Hit" and one dash per game, newest on the right. Longer windows get a plain bar."""
     hit = card["hit"]
@@ -1855,7 +1880,7 @@ def hit_strip_html(card):
         strip = f'<span class="strip10" style="--n:{len(marks)}" aria-hidden="true">{strip}</span>'
     else:
         strip = f'<span class="strip10 bar" aria-hidden="true"><i class="hit" style="width:{hit["rate"] * 100:.0f}%"></i></span>'
-    tone = "up" if hit["rate"] >= .55 else "down" if hit["rate"] <= .45 else ""
+    tone = hit_tone(card)
     return (f'<div class="hits"><span class="lab">{esc(window)} Hit</span>{strip}'
             f'<b class="{tone}">{hit["hits"]}/{hit["n"]}</b>'
             f'<span class="gr">Matchup <span class="badge {grade_class(card["grade"])}">{esc(card["grade"])}</span></span></div>')
@@ -2415,6 +2440,100 @@ def grade_html(graded):
     )
 
 
+def both_sides(row, grade=None):
+    """(why it could hit, why it could miss): short facts already on the card, strongest first.
+
+    Nothing here is a new number or feeds a pick. Both lists are empty when he's listed out.
+    """
+    row = row if isinstance(row, dict) else {}
+    sim = row.get("sim") if isinstance(row.get("sim"), dict) else {}
+    chance, need = final_chance(row), breakeven(row)[0]
+    if sim.get("sat") or _row_flagged(row) or chance is None:
+        return [], []
+    hit, miss = [], []
+    if need is not None:
+        d = 1 if round(chance) == round(need) else 0      # never "54%, but needs 54%"
+        if chance >= need + 1:
+            hit.append(f"The app gives it {chance:.{d}f}%, and this price needs {need:.{d}f}%.")
+        elif chance < need:
+            miss.append(f"The app gives it {chance:.{d}f}%, but this price needs {need:.{d}f}%.")
+    market = as_percent(row.get("prob_market") if row.get("prob_market") is not None else row.get("market_prob"))
+    if market is not None and chance - market >= 3:
+        miss.append(f"The books are less sure: they put it at {market:.0f}%.")
+    elif market is not None and need is not None and market >= need:
+        hit.append(f"The books' own number, {market:.0f}%, clears this price.")
+    bar = need if need is not None else 50.0
+    last, season = board_hit(row, "L10"), board_hit(row, "Season")
+    for got, words, least in ((last, "the last", 8), (season, "", 15)):
+        n = got.get("n") or 0
+        if n < least or got.get("rate") is None:
+            continue
+        gap = got["rate"] * 100.0 - bar
+        text = f"Hit in {got['hits']} of {words} {n}." if words else f"Hit in {got['hits']} of {n} this season."
+        if gap >= 5:
+            hit.append(text)
+        elif gap <= -5:
+            miss.append(text)
+    tested = (row.get("sport"), row.get("side"))          # only the groups SIM_REVIEW.md measured
+    if last.get("n") == 10 and last["hits"] >= 8 and tested in (("NBA", "Over"), ("NHL", "Under")):
+        miss.append(f"Hot runs are already in the price: {tested[0]} {tested[1]}s that hit 8 or more of 10 "
+                    "have lost money this season.")
+    move = _num(row.get("move_pp"))
+    if move is not None and abs(move) >= 2:
+        (hit if move > 0 else miss).append(
+            f"The odds have moved {'toward' if move > 0 else 'against'} it since the open ({abs(move):.0f} points).")
+    if grade:
+        rank = GRADE_RANK.get(grade, len(GRADES))
+        if rank <= GRADE_RANK["A-"]:
+            hit.append(f"The matchup grades {grade}.")
+        elif rank >= GRADE_RANK["C-"]:
+            miss.append(f"The matchup grades {grade}.")
+    good, bad = _split_facts(row, bar)
+    hit, miss = (hit + good)[:4], miss + bad
+    import ui_panels
+    state, lines = ui_panels.gate_explain(row, "Lineup")
+    if state in ("fail", "caution", "pending"):
+        text = str(lines[0]).strip() if lines else ""
+        if text and not text.startswith("Early board"):
+            from core import TEAM_MARKETS
+            if row.get("market") not in TEAM_MARKETS:       # on a team bet it may be the other side's injury
+                miss.insert(0, text.rstrip(".") + ".")
+        else:
+            miss = miss[:3] + ["Lineups aren't settled yet."]
+    miss = miss[:4]
+    if len(miss) < 2:
+        miss.append(f"Even at {chance:.0f}%, it misses about {max(1, round((100 - chance) / 10))} times in 10.")
+    return hit, miss
+
+
+_SPLIT = re.compile(r"(Home|Away|vs [^·/]+?|without [^·/]+?) (\d+)/(\d+)")
+
+
+def _split_facts(row, bar):
+    """The biggest home/away, opponent or teammate-out sample on each side of the price, from the matchup check."""
+    import ui_panels
+    lines = ui_panels.gate_explain(row, "Matchup")[1]
+    text = str(lines[0]).split("held back by")[0] if lines else ""
+    good, bad = [], []
+    for name, hits, n in _SPLIT.findall(text):
+        hits, n = int(hits), int(n)
+        gap = hits / n * 100.0 - bar if n >= 10 else 0
+        if abs(gap) >= 5:
+            where = {"Home": "at home", "Away": "on the road"}.get(name, name.replace("vs ", "against ", 1))
+            (good if gap > 0 else bad).append((n, f"Hit in {hits} of {n} {where}."))
+    return tuple([max(x)[1]] if x else [] for x in (good, bad))
+
+
+def both_sides_html(row, grade=None):
+    hit, miss = both_sides(row, grade)
+    if not hit and not miss:
+        return ""
+    items = lambda xs: "".join(f"<li>{esc(x)}</li>" for x in xs)
+    return ('<section class="pm-block pm-sides"><h3>Both sides</h3>'
+            f'<h4 class="up">Why it could hit</h4><ul>{items(hit or ["Nothing on this card favors it at this price."])}</ul>'
+            f'<h4 class="down">Why it could miss</h4><ul>{items(miss)}</ul></section>')
+
+
 def gates_html(row):
     """Five gates. A tap opens the reason the engine stored for that gate."""
     import ui_panels
@@ -2485,7 +2604,8 @@ def research_head(row, line, window_hit, grade=None, bet_score=None, accuracy_ht
     big = f'{big}{score_html}'
     posted = same_line(line, row.get("point"))
     odds = fmt_odds(row.get("price")) or str(row.get("best odds") or "")
-    tiles = [("Hit rate", hit, ""),
+    tone = hit_tone({"row": row, "hit": rate}) if hit and same_line(line, row.get("point")) else ""
+    tiles = [("Hit rate", hit, tone),
              ("Average", "" if avg is None else f"{avg:.1f}", ""),
              ("Projected", "" if proj is None else f"{proj:g}", "")]
     if posted:
@@ -3955,6 +4075,10 @@ html body .pm-card.pm-row:not(.pm-hero) {background: #0D1523 !important; box-sha
   font: 700 15px/1 "Barlow Condensed", sans-serif; border: 2px solid rgba(255,255,255,.28);}
 .pm-row .name {font-size: 16.5px; line-height: 1.2; font-weight: 700; color: #F4F8FF; overflow-wrap: anywhere;}
 .pm-row .sub {font-size: 13px; margin-top: 2px;}
+.pm-row .hits > b.up {color: var(--g-mint);} .pm-row .hits > b.down {color: var(--g-red);}
+.pm-sides h4 {margin: 8px 0 4px !important; padding: 0 !important; font: 700 14px/1.3 "DM Sans", system-ui, sans-serif !important; letter-spacing: 0 !important;}
+.pm-sides h4.up {color: var(--g-mint);} .pm-sides h4.down {color: var(--g-red);}
+.pm-sides ul {margin: 0 0 6px; padding-left: 18px;} .pm-sides li {font-size: 14px; line-height: 1.45; color: #D5E0EF; margin: 3px 0;}
 .pm-row .hits {display: flex; align-items: center; gap: 9px; font-size: 13px; color: #F4F8FF;}
 .pm-row .hits .lab {flex: none; font-weight: 600;}
 .pm-row .hits > b {flex: none; font-size: 14px; font-variant-numeric: tabular-nums;}

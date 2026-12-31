@@ -1891,3 +1891,23 @@ Code check the same day: every file compiles; every module imports, and the sche
 runs exists; the two injury-status word lists match. Lint (pyflakes, ruff bug rules) found no errors. Two harmless
 leftovers were tidied: a local named `same_team` that hid the imported function inside `leg_corr_kind`, and a
 `client = client` line in `kalshi_portfolio.clv_for_bets`.
+
+## Similar players against this opponent (Dec 31 2026, nothing changed)
+
+Prop apps show how players like him did against tonight's team. `scripts/similar_players.py` asked whether that beats the
+price: same position group, similar average (within 25%) and minutes (within 6), 5+ of their earlier games against this
+opponent. 491 NBA games since Oct 20, 19,493 closing props, 15,885 with enough similar games. The rule was written before
+looking; first 60% of nights to find, the rest (from Dec 9) to confirm. "Edge" is won minus the no-vig close.
+
+| Bet the way it points | First nights: bets, edge | Last nights: bets, edge | Last nights at the posted price |
+|---|---|---|---|
+| They ran 8%+ over or under their averages | 5,110, 0.0% (+/-1.5) | 4,730, -0.2% (+/-1.4) | -5.8% |
+| 15%+ | 3,245, +0.3% (+/-1.8) | 2,661, -0.6% (+/-2.0) | -7.1% |
+| 70%+ or 30%- of them cleared the line | 2,584, +1.1% (+/-2.0) | 2,331, -1.0% (+/-2.3) | -7.8% |
+
+Correlation with the result the price missed: +0.004 at the close, +0.005 at the opener. The books already have it. Not
+added to the sim, the grade or the picks.
+
+**Display changes the same day, no pick changed.** The hit rate's color is now judged against what the price needs, and is
+green only when the app's own chance clears the price too. On a saved Spurs-Hornets board (442 props) 175 showed green
+under the old 55% rule; 12 do now. Research has a "Both sides" panel built only from facts already on the card.
