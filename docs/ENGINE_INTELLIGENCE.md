@@ -194,3 +194,19 @@ with game-block uncertainty intervals and marginal calibration checks.
 Each game is averaged to one score before aggregation/bootstrap, so games with many eligible player pairs do not dominate the nominal sample size. Only different-market pairs are evaluated; marginal probabilities are held fixed to isolate dependence. The implementation uses deterministic quadrature and bisection rather than treating Bernoulli residual correlation as latent Gaussian correlation.
 
 This is a challenger diagnostic, not a production SGP model. It evaluates two-pick combinations only, assumes a Gaussian copula, and does not evaluate higher-order joint distributions, bookmaker prices/vig, ROI, or marginal calibration. Require several untouched rolling folds, stable game-block confidence intervals, marginal calibration, market-price benchmarks, and separate higher-order validation before any live use.
+
+
+## Shadow player-model variance decomposition
+
+The shadow history challenger now treats conditional production variance and
+opportunity variance as separate terms under the law of total variance:
+`Var(Y) = E[Var(Y|O)] + Var(E[Y|O])`. Previously it took the maximum of
+the two terms, discarding whichever was smaller and narrowing player
+probability distributions. The corrected calculation adds the opportunity
+component to the conditional residual variance (after the Poisson-like
+floor). This changes only the shadow challenger; it does not change live
+probabilities, simulation outputs, gates, or recommendations. The next
+chronological whole-board shadow evaluations must determine whether the
+wider distributions improve log loss, Brier score, and calibration against
+both the current model and the no-vig market. No promotion is implied by the
+mathematical correction alone.
