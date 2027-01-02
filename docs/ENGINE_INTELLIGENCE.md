@@ -108,16 +108,24 @@ substitute for point-in-time timestamps, source reconciliation, and validation.
 ## Shadow-only learned game dependence
 
 `sim_dependence.py` provides a pure, no-I/O estimator for pairwise correlations
-between **point-in-time residuals** from the same games. It uses Fisher-z
-shrinkage toward a prior, a minimum shared-game count, and a hard correlation
-cap. The matrix helper uses pairwise-complete rows so missing observations do
-not silently misalign games.
+between point-in-time residuals from the same games. Its event adapter accepts
+historical player rows containing event/player IDs, market, home/away team
+side, prediction timestamp, event start, predicted mean, and actual result.
+It rejects post-start predictions and events at or after the training cutoff,
+keeps only the latest valid pregame prediction per player/market/game, then
+averages player residuals within each event/market/team side. Consequently,
+each game contributes at most one observation to a given market/side column.
 
-This is a research building block only. It is not imported by `sim.py`, does
-not change any live simulation draw, and must not be trained on raw player
-totals: residuals must first remove each player's point-in-time expected value
-and be aligned by event. The next integration step is to build residual
-snapshots from historical predictions, fit on earlier events, and grade the
-result on later event-blocked folds against the current shared-factor engine.
-Keep it shadow-only until it improves proper scoring and calibration without
-damaging marginal distributions.
+Correlations are shrunk in Fisher-z space toward a prior, require a minimum
+number of distinct shared events, and are capped. This adapter is deliberately
+strict: it will not infer missing event identity, team side, prediction time,
+or expected mean from postgame data. Optional `graded_at` timestamps must
+also be at or after event start.
+
+This remains a research building block only. It is not imported by `sim.py`,
+does not change live simulation draws, and must not be trained on raw player
+totals. The next validation step is to export these exact point-in-time fields
+from the historical prediction archive, fit on earlier events, and grade on
+later event-blocked folds against the current shared-factor engine. Compare
+proper scoring and calibration while checking marginal distributions; never
+promote on correlation fit or hit rate alone.
