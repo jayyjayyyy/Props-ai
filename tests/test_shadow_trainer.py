@@ -1,5 +1,6 @@
 """Shadow trainer: leakage guards, fingerprint trigger, gate, grading."""
 import json
+import math
 import os
 import sys
 
@@ -553,3 +554,59 @@ def test_partial_current_season_fit_is_marked_for_early_retry():
     }
     state = {"current": {"NBA": fit}}
     assert "NBA" in st.current_due(state, now + timedelta(hours=3))
+
+
+def test_count_player_prob_uses_discrete_poisson_tails():
+    model = {"Rebounds": {"count": True, "players": {
+        "a star": {"mean": 1.0, "sd": 1.0}}}}
+    over = st.player_prob(model, "Rebounds", "a star", "over", 0.5)
+    under = st.player_prob(model, "Rebounds", "a star", "under", 0.5)
+    assert abs(over - (1 - math.exp(-1))) < 1e-8
+    assert abs(under - math.exp(-1)) < 1e-8
+    assert abs(over + under - 1.0) < 1e-8
+
+
+def test_count_player_prob_conditions_out_integer_line_pushes():
+    model = {"Goals": {"count": True, "players": {
+        "a star": {"mean": 1.0, "sd": 1.0}}}}
+    over = st.player_prob(model, "Goals", "a star", "over", 1.0)
+    under = st.player_prob(model, "Goals", "a star", "under", 1.0)
+    p0, p1 = math.exp(-1), math.exp(-1)
+    expected_over = (1 - p0 - p1) / (1 - p1)
+    expected_under = p0 / (1 - p1)
+    assert abs(over - expected_over) < 1e-8
+    assert abs(under - expected_under) < 1e-8
+    assert abs(over + under - 1.0) < 1e-8
+
+
+def test_count_player_prob_uses_negative_binomial_for_overdispersion():
+    model = {"Points": {"count": True, "players": {
+        "a star": {"mean": 2.0, "sd": 3.0}}}}
+    got = st.player_prob(model, "Points", "a star", "over", 5.5)
+    assert 0.0 < got < 1.0
+    poisson_tail = 1 - sum(math.exp(-2) * 2 ** k / math.factorial(k) for k in range(6))
+    assert got > poisson_tail
+
+
+def test_continuous_player_markets_keep_the_normal_path():
+    model = {"Pass Yds": {"count": False, "players": {
+        "a star": {"mean": 1.0, "sd": 1.0}}}}
+    got = st.player_prob(model, "Pass Yds", "a star", "over", 0.5)
+    assert abs(got - (1 - st._N.cdf(-0.5))) < 1e-8
+
+
+def test_count_market_metadata_is_sport_specific():
+    nba = st.fit_player_model("NBA", _players(60))
+    nfl_rows = []
+    for i in range(60):
+        nfl_rows.append({
+            "league": "NFL", "game_date": f"2025-09-{(i % 28) + 1:02d}",
+            "player_id": "qb", "player_key": "quarterback",
+            "player_name": "Quarterback", "played": True,
+            "stats": {"attempts": 30, "passing_yards": 250,
+                      "passing_tds": 2, "completions": 20},
+        })
+    nfl = st.fit_player_model("NFL", nfl_rows)
+    assert nba["Points"]["count"] is True
+    assert nfl["Pass Yds"]["count"] is False
+    assert nfl["Pass TDs"]["count"] is True
