@@ -1,6 +1,7 @@
 """Known-truth and point-in-time tests for shadow-only dependence estimators."""
 import os
 import sys
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pytest
@@ -58,22 +59,21 @@ def _row(event, player, market, side, predicted_at, event_start,
 
 def test_event_builder_is_point_in_time_and_counts_games_not_players():
     rows = []
+    base = datetime(2026, 2, 1, tzinfo=timezone.utc)
     for i in range(40):
-        day = i + 1
-        start = f"2026-02-{day:02d}T19:00:00Z"
-        pred = f"2026-02-{day:02d}T17:00:00Z"
-        # Two players per side/market; each event is one residual observation.
+        start_dt = base + timedelta(days=i, hours=19)
+        pred_dt = start_dt - timedelta(hours=2)
+        start, pred = start_dt.isoformat(), pred_dt.isoformat()
+        graded = (start_dt + timedelta(hours=3)).isoformat()
         for side in ("home", "away"):
             for player in range(2):
                 value = float(i) + (1 if side == "home" else -1) * 0.1 * player
                 rows.append(_row(f"g{i}", f"{side}{player}", "points", side,
-                                 pred, start, 10.0, 10.0 + value,
-                                 f"2026-02-{day:02d}T22:00:00Z"))
-        # This post-tip snapshot must never enter training.
+                                 pred, start, 10.0, 10.0 + value, graded))
         rows.append(_row(f"g{i}", "late", "assists", "home",
                          start, start, 1, 9))
     fit = sim_dependence.fit_event_dependence(
-        rows, "2026-03-01T00:00:00Z", min_events=30)
+        rows, "2026-04-01T00:00:00Z", min_events=30)
     assert fit["events"] == 40
     assert fit["eligible_player_rows"] == 80
     assert fit["skipped"]["late_prediction"] == 40
