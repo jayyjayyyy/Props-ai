@@ -237,3 +237,14 @@ def test_pick_outcome_dependence_selects_one_canonical_alt_line():
     assert fit["columns"]["NBA|points|over"] == [
         (0.0 - 0.51) / (0.51 * 0.49) ** 0.5
     ]
+
+
+
+def test_pick_outcome_dependence_excludes_period_totals_but_keeps_player_total_bases():
+    assert sim_dependence.is_non_player_market("1H Total")
+    assert sim_dependence.is_non_player_market("1Q Total")
+    assert sim_dependence.is_non_player_market("1P Total")
+    assert sim_dependence.is_non_player_market("1st Half Total")
+    assert sim_dependence.is_non_player_market("2nd Period Team Total")
+    assert not sim_dependence.is_non_player_market("Total Bases")
+    assert not sim_dependence.is_non_player_market("Points")
