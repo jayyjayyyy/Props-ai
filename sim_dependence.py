@@ -259,9 +259,19 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
     names = sorted({name for values in event_values.values() for name in values})
     columns = {name: [event_values[event].get(name) for event in event_ids]
                for name in names}
-    correlations = fit_correlation_matrix(
+    all_correlations = fit_correlation_matrix(
         columns, prior=prior, shrink_k=shrink_k,
         min_pairs=min_events, max_abs=max_abs)
+    # Over and Under for the same market are often paired at the exact same
+    # line, making their residuals mechanical negatives rather than a useful
+    # cross-market dependence signal. Exclude those tautological pairs.
+    correlations = {}
+    for pair, fit in all_correlations.items():
+        a, b = pair
+        ap, bp = a.split("|"), b.split("|")
+        if len(ap) >= 3 and len(bp) >= 3 and ap[0] == bp[0] and ap[1] == bp[1] and ap[2] != bp[2]:
+            continue
+        correlations[pair] = fit
     return {"correlations": correlations, "columns": columns,
             "event_ids": event_ids, "events": len(event_ids),
             "eligible_player_groups": len(latest), "skipped": skipped,
