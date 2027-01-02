@@ -610,3 +610,12 @@ def test_count_market_metadata_is_sport_specific():
     assert nba["Points"]["count"] is True
     assert nfl["Pass Yds"]["count"] is False
     assert nfl["Pass TDs"]["count"] is True
+
+ 
+def test_legacy_shadow_state_infers_count_distribution_from_league():
+    # Older persisted shadow states lack the new per-market count marker.
+    legacy = {"Rebounds": {"players": {
+        "a star": {"mean": 1.0, "sd": 1.0}}}}
+    got = st.player_prob(legacy, "Rebounds", "a star", "over", 0.5,
+                         league="NBA")
+    assert abs(got - (1 - math.exp(-1))) < 1e-8
