@@ -167,3 +167,22 @@ Run `python scripts/export_sim_dependence.py --cutoff 2027-01-01T00:00:00Z`
 in an environment with the repository's Supabase credentials to produce raw
 stat and pick-outcome reports. Neither report is imported by `sim.py`,
 changes live simulation draws, or writes to Supabase.
+
+## Reusable rolling dependence validation
+
+`sim_dependence_validation.py` adds a reusable event-blocked rolling-fold
+evaluator for the raw-stat residual experiment. Each fold fits only events
+strictly before `train_end`, then scores a later disjoint interval
+`[train_end, test_end)`. It reports train/test game counts, eligible
+market/side pairs, held-out event observations, Gaussian NLL gain versus
+independence, and the fraction of held-out event-pairs improved. Events are
+aggregated before scoring, so multiple player rows do not masquerade as
+independent games.
+
+This makes repeated chronological checks reproducible without hand-editing
+the SQL split. Folds can still overlap across runs; pair observations within
+one game are correlated. The metric remains a Gaussian residual diagnostic,
+not discrete joint prop probabilities, Brier/log loss, ROI, or parlay
+calibration. Keep it shadow-only. Before any SGP use, validate discrete joint
+probabilities against an independence baseline on untouched event blocks,
+with game-block uncertainty intervals and marginal calibration checks.
