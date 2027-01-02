@@ -181,8 +181,11 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
     """Learn dependence from saved, pregame pick probabilities and settled outcomes.
 
     This is a distinct signal from raw-stat residual dependence: each pick
-    contributes a standardized Bernoulli residual (win/loss minus its saved
-    model probability). Alt lines and repeated snapshots are collapsed to the
+    contributes a standardized Bernoulli residual (win/loss minus the saved
+    shipped probability in `prob`; legacy fixtures without that field may use
+    `model_prob`). This distinction matters: `model_prob` is the raw stats
+    model output, while `prob` is the canonical probability actually shipped.
+    Alt lines and repeated snapshots are collapsed to the
     latest pregame snapshot per event/player/market/side, then player residuals
     are averaged to one event/market/side value. Pushes, voids, late snapshots,
     and events at/after the training cutoff are excluded.
@@ -208,7 +211,7 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         pred_at = _dt(row.get("board_pulled_at"))
         start = _dt(row.get("commence_time"))
         graded = _dt(row.get("graded_at"))
-        p = _finite(row.get("model_prob"))
+        p = _finite(row.get("prob") if "prob" in row else row.get("model_prob"))
         result = str(row.get("result") or "").strip().lower()
         if (not sport or not event or not player or not market or side not in ("over", "under")
                 or pred_at is None or start is None or graded is None or p is None):
