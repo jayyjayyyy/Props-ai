@@ -195,7 +195,8 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         raise ValueError("train_cutoff must be a valid timestamp")
     latest = {}
     skipped = {"invalid": 0, "late_prediction": 0, "future_event": 0,
-               "late_grade": 0, "ungraded_result": 0}
+               "late_grade": 0, "ungraded_result": 0,
+               "not_graded_by_cutoff": 0}
     for row in rows or ():
         if not isinstance(row, dict):
             skipped["invalid"] += 1
@@ -228,6 +229,9 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         if graded < start:
             skipped["late_grade"] += 1
             continue
+        if graded >= cutoff:
+            skipped["not_graded_by_cutoff"] += 1
+            continue
         if result not in ("win", "loss"):
             skipped["ungraded_result"] += 1
             continue
@@ -237,16 +241,19 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         # keeps rare wins/losses finite and prevents extreme tails.
         residual = (y - p) / math.sqrt(p * (1.0 - p))
         key = (sport, event, player, market, side)
+        # One binary outcome cannot be treated as multiple independent picks
+        # merely because several alternate lines were saved. Keep the latest
+        # pregame snapshot, then its line closest to a 50/50 model probability.
+        # This gives each player/market/side one representative line per event.
+        candidate = (pred_at, abs(p - 0.5), str(row.get("point") or ""), residual)
         old = latest.get(key)
-        if old is None or pred_at > old[0]:
-            latest[key] = (pred_at, [residual])
-        elif pred_at == old[0]:
-            old[1].append(residual)
+        if (old is None or candidate[:3] < old[:3]):
+            latest[key] = candidate
 
     player_values = {}
-    for (sport, event, player, market, side), (_, residuals) in latest.items():
+    for (sport, event, player, market, side), (_, _, _, residual) in latest.items():
         key = (sport, event, market, side)
-        player_values.setdefault(key, []).append(sum(residuals) / len(residuals))
+        player_values.setdefault(key, []).append(residual)
 
     event_values = {}
     for (sport, event, market, side), values in player_values.items():
