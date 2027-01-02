@@ -1,6 +1,6 @@
 # Shadow joint-probability validation — 2027-01-02
 
-> **Data-source correction (Jan 2):** The original exploratory SQL results below used `model_prob`, which is the raw stats-model output, not `prob`, the canonical probability actually shipped by Better Bets. Those numbers are valid only as a raw-model dependence diagnostic; they are **not** a valid evaluation of production marginals or SGP probabilities. The exporter and reusable evaluator are being corrected to use `prob`. Re-run the chronological evaluation before drawing any production conclusion.
+> **Data-source correction (Jan 2):** The original exploratory SQL results below used `model_prob`, which is the raw stats-model output, not `prob`, the canonical probability actually shipped by Better Bets. Those numbers are valid only as a raw-model dependence diagnostic; they are **not** a valid evaluation of production marginals or SGP probabilities. PR #404 corrected the exporter and reusable evaluator to use `prob`, and the corrected shipped-probability holdouts are reported below.
 
 ## Decision
 
@@ -12,7 +12,7 @@
 - Corrected production evaluation: settled `win`/`loss` outcomes with the canonical shipped probability (`prob`), no-vig `market_prob`, `point`, `Over`/`Under` side, a pregame board timestamp strictly before event start, and grading timestamp at/after event start.
 - For each event/player/market/side, the latest snapshot of each exact line is retained, then the main line is selected as the contract whose fair market probability is closest to 50%. This avoids arbitrary selection among alternate lines.
 - Training uses standardized Bernoulli outcome residuals `(result - prob) / sqrt(prob * (1-prob))`, aggregated to event × market × side, with pairwise Pearson correlations shrunk in Fisher-z space (`shrink_k=40`, minimum 40 overlapping training events).
-- Test scoring used different-market pick pairs only. For each pair, the dependence estimate was translated into a valid 2×2 Bernoulli joint table while holding both saved raw-model marginal probabilities fixed. Scores were averaged within each game before computing the reported means and intervals.
+- Test scoring used different-market pick pairs only. For each pair, the dependence estimate was translated into a valid 2×2 Bernoulli joint table while holding both saved shipped marginal probabilities fixed. Scores were averaged within each game before computing the reported means and intervals.
 - Positive gain means dependence is better: independence log loss minus dependence log loss; independence Brier minus dependence Brier. Negative values mean independence is better.
 
 ## Corrected production-probability holdouts
