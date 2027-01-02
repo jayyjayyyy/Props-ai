@@ -658,11 +658,21 @@ def fit_player_model(league, player_rows, ref_date=None,
             # prior as the neutral rate; the zero workload still projects 0.
             rate = rate_num / rate_den if rate_den > 0 else prior_rate
             mean = rate * opp_mu
-            # Dispersion: weighted variance of the stat around its
-            # per-game expectation, floored at Poisson-like variance.
-            var = sum(w * (v - rate * o) ** 2
-                      for w, o, v, _ in games) / wsum
-            var = max(var, mean, (rate * opp_sd) ** 2, 0.05)
+            # Conditional production variance: weighted residual second
+            # moment around the rate x opportunity expectation. Keep a
+            # Poisson-like floor for count markets / sparse histories.
+            residual_var = sum(w * (v - rate * o) ** 2
+                               for w, o, v, _ in games) / wsum
+            residual_var = max(residual_var, mean, 0.05)
+            # Law of total variance:
+            # Var(Y) = E[Var(Y|opportunity)] +
+            #          Var(E[Y|opportunity]).
+            # The old max(residual_var, (rate*opp_sd)^2) selected only the
+            # larger component and systematically discarded the other,
+            # making the shadow distribution too narrow and its tails too
+            # confident. These are separate variance components, so add.
+            opportunity_var = (rate * opp_sd) ** 2
+            var = residual_var + opportunity_var
             projections[key] = {
                 "name": games[-1][3], "mean": round(mean, 3),
                 "sd": round(math.sqrt(var), 3),
