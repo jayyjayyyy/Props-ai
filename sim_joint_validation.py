@@ -118,8 +118,14 @@ def _valid_picks(rows, start_inclusive, end_exclusive):
             "point": _finite(row.get("point")),
         }
         old = latest.get(key)
+        candidate_rank = (
+            abs(p - 0.5),
+            str(item["point"]) if item["point"] is not None else "",
+        )
+        old_rank = (abs(old[1]["p"] - 0.5),
+                    str(old[1]["point"]) if old[1]["point"] is not None else "") if old else None
         if (old is None or pulled > old[0]
-                or (pulled == old[0] and abs(p - 0.5) < abs(old[1]["p"] - 0.5))):
+                or (pulled == old[0] and candidate_rank < old_rank)):
             latest[key] = (pulled, item)
     return [value[1] for value in latest.values()]
 
