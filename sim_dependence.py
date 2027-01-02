@@ -249,7 +249,9 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         # merely because several alternate lines were saved. Keep the latest
         # pregame snapshot, then its line closest to a 50/50 model probability.
         # This gives each player/market/side one representative line per event.
-        candidate = (pred_at, abs(p - 0.5), str(row.get("point") or ""), residual)
+        candidate = (pred_at, abs(p - 0.5),
+                     str(row.get("point")) if row.get("point") is not None else "",
+                     residual)
         old = latest.get(key)
         if (old is None or pred_at > old[0]
                 or (pred_at == old[0] and candidate[1:3] < old[1:3])):
