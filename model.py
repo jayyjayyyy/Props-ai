@@ -592,6 +592,24 @@ def date_weights(dates, half_life_days, as_of=None):
     return out
 
 
+def _weighted_mean_var(values, weights):
+    """Weighted population mean/variance; ignores invalid pairs and zero weights."""
+    pairs = []
+    for value, weight in zip(values or [], weights or []):
+        try:
+            value, weight = float(value), float(weight)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value) and math.isfinite(weight) and weight > 0:
+            pairs.append((value, weight))
+    total = sum(w for _v, w in pairs)
+    if not pairs or total <= 0:
+        return 0.0, 0.0
+    mean = sum(v * w for v, w in pairs) / total
+    variance = sum(w * (v - mean) ** 2 for v, w in pairs) / total
+    return mean, max(0.0, variance)
+
+
 def outcome_spread(vals, market, sport=None, weights=None, minutes_cv=0.0):
     """(average, spread, overdispersion) for his next game from his recent games, newest first.
 
@@ -1999,7 +2017,7 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
     if market in VOLUME:
         att_k, mk_k, prior, k = VOLUME[market]
         att, made = [], []
-        for g in games[:82]:
+        for game_idx, g in enumerate(games[:82]):
             raw = g["stats"].get(att_k)
             if raw is None:
                 continue
@@ -2007,21 +2025,28 @@ def evaluate(sport, pid, name, pos, market, line, side, *, games=None, home=None
                 a_, b_ = (to_num(x) for x in str(raw).split("-", 1))
                 if a_ is not None and b_ is not None:
                     made.append(a_)
-                    att.append(b_)
+                    att.append((game_idx, b_))
             elif mk_k:
                 a_, b_ = to_num(raw), to_num(g["stats"].get(mk_k))
                 if a_ is not None and b_ is not None:
-                    att.append(a_)
-                    made.append(b_)
-        if len(att) >= 5 and sum(att):
-            w_ = rec_w[:min(20, len(att))]
-            att_mu = sum(a * b for a, b in zip(w_, att)) / sum(w_)
-            rate = (sum(made) + prior * k) / (sum(att) + k)
+                    att.append((game_idx, b_))
+                    made.append(a_)
+        if len(att) >= 5 and sum(v for _i, v in att):
+            # Attempt volume is weighted by the actual game that produced it.
+            # Do not zip a compacted list of valid attempts to the first N
+            # player-stat weights: a missing attempt log would shift every
+            # subsequent weight onto the wrong game.
+            game_w = date_weights([g.get("date") for g in games[:82]],
+                                  setting(sport, "half_life"), as_of=game_time)
+            recent_att = att[:20]
+            attempt_values = [v for _i, v in recent_att]
+            attempt_weights = [game_w[i] for i, _v in recent_att]
+            att_mu, att_var = _weighted_mean_var(attempt_values, attempt_weights)
+            rate = (sum(made) + prior * k) / (sum(v for _i, v in att) + k)
             lam = att_mu * rate
             whole = float(line).is_integer()
             kk = int(math.ceil(line)) if whole else int(math.floor(line)) + 1
             # Negative-binomial volume: attempt counts swing game to game.
-            att_var = sum(a * (b - att_mu) ** 2 for a, b in zip(w_, att)) / sum(w_)
             phi_vol = max(0.0, (att_var - att_mu) / (att_mu ** 2)) if att_mu > 0 else 0.0
             phi_vol += nb_phi(market, sport)
             if whole:
