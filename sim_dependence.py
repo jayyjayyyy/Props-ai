@@ -4,7 +4,25 @@ Inputs must be point-in-time, out-of-sample residual pairs from the same games.
 This module deliberately does not fetch data or alter production simulation.
 """
 import math
+import re
 from datetime import datetime, timezone
+
+
+def is_non_player_market(market):
+    """Return True for game/team markets, including period-total aliases.
+
+    Keep player markets such as Total Bases eligible; only exclude known
+    game-level labels and period/half/quarter totals.
+    """
+    normalized = " ".join(str(market or "").split()).casefold()
+    if normalized in {"game total", "team total", "moneyline", "spread"}:
+        return True
+    period_total = re.fullmatch(
+        r"(?:(?:\\d+(?:st|nd|rd|th)?|first|second|third|fourth)\\s*)?"
+        r"(?:half|quarter|period|h|q|p)\\s+(?:team\\s+)?total",
+        normalized,
+    )
+    return period_total is not None
 
 
 def _dt(value):
@@ -208,7 +226,7 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         player = " ".join(str(row.get("selection") or "").split()).casefold()
         market = " ".join(str(row.get("market") or "").split()).casefold()
         side = " ".join(str(row.get("side") or "").split()).casefold()
-        if market in {"game total", "team total", "moneyline", "spread"}:
+        if is_non_player_market(market):
             continue
         pred_at = _dt(row.get("board_pulled_at"))
         start = _dt(row.get("commence_time"))
