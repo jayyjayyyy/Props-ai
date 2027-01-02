@@ -117,3 +117,12 @@ def test_heldout_pick_dedup_uses_latest_snapshot_then_canonical_line():
     assert len(picks) == 1
     assert picks[0]["p"] == 0.51
     assert picks[0]["y"] == 0
+
+
+
+def test_exact_bernoulli_mapping_reports_out_of_range_requested_rho():
+    fit = sim_dependence.bernoulli_joint_probabilities(0.5, 0.5, 2.0)
+    assert fit["requested_rho"] == 2.0
+    assert fit["used_rho"] == 1.0
+    assert fit["rho_clipped"] is True
+    assert fit["probabilities"] == (0.0, 0.0, 0.0, 1.0)
