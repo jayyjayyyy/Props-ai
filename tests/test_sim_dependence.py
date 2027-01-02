@@ -177,3 +177,50 @@ def test_pick_outcome_dependence_rejects_future_events_and_late_grades():
     assert fit["events"] == 0
     assert fit["skipped"]["future_event"] == 1
     assert fit["skipped"]["late_grade"] == 1
+
+
+def test_pick_outcome_dependence_prefers_shipped_prob_over_raw_model_prob():
+    rows = []
+    start = "2026-12-01T20:00:00+00:00"
+    pulled = "2026-12-01T18:00:00+00:00"
+    graded = "2026-12-01T23:00:00+00:00"
+    for i in range(45):
+        for selection, market, outcome in (
+            ("Player A", "Points", "win" if i % 2 else "loss"),
+            ("Player B", "Assists", "win" if i % 3 else "loss"),
+        ):
+            rows.append({
+                "sport": "NBA", "event_id": f"ship-{i}",
+                "selection": selection, "market": market, "side": "Over",
+                "prob": 0.5, "model_prob": 0.99,
+                "result": outcome, "board_pulled_at": pulled,
+                "commence_time": start, "graded_at": graded,
+            })
+    fit = sim_dependence.fit_pick_outcome_dependence(
+        rows, "2027-01-01T00:00:00+00:00", min_events=30)
+    # Identical shipped probabilities must produce the same residuals
+    # regardless of the raw model_prob stored beside them.
+    assert fit["correlations"][("NBA|assists|over", "NBA|points|over")]["raw_corr"] is not None
+    raw_rows = [dict(r, prob=0.5) for r in rows]
+    raw_fit = sim_dependence.fit_pick_outcome_dependence(
+        raw_rows, "2027-01-01T00:00:00+00:00", min_events=30)
+    assert fit["correlations"][("NBA|assists|over", "NBA|points|over")]["raw_corr"] == \
+           raw_fit["correlations"][("NBA|assists|over", "NBA|points|over")]["raw_corr"]
+    # Returned event columns expose the exact residual, proving that the
+    # shipped probability (0.5) was used instead of raw model_prob (0.99).
+    event_index = fit["event_ids"].index("NBA|ship-1")
+    expected = (1.0 - 0.5) / (0.5 * 0.5) ** 0.5
+    assert abs(fit["columns"]["NBA|points|over"][event_index] - expected) < 1e-12
+
+    # An alternate line with a much less balanced fair price is ignored,
+    # even when it has a more extreme raw-model probability.
+    alt = dict(rows[2], point=29.5, market_prob=0.80, prob=0.99,
+               model_prob=0.99)
+    main = dict(rows[2], point=21.5, market_prob=0.50, prob=0.50,
+                model_prob=0.99)
+    main_fit = sim_dependence.fit_pick_outcome_dependence(
+        [main, alt] + [dict(r, point=21.5, market_prob=0.50, prob=0.50)
+                       for r in rows[2:]],
+        "2027-01-01T00:00:00+00:00", min_events=30)
+    main_index = main_fit["event_ids"].index("NBA|ship-1")
+    assert abs(main_fit["columns"]["NBA|points|over"][main_index] - expected) < 1e-12

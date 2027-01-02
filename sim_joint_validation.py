@@ -1,8 +1,8 @@
 """Shadow-only event-blocked scoring for discrete same-game prop pairs.
 
-Maps learned standardized Bernoulli-residual correlation to a Gaussian-copula
-latent correlation for each pair's saved marginal probabilities. Scores the
-four mutually exclusive joint outcomes against an independence baseline.
+Maps learned standardized Bernoulli-residual correlation to the exact valid
+2x2 Bernoulli joint table for each pair's saved marginal probabilities.
+Scores the four mutually exclusive joint outcomes against independence.
 No live simulation or production probability code is imported or modified.
 """
 from datetime import datetime, timezone
@@ -61,7 +61,9 @@ def _valid_picks(rows, start_inclusive, end_exclusive):
         side = " ".join(str(row.get("side") or "").split()).casefold()
         pulled, start, graded = (_dt(row.get(k)) for k in
                                  ("board_pulled_at", "commence_time", "graded_at"))
-        p = _finite(row.get("model_prob"))
+        p = _finite(row.get("prob") if "prob" in row else row.get("model_prob"))
+        market_p = _finite(row.get("market_prob"))
+        point = _finite(row.get("point"))
         result = str(row.get("result") or "").strip().lower()
         if not sport or not event or not selection or not market or side not in ("over", "under"):
             continue
@@ -74,15 +76,32 @@ def _valid_picks(rows, start_inclusive, end_exclusive):
         if not start_inclusive <= start < end_exclusive or result not in ("win", "loss"):
             continue
         p = min(max(p, 0.01), 0.99)
-        key = (sport, event, selection.casefold(), market, side)
+        if market_p is not None:
+            if market_p > 1.0:
+                market_p /= 100.0
+            if not 0.001 <= market_p <= 0.999:
+                market_p = None
+        key = (sport, event, selection.casefold(), market, side, point)
         old = latest.get(key)
         if old is None or pulled > old[0]:
             latest[key] = (pulled, {
                 "sport": sport, "event_id": event, "selection": selection,
-                "market": market, "side": side, "p": p,
+                "market": market, "side": side, "point": point,
+                "market_p": market_p, "p": p,
                 "y": 1 if result == "win" else 0,
             })
-    return [value[1] for value in latest.values()]
+    # One main-line contract per player/market/side. Alt lines are highly
+    # dependent copies of the same outcome and must not be selected
+    # arbitrarily or counted as separate pick opportunities.
+    mainlines = {}
+    for (sport, event, player, market, side, point), (pulled, pick) in latest.items():
+        base = (sport, event, player, market, side)
+        anchor = pick["market_p"] if pick["market_p"] is not None else pick["p"]
+        rank = (abs(anchor - 0.5), -pulled.timestamp(), str(point))
+        old = mainlines.get(base)
+        if old is None or rank < old[0]:
+            mainlines[base] = (rank, pick)
+    return [value[1] for value in mainlines.values()]
 
 
 def _logloss(prob, outcome):
@@ -139,10 +158,10 @@ def _bootstrap_ci(values, seed=2027, draws=2000):
 
 def evaluate_joint_probability_folds(rows, folds, min_train_events=40,
                                      shrink_k=40.0, bootstrap_draws=2000):
-    """Compare learned-copula joint probabilities with independence by game.
+    """Compare learned Bernoulli joint probabilities with independence by game.
 
     Fold format: {"train_end": ISO, "test_end": ISO}. Test picks are
-    deduplicated by event/player/market/side; all pair metrics are averaged
+    reduced to the main line per event/player/market/side (market fair probability closest to 50%); all pair metrics are averaged
     within each game before reporting or bootstrapping, preventing a game
     with many picks from pretending to be many independent observations.
     """
@@ -184,7 +203,7 @@ def evaluate_joint_probability_folds(rows, folds, min_train_events=40,
         "production_safe": False,
         "limitations": [
             "two-pick pairs only; not higher-order SGP joint distributions",
-            "pairwise outcome residual correlations are mapped through a Gaussian copula",
+            "pairwise outcome residual correlations define an exact 2x2 Bernoulli table",
             "event-block bootstrap is approximate when folds overlap",
             "marginal probabilities are held fixed; this tests dependence only",
             "no odds, vig, expected value, or ROI evaluation",

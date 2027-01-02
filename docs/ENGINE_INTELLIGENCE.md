@@ -115,9 +115,10 @@ separate fitter for line-conditioned pick-outcome residuals.
 Supabase archive. It rehydrates completed pregame boards and joins saved model
 means to same-day player-game logs by league/date/player key when the match is
 unique and the player actually played. It also reads settled `props_outcomes`
-rows with saved pregame probabilities, results, and timestamps. The latter
-produces standardized Bernoulli residuals `(win/loss - model_prob) /
-sqrt(model_prob * (1-model_prob))`; repeated snapshots are collapsed to the
+rows with saved pregame shipped probabilities, results, and timestamps. The
+latter uses `prob` (the canonical probability actually used by the app), not
+`model_prob` (the raw stats-model output), to produce standardized Bernoulli
+residuals `(win/loss - prob) / sqrt(prob * (1-prob))`; repeated snapshots are collapsed to the
 latest pregame snapshot per event/player/market/side. Exact same-market
 Over/Under pairs are excluded because their outcome residuals can be
 mechanically opposite at the same line. This is an outcome-dependence signal,
@@ -189,7 +190,7 @@ with game-block uncertainty intervals and marginal calibration checks.
 
 ## Discrete joint-probability validation (shadow)
 
-`sim_joint_validation.py` adds an event-blocked two-pick evaluation for the saved pregame probability archive. It fits point-in-time standardized Bernoulli outcome-residual dependence on earlier games, maps that residual correlation to a Gaussian-copula parameter for each pair's actual marginal probabilities, and scores the four joint outcomes against the independence baseline. It reports held-out game-level log-loss and multiclass Brier-score gains with game-block bootstrap intervals.
+`sim_joint_validation.py` adds an event-blocked two-pick evaluation for the saved pregame probability archive. It fits point-in-time standardized Bernoulli outcome-residual dependence on earlier games, maps that shipped-probability residual correlation to a valid Bernoulli joint table for each pair's actual shipped marginals, and scores the four joint outcomes against the independence baseline. It reports held-out game-level log-loss and multiclass Brier-score gains with game-block bootstrap intervals.
 
 Each game is averaged to one score before aggregation/bootstrap, so games with many eligible player pairs do not dominate the nominal sample size. Only different-market pairs are evaluated; marginal probabilities are held fixed to isolate dependence. The implementation uses deterministic quadrature and bisection rather than treating Bernoulli residual correlation as latent Gaussian correlation.
 

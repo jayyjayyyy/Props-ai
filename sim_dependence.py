@@ -181,9 +181,13 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
     """Learn dependence from saved, pregame pick probabilities and settled outcomes.
 
     This is a distinct signal from raw-stat residual dependence: each pick
-    contributes a standardized Bernoulli residual (win/loss minus its saved
-    model probability). Alt lines and repeated snapshots are collapsed to the
-    latest pregame snapshot per event/player/market/side, then player residuals
+    contributes a standardized Bernoulli residual (win/loss minus the saved
+    shipped probability in `prob`; legacy fixtures without that field may use
+    `model_prob`). This distinction matters: `model_prob` is the raw stats
+    model output, while `prob` is the canonical probability actually shipped.
+    Alt lines and repeated snapshots are collapsed to the
+    latest pregame snapshot per exact line, then the main line (fair market
+    probability closest to 50%) per event/player/market/side is selected before player residuals
     are averaged to one event/market/side value. Pushes, voids, late snapshots,
     and events at/after the training cutoff are excluded.
 
@@ -208,7 +212,9 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         pred_at = _dt(row.get("board_pulled_at"))
         start = _dt(row.get("commence_time"))
         graded = _dt(row.get("graded_at"))
-        p = _finite(row.get("model_prob"))
+        p = _finite(row.get("prob") if "prob" in row else row.get("model_prob"))
+        market_p = _finite(row.get("market_prob"))
+        point = _finite(row.get("point"))
         result = str(row.get("result") or "").strip().lower()
         if (not sport or not event or not player or not market or side not in ("over", "under")
                 or pred_at is None or start is None or graded is None or p is None):
@@ -236,17 +242,34 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         # Standardized Bernoulli residual; clipping p away from 0/1 above
         # keeps rare wins/losses finite and prevents extreme tails.
         residual = (y - p) / math.sqrt(p * (1.0 - p))
-        key = (sport, event, player, market, side)
-        old = latest.get(key)
+        if market_p is not None:
+            if market_p > 1.0:
+                market_p /= 100.0
+            if not 0.001 <= market_p <= 0.999:
+                market_p = None
+        # First keep the latest snapshot for each exact line contract. Then
+        # choose the main line (fair market probability nearest 50%) for each
+        # player/market/side, so alternate lines cannot dominate the fit.
+        contract = (sport, event, player, market, side, point)
+        old = latest.get(contract)
+        candidate = (pred_at, market_p, p, residual)
         if old is None or pred_at > old[0]:
-            latest[key] = (pred_at, [residual])
-        elif pred_at == old[0]:
-            old[1].append(residual)
+            latest[contract] = candidate
+
+    mainlines = {}
+    for (sport, event, player, market, side, point), candidate in latest.items():
+        base_key = (sport, event, player, market, side)
+        market_p = candidate[1]
+        line_score = abs((market_p if market_p is not None else candidate[2]) - 0.5)
+        rank = (line_score, -candidate[0].timestamp(), str(point))
+        old = mainlines.get(base_key)
+        if old is None or rank < old[0]:
+            mainlines[base_key] = (rank, candidate)
 
     player_values = {}
-    for (sport, event, player, market, side), (_, residuals) in latest.items():
+    for (sport, event, player, market, side), (_, candidate) in mainlines.items():
         key = (sport, event, market, side)
-        player_values.setdefault(key, []).append(sum(residuals) / len(residuals))
+        player_values.setdefault(key, []).append(candidate[3])
 
     event_values = {}
     for (sport, event, market, side), values in player_values.items():
@@ -275,7 +298,7 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         correlations[pair] = fit
     return {"correlations": correlations, "columns": columns,
             "event_ids": event_ids, "events": len(event_ids),
-            "eligible_player_groups": len(latest), "skipped": skipped,
+            "eligible_player_groups": len(mainlines), "skipped": skipped,
             "source": "pregame saved probabilities + settled win/loss outcomes",
             "interpretation": "standardized pick-outcome residual dependence",
             "production_safe": False}
