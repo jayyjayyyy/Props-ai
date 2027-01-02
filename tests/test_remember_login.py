@@ -102,3 +102,36 @@ if __name__ == "__main__":
     test_queue_op_acks_and_resends_until_acked()
     test_component_failure_never_banners_and_success_clears()
     print("remember login ok")
+
+
+def test_salted_pbkdf2_passcode_hash_and_legacy_compatibility():
+    import hashlib
+
+    code = "BetterBets-2027!"
+    encoded = ui_auth.make_pin_hash(code, iterations=10_000,
+                                    salt="00112233445566778899aabbccddeeff")
+    parts = encoded.split("$")
+    assert parts[:3] == ["pbkdf2_sha256", "10000",
+                         "00112233445566778899aabbccddeeff"]
+    expected = hashlib.pbkdf2_hmac(
+        "sha256", code.lower().encode(),
+        bytes.fromhex(parts[2]), 10_000).hex()
+    assert parts[3] == expected
+    old_env = {k: os.environ.pop(k, None) for k in ("APP_PIN", "APP_PIN_HASH")}
+    try:
+        os.environ["APP_PIN_HASH"] = encoded
+        assert ui_auth.pin_ok(code)
+        assert ui_auth.pin_ok(code.upper())
+        assert not ui_auth.pin_ok("wrong")
+        assert ui_auth._configured_hash() == expected
+        os.environ["APP_PIN_HASH"] = hashlib.sha256(code.lower().encode()).hexdigest()
+        assert ui_auth.pin_ok(code)
+        assert not ui_auth.pin_ok("wrong")
+        os.environ["APP_PIN_HASH"] = "pbkdf2_sha256$999999999999$bad$bad"
+        assert not ui_auth.pin_ok(code)
+    finally:
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
