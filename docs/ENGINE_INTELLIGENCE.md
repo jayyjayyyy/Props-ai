@@ -194,7 +194,7 @@ with game-block uncertainty intervals and marginal calibration checks.
 
 Each game is averaged to one score before aggregation/bootstrap, so games with many eligible player pairs do not dominate the nominal sample size. Only different-market pairs are evaluated; marginal probabilities are held fixed to isolate dependence. The implementation uses deterministic quadrature and bisection rather than treating Bernoulli residual correlation as latent Gaussian correlation.
 
-This is a challenger diagnostic, not a production SGP model. It evaluates two-pick combinations only, assumes a Gaussian copula, and does not evaluate higher-order joint distributions, bookmaker prices/vig, ROI, or marginal calibration. Require several untouched rolling folds, stable game-block confidence intervals, marginal calibration, market-price benchmarks, and separate higher-order validation before any live use.
+This is a challenger diagnostic, not a production SGP model. It evaluates two-pick combinations only, uses exact two-pick Bernoulli joint tables, and does not evaluate higher-order joint distributions, bookmaker prices/vig, ROI, or marginal calibration. Require several untouched rolling folds, stable game-block confidence intervals, marginal calibration, market-price benchmarks, and separate higher-order validation before any live use.
 
 
 ## Shadow player-model variance decomposition
