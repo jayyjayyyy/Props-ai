@@ -206,3 +206,8 @@ def test_pick_outcome_dependence_prefers_shipped_prob_over_raw_model_prob():
         raw_rows, "2027-01-01T00:00:00+00:00", min_events=30)
     assert fit["correlations"][("NBA|assists|over", "NBA|points|over")]["raw_corr"] == \
            raw_fit["correlations"][("NBA|assists|over", "NBA|points|over")]["raw_corr"]
+    # Returned event columns expose the exact residual, proving that the
+    # shipped probability (0.5) was used instead of raw model_prob (0.99).
+    event_index = fit["event_ids"].index("ship-1")
+    expected = (1.0 - 0.5) / (0.5 * 0.5) ** 0.5
+    assert abs(fit["columns"]["NBA|points|over"][event_index] - expected) < 1e-12
