@@ -80,7 +80,7 @@ def test_relation_joint_folds_compares_same_pairs_and_stays_shadow_only():
                 "test_end": test_end.isoformat()}],
         min_train_events=30, bootstrap_draws=250)
     fold = report["folds"][0]
-    assert fold["eligible_pick_pairs"] == 20 * 3
+    assert fold["eligible_pick_pairs"] == 20 * 9
     assert fold["models"]["relation"]["test_games_scored"] == 20
     assert fold["models"]["generic"]["test_games_scored"] == 20
     assert fold["models"]["relation"]["mean_game_logloss_gain"] > 0
