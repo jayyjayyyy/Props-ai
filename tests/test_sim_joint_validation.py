@@ -125,4 +125,4 @@ def test_exact_bernoulli_mapping_reports_out_of_range_requested_rho():
     assert fit["requested_rho"] == 2.0
     assert fit["used_rho"] == 1.0
     assert fit["rho_clipped"] is True
-    assert fit["probabilities"] == (0.0, 0.0, 0.0, 1.0)
+    assert fit["probabilities"] == (0.5, 0.0, 0.0, 0.5)
