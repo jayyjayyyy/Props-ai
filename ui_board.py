@@ -346,4 +346,36 @@ html body [class*="st-key-gametile_"] .stButton button p {position:absolute; wid
   html body [data-testid="stMain"] .block-container {padding:14px 14px calc(7.5rem + env(safe-area-inset-bottom,0px)) !important;}
 }
 @media (prefers-reduced-motion:reduce) {html body * {animation-duration:.01ms !important; transition-duration:.01ms !important;}}
+/* Player insight micro-cards: rounded, colorful, glanceable, and thumb-friendly. */
+.bb-prop-insights {margin:12px 0 4px;padding:12px;border:1px solid rgba(104,174,219,.24);border-radius:20px;
+  background:radial-gradient(140% 110% at 0 0,rgba(63,196,226,.12),transparent 58%),linear-gradient(180deg,rgba(20,39,64,.88),rgba(8,18,33,.92));}
+.bb-insights-heading {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px;}
+.bb-insights-heading span {font:800 .72rem/1 var(--body);letter-spacing:.12em;color:#8DEBD2;}
+.bb-insights-heading small {font:600 .72rem/1.2 var(--body);color:var(--fog);text-align:right;}
+.bb-form-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
+.bb-form-window {min-width:0;padding:9px 10px;border-radius:16px;background:rgba(123,166,216,.09);border:1px solid rgba(146,188,228,.14);}
+.bb-form-head {display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;}
+.bb-form-head b {font:800 .72rem/1 var(--body);color:var(--chalk);letter-spacing:.04em;}
+.bb-form-head strong {font:800 1rem/1 var(--display);color:#8DEBD2;margin-left:auto;}
+.bb-form-head span {font:600 .68rem/1 var(--body);color:var(--fog);}
+.bb-dots {display:flex;gap:4px;margin-top:9px;align-items:center;}
+.bb-dot {display:block;flex:1 1 0;min-width:5px;height:9px;border-radius:99px;background:#64748b;box-shadow:inset 0 1px 1px rgba(255,255,255,.18);}
+.bb-dot.hit {background:linear-gradient(180deg,#9BFFE0,#31D49B);box-shadow:0 0 9px rgba(49,212,155,.25);}
+.bb-dot.miss {background:linear-gradient(180deg,#FFB1B8,#E65B73);}
+.bb-dot.push {background:linear-gradient(180deg,#CBD5E1,#64748B);}
+.bb-mate-split {margin-top:9px;padding:10px;border-radius:16px;background:rgba(8,15,28,.58);border:1px solid rgba(146,188,228,.12);}
+.bb-mate-title {font:700 .78rem/1.25 var(--body);color:var(--chalk);margin-bottom:8px;}
+.bb-mate-title span {font:500 .68rem/1.2 var(--body);color:var(--fog);margin-left:4px;}
+.bb-split-row {display:grid;grid-template-columns:58px minmax(32px,1fr) auto auto;align-items:center;gap:7px;margin-top:6px;}
+.bb-split-label {font:800 .64rem/1 var(--body);letter-spacing:.06em;color:var(--fog);}
+.bb-split-meter {height:7px;border-radius:99px;overflow:hidden;background:rgba(148,163,184,.18);}
+.bb-split-meter i {display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#52B8F2,#75F0C1);}
+.bb-split-row b {font:800 .78rem/1 var(--body);color:var(--chalk);white-space:nowrap;}
+.bb-split-row small {font:600 .68rem/1 var(--body);color:var(--fog);white-space:nowrap;}
+@media(max-width:380px){.bb-form-grid{grid-template-columns:1fr}.bb-split-row{grid-template-columns:52px minmax(24px,1fr) auto auto;gap:5px}}
+/* Rounder, tactile filter/action pills without changing their state or behavior. */
+html body [data-testid="stMain"] .stButton button, html body [data-testid="stMain"] [data-testid="stPopover"] button {
+  border-radius:999px !important; transition:transform .14s ease,border-color .14s ease,filter .14s ease !important;
+}
+html body [data-testid="stMain"] .stButton button:active {transform:scale(.97);}
 """
