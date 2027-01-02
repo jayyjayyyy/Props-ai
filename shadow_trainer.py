@@ -66,6 +66,9 @@ import history_warehouse as hw
 from names import player_key as _player_key, team_name_key as _team_name_key
 
 STATE_KEY = "shadow_trainer_v1"
+
+# Bump when shadow projection math changes so cached params are retrained.
+PLAYER_FIT_VERSION = 2
 STATUS_KEY = "shadow_trainer"
 LEAGUES = hw.LEAGUES
 _N = NormalDist()
@@ -264,7 +267,7 @@ def training_grade_seasons(marker):
 
 
 def fingerprint(league, seasons):
-    raw = league + ":" + ",".join(str(s) for s in sorted(seasons))
+    raw = league + ":fit-v" + str(PLAYER_FIT_VERSION) + ":" + ",".join(str(s) for s in sorted(seasons))
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
@@ -1499,6 +1502,9 @@ def current_due(state, now):
                 last = last.replace(tzinfo=timezone.utc)
         except (TypeError, ValueError):
             last = None
+        if c.get("fit_version") != PLAYER_FIT_VERSION:
+            due.append((datetime.min.replace(tzinfo=timezone.utc), league))
+            continue
         wait = (CURRENT_RETRY_H if c.get("error") or c.get("fit_status") in
                 ("partial", "insufficient_data") else CURRENT_EVERY_H)
         if last is None or (now - last).total_seconds() >= wait * 3600:
@@ -1565,7 +1571,8 @@ def fit_current(league, now, load_unit=None, log=print):
                                 for p in projections.values()
                                 if isinstance(p, dict)),
         }
-    return {"at": stamp, "season": season, "fit_status": fit_status,
+    return {"at": stamp, "season": season, "fit_version": PLAYER_FIT_VERSION,
+            "fit_status": fit_status,
             "games": len(games), "player_rows": len(players),
             "player_markets": market_coverage,
             "team_markets": list(TEAM_MARKETS) if team else [],
