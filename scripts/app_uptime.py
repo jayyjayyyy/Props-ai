@@ -7,7 +7,6 @@ import json
 import os
 import sys
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 ISSUE_TITLE = "Better Bets app is down"
