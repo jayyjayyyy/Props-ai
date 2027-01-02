@@ -61,7 +61,7 @@ def _valid_picks(rows, start_inclusive, end_exclusive):
         side = " ".join(str(row.get("side") or "").split()).casefold()
         pulled, start, graded = (_dt(row.get(k)) for k in
                                  ("board_pulled_at", "commence_time", "graded_at"))
-        p = _finite(row.get("model_prob"))
+        p = _finite(row.get("prob") if "prob" in row else row.get("model_prob"))
         result = str(row.get("result") or "").strip().lower()
         if not sport or not event or not selection or not market or side not in ("over", "under"):
             continue
