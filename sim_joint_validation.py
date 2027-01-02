@@ -6,15 +6,11 @@ four mutually exclusive joint outcomes against an independence baseline.
 No live simulation or production probability code is imported or modified.
 """
 from datetime import datetime, timezone
-from statistics import NormalDist
 import math
 
 import numpy as np
 
 import sim_dependence
-
-_NORMAL = NormalDist()
-_GL_X, _GL_W = np.polynomial.legendre.leggauss(48)
 
 
 def _dt(value):
@@ -33,51 +29,20 @@ def _finite(value):
     return x if math.isfinite(x) else None
 
 
-def _phi2(a, b, rho):
-    """Deterministic bivariate standard-normal CDF by Gauss-Legendre quadrature."""
-    if rho >= 0.999999:
-        return _NORMAL.cdf(min(a, b))
-    if rho <= -0.999999:
-        return max(0.0, _NORMAL.cdf(a) - _NORMAL.cdf(-b))
-    upper = _NORMAL.cdf(a)
-    if upper <= 0.0:
-        return 0.0
-    if upper >= 1.0:
-        return _NORMAL.cdf(b)
-    t = 0.5 * upper * (_GL_X + 1.0)
-    z = np.array([_NORMAL.inv_cdf(float(v)) for v in t])
-    conditional = np.array([_NORMAL.cdf((b - rho * float(v)) /
-                                        math.sqrt(1.0 - rho * rho)) for v in z])
-    return min(max(0.5 * upper * float(np.dot(_GL_W, conditional)), 0.0),
-               min(upper, _NORMAL.cdf(b)))
-
-
 def _joint_probs(p1, p2, residual_corr):
-    """Return P(00), P(01), P(10), P(11) from marginals and residual corr.
+    """Return the exact 2x2 joint table from Bernoulli marginals/correlation.
 
-    The supplied correlation is for standardized Bernoulli residuals, not
-    latent Gaussian variables. A bisection maps it to the copula parameter
-    separately for the actual pair of marginal probabilities.
+    For binary outcomes, the joint distribution has one free parameter:
+    P(1,1). The standardized Bernoulli-residual correlation determines it
+    directly as p1*p2 + corr*sqrt(p1*(1-p1)*p2*(1-p2)). A Gaussian-copula
+    solve followed by conversion back to this table is algebraically
+    redundant, expensive, and can introduce numerical integration error.
     """
-    p1, p2 = min(max(float(p1), 1e-5), 1 - 1e-5), min(max(float(p2), 1e-5), 1 - 1e-5)
-    target = min(max(float(residual_corr), -0.999), 0.999)
-    scale = math.sqrt(p1 * (1 - p1) * p2 * (1 - p2))
-    independent = p1 * p2
-    if abs(target) < 1e-10:
-        p11 = independent
-    else:
-        def implied(rho):
-            return (_phi2(_NORMAL.inv_cdf(p1), _NORMAL.inv_cdf(p2), rho)
-                    - independent) / scale
-        lo, hi = -0.95, 0.95
-        target = min(max(target, implied(lo)), implied(hi))
-        for _ in range(42):
-            mid = (lo + hi) / 2
-            if implied(mid) < target:
-                lo = mid
-            else:
-                hi = mid
-        p11 = _phi2(_NORMAL.inv_cdf(p1), _NORMAL.inv_cdf(p2), (lo + hi) / 2)
+    p1 = min(max(float(p1), 1e-5), 1 - 1e-5)
+    p2 = min(max(float(p2), 1e-5), 1 - 1e-5)
+    corr = min(max(float(residual_corr), -0.999), 0.999)
+    p11 = p1 * p2 + corr * math.sqrt(
+        p1 * (1 - p1) * p2 * (1 - p2))
     p11 = min(max(p11, max(0.0, p1 + p2 - 1.0)), min(p1, p2))
     probs = [1.0 - p1 - p2 + p11, p2 - p11, p1 - p11, p11]
     total = sum(probs)

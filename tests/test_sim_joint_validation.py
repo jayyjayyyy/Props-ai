@@ -65,3 +65,19 @@ def test_joint_validation_rejects_bad_folds():
         pass
     else:
         raise AssertionError("reversed folds must be rejected")
+
+
+def test_joint_probs_matches_exact_bernoulli_correlation_and_frechet_bounds():
+    p1, p2, corr = 0.63, 0.41, 0.35
+    probs = _joint_probs(p1, p2, corr)
+    expected_p11 = p1 * p2 + corr * np.sqrt(p1 * (1 - p1) * p2 * (1 - p2))
+    assert abs(probs[3] - expected_p11) < 1e-10
+    assert abs(probs[2] + probs[3] - p1) < 1e-8
+    assert abs(probs[1] + probs[3] - p2) < 1e-8
+
+    # An infeasible negative correlation must be clipped to the valid 2x2 table.
+    extreme = _joint_probs(0.95, 0.90, -0.999)
+    assert min(extreme) >= 0
+    assert abs(sum(extreme) - 1.0) < 1e-8
+    assert abs(extreme[2] + extreme[3] - 0.95) < 1e-8
+    assert abs(extreme[1] + extreme[3] - 0.90) < 1e-8
