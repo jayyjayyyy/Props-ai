@@ -4,7 +4,6 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
-import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -88,14 +87,22 @@ def test_event_builder_excludes_events_after_training_cutoff_and_rejects_bad_cut
         rows, "2026-04-01T18:00:00Z", min_events=4)
     assert fit["events"] == 0
     assert fit["skipped"]["future_event"] == 1
-    with pytest.raises(ValueError):
+    try:
         sim_dependence.fit_event_dependence(rows, "not-a-date")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("invalid cutoff should be rejected")
 
 
 def test_matrix_rejects_misaligned_column_lengths():
-    with pytest.raises(ValueError):
+    try:
         sim_dependence.fit_correlation_matrix({"points|home": [1, 2, 3],
                                                "points|away": [1, 2]})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("misaligned columns should be rejected")
 
 
 def test_event_builder_rejects_malformed_grade_timestamp():
