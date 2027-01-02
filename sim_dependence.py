@@ -247,7 +247,8 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         # This gives each player/market/side one representative line per event.
         candidate = (pred_at, abs(p - 0.5), str(row.get("point") or ""), residual)
         old = latest.get(key)
-        if (old is None or candidate[:3] < old[:3]):
+        if (old is None or pred_at > old[0]
+                or (pred_at == old[0] and candidate[1:3] < old[1:3])):
             latest[key] = candidate
 
     player_values = {}
