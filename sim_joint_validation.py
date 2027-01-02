@@ -109,13 +109,16 @@ def _valid_picks(rows, start_inclusive, end_exclusive):
             continue
         p = min(max(p, 0.01), 0.99)
         key = (sport, event, selection.casefold(), market, side)
+        item = {
+            "sport": sport, "event_id": event, "selection": selection,
+            "market": market, "side": side, "p": p,
+            "y": 1 if result == "win" else 0,
+            "point": _finite(row.get("point")),
+        }
         old = latest.get(key)
-        if old is None or pulled > old[0]:
-            latest[key] = (pulled, {
-                "sport": sport, "event_id": event, "selection": selection,
-                "market": market, "side": side, "p": p,
-                "y": 1 if result == "win" else 0,
-            })
+        if (old is None or pulled > old[0]
+                or (pulled == old[0] and abs(p - 0.5) < abs(old[1]["p"] - 0.5))):
+            latest[key] = (pulled, item)
     return [value[1] for value in latest.values()]
 
 
