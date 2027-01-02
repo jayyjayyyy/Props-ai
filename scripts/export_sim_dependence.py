@@ -140,7 +140,7 @@ def load_from_supabase(cutoff):
         }, cap=10000, strict=True)
     rows = to_residual_rows(loaded, logs_by_day, core.stat_value, player_key)
     outcomes = core._paged("props_outcomes", {
-        "select": "sport,event_id,selection,market,side,prob,result,board_pulled_at,commence_time,graded_at",
+        "select": "sport,event_id,selection,market,side,point,prob,market_prob,result,board_pulled_at,commence_time,graded_at",
         "result": "in.(win,loss)",
         "prob": "not.is.null",
         "event_id": "not.is.null",
