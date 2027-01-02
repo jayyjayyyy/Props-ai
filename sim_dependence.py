@@ -174,4 +174,3 @@ def fit_event_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
             "eligible_player_rows": len(latest), "skipped": skipped,
             "source": "point-in-time historical prediction residuals",
             "production_safe": False}
-"
