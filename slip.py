@@ -88,7 +88,9 @@ def shrink(image, mime="image/png", max_side=MAX_SIDE):
         from PIL import Image, ImageOps
         im = Image.open(io.BytesIO(image))
         im = ImageOps.exif_transpose(im)
-        if max(im.size) <= max_side and len(image) <= 1_500_000:
+        has_transparency = ("A" in im.getbands()
+                            and im.getchannel("A").getextrema()[0] < 255)
+        if max(im.size) <= max_side and len(image) <= 1_500_000 and not has_transparency:
             return image, mime
         im.thumbnail((max_side, max_side), Image.LANCZOS)
         if im.mode not in ("RGB", "L"):
@@ -98,7 +100,9 @@ def shrink(image, mime="image/png", max_side=MAX_SIDE):
         out = io.BytesIO()
         im.save(out, "JPEG", quality=88)
         data = out.getvalue()
-        return (data, "image/jpeg") if len(data) < len(image) else (image, mime)
+        # Transparent inputs must be flattened even when JPEG is larger;
+        # returning the original would preserve alpha and can render black.
+        return (data, "image/jpeg") if has_transparency or len(data) < len(image) else (image, mime)
     except Exception:
         return image, mime
 
