@@ -1,4 +1,4 @@
-""""Shadow-only estimators for learning dependence between player-stat residuals.
+"""Shadow-only estimators for learning dependence between player-stat residuals.
 
 Inputs must be point-in-time, out-of-sample residual pairs from the same games.
 This module deliberately does not fetch data or alter production simulation.
