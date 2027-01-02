@@ -141,6 +141,11 @@ def test_pick_outcome_dependence_learns_from_point_in_time_graded_archive():
                      "model_prob": 0.5, "result": "loss" if result == "win" else "win",
                      "board_pulled_at": pulled, "commence_time": start,
                      "graded_at": graded, "point": 9.5})
+        rows.append({"sport": "NBA", "event_id": f"g{i}",
+                     "selection": "Home Team", "market": "Game Total", "side": "Over",
+                     "model_prob": 0.5, "result": result,
+                     "board_pulled_at": pulled, "commence_time": start,
+                     "graded_at": graded, "point": 220.5})
         rows.append({"sport": "NBA", "event_id": f"late{i}",
                      "selection": "Late Player", "market": "Points",
                      "side": "Over", "model_prob": 0.5, "result": "win",
@@ -151,6 +156,7 @@ def test_pick_outcome_dependence_learns_from_point_in_time_graded_archive():
     pair = fit["correlations"][("NBA|assists|over", "NBA|points|over")]
     assert fit["events"] == 120
     assert fit["eligible_player_groups"] == 360
+    assert not any("game total" in name for name in fit["columns"])
     assert fit["skipped"]["late_prediction"] == 120
     assert pair["n"] == 120
     assert pair["corr"] > 0.20
