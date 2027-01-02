@@ -279,3 +279,89 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
             "source": "pregame saved probabilities + settled win/loss outcomes",
             "interpretation": "standardized pick-outcome residual dependence",
             "production_safe": False}
+
+
+def bernoulli_joint_probabilities(p1, p2, rho):
+    """Return P(00, 01, 10, 11) for two Bernoulli outcomes.
+
+    rho is the correlation of standardized Bernoulli residuals, not a
+    correlation of continuous player stats. The requested correlation is
+    clipped to the Frechet-feasible interval for the supplied marginals.
+    """
+    p1, p2, rho = _finite(p1), _finite(p2), _finite(rho)
+    if p1 is None or p2 is None or rho is None:
+        raise ValueError("p1, p2, and rho must be finite numbers")
+    if not (0.0 < p1 < 1.0 and 0.0 < p2 < 1.0):
+        raise ValueError("Bernoulli probabilities must be strictly between 0 and 1")
+    rho = min(max(rho, -1.0), 1.0)
+    scale = math.sqrt(p1 * (1.0 - p1) * p2 * (1.0 - p2))
+    independent = p1 * p2
+    lower = (max(0.0, p1 + p2 - 1.0) - independent) / scale
+    upper = (min(p1, p2) - independent) / scale
+    used_rho = min(max(rho, lower), upper)
+    p11 = independent + used_rho * scale
+    probs = (1.0 - p1 - p2 + p11, p2 - p11, p1 - p11, p11)
+    probs = tuple(0.0 if -1e-12 < value < 0.0 else value for value in probs)
+    return {"probabilities": probs, "requested_rho": rho,
+            "used_rho": used_rho, "rho_clipped": abs(used_rho - rho) > 1e-10}
+
+
+def score_joint_outcome_pairs(rows, epsilon=1e-12):
+    """Compare dependence-aware and independent 2-pick joint forecasts.
+
+    Each row has p1, p2, rho, y1, y2. Scores are event-pair observations;
+    callers must construct them from a strictly later, event-blocked holdout.
+    This function does not fit rho or choose pairs from the same data it scores.
+    """
+    eps_value = _finite(epsilon)
+    eps = min(max(eps_value if eps_value is not None else 1e-12, 1e-15), 1e-6)
+    totals = {"n": 0, "joint_log_loss_gain": 0.0,
+              "independent_joint_log_loss": 0.0,
+              "dependent_joint_log_loss": 0.0,
+              "independent_brier": 0.0, "dependent_brier": 0.0,
+              "improved_log_loss": 0, "rho_clipped": 0, "skipped": 0}
+    for row in rows or ():
+        if not isinstance(row, dict):
+            totals["skipped"] += 1
+            continue
+        try:
+            p1, p2 = _finite(row.get("p1")), _finite(row.get("p2"))
+            rho = _finite(row.get("rho"))
+            raw_y1, raw_y2 = row.get("y1"), row.get("y2")
+            if raw_y1 not in (0, 1, False, True) or raw_y2 not in (0, 1, False, True):
+                raise ValueError
+            y1, y2 = int(raw_y1), int(raw_y2)
+            if (p1 is None or p2 is None or rho is None
+                    or not 0.0 < p1 < 1.0 or not 0.0 < p2 < 1.0):
+                raise ValueError
+            fitted = bernoulli_joint_probabilities(p1, p2, rho)
+        except (TypeError, ValueError, OverflowError):
+            totals["skipped"] += 1
+            continue
+        observed = 0 if (y1, y2) == (0, 0) else 1 if (y1, y2) == (0, 1) else 2 if (y1, y2) == (1, 0) else 3
+        dependent = fitted["probabilities"]
+        independent = ((1-p1)*(1-p2), (1-p1)*p2, p1*(1-p2), p1*p2)
+        dl = -math.log(max(dependent[observed], eps))
+        il = -math.log(max(independent[observed], eps))
+        target = tuple(1.0 if i == observed else 0.0 for i in range(4))
+        db = sum((a-b)**2 for a, b in zip(dependent, target))
+        ib = sum((a-b)**2 for a, b in zip(independent, target))
+        totals["n"] += 1
+        totals["dependent_joint_log_loss"] += dl
+        totals["independent_joint_log_loss"] += il
+        totals["joint_log_loss_gain"] += il - dl
+        totals["dependent_brier"] += db
+        totals["independent_brier"] += ib
+        totals["improved_log_loss"] += int(dl < il)
+        totals["rho_clipped"] += int(fitted["rho_clipped"])
+    n = totals["n"]
+    if n:
+        for key in ("joint_log_loss_gain", "independent_joint_log_loss",
+                    "dependent_joint_log_loss", "independent_brier", "dependent_brier"):
+            totals[key] /= n
+        totals["improved_fraction"] = totals["improved_log_loss"] / n
+    else:
+        totals["improved_fraction"] = None
+    totals["interpretation"] = "shadow-only held-out binary joint scores"
+    totals["production_safe"] = False
+    return totals
