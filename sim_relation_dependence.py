@@ -100,6 +100,7 @@ def _canonical_picks(rows, start_inclusive=None, end_exclusive=None,
             "sport": sport, "event_id": event, "selection": selection,
             "market": market, "side": side, "p": p, "y": y,
             "residual": residual, "point": point, "pulled": pulled,
+            "market_prob": market_p,
             "player_id": player_id, "team_id": team_id,
             "opponent_id": opponent_id,
         }
@@ -113,25 +114,9 @@ def _canonical_picks(rows, start_inclusive=None, end_exclusive=None,
                candidate["side"])
         # Prefer the main line by market probability; fall back to saved model
         # probability when the market anchor is absent.
-        line_prob = candidate["p"]
-        raw_market = None
-        for row in rows or ():
-            if (isinstance(row, dict)
-                    and str(row.get("sport") or "").upper() == candidate["sport"]
-                    and str(row.get("event_id") or "").strip() == candidate["event_id"]
-                    and " ".join(str(row.get("selection") or "").split()).casefold() == candidate["selection"].casefold()
-                    and " ".join(str(row.get("market") or "").split()).casefold() == candidate["market"]
-                    and " ".join(str(row.get("side") or "").split()).casefold() == candidate["side"]
-                    and _finite(row.get("point")) == candidate["point"]):
-                pulled = _dt(row.get("board_pulled_at"))
-                if pulled == candidate["pulled"]:
-                    raw_market = _finite(row.get("market_prob"))
-                    break
-        if raw_market is not None:
-            if raw_market > 1.0:
-                raw_market /= 100.0
-            if 0.001 <= raw_market <= 0.999:
-                line_prob = raw_market
+        line_prob = candidate["market_prob"]
+        if line_prob is None:
+            line_prob = candidate["p"]
         rank = (abs(line_prob - 0.5), -candidate["pulled"].timestamp(),
                 str(candidate["point"]))
         old = mainlines.get(key)
@@ -222,7 +207,7 @@ def fit_relation_correlations(rows, train_cutoff, min_events=30,
         }
     return {
         "correlations": correlations, "events": len({
-            p["event_id"] for p in picks}),
+            (p["sport"], p["event_id"]) for p in picks}),
         "eligible_picks": len(picks), "production_safe": False,
         "source": "pregame settled picks + unique player/team game-log context",
     }
