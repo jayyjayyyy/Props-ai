@@ -40,6 +40,16 @@ The second fold had no NHL market-pair correlations meeting the 40-overlapping-t
 5. Marginals were held fixed, and this experiment does not measure odds/vig, expected value, ROI, calibration by market, or three-plus-pick SGP performance.
 6. The archive window is short and market coverage is uneven. Re-evaluate after more games accumulate and after investigating market/side-specific stability.
 
+## Correlation-stability diagnostic
+
+A separate market-pair correlation comparison helps narrow the failure mode:
+
+- Comparing the shorter training window (Dec 12–19) with the longer one (Dec 12–25), 40 NBA market pairs met the 40-event threshold in both; 39/40 retained the same sign.
+- Comparing the Dec 12–25 training fit with the Dec 26–Jan 2 holdout correlations, 37/40 eligible NBA pairs retained the same sign (mean absolute correlation shift 0.138; mean absolute correlation 0.280 in train and 0.279 in holdout). NHL had 12 eligible pairs and all 12 retained the same sign, although the mean absolute correlations were unusually large (0.702 train, 0.625 holdout).
+- Thus, simple sign instability alone does not explain the poor joint scores. A plausible issue to investigate is transferring correlations between event-level market averages to every individual pick pair. This is a hypothesis, not a proven cause; the production decision remains unchanged.
+
+The two scored chronological holdouts overlap on Dec 26–Jan 2, so they are not independent replications. Their agreement is useful as a warning signal, not a claim of independent confirmation.
+
 ## Next research steps
 
 - Keep independence as the production baseline.
