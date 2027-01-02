@@ -108,26 +108,37 @@ substitute for point-in-time timestamps, source reconciliation, and validation.
 ## Shadow-only learned game dependence
 
 `sim_dependence.py` provides a conservative Fisher-z-shrunk estimator for
-pairwise correlations between point-in-time player-stat residuals.
-`scripts/export_sim_dependence.py` is a read-only adapter for the existing
-Supabase archive: it rehydrates completed pregame boards, joins saved model
-means to same-day player-game logs by league/date/player key, and emits
-residual rows only when the player match is unique and the player actually
-played. It does not write to Supabase.
+pairwise correlations between point-in-time player-stat residuals and a
+separate fitter for line-conditioned pick-outcome residuals.
 
-The event fitter rejects post-start predictions and events at or after the
-training cutoff, keeps the latest valid pregame prediction per player/market/
-game, and averages player residuals within each event/market/home-away side.
-A game therefore contributes at most one observation to a given column.
-Correlations require a minimum number of distinct shared events, are shrunk
-toward a prior, and are capped. Misaligned columns and malformed timestamps
-are rejected rather than silently truncated or accepted.
+`scripts/export_sim_dependence.py` is a read-only adapter for the existing
+Supabase archive. It rehydrates completed pregame boards and joins saved model
+means to same-day player-game logs by league/date/player key when the match is
+unique and the player actually played. It also reads settled `props_outcomes`
+rows with saved pregame probabilities, results, and timestamps. The latter
+produces standardized Bernoulli residuals `(win/loss - model_prob) /
+sqrt(model_prob * (1-model_prob))`; alt lines and repeated snapshots collapse
+to the latest pregame snapshot per event/player/market/side before event-level
+aggregation. This is a distinct outcome-dependence signal, not a raw-stat
+correlation.
+
+The event fitters reject post-start predictions and events at or after the
+training cutoff, require a minimum number of distinct shared events, shrink
+toward a prior, and cap correlations. Misaligned columns and malformed
+timestamps are rejected rather than silently truncated or accepted.
+
+A read-only check of the connected archive found 74,162 eligible settled
+win/loss rows across 317 distinct games with saved model probabilities and
+valid pregame/grade timestamps. That is enough to begin a shadow outcome-
+dependence fit, but not proof that the learned correlations improve forecasts.
+The raw-stat projection archive currently retains fewer full pregame boards;
+its report is kept separate and must not be confused with the larger outcome
+sample.
 
 Run `python scripts/export_sim_dependence.py --cutoff 2027-01-01T00:00:00Z`
-in an environment with the repository's Supabase credentials to produce a
-shadow report. This is research-only: it is not imported by `sim.py`, does
-not change live simulation draws, and must not be trained on raw player
-totals. Fit on earlier events and grade on later event-blocked folds against
-the current shared-factor engine. Compare proper scoring and calibration
-while checking marginal distributions; never promote on correlation fit or
-hit rate alone.
+in an environment with the repository's Supabase credentials to produce both
+reports. Neither report is imported by `sim.py`, changes live simulation
+draws, or writes to Supabase. Fit on earlier events and grade on later
+event-blocked folds against the current shared-factor engine. Compare proper
+scoring and calibration while checking marginal distributions; never promote
+on correlation fit or hit rate alone.
