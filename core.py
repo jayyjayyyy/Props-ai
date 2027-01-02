@@ -3721,7 +3721,13 @@ def apply_checks(rows, sport, ctx, inj, min_prob):
                 played = {g["id"] for g in logs.get(mate[0], [])}
                 if len(played) < 3:
                     continue  # out all season: already priced into every number above
+                with_ = [v for g, v in vals if g["id"] in played]
                 without = [v for g, v in vals if g["id"] not in played]
+                if len(with_) >= 2:
+                    rt = rate(with_, line, side)
+                    form.setdefault("with", []).append(
+                        {"name": i["player"], "kind": kind, "rate": rt[0], "hits": rt[1], "n": rt[2],
+                         "avg": sum(with_) / len(with_)})
                 if len(without) >= 2:
                     rt = rate(without, line, side)
                     form.setdefault("without", []).append(
