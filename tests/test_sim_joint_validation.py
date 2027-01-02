@@ -96,3 +96,24 @@ def test_joint_validation_uses_shipped_probability_when_both_fields_exist():
     picks = _valid_picks([row], start - timedelta(days=1), start + timedelta(days=1))
     assert len(picks) == 1
     assert picks[0]["p"] == 0.61
+
+
+def test_valid_picks_selects_main_line_not_an_arbitrary_alt_line():
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    common = {
+        "sport": "NBA", "event_id": "alt-lines", "selection": "Player A",
+        "market": "points", "side": "over", "result": "win",
+        "board_pulled_at": (start - timedelta(hours=2)).isoformat(),
+        "commence_time": start.isoformat(),
+        "graded_at": (start + timedelta(hours=3)).isoformat(),
+    }
+    rows = [
+        dict(common, point=19.5, prob=0.70, market_prob=0.75),
+        dict(common, point=24.5, prob=0.56, market_prob=0.51),
+        dict(common, point=24.5, prob=0.57, market_prob=0.50,
+             board_pulled_at=(start - timedelta(hours=1)).isoformat()),
+    ]
+    picks = _valid_picks(rows, start - timedelta(days=1), start + timedelta(days=1))
+    assert len(picks) == 1
+    assert picks[0]["point"] == 24.5
+    assert picks[0]["p"] == 0.57
