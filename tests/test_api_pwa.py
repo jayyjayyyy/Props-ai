@@ -131,3 +131,26 @@ def test_login_lockout_holds_when_guesses_arrive_together():
         ui_auth._FAILS.clear()
     assert len(checked) == ui_auth.LOCK_AFTER, len(checked)
     assert sum(r.status_code == 429 for r in replies) == 40 - ui_auth.LOCK_AFTER
+
+
+def test_api_rate_limit_is_per_client_and_health_is_exempt():
+    import api.server as api_server
+    from api.rate_limit import SlidingWindowLimiter
+
+    old_limiter = api_server._API_LIMITER
+    old_limit = api_server._API_GET_LIMIT
+    api_server._API_LIMITER = SlidingWindowLimiter(window_seconds=60)
+    api_server._API_GET_LIMIT = 2
+    try:
+        c = TestClient(app)
+        assert c.get("/api/explore").status_code == 200
+        assert c.get("/api/explore").status_code == 200
+        limited = c.get("/api/explore")
+        assert limited.status_code == 429
+        assert int(limited.headers["Retry-After"]) >= 1
+        assert limited.json()["error"].startswith("Rate limit")
+        # The uptime endpoint remains available even when a client is throttled.
+        assert c.get("/api/health").status_code == 200
+    finally:
+        api_server._API_LIMITER = old_limiter
+        api_server._API_GET_LIMIT = old_limit
