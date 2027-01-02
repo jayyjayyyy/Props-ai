@@ -1867,6 +1867,9 @@ def build_status(state, grade, board_rows=None):
         cur = (state.get("current") or {}).get(league) or {}
         if cur:
             entry["this_season"] = cur.get("season")
+            entry["this_season_fit_version"] = cur.get("fit_version")
+            entry["this_season_fit_current"] = (
+                cur.get("fit_version") == PLAYER_FIT_VERSION)
             entry["this_season_fit_status"] = cur.get("fit_status") or (
                 "ready" if cur.get("team") and cur.get("player") else
                 "partial" if cur.get("team") or cur.get("player") else "unknown")

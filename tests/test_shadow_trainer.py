@@ -307,6 +307,7 @@ def test_build_status_surfaces_current_season_fit_coverage():
         "seasons": {}, "shadow_picks": [], "history_metrics": {},
         "current": {"NBA": {
             "season": 2027, "games": 120, "player_rows": 2400,
+            "fit_version": st.PLAYER_FIT_VERSION,
             "at": "2026-12-24T12:00:00+00:00",
             "team_markets": ["Moneyline", "Spread", "Game Total", "Team Total"],
             "player_markets": {
@@ -318,6 +319,8 @@ def test_build_status_surfaces_current_season_fit_coverage():
     status = st.build_status(state, {}, [])
     nba = status["per_league"]["NBA"]
     assert nba["this_season"] == 2027
+    assert nba["this_season_fit_version"] == st.PLAYER_FIT_VERSION
+    assert nba["this_season_fit_current"] is True
     assert nba["this_season_games"] == 120
     assert nba["this_season_player_rows"] == 2400
     assert nba["this_season_team_markets"] == [
