@@ -47,16 +47,72 @@ def lock_off():
     return str(v).strip().lower() in ("off", "false", "0", "no")
 
 
-def _configured_hash():
-    digest = (os.environ.get("APP_PIN_HASH") or core.secret("APP_PIN_HASH") or "").strip().lower()
-    if digest:
-        # A corrupted hash must fail closed as "not configured", not
-        # silently compare against a digest that can never match.
-        return digest if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest) else ""
+# PBKDF2 is intentionally expensive enough to slow offline guessing while
+# remaining practical for a single interactive unlock. The helper script
+# generates this format for APP_PIN_HASH; legacy SHA-256 remains readable.
+_PIN_HASH_SCHEME = "pbkdf2_sha256"
+_PIN_HASH_ITERATIONS = 600_000
+
+
+def _configured_pin_hash():
+    raw = (os.environ.get("APP_PIN_HASH") or core.secret("APP_PIN_HASH") or "").strip()
+    if raw:
+        parts = raw.split("$")
+        if len(parts) == 4 and parts[0] == _PIN_HASH_SCHEME:
+            _, rounds, salt, digest = parts
+            try:
+                rounds_n = int(rounds)
+            except (TypeError, ValueError):
+                return None
+            if (10_000 <= rounds_n <= 2_000_000
+                    and len(salt) == 32
+                    and all(c in "0123456789abcdefABCDEF" for c in salt)
+                    and len(digest) == 64
+                    and all(c in "0123456789abcdefABCDEF" for c in digest)):
+                return (_PIN_HASH_SCHEME, rounds_n, salt.lower(), digest.lower())
+            return None
+        if len(raw) == 64 and all(c in "0123456789abcdefABCDEF" for c in raw):
+            return ("sha256", 0, "", raw.lower())
+        return None
     pin = os.environ.get("APP_PIN") or core.secret("APP_PIN") or ""
     if not pin:
-        return ""
-    return hashlib.sha256(pin.strip().lower().encode()).hexdigest()
+        return None
+    return ("sha256", 0, "", hashlib.sha256(pin.strip().lower().encode()).hexdigest())
+
+
+def _configured_hash():
+    """Stable verifier material used to derive remember-me signing keys."""
+    configured = _configured_pin_hash()
+    return configured[3] if configured else ""
+
+
+def make_pin_hash(code, iterations=_PIN_HASH_ITERATIONS, salt=None):
+    """Return a salted PBKDF2-SHA256 APP_PIN_HASH value."""
+    if not isinstance(code, str) or not code.strip():
+        raise ValueError("Passcode must not be empty.")
+    iterations = int(iterations)
+    if not 10_000 <= iterations <= 2_000_000:
+        raise ValueError("PBKDF2 iterations must be between 10000 and 2000000.")
+    salt_hex = salt or secrets.token_hex(16)
+    if len(salt_hex) != 32 or any(c not in "0123456789abcdefABCDEF" for c in salt_hex):
+        raise ValueError("Salt must be 16 bytes encoded as 32 hex characters.")
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", code.strip().lower().encode(), bytes.fromhex(salt_hex), iterations
+    ).hex()
+    return f"{_PIN_HASH_SCHEME}${iterations}${salt_hex.lower()}${digest}"
+
+
+def _verify_pin_hash(code, configured):
+    if not configured or not isinstance(code, str) or not code.strip():
+        return False
+    scheme, rounds, salt, expected = configured
+    if scheme == _PIN_HASH_SCHEME:
+        got = hashlib.pbkdf2_hmac(
+            "sha256", code.strip().lower().encode(), bytes.fromhex(salt), rounds
+        ).hex()
+    else:
+        got = hashlib.sha256(code.strip().lower().encode()).hexdigest()
+    return hmac.compare_digest(got, expected)
 
 
 def _client():
@@ -83,11 +139,7 @@ def _wait(key):
 
 
 def pin_ok(code):
-    digest = _configured_hash()
-    if not digest or not isinstance(code, str) or not code.strip():
-        return False
-    got = hashlib.sha256(code.strip().lower().encode()).hexdigest()
-    return hmac.compare_digest(got, digest)
+    return _verify_pin_hash(code, _configured_pin_hash())
 
 
 def _base_secret(create=True):
