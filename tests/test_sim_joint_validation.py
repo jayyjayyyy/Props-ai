@@ -26,6 +26,16 @@ def test_gaussian_copula_joint_distribution_preserves_marginals():
     assert min(direct["probabilities"]) >= 0.0
 
 
+def test_exact_bernoulli_mapping_clips_infeasible_correlation():
+    fit = sim_dependence.bernoulli_joint_probabilities(0.98, 0.97, -0.9)
+    p00, p01, p10, p11 = fit["probabilities"]
+    assert fit["rho_clipped"] is True
+    assert min(fit["probabilities"]) >= 0.0
+    assert abs(sum(fit["probabilities"]) - 1.0) < 1e-10
+    assert abs(p10 + p11 - 0.98) < 1e-10
+    assert abs(p01 + p11 - 0.97) < 1e-10
+
+
 def test_discrete_joint_validation_uses_later_games_and_beats_independence():
     rng = np.random.default_rng(20270102)
     rows = []
