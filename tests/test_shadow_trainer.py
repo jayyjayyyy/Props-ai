@@ -619,3 +619,12 @@ def test_legacy_shadow_state_infers_count_distribution_from_league():
     got = st.player_prob(legacy, "Rebounds", "a star", "over", 0.5,
                          league="NBA")
     assert abs(got - (1 - math.exp(-1))) < 1e-8
+
+ 
+def test_near_poisson_negative_binomial_limit_is_numerically_stable():
+    mean = 20.0
+    sd = math.sqrt(mean + 1e-8)
+    got = st._count_prob(mean, sd, "over", 20.5)
+    expected = 1 - sum(math.exp(-mean) * mean ** k / math.factorial(k)
+                       for k in range(21))
+    assert abs(got - expected) < 1e-6
