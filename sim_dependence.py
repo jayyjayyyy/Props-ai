@@ -36,12 +36,17 @@ def fit_residual_correlation(pairs, prior=0.0, shrink_k=40.0,
     try:
         prior = float(prior)
         shrink_k = max(float(shrink_k), 0.0)
-        max_abs = min(max(float(max_abs), 0.0), 0.999)
+        max_abs = float(max_abs)
         min_pairs = max(int(min_pairs), 4)
     except (TypeError, ValueError, OverflowError):
         prior, shrink_k, max_abs, min_pairs = 0.0, 40.0, 0.85, 30
     if not math.isfinite(prior):
         prior = 0.0
+    if not math.isfinite(shrink_k):
+        shrink_k = 40.0
+    if not math.isfinite(max_abs):
+        max_abs = 0.85
+    max_abs = min(max(max_abs, 0.0), 0.999)
     prior = min(max(prior, -max_abs), max_abs)
     xs, ys = [], []
     for pair in pairs or ():
@@ -75,6 +80,9 @@ def fit_correlation_matrix(residual_columns, prior=0.0, shrink_k=40.0,
                            min_pairs=30, max_abs=0.85):
     """Fit named columns already aligned to the same ordered event IDs."""
     names = list(residual_columns or {})
+    lengths = {len(residual_columns[name]) for name in names}
+    if len(lengths) > 1:
+        raise ValueError("residual columns must have equal event-aligned lengths")
     out = {}
     for i, a in enumerate(names):
         for b in names[i + 1:]:
@@ -131,8 +139,9 @@ def fit_event_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         if start >= cutoff:
             skipped["future_event"] += 1
             continue
-        graded = _dt(row.get("graded_at"))
-        if graded is not None and graded < start:
+        raw_graded = row.get("graded_at")
+        graded = _dt(raw_graded)
+        if raw_graded not in (None, "") and (graded is None or graded < start):
             skipped["late_grade"] += 1
             continue
         key = (event, player, market)
@@ -141,11 +150,9 @@ def fit_event_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
             latest[key] = (pred_at, side, actual - mean)
 
     buckets = {}
-    player_counts = {}
     for (event, player, market), (_, side, residual) in latest.items():
         key = (event, market, side)
         buckets.setdefault(key, []).append(residual)
-        player_counts[key] = player_counts.get(key, 0) + 1
 
     event_values = {}
     for (event, market, side), values in buckets.items():
