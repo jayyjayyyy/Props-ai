@@ -231,6 +231,7 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         if result not in ("win", "loss"):
             skipped["ungraded_result"] += 1
             continue
+        p = min(max(p, 0.01), 0.99)
         y = 1.0 if result == "win" else 0.0
         # Standardized Bernoulli residual; clipping p away from 0/1 above
         # keeps rare wins/losses finite and prevents extreme tails.
