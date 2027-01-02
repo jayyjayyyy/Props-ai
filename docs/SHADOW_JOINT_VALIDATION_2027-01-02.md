@@ -1,5 +1,7 @@
 # Shadow joint-probability validation — 2027-01-02
 
+> **Data-source correction (Jan 2):** The original exploratory SQL results below used `model_prob`, which is the raw stats-model output, not `prob`, the canonical probability actually shipped by Better Bets. Those numbers are valid only as a raw-model dependence diagnostic; they are **not** a valid evaluation of production marginals or SGP probabilities. The exporter and reusable evaluator are being corrected to use `prob`. Re-run the chronological evaluation before drawing any production conclusion.
+
 ## Decision
 
 **Keep the dependence challenger shadow-only. Do not use its joint probabilities for live picks or SGP recommendations.** On the archived chronological holdouts below, the learned dependence adjustment made both joint log loss and multiclass Brier score worse than the independence baseline. All reported game-level normal-approximation confidence intervals were below zero.
@@ -7,10 +9,10 @@
 ## Data and method
 
 - Source: read-only `props_outcomes` archive in the Better Bets Supabase project.
-- Eligible rows: settled `win`/`loss` outcomes with saved model probability, `Over`/`Under` side, a pregame board timestamp strictly before event start, and grading timestamp at/after event start.
+- Eligible rows: settled `win`/`loss` outcomes with saved raw model probability (`model_prob`), `Over`/`Under` side, a pregame board timestamp strictly before event start, and grading timestamp at/after event start.
 - Repeated snapshots and alternate lines were collapsed to the latest pregame row per sport/event/selection/market/side.
 - Training used standardized Bernoulli outcome residuals, aggregated to event × market × side, with pairwise Pearson correlations shrunk in Fisher-z space (`shrink_k=40`, minimum 40 overlapping training events).
-- Test scoring used different-market pick pairs only. For each pair, the dependence estimate was translated into a valid 2×2 Bernoulli joint table while holding both saved marginal probabilities fixed. Scores were averaged within each game before computing the reported means and intervals.
+- Test scoring used different-market pick pairs only. For each pair, the dependence estimate was translated into a valid 2×2 Bernoulli joint table while holding both saved raw-model marginal probabilities fixed. Scores were averaged within each game before computing the reported means and intervals.
 - Positive gain means dependence is better: independence log loss minus dependence log loss; independence Brier minus dependence Brier. Negative values mean independence is better.
 
 ## Chronological holdouts
@@ -56,3 +58,16 @@ The two scored chronological holdouts overlap on Dec 26–Jan 2, so they are not
 - Diagnose why learned cross-market residual correlations reverse or fail out of sample; inspect pair-specific training counts, sign stability, and market-family splits.
 - Require repeated chronological holdouts with positive game-level log-loss and Brier gains, calibration checks, and price-aware EV/ROI before any production integration.
 - Do not tune on the holdout dates or promote a challenger based on hit rate alone.
+
+
+## Probability-field semantics
+
+The archive has two different probability fields. `model_prob` is the raw
+stats-model output used by calibration/learning; `prob` is the canonical
+probability actually shipped after the app's probability resolution and
+market/model blending. Joint validation of production picks must train and
+score on `prob`. The original exploratory results in this report used
+`model_prob`, so they must not be used to claim that the production joint
+probabilities lose to independence. PR #404 updates the read-only exporter
+and reusable evaluator to prefer `prob`, with a fallback only for synthetic
+legacy fixtures that do not contain the field.
