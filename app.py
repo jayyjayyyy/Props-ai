@@ -105,7 +105,7 @@ for _mod in (core,):
     except Exception:
         pass
 # Files that build on the engine: refresh after it.
-freshen.freshen(("teams", "team_colors", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "scoreboard", "slip", "ui_guard", "ui_auth", "ui_board", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "polymarket_combos", "prop_chat", "prop_slider", "prop_lab", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery", "streaks", "wave1", "ui_wave1", "live_pbp", "kalshi_scanner", "kalshi_portfolio"))
+freshen.freshen(("teams", "team_colors", "sim_dist", "page_text", "league_priors", "moneypuck", "nfl_team_stats", "backfill_5wk", "sim", "model", "share", "quickadd", "scoreboard", "slip", "ui_guard", "ui_auth", "ui_board", "ui_panels", "demo_board", "watchlist", "signals", "bankroll", "validation", "nba_prior", "backtest", "sim_cal", "auto_backfill", "experience", "ease", "appearance", "usage_feeds", "app_style", "lineup_auto", "close_shots", "live_scores", "warehouse_store", "ui_propsmadness", "prop_insights", "polymarket_combos", "prop_chat", "prop_slider", "prop_lab", "diamond_finder", "role_shift", "role_shift_shadow", "slate_ui", "value_discovery", "streaks", "wave1", "ui_wave1", "live_pbp", "kalshi_scanner", "kalshi_portfolio"))
 from core import *  # noqa: E402,F401,F403  (constants + engine functions)
 from core import (pk, conflict, american, list_events, tonight_games,  # noqa: E402
                   load_game, load_boards, board_age_min, place_bet, my_bets,
@@ -135,6 +135,7 @@ execution = experience  # seen-vs-got helpers live in experience.py
 import appearance  # noqa: E402
 import demo_board  # noqa: E402
 import ui_propsmadness as pm_ui  # noqa: E402
+import prop_insights  # noqa: E402
 import prop_slider  # noqa: E402
 import prop_lab  # noqa: E402
 import ui_wave1  # noqa: E402
@@ -1317,7 +1318,7 @@ def card(r, highlight, compact=False, score=None, ticket=False):
       <div class="tk-name {fit(name, 16, 21)}">{_esc(name)}</div><div class="tk-pick">{_esc(mk)}{_esc(pick)}</div></div></div>
       {ui_board.price_html(price, book)}</div>
     {ui_board.rail_html(r['prob'], need)}
-    {ui_panels.vs_books_html(r)}{ui_panels.hit_read_html(r)}{notes}
+    {ui_panels.vs_books_html(r)}{ui_panels.hit_read_html(r)}{prop_insights.card_html(r)}{notes}
     {f'<div class="pc-sub">{dots_html(r.get("l10_marks"))} {sub}</div>' if (sub or r.get("l10_marks")) else ''}
     <div class="tk-foot">{top_reason(r)}{alt}{good}{warns}{flag_html}{'' if play else gate_board_html(r)}
     {more}</div></div>""")
@@ -1340,6 +1341,7 @@ def card(r, highlight, compact=False, score=None, ticket=False):
       </div>
     </div>
     {stat_strip(r)}
+    {prop_insights.card_html(r)}
     <div class="tk-foot">{read_strip(r)}{top_reason(r)}{alt}{good}{warns}{flag_html}{gate_board_html(r)}
     <details class="bks tk-more"><summary>More: why, every check, charts and books</summary>
     {extra}{why_html(r, nested=False)}{line_shop_html(r)}{gates_why_html(r)}
