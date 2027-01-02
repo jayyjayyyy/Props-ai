@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from sim_joint_validation import _joint_probs, evaluate_joint_probability_folds
+from sim_joint_validation import _joint_probs, _valid_picks, evaluate_joint_probability_folds
 import sim_dependence
 
 
@@ -85,3 +85,30 @@ def test_joint_validation_rejects_bad_folds():
         pass
     else:
         raise AssertionError("reversed folds must be rejected")
+
+
+
+def test_heldout_pick_dedup_uses_latest_snapshot_then_canonical_line():
+    start = datetime(2026, 5, 1, 19, tzinfo=timezone.utc)
+    rows = [
+        {"sport": "NBA", "event_id": "g1", "selection": "Player A",
+         "market": "Points", "side": "Over", "model_prob": 0.50,
+         "result": "loss", "board_pulled_at": (start - timedelta(hours=4)).isoformat(),
+         "commence_time": start.isoformat(), "graded_at": (start + timedelta(hours=3)).isoformat(),
+         "point": 20.5},
+        {"sport": "NBA", "event_id": "g1", "selection": "Player A",
+         "market": "Points", "side": "Over", "model_prob": 0.80,
+         "result": "win", "board_pulled_at": (start - timedelta(hours=2)).isoformat(),
+         "commence_time": start.isoformat(), "graded_at": (start + timedelta(hours=3)).isoformat(),
+         "point": 22.5},
+        {"sport": "NBA", "event_id": "g1", "selection": "Player A",
+         "market": "Points", "side": "Over", "model_prob": 0.51,
+         "result": "loss", "board_pulled_at": (start - timedelta(hours=2)).isoformat(),
+         "commence_time": start.isoformat(), "graded_at": (start + timedelta(hours=3)).isoformat(),
+         "point": 24.5},
+    ]
+    picks = _valid_picks(
+        rows, start - timedelta(days=1), start + timedelta(days=1))
+    assert len(picks) == 1
+    assert picks[0]["p"] == 0.51
+    assert picks[0]["y"] == 0
