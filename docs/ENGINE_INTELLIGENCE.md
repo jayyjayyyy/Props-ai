@@ -140,12 +140,20 @@ dependence diagnostic reduced mean joint Gaussian NLL by 0.0586 for NBA and
 0.1976 for NHL versus the independence baseline; 63.4% and 79.6% of the
 event-pair observations improved.
 
+A second, shorter rolling split trained on December 12–19 and held out
+December 20–January 2. It produced 4,036 NBA event/market-pair observations
+across 76 market pairs, with mean Gaussian NLL gain of 0.0528 and 63.9% of
+event-pair observations improved. NHL did not meet the 30-game training
+minimum in this earlier fold. The two folds are overlapping in their
+holdout windows, so they are directional robustness checks, not independent
+replications.
+
 This is encouraging evidence that the archive contains repeatable
 cross-market residual structure, but it is not a discrete prop-probability
 log-loss, Brier, ROI, or parlay-calibration result. Event-pair observations
-within the same game are correlated, the holdout is only one week, and the
-current export has limited retained raw-stat board payloads. These results
-justify continued shadow evaluation only; they do not justify applying the
+within the same game are correlated, the holdouts are short, and the current
+export has limited retained raw-stat board payloads. These results justify
+continued shadow evaluation only; they do not justify applying the
 correlations to live picks.
 
 The reproducible read-only diagnostic is
