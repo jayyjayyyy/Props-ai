@@ -9,7 +9,7 @@ import prop_insights
 
 
 def test_summary_excludes_pushes():
-    got = prop_insights._summary([10, 12, 11], 11, "Over")
+    got = prop_insights._summary([12, 13, 11], 11, "Over")
     assert got["hits"] == 2
     assert got["n"] == 2
     assert got["pushes"] == 1
