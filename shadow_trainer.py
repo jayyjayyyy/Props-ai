@@ -788,9 +788,10 @@ def _count_prob(mean, sd, side, point):
     else:
         if variance > mean + 1e-9:
             shape = mean * mean / (variance - mean)
-            p = shape / (shape + mean)
-            term = math.exp(shape * math.log(p))
-            ratio = 1.0 - p
+            # log1p and the direct failure probability avoid cancellation
+            # when the fitted variance is only slightly above the mean.
+            ratio = mean / (shape + mean)
+            term = math.exp(-shape * math.log1p(mean / shape))
             def advance(value, index):
                 return value * (index + shape) / (index + 1) * ratio
         else:
