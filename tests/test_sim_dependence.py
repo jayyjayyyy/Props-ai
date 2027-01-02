@@ -214,9 +214,9 @@ def test_pick_outcome_dependence_prefers_shipped_prob_over_raw_model_prob():
 
     # An alternate line with a much less balanced fair price is ignored,
     # even when it has a more extreme raw-model probability.
-    alt = dict(rows[1], point=29.5, market_prob=0.80, prob=0.99,
+    alt = dict(rows[2], point=29.5, market_prob=0.80, prob=0.99,
                model_prob=0.99)
-    main = dict(rows[1], point=21.5, market_prob=0.50, prob=0.50,
+    main = dict(rows[2], point=21.5, market_prob=0.50, prob=0.50,
                 model_prob=0.99)
     main_fit = fit_pick_outcome_dependence(
         [main, alt] + [dict(r, point=21.5, market_prob=0.50, prob=0.50)
