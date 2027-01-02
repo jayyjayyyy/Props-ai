@@ -211,3 +211,16 @@ def test_pick_outcome_dependence_prefers_shipped_prob_over_raw_model_prob():
     event_index = fit["event_ids"].index("ship-1")
     expected = (1.0 - 0.5) / (0.5 * 0.5) ** 0.5
     assert abs(fit["columns"]["NBA|points|over"][event_index] - expected) < 1e-12
+
+    # An alternate line with a much less balanced fair price is ignored,
+    # even when it has a more extreme raw-model probability.
+    alt = dict(rows[1], point=29.5, market_prob=0.80, prob=0.99,
+               model_prob=0.99)
+    main = dict(rows[1], point=21.5, market_prob=0.50, prob=0.50,
+                model_prob=0.99)
+    main_fit = fit_pick_outcome_dependence(
+        [main, alt] + [dict(r, point=21.5, market_prob=0.50, prob=0.50)
+                       for r in rows[2:]],
+        "2027-01-01T00:00:00+00:00", min_events=30)
+    main_index = main_fit["event_ids"].index("ship-1")
+    assert abs(main_fit["columns"]["NBA|points|over"][main_index] - expected) < 1e-12
