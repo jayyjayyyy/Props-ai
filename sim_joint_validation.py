@@ -1,8 +1,8 @@
 """Shadow-only event-blocked scoring for discrete same-game prop pairs.
 
-Maps learned standardized Bernoulli-residual correlation to a Gaussian-copula
-latent correlation for each pair's saved marginal probabilities. Scores the
-four mutually exclusive joint outcomes against an independence baseline.
+Maps learned standardized Bernoulli-residual correlation to the exact valid
+2x2 Bernoulli joint table for each pair's saved marginal probabilities.
+Scores the four mutually exclusive joint outcomes against independence.
 No live simulation or production probability code is imported or modified.
 """
 from datetime import datetime, timezone
@@ -158,7 +158,7 @@ def _bootstrap_ci(values, seed=2027, draws=2000):
 
 def evaluate_joint_probability_folds(rows, folds, min_train_events=40,
                                      shrink_k=40.0, bootstrap_draws=2000):
-    """Compare learned-copula joint probabilities with independence by game.
+    """Compare learned Bernoulli joint probabilities with independence by game.
 
     Fold format: {"train_end": ISO, "test_end": ISO}. Test picks are
     reduced to the main line per event/player/market/side (market fair probability closest to 50%); all pair metrics are averaged
@@ -203,7 +203,7 @@ def evaluate_joint_probability_folds(rows, folds, min_train_events=40,
         "production_safe": False,
         "limitations": [
             "two-pick pairs only; not higher-order SGP joint distributions",
-            "pairwise outcome residual correlations are mapped through a Gaussian copula",
+            "pairwise outcome residual correlations define an exact 2x2 Bernoulli table",
             "event-block bootstrap is approximate when folds overlap",
             "marginal probabilities are held fixed; this tests dependence only",
             "no odds, vig, expected value, or ROI evaluation",
