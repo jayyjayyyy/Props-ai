@@ -138,8 +138,19 @@ def load_from_supabase(cutoff):
             "order": "game_date.asc",
         }, cap=10000, strict=True)
     rows = to_residual_rows(loaded, logs_by_day, core.stat_value, player_key)
-    return rows, {"boards": len(loaded), "date_league_pairs": len(days),
-                  "player_log_rows": sum(len(v) for v in logs_by_day.values())}
+    outcomes = core._paged("props_outcomes", {
+        "select": "sport,event_id,selection,market,side,model_prob,result,board_pulled_at,commence_time,graded_at",
+        "result": "in.(win,loss)",
+        "model_prob": "not.is.null",
+        "event_id": "not.is.null",
+        "selection": "not.is.null",
+        "board_pulled_at": "not.is.null",
+        "graded_at": "not.is.null",
+        "commence_time": f"lt.{cutoff}",
+    }, cap=150000, strict=True)
+    return rows, outcomes, {"boards": len(loaded), "date_league_pairs": len(days),
+                            "player_log_rows": sum(len(v) for v in logs_by_day.values()),
+                            "eligible_outcome_rows": len(outcomes)}
 
 
 def main(argv=None):
@@ -154,20 +165,35 @@ def main(argv=None):
         parser.error("--cutoff must be a valid ISO timestamp")
     import sim_dependence
 
-    rows, source_counts = load_from_supabase(cutoff.isoformat())
-    report = sim_dependence.fit_event_dependence(
+    rows, outcomes, source_counts = load_from_supabase(cutoff.isoformat())
+    stat_report = sim_dependence.fit_event_dependence(
         rows, cutoff.isoformat(), min_events=args.min_events)
-    pairs = []
-    for (a, b), fit in sorted(report["correlations"].items()):
-        pairs.append({"column_a": a, "column_b": b, **fit})
+    pick_report = sim_dependence.fit_pick_outcome_dependence(
+        outcomes, cutoff.isoformat(), min_events=args.min_events)
+    pick_pairs = []
+    for (a, b), fit in sorted(pick_report["correlations"].items()):
+        pick_pairs.append({"column_a": a, "column_b": b, **fit})
+    stat_pairs = []
+    for (a, b), fit in sorted(stat_report["correlations"].items()):
+        stat_pairs.append({"column_a": a, "column_b": b, **fit})
     result = {
         "cutoff": cutoff.isoformat(),
         "source_counts": source_counts,
-        "exported_residual_rows": len(rows),
-        "events": report["events"],
-        "eligible_player_rows": report["eligible_player_rows"],
-        "skipped": report["skipped"],
-        "correlations": pairs,
+        "pick_outcome_residuals": {
+            "rows_seen": len(outcomes),
+            "events": pick_report["events"],
+            "eligible_player_groups": pick_report["eligible_player_groups"],
+            "skipped": pick_report["skipped"],
+            "interpretation": pick_report["interpretation"],
+            "correlations": pick_pairs,
+        },
+        "raw_stat_residuals": {
+            "rows_seen": len(rows),
+            "events": stat_report["events"],
+            "eligible_player_rows": stat_report["eligible_player_rows"],
+            "skipped": stat_report["skipped"],
+            "correlations": stat_pairs,
+        },
         "production_safe": False,
     }
     rendered = json.dumps(result, indent=2, sort_keys=True)
