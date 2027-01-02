@@ -174,3 +174,97 @@ def fit_event_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
             "eligible_player_rows": len(latest), "skipped": skipped,
             "source": "point-in-time historical prediction residuals",
             "production_safe": False}
+
+
+def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
+                                min_events=30, max_abs=0.85, min_players=1):
+    """Learn dependence from saved, pregame pick probabilities and settled outcomes.
+
+    This is a distinct signal from raw-stat residual dependence: each pick
+    contributes a standardized Bernoulli residual (win/loss minus its saved
+    model probability). Alt lines and repeated snapshots are collapsed to the
+    latest pregame snapshot per event/player/market/side, then player residuals
+    are averaged to one event/market/side value. Pushes, voids, late snapshots,
+    and events at/after the training cutoff are excluded.
+
+    Useful for a shadow SGP/outcome-dependence challenger; it must not be
+    interpreted as a raw player-stat correlation or fed into live marginals.
+    """
+    cutoff = _dt(train_cutoff)
+    if cutoff is None:
+        raise ValueError("train_cutoff must be a valid timestamp")
+    latest = {}
+    skipped = {"invalid": 0, "late_prediction": 0, "future_event": 0,
+               "late_grade": 0, "ungraded_result": 0}
+    for row in rows or ():
+        if not isinstance(row, dict):
+            skipped["invalid"] += 1
+            continue
+        sport = " ".join(str(row.get("sport") or "").split()).upper()
+        event = str(row.get("event_id") or "").strip()
+        player = " ".join(str(row.get("selection") or "").split()).casefold()
+        market = " ".join(str(row.get("market") or "").split()).casefold()
+        side = " ".join(str(row.get("side") or "").split()).casefold()
+        pred_at = _dt(row.get("board_pulled_at"))
+        start = _dt(row.get("commence_time"))
+        graded = _dt(row.get("graded_at"))
+        p = _finite(row.get("model_prob"))
+        result = str(row.get("result") or "").strip().lower()
+        if (not sport or not event or not player or not market or side not in ("over", "under")
+                or pred_at is None or start is None or graded is None or p is None):
+            skipped["invalid"] += 1
+            continue
+        if p > 1.0:
+            p /= 100.0
+        if not 0.001 <= p <= 0.999:
+            skipped["invalid"] += 1
+            continue
+        if pred_at >= start:
+            skipped["late_prediction"] += 1
+            continue
+        if start >= cutoff:
+            skipped["future_event"] += 1
+            continue
+        if graded < start:
+            skipped["late_grade"] += 1
+            continue
+        if result not in ("win", "loss"):
+            skipped["ungraded_result"] += 1
+            continue
+        y = 1.0 if result == "win" else 0.0
+        # Standardized Bernoulli residual; clipping p away from 0/1 above
+        # keeps rare wins/losses finite and prevents extreme tails.
+        residual = (y - p) / math.sqrt(p * (1.0 - p))
+        key = (sport, event, player, market, side)
+        old = latest.get(key)
+        if old is None or pred_at > old[0]:
+            latest[key] = (pred_at, [residual])
+        elif pred_at == old[0]:
+            old[1].append(residual)
+
+    player_values = {}
+    for (sport, event, player, market, side), (_, residuals) in latest.items():
+        key = (sport, event, market, side)
+        player_values.setdefault(key, []).append(sum(residuals) / len(residuals))
+
+    event_values = {}
+    for (sport, event, market, side), values in player_values.items():
+        if len(values) < max(1, int(min_players)):
+            continue
+        event_key = sport + "|" + event
+        column = sport + "|" + market + "|" + side
+        event_values.setdefault(event_key, {})[column] = sum(values) / len(values)
+
+    event_ids = sorted(event_values)
+    names = sorted({name for values in event_values.values() for name in values})
+    columns = {name: [event_values[event].get(name) for event in event_ids]
+               for name in names}
+    correlations = fit_correlation_matrix(
+        columns, prior=prior, shrink_k=shrink_k,
+        min_pairs=min_events, max_abs=max_abs)
+    return {"correlations": correlations, "columns": columns,
+            "event_ids": event_ids, "events": len(event_ids),
+            "eligible_player_groups": len(latest), "skipped": skipped,
+            "source": "pregame saved probabilities + settled win/loss outcomes",
+            "interpretation": "standardized pick-outcome residual dependence",
+            "production_safe": False}
