@@ -110,6 +110,7 @@ def load_from_supabase(cutoff):
     boards = core._paged("props_board", {
         "select": "event_id,sport,commence_time,pulled_at,graded_at",
         "graded_at": "not.is.null",
+        "rows": "not.is.null",
         "commence_time": f"lt.{cutoff}",
         "order": "commence_time.asc",
     }, cap=5000, strict=True)
