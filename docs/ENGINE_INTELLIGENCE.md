@@ -283,3 +283,36 @@ python scripts/validate_relation_dependence.py \
 
 This is a separate research branch and has no imports into production
 simulation, live probabilities, pick ratings, or parlay pricing.
+
+
+### Broader market-pair diagnostic (2027-01-02)
+
+A second read-only NBA replay tested Points–Rebounds on the Dec 28–Jan 2
+holdout, with training through Dec 28, the same saved marginal probabilities,
+unique same-day player context, and identical held-out pair sets:
+
+| Challenger | Held-out games | Pick pairs | Log-loss gain vs independence | Approx. 95% CI half-width | Brier gain | Approx. 95% CI half-width |
+|---|---:|---:|---:|---:|---:|---:|
+| Generic market-pair | 40 | 22,364 | -0.0000695 | 0.0001704 | -0.0000340 | 0.0000845 |
+| Relation-aware | 40 | 22,364 | effectively 0 | effectively 0 | effectively 0 | effectively 0 |
+
+The fitted pre-holdout Points–Rebounds residual correlations were also
+effectively zero: same-player 109 events (about +0.000005), same-team 109
+(about -0.0000001), and opponents 106 (about -0.0000002). This is evidence
+that the current outcome-residual estimator has no useful signal for this
+market pair in this archive window. It is not evidence that the true physical
+or simulated player-stat relationship is zero.
+
+The archive does have raw outcome coverage across additional markets, but
+coverage alone is not a validation result. Dec 20–Jan 2 raw rows included
+NBA Points/Assists/Rebounds/PRA across 100 games, NHL Points/Assists across
+79 games, and NFL Rec Yds/Rush Yds/Receptions across 31 games (Pass Yds
+appeared in 12 games). A unique same-day player-log context was present for
+many rows, but several NFL market-pair training samples will remain too small
+for a 30-event minimum.
+
+**Decision remains unchanged: no promotion.** Points–Assists produced tiny
+positive point estimates in the first replay, but its uncertainty crossed
+zero; Points–Rebounds produced no useful relation signal. More market pairs
+must independently show repeatable, out-of-sample gains with game-block
+bootstrap intervals before this approach can be considered a net positive.
