@@ -240,8 +240,15 @@ log-loss-gain and multiclass Brier-gain versus independence; negative is worse.
 
 The earliest NHL fold had no market pair with 40 shared training games.
 Available NFL history did not meet the 40-game minimum, and NCAAB/NCAAF did
-not have enough eligible player-prop coverage for this test. This is therefore
-not a cross-sport validation.
+not have enough eligible player-prop coverage for this test. As a sensitivity
+check, lowering the shared-event threshold to 30 did not rescue the NBA or NHL
+results: NBA log-loss/Brier gains remained negative in all three windows
+(-0.0311/-0.0130, -0.0332/-0.0145, and -0.0486/-0.0177), while NHL remained
+strongly negative in its two measurable windows. The lower threshold exposed
+four NFL market pairs only in the final fold, but that test window contained
+just three games (984 pairs), far too few independent events for a useful
+confidence interval or a cross-sport conclusion. This is therefore not a
+cross-sport validation.
 
 **Decision: do not promote the exact Bernoulli challenger.** Its held-out
 scores are materially worse than independence in the NBA folds, with all
