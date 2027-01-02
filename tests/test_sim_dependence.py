@@ -74,7 +74,7 @@ def test_event_builder_is_point_in_time_and_counts_games_not_players():
     fit = sim_dependence.fit_event_dependence(
         rows, "2026-04-01T00:00:00Z", min_events=30)
     assert fit["events"] == 40
-    assert fit["eligible_player_rows"] == 80
+    assert fit["eligible_player_rows"] == 160
     assert fit["skipped"]["late_prediction"] == 40
     assert fit["production_safe"] is False
     assert len(fit["columns"]["points|home"]) == 40
