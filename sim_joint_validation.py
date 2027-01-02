@@ -1,8 +1,7 @@
-"""Shadow-only event-blocked scoring for discrete same-game prop pairs.
+"""Shadow-only event-blocked comparison of discrete same-game joint models.
 
-Maps learned standardized Bernoulli-residual correlation to a Gaussian-copula
-latent correlation for each pair's saved marginal probabilities. Scores the
-four mutually exclusive joint outcomes against an independence baseline.
+Compares a Gaussian-copula mapping with an exact Frechet-bounded Bernoulli
+table, using the same train-only residual correlations and held-out games.
 No live simulation or production probability code is imported or modified.
 """
 from datetime import datetime, timezone
