@@ -103,6 +103,16 @@ def enrich_pick_rows_with_player_context(outcomes, logs_by_day, player_key_fn):
     """Attach player/team IDs only when the same-day played-log match is unique."""
     enriched = []
     counts = {"matched": 0, "missing": 0, "ambiguous": 0}
+    player_lookup = {}
+    for day_key, logs in (logs_by_day or {}).items():
+        by_key = {}
+        for log in logs or ():
+            if not isinstance(log, dict) or not log.get("played"):
+                continue
+            log_key = str(log.get("player_key") or player_key_fn(log.get("player_name")) or "")
+            if log_key:
+                by_key.setdefault(log_key, []).append(log)
+        player_lookup[day_key] = by_key
     for row in outcomes or ():
         if not isinstance(row, dict):
             continue
@@ -114,13 +124,8 @@ def enrich_pick_rows_with_player_context(outcomes, logs_by_day, player_key_fn):
             counts["missing"] += 1
             enriched.append(item)
             continue
-        matches = []
-        for log in logs_by_day.get((sport, start.date().isoformat()), ()):
-            if not isinstance(log, dict) or not log.get("played"):
-                continue
-            log_key = str(log.get("player_key") or player_key_fn(log.get("player_name")) or "")
-            if log_key == str(key):
-                matches.append(log)
+        matches = player_lookup.get(
+            (sport, start.date().isoformat()), {}).get(str(key), [])
         if len(matches) == 1:
             log = matches[0]
             item["player_id"] = str(log.get("player_id") or "")
