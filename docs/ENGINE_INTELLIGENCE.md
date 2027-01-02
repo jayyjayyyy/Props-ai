@@ -186,3 +186,11 @@ not discrete joint prop probabilities, Brier/log loss, ROI, or parlay
 calibration. Keep it shadow-only. Before any SGP use, validate discrete joint
 probabilities against an independence baseline on untouched event blocks,
 with game-block uncertainty intervals and marginal calibration checks.
+
+## Discrete joint-probability validation (shadow)
+
+`sim_joint_validation.py` adds an event-blocked two-pick evaluation for the saved pregame probability archive. It fits point-in-time standardized Bernoulli outcome-residual dependence on earlier games, maps that residual correlation to a Gaussian-copula parameter for each pair's actual marginal probabilities, and scores the four joint outcomes against the independence baseline. It reports held-out game-level log-loss and multiclass Brier-score gains with game-block bootstrap intervals.
+
+Each game is averaged to one score before aggregation/bootstrap, so games with many eligible player pairs do not dominate the nominal sample size. Only different-market pairs are evaluated; marginal probabilities are held fixed to isolate dependence. The implementation uses deterministic quadrature and bisection rather than treating Bernoulli residual correlation as latent Gaussian correlation.
+
+This is a challenger diagnostic, not a production SGP model. It evaluates two-pick combinations only, assumes a Gaussian copula, and does not evaluate higher-order joint distributions, bookmaker prices/vig, ROI, or marginal calibration. Require several untouched rolling folds, stable game-block confidence intervals, marginal calibration, market-price benchmarks, and separate higher-order validation before any live use.
