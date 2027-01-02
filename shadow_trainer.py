@@ -1513,6 +1513,20 @@ def current_due(state, now):
     return [lg for _, lg in sorted(due)]
 
 
+def _history_refit_deadline(deadline, state, now, remaining_s):
+    """Reserve enough pull time for a due current-season fit.
+
+    Historical warehouse refits can consume the whole shadow budget while
+    loading archived seasons. When a current-season fit is due and the pull
+    has enough time to do both jobs, cap the history step so it cannot
+    routinely starve the versioned current-season refresh.
+    """
+    reserve = CURRENT_MIN_BUDGET_S + 30
+    if remaining_s >= reserve + 1 and current_due(state, now):
+        return deadline - reserve
+    return deadline
+
+
 CURRENT_FETCH_TIMEOUT_S = 45
 
 
@@ -1591,6 +1605,10 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
         marker = hw._parse_marker(get_setting(hw.MARKER_KEY))
         grade = training_grade_seasons(marker)
         state = _parse_state(get_setting(STATE_KEY))
+        # Keep an expensive historical archive load from consuming the
+        # time reserved for a due current-season fit-version refresh.
+        history_deadline = _history_refit_deadline(
+            deadline, state, now, deadline - clock())
         # 1. Refit at most one stale league per pull (most seasons
         #    waiting first), so chunk arrivals trigger learning without
         #    starving the odds pull.
@@ -1601,11 +1619,11 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
                     != fingerprint(league, seasons):
                 stale.append((len(seasons), league, seasons))
         stale.sort(reverse=True)
-        if stale and clock() < deadline:
+        if stale and clock() < history_deadline:
             _, league, seasons = stale[0]
-            games, players = _load_league(sb, league, seasons, deadline,
+            games, players = _load_league(sb, league, seasons, history_deadline,
                                           clock)
-            if clock() >= deadline:
+            if clock() >= history_deadline:
                 # Loading ate the budget; defer the refit to the next
                 # pull (fingerprint unchanged, so it retries) rather
                 # than letting unbounded fit CPU overrun the pull.
@@ -1629,7 +1647,7 @@ def maybe_run(get_setting, save_setting, sb, budget_s=240,
                 state["fingerprints"][league] = fingerprint(league, seasons)
                 hist_rows = (walk_forward_history(league, games, players,
                                                   seasons)
-                             if clock() < deadline else [])
+                             if clock() < history_deadline else [])
                 if hist_rows:
                     rep = history_backtest.walk_forward(hist_rows)
                     state["history_metrics"][league] = {
