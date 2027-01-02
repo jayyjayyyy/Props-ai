@@ -99,7 +99,7 @@ def make_pin_hash(code, iterations=_PIN_HASH_ITERATIONS, salt=None):
     digest = hashlib.pbkdf2_hmac(
         "sha256", code.strip().lower().encode(), bytes.fromhex(salt_hex), iterations
     ).hex()
-    return f"{_PIN_HASH_SCHEME}\${iterations}\${salt_hex.lower()}\${digest}"
+    return f"{_PIN_HASH_SCHEME}${iterations}${salt_hex.lower()}${digest}"
 
 
 def _verify_pin_hash(code, configured):
