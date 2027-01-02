@@ -194,3 +194,20 @@ with game-block uncertainty intervals and marginal calibration checks.
 Each game is averaged to one score before aggregation/bootstrap, so games with many eligible player pairs do not dominate the nominal sample size. Only different-market pairs are evaluated; marginal probabilities are held fixed to isolate dependence. The implementation uses deterministic quadrature and bisection rather than treating Bernoulli residual correlation as latent Gaussian correlation.
 
 This is a challenger diagnostic, not a production SGP model. It evaluates two-pick combinations only, assumes a Gaussian copula, and does not evaluate higher-order joint distributions, bookmaker prices/vig, ROI, or marginal calibration. Require several untouched rolling folds, stable game-block confidence intervals, marginal calibration, market-price benchmarks, and separate higher-order validation before any live use.
+
+
+## Discrete joint-probability validation (shadow only)
+
+sim_dependence.bernoulli_joint_probabilities converts a learned correlation
+between standardized binary pick residuals into a valid 2x2 joint distribution
+for two supplied marginal probabilities. It clips the requested correlation
+to the Frechet-feasible interval, preserving both marginals and preventing
+negative joint cells. score_joint_outcome_pairs compares those joint forecasts
+with the independence baseline using joint log loss and multiclass Brier score.
+
+The scorer is a pure evaluator: it does not estimate dependence, select pairs,
+or integrate with the production simulator. Its input must be constructed with
+correlations fitted strictly before the held-out events, and the holdout must
+be blocked by game. Pair-level rows are not independent samples; confidence
+intervals should resample whole games. A positive mean score gain is a research
+signal only, not a promotion decision.
