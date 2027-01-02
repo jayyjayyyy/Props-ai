@@ -117,29 +117,45 @@ means to same-day player-game logs by league/date/player key when the match is
 unique and the player actually played. It also reads settled `props_outcomes`
 rows with saved pregame probabilities, results, and timestamps. The latter
 produces standardized Bernoulli residuals `(win/loss - model_prob) /
-sqrt(model_prob * (1-model_prob))`; alt lines and repeated snapshots collapse
-to the latest pregame snapshot per event/player/market/side before event-level
-aggregation. Exact same-market Over/Under pairs are excluded because their
-outcome residuals can be mechanically opposite at the same line. This is a
-distinct outcome-dependence signal, not a raw-stat correlation.
+sqrt(model_prob * (1-model_prob))`; repeated snapshots are collapsed to the
+latest pregame snapshot per event/player/market/side. Exact same-market
+Over/Under pairs are excluded because their outcome residuals can be
+mechanically opposite at the same line. This is an outcome-dependence signal,
+not a raw-stat correlation.
 
 The event fitters reject post-start predictions and events at or after the
 training cutoff, require a minimum number of distinct shared events, shrink
 toward a prior, and cap correlations. Misaligned columns and malformed
 timestamps are rejected rather than silently truncated or accepted.
 
-A read-only check of the connected archive found 74,162 eligible settled
-win/loss rows across 317 distinct games with saved model probabilities and
-valid pregame/grade timestamps. That is enough to begin a shadow outcome-
-dependence fit, but not proof that the learned correlations improve forecasts.
-The raw-stat projection archive currently retains fewer full pregame boards;
-its report is kept separate and must not be confused with the larger outcome
-sample.
+### First chronological archive diagnostic
+
+The connected archive currently covers 317 games across five sports from
+December 12, 2026 through January 2, 2027. A first chronological diagnostic
+used December 12–25 for fitting and December 26–January 2 as the untouched
+holdout. The holdout contained 2,276 NBA and 648 NHL event/market-pair
+observations across 76 and 12 eligible market pairs respectively. On
+train-standardized event-level residuals, a shrunk bivariate Gaussian
+dependence diagnostic reduced mean joint Gaussian NLL by 0.0586 for NBA and
+0.1976 for NHL versus the independence baseline; 63.4% and 79.6% of the
+event-pair observations improved.
+
+This is encouraging evidence that the archive contains repeatable
+cross-market residual structure, but it is not a discrete prop-probability
+log-loss, Brier, ROI, or parlay-calibration result. Event-pair observations
+within the same game are correlated, the holdout is only one week, and the
+current export has limited retained raw-stat board payloads. These results
+justify continued shadow evaluation only; they do not justify applying the
+correlations to live picks.
+
+The reproducible read-only diagnostic is
+`scripts/walkforward_sim_dependence.sql`. Run it against the Supabase
+archive to regenerate the first split. Next validation should use multiple
+rolling temporal folds, block-bootstrap confidence intervals by game, and
+discrete joint-probability scoring on held-out picks before any production
+promotion.
 
 Run `python scripts/export_sim_dependence.py --cutoff 2027-01-01T00:00:00Z`
-in an environment with the repository's Supabase credentials to produce both
-reports. Neither report is imported by `sim.py`, changes live simulation
-draws, or writes to Supabase. Fit on earlier events and grade on later
-event-blocked folds against the current shared-factor engine. Compare proper
-scoring and calibration while checking marginal distributions; never promote
-on correlation fit or hit rate alone.
+in an environment with the repository's Supabase credentials to produce raw
+stat and pick-outcome reports. Neither report is imported by `sim.py`,
+changes live simulation draws, or writes to Supabase.
