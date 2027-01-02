@@ -577,6 +577,28 @@ def test_empty_current_season_fit_retries_without_waiting_a_full_day():
     assert "NBA" in st.current_due(state, now + timedelta(hours=3))
 
 
+def test_history_refit_reserves_budget_for_due_current_season_refresh():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime(2027, 1, 2, 12, 0, tzinfo=timezone.utc)
+    deadline = 240.0
+    stale = {"current": {"NBA": {
+        "at": (now - timedelta(days=1)).isoformat(),
+        "fit_version": st.PLAYER_FIT_VERSION - 1,
+        "fit_status": "ready", "team": {}, "player": {},
+    }}}
+    reserved = st._history_refit_deadline(deadline, stale, now, 240.0)
+    assert reserved == deadline - st.CURRENT_MIN_BUDGET_S - 30
+
+    fresh = {"current": {"NBA": {
+        "at": now.isoformat(), "fit_version": st.PLAYER_FIT_VERSION,
+        "fit_status": "ready", "team": {}, "player": {},
+    }}}
+    assert st._history_refit_deadline(deadline, fresh, now, 240.0) == deadline
+    # Small-budget unit tests and short runs should retain their old behavior.
+    assert st._history_refit_deadline(deadline, stale, now, 60.0) == deadline
+
+
 def test_current_due_refits_cached_player_model_after_fit_version_change():
     from datetime import datetime, timedelta, timezone
 
