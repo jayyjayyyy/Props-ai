@@ -16,7 +16,7 @@ import slip  # noqa: E402
 
 def _png(w, h, mode="RGB"):
     from PIL import Image, ImageDraw
-    im = Image.new(mode, (w, h), "white")
+    im = Image.new(mode, (w, h), (255, 255, 255, 0) if mode == "RGBA" else "white")
     d = ImageDraw.Draw(im)
     for y in range(0, h, 40):
         d.text((20, y), "LeBron James Over 25.5 Points -110", fill="black")
