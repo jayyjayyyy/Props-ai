@@ -116,3 +116,49 @@ def test_pick_context_enrichment_requires_unique_played_log():
     assert enriched[0]["team_id"] == "T1"
     assert "team_id" not in enriched[1]
     assert counts == {"matched": 1, "missing": 0, "ambiguous": 1}
+
+
+def test_canonical_picks_uses_market_mainline_anchor_and_latest_snapshot():
+    start = datetime(2026, 12, 1, 19, tzinfo=timezone.utc)
+    base = {
+        "sport": "NBA", "event_id": "mainline-game",
+        "selection": "Player A", "market": "Points", "side": "Over",
+        "commence_time": start.isoformat(),
+        "graded_at": (start + timedelta(hours=3)).isoformat(),
+        "result": "win", "prob": 0.6,
+    }
+    rows = [
+        {**base, "point": 20.5, "market_prob": 0.45,
+         "board_pulled_at": (start - timedelta(hours=3)).isoformat()},
+        {**base, "point": 25.5, "market_prob": 0.25,
+         "board_pulled_at": (start - timedelta(hours=3)).isoformat()},
+        {**base, "point": 22.5, "market_prob": 0.50, "prob": 0.55,
+         "board_pulled_at": (start - timedelta(hours=3)).isoformat()},
+        {**base, "point": 22.5, "market_prob": 0.51, "prob": 0.58,
+         "board_pulled_at": (start - timedelta(hours=1)).isoformat()},
+    ]
+    picks = relation._canonical_picks(rows)
+    assert len(picks) == 1
+    assert picks[0]["point"] == 22.5
+    assert picks[0]["p"] == 0.58
+    assert picks[0]["market_prob"] == 0.51
+
+
+def test_canonical_picks_does_not_treat_game_or_period_totals_as_player_props():
+    start = datetime(2026, 12, 1, 19, tzinfo=timezone.utc)
+    base = {
+        "sport": "NBA", "event_id": "totals-game",
+        "selection": "Player A", "side": "Over", "point": 20.5,
+        "prob": 0.55, "market_prob": 0.5, "result": "win",
+        "board_pulled_at": (start - timedelta(hours=1)).isoformat(),
+        "commence_time": start.isoformat(),
+        "graded_at": (start + timedelta(hours=3)).isoformat(),
+    }
+    rows = [
+        {**base, "market": "Points"},
+        {**base, "market": "Game Total"},
+        {**base, "market": "1H Total"},
+        {**base, "market": "1Q Team Total"},
+    ]
+    picks = relation._canonical_picks(rows)
+    assert [pick["market"] for pick in picks] == ["points"]
