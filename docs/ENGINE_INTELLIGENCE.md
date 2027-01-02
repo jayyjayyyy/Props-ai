@@ -103,3 +103,21 @@ Do not promote on hit rate or ROI alone, and do not tune thresholds on the test
 fold. A challenger remains research-only until the existing promotion criteria
 and explicit approval are satisfied. Paid feeds are optional inputs, not a
 substitute for point-in-time timestamps, source reconciliation, and validation.
+
+
+## Shadow-only learned game dependence
+
+`sim_dependence.py` provides a pure, no-I/O estimator for pairwise correlations
+between **point-in-time residuals** from the same games. It uses Fisher-z
+shrinkage toward a prior, a minimum shared-game count, and a hard correlation
+cap. The matrix helper uses pairwise-complete rows so missing observations do
+not silently misalign games.
+
+This is a research building block only. It is not imported by `sim.py`, does
+not change any live simulation draw, and must not be trained on raw player
+totals: residuals must first remove each player's point-in-time expected value
+and be aligned by event. The next integration step is to build residual
+snapshots from historical predictions, fit on earlier events, and grade the
+result on later event-blocked folds against the current shared-factor engine.
+Keep it shadow-only until it improves proper scoring and calibration without
+damaging marginal distributions.
