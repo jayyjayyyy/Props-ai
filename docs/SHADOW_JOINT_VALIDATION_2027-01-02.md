@@ -1,0 +1,48 @@
+# Shadow joint-probability validation — 2027-01-02
+
+## Decision
+
+**Keep the dependence challenger shadow-only. Do not use its joint probabilities for live picks or SGP recommendations.** On the archived chronological holdouts below, the learned dependence adjustment made both joint log loss and multiclass Brier score worse than the independence baseline. All reported game-level normal-approximation confidence intervals were below zero.
+
+## Data and method
+
+- Source: read-only `props_outcomes` archive in the Better Bets Supabase project.
+- Eligible rows: settled `win`/`loss` outcomes with saved model probability, `Over`/`Under` side, a pregame board timestamp strictly before event start, and grading timestamp at/after event start.
+- Repeated snapshots and alternate lines were collapsed to the latest pregame row per sport/event/selection/market/side.
+- Training used standardized Bernoulli outcome residuals, aggregated to event × market × side, with pairwise Pearson correlations shrunk in Fisher-z space (`shrink_k=40`, minimum 40 overlapping training events).
+- Test scoring used different-market pick pairs only. For each pair, the dependence estimate was translated into a valid 2×2 Bernoulli joint table while holding both saved marginal probabilities fixed. Scores were averaged within each game before computing the reported means and intervals.
+- Positive gain means dependence is better: independence log loss minus dependence log loss; independence Brier minus dependence Brier. Negative values mean independence is better.
+
+## Chronological holdouts
+
+### Train 2026-12-12 through 2026-12-25; test 2026-12-26 through 2027-01-02
+
+| Sport | Test games scored | Pick pairs | Log-loss gain (95% game-level CI) | Brier gain (95% game-level CI) |
+|---|---:|---:|---:|---:|
+| NBA | 56 | 212,416 | -0.1387 [-0.1609, -0.1164] | -0.0210 [-0.0226, -0.0193] |
+| NHL | 54 | 95,076 | -0.5974 [-0.7019, -0.4929] | -0.0430 [-0.0505, -0.0356] |
+
+### Train 2026-12-12 through 2026-12-19; test 2026-12-20 through 2027-01-02
+
+| Sport | Test games scored | Pick pairs | Log-loss gain (95% game-level CI) | Brier gain (95% game-level CI) |
+|---|---:|---:|---:|---:|
+| NBA | 100 | 380,284 | -0.0222 [-0.0250, -0.0194] | -0.0079 [-0.0086, -0.0071] |
+| NHL | 0 | 0 | Not estimable | Not estimable |
+
+The second fold had no NHL market-pair correlations meeting the 40-overlapping-training-event minimum. NFL, NCAAB, and NCAAF did not have enough training-event coverage for this configuration.
+
+## Interpretation and limitations
+
+1. **The result is consistently unfavorable to the learned dependence adjustment** in the scored NBA and NHL holdouts. This is not a small win for independence: all game-level normal-approximation intervals are negative.
+2. This does not prove all cross-market dependence is zero. It says this particular pooled, shrunk residual-correlation estimate did not generalize well enough to improve joint probabilities on these dates.
+3. Pair counts are raw eligible pick pairs, not independent observations. Games, not pairs, are the units used for the means and confidence intervals.
+4. Intervals here are normal-approximation intervals over game-level scores, not the bootstrap intervals produced by the Python evaluator.
+5. Marginals were held fixed, and this experiment does not measure odds/vig, expected value, ROI, calibration by market, or three-plus-pick SGP performance.
+6. The archive window is short and market coverage is uneven. Re-evaluate after more games accumulate and after investigating market/side-specific stability.
+
+## Next research steps
+
+- Keep independence as the production baseline.
+- Diagnose why learned cross-market residual correlations reverse or fail out of sample; inspect pair-specific training counts, sign stability, and market-family splits.
+- Require repeated chronological holdouts with positive game-level log-loss and Brier gains, calibration checks, and price-aware EV/ROI before any production integration.
+- Do not tune on the holdout dates or promote a challenger based on hit rate alone.
