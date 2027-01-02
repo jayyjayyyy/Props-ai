@@ -177,3 +177,32 @@ def test_pick_outcome_dependence_rejects_future_events_and_late_grades():
     assert fit["events"] == 0
     assert fit["skipped"]["future_event"] == 1
     assert fit["skipped"]["late_grade"] == 1
+
+
+def test_pick_outcome_dependence_prefers_shipped_prob_over_raw_model_prob():
+    rows = []
+    start = "2026-12-01T20:00:00+00:00"
+    pulled = "2026-12-01T18:00:00+00:00"
+    graded = "2026-12-01T23:00:00+00:00"
+    for i in range(45):
+        for selection, market, outcome in (
+            ("Player A", "Points", "win" if i % 2 else "loss"),
+            ("Player B", "Assists", "win" if i % 3 else "loss"),
+        ):
+            rows.append({
+                "sport": "NBA", "event_id": f"ship-{i}",
+                "selection": selection, "market": market, "side": "Over",
+                "prob": 0.5, "model_prob": 0.99,
+                "result": outcome, "board_pulled_at": pulled,
+                "commence_time": start, "graded_at": graded,
+            })
+    fit = fit_pick_outcome_dependence(
+        rows, "2027-01-01T00:00:00+00:00", min_events=30)
+    # Identical shipped probabilities must produce the same residuals
+    # regardless of the raw model_prob stored beside them.
+    assert fit["correlations"][("NBA|assists|over", "NBA|points|over")]["raw_corr"] is not None
+    raw_rows = [dict(r, prob=0.5) for r in rows]
+    raw_fit = fit_pick_outcome_dependence(
+        raw_rows, "2027-01-01T00:00:00+00:00", min_events=30)
+    assert fit["correlations"][("NBA|assists|over", "NBA|points|over")]["raw_corr"] == \
+           raw_fit["correlations"][("NBA|assists|over", "NBA|points|over")]["raw_corr"]
