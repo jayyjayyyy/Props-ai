@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from sim_joint_validation import _joint_probs, evaluate_joint_probability_folds
+from sim_joint_validation import _joint_probs, _valid_picks, evaluate_joint_probability_folds
 
 
 def test_gaussian_copula_joint_distribution_preserves_marginals():
@@ -81,3 +81,18 @@ def test_joint_probs_matches_exact_bernoulli_correlation_and_frechet_bounds():
     assert abs(sum(extreme) - 1.0) < 1e-8
     assert abs(extreme[2] + extreme[3] - 0.95) < 1e-8
     assert abs(extreme[1] + extreme[3] - 0.90) < 1e-8
+
+
+def test_joint_validation_uses_shipped_probability_when_both_fields_exist():
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    row = {
+        "sport": "NBA", "event_id": "ship-prob", "selection": "Player A",
+        "market": "points", "side": "over", "prob": 0.61,
+        "model_prob": 0.94, "result": "win",
+        "board_pulled_at": (start - timedelta(hours=2)).isoformat(),
+        "commence_time": start.isoformat(),
+        "graded_at": (start + timedelta(hours=3)).isoformat(),
+    }
+    picks = _valid_picks([row], start - timedelta(days=1), start + timedelta(days=1))
+    assert len(picks) == 1
+    assert picks[0]["p"] == 0.61
