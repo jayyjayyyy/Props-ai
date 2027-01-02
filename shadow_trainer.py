@@ -812,7 +812,7 @@ def _count_prob(mean, sd, side, point):
     return _clip(min(1.0, max(0.0, p)))
 
 
-def player_prob(player_model, market, player_key, side, point):
+def player_prob(player_model, market, player_key, side, point, league=None):
     """P(over/under point) from the fitted distribution, or None."""
     if not player_model or point is None:
         return None
@@ -820,7 +820,12 @@ def player_prob(player_model, market, player_key, side, point):
     proj = player_proj(market_model, player_key)
     if not proj:
         return None
-    if isinstance(market_model, dict) and market_model.get("count"):
+    # Old shadow states persisted before this feature have no explicit count
+    # marker. Infer from the caller's league so they upgrade without waiting
+    # for a warehouse fingerprint change/refit.
+    is_count = (market_model.get("count") if isinstance(market_model, dict)
+                and "count" in market_model else (league, market) in COUNT_MARKETS)
+    if is_count:
         return _count_prob(proj.get("mean"), proj.get("sd"), side, point)
     if _num(proj.get("sd")) is None or proj["sd"] <= 0:
         return None
@@ -914,7 +919,7 @@ def walk_forward_history(league, games, player_rows, seasons):
                 if actual is None or actual == line:
                     continue
                 p = player_prob(player, market, r["player_key"],
-                                "over", line)
+                                "over", line, league=league)
                 if p is not None:
                     rows.append({
                         "league": league, "market": market,
@@ -1028,7 +1033,8 @@ def shadow_prob_for_pick(league_params, pick):
         if market == "Anytime TD":
             return anytime_prob(player, market, key, side)
         return player_prob(player, market, key,
-                           "over" if side == "over" else "under", point)
+                           "over" if side == "over" else "under", point,
+                           league=pick.get("sport"))
     return None
 
 
