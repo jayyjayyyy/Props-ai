@@ -18,8 +18,8 @@ def is_non_player_market(market):
     if normalized in {"game total", "team total", "moneyline", "spread"}:
         return True
     period_total = re.fullmatch(
-        r"(?:(?:\\d+(?:st|nd|rd|th)?|first|second|third|fourth)\\s*)?"
-        r"(?:half|quarter|period|h|q|p)\\s+(?:team\\s+)?total",
+        r"(?:(?:\d+(?:st|nd|rd|th)?|first|second|third|fourth)\s*)?"
+        r"(?:half|quarter|period|h|q|p)\s+(?:team\s+)?total",
         normalized,
     )
     return period_total is not None
