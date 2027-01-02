@@ -208,6 +208,8 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         player = " ".join(str(row.get("selection") or "").split()).casefold()
         market = " ".join(str(row.get("market") or "").split()).casefold()
         side = " ".join(str(row.get("side") or "").split()).casefold()
+        if market in {"game total", "team total", "moneyline", "spread"}:
+            continue
         pred_at = _dt(row.get("board_pulled_at"))
         start = _dt(row.get("commence_time"))
         graded = _dt(row.get("graded_at"))
