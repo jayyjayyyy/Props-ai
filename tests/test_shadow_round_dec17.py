@@ -251,10 +251,14 @@ def test_current_due():
     now = datetime(2026, 12, 17, 15, tzinfo=timezone.utc)
     fresh = (now - timedelta(hours=2)).isoformat()
     old = (now - timedelta(hours=30)).isoformat()
-    state = {"current": {"NBA": {"at": fresh}, "NHL": {"at": old},
-                         "NFL": {"at": old, "tried_at": fresh, "error": "x"},
-                         "NCAAB": {"tried_at": (now - timedelta(hours=4)).isoformat(),
-                                   "error": "x"}}}
+    state = {"current": {
+        "NBA": {"at": fresh, "fit_version": st.PLAYER_FIT_VERSION},
+        "NHL": {"at": old, "fit_version": st.PLAYER_FIT_VERSION},
+        "NFL": {"at": old, "fit_version": st.PLAYER_FIT_VERSION,
+                "tried_at": fresh, "error": "x"},
+        "NCAAB": {"fit_version": st.PLAYER_FIT_VERSION,
+                  "tried_at": (now - timedelta(hours=4)).isoformat(), "error": "x"},
+    }}
     due = st.current_due(state, now)
     assert "NBA" not in due and "NFL" not in due
     assert due[:2] == ["NCAAF", "NHL"]  # never tried first, then oldest
@@ -313,8 +317,11 @@ def test_maybe_run_saves_this_season_and_keeps_good_fit_on_error():
     import json
     now = datetime(2026, 12, 17, 15, tzinfo=timezone.utc)
     stamp = (now - timedelta(hours=30)).isoformat()
-    others = {lg: {"at": now.isoformat(), "season": 1} for lg in st.CURRENT_LEAGUES}
-    good = {"at": stamp, "season": 2027, "games": 10, "team": _team({"A": 1.0}), "player": None}
+    others = {lg: {"at": now.isoformat(), "season": 1,
+                   "fit_version": st.PLAYER_FIT_VERSION}
+              for lg in st.CURRENT_LEAGUES}
+    good = {"at": stamp, "season": 2027, "fit_version": st.PLAYER_FIT_VERSION,
+            "games": 10, "team": _team({"A": 1.0}), "player": None}
     state = {"current": dict(others, NHL=good)}
 
     def failing(league, now_, log=print):

@@ -211,3 +211,18 @@ chronological whole-board shadow evaluations must determine whether the
 wider distributions improve log loss, Brier score, and calibration against
 both the current model and the no-vig market. No promotion is implied by the
 mathematical correction alone.
+
+
+### Shadow model version invalidation
+
+The shadow player-model fit version is stored with each current-season fit and
+included in historical season fingerprints. When the opportunity/variance
+formula changes, old cached parameters are marked stale and refit from the
+available point-in-time history on subsequent scheduled pulls. This prevents
+the corrected formula from sitting unused behind a 24-hour cache. The change
+is limited to the research challenger.
+
+
+### Latest shadow player calibration audit
+
+See [the Jan 2, 2027 shadow player calibration audit](SHADOW_PLAYER_CALIBRATION_2027-01-02.md) for main-line chronological holdout scores against the no-vig market and the shipped probability. The current history-trained player challenger remains shadow-only.

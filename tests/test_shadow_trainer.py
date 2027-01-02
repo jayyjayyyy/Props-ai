@@ -574,6 +574,19 @@ def test_empty_current_season_fit_retries_without_waiting_a_full_day():
     assert "NBA" in st.current_due(state, now + timedelta(hours=3))
 
 
+def test_current_due_refits_cached_player_model_after_fit_version_change():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime(2027, 1, 2, 12, 0, tzinfo=timezone.utc)
+    cached = {
+        "at": (now - timedelta(hours=1)).isoformat(),
+        "fit_version": st.PLAYER_FIT_VERSION - 1,
+        "fit_status": "ready", "team": {"games": 100},
+        "player": {"Points": {"players": {}}},
+    }
+    assert "NBA" in st.current_due({"current": {"NBA": cached}}, now)
+
+
 def test_partial_current_season_fit_is_marked_for_early_retry():
     from datetime import datetime, timedelta, timezone
 
