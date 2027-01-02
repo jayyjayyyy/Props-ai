@@ -34,9 +34,8 @@ def _joint_probs(p1, p2, residual_corr):
 
     For binary outcomes, the joint distribution has one free parameter:
     P(1,1). The standardized Bernoulli-residual correlation determines it
-    directly as p1*p2 + corr*sqrt(p1*(1-p1)*p2*(1-p2)). A Gaussian-copula
-    solve followed by conversion back to this table is algebraically
-    redundant, expensive, and can introduce numerical integration error.
+    directly as p1*p2 + corr*sqrt(p1*(1-p1)*p2*(1-p2)). A numerical latent-correlation solve followed by conversion back to this
+    table is algebraically redundant, expensive, and can introduce integration error.
     """
     p1 = min(max(float(p1), 1e-5), 1 - 1e-5)
     p2 = min(max(float(p2), 1e-5), 1 - 1e-5)
