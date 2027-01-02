@@ -182,10 +182,12 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
 
     This is a distinct signal from raw-stat residual dependence: each pick
     contributes a standardized Bernoulli residual (win/loss minus its saved
-    model probability). Alt lines and repeated snapshots are collapsed to the
-    latest pregame snapshot per event/player/market/side, then player residuals
-    are averaged to one event/market/side value. Pushes, voids, late snapshots,
-    and events at/after the training cutoff are excluded.
+    model probability). Repeated snapshots are collapsed to the latest
+    pregame snapshot per event/player/market/side. If alternate lines share
+    that snapshot, the line with model probability closest to 0.5 is selected,
+    so one player cannot count as several observations. Pushes, voids, late
+    snapshots, and picks not graded strictly before the training cutoff are
+    excluded.
 
     Useful for a shadow SGP/outcome-dependence challenger; it must not be
     interpreted as a raw player-stat correlation or fed into live marginals.
