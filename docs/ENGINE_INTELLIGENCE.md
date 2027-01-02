@@ -198,16 +198,16 @@ This is a challenger diagnostic, not a production SGP model. It evaluates two-pi
 
 ## Discrete joint-probability validation (shadow only)
 
-sim_dependence.bernoulli_joint_probabilities converts a learned correlation
-between standardized binary pick residuals into a valid 2x2 joint distribution
-for two supplied marginal probabilities. It clips the requested correlation
-to the Frechet-feasible interval, preserving both marginals and preventing
-negative joint cells. score_joint_outcome_pairs compares those joint forecasts
-with the independence baseline using joint log loss and multiclass Brier score.
+The rolling event-blocked evaluator compares two ways to turn the same
+train-only standardized Bernoulli-residual correlation into a two-pick joint
+distribution: the existing Gaussian-copula mapping and an exact
+Frechet-bounded Bernoulli table. The direct table preserves both supplied
+marginal probabilities and clips correlations only to the feasible range for
+those marginals.
 
-The scorer is a pure evaluator: it does not estimate dependence, select pairs,
-or integrate with the production simulator. Its input must be constructed with
-correlations fitted strictly before the held-out events, and the holdout must
-be blocked by game. Pair-level rows are not independent samples; confidence
-intervals should resample whole games. A positive mean score gain is a research
-signal only, not a promotion decision.
+Both challengers are scored against independence on identical held-out pairs.
+Pair scores are averaged within each game before aggregation and game-block
+bootstrap intervals, so games with more eligible props do not masquerade as
+independent samples. Training uses only earlier graded events; the evaluator
+does not select pairs or touch production probabilities. A positive score
+gain is a research signal only, not a promotion decision.
