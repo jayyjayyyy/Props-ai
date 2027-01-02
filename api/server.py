@@ -22,11 +22,18 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from api import data
+from api.rate_limit import SlidingWindowLimiter
 import ui_auth
 import wave1
 
 ROOT = Path(__file__).resolve().parent.parent
 PWA = ROOT / "pwa"
+
+# The app is currently a single-process FastAPI service. Keep read traffic
+# generous for normal polling, but bound expensive/API-driven bursts.
+_API_LIMITER = SlidingWindowLimiter(window_seconds=60, max_clients=10000)
+_API_GET_LIMIT = 120
+_API_WRITE_LIMIT = 30
 
 app = FastAPI(title="Better Bets AI", version="wave1")
 
@@ -50,6 +57,21 @@ def _locked(cookie):
 @app.middleware("http")
 async def passcode(request: Request, call_next):
     path = request.url.path
+    # Health is used by uptime monitoring and remains cheap/public. Login has
+    # its own stricter failed-passcode lockout in ui_auth._wait().
+    if path.startswith("/api/") and path != "/api/health" and request.method != "OPTIONS":
+        client_ip = request.client.host if request.client else "unknown"
+        limit = _API_GET_LIMIT if request.method in ("GET", "HEAD") else _API_WRITE_LIMIT
+        allowed, retry_after, remaining = _API_LIMITER.allow(
+            (client_ip, "read" if limit == _API_GET_LIMIT else "write"), limit)
+        if not allowed:
+            return JSONResponse(
+                {"error": "Rate limit exceeded. Please slow down.",
+                 "retry_after": retry_after},
+                status_code=429,
+                headers={"Retry-After": str(retry_after),
+                         "Cache-Control": "no-store"},
+            )
     # The page's look and icons hold no bets, and the phone needs them to open the app.
     if path in ("/login", "/manifest.json", "/sw.js") or path.startswith(("/pwa/", "/static/")) \
             or not await run_in_threadpool(_locked, request.cookies.get(ui_auth.COOKIE)):
