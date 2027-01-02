@@ -119,8 +119,9 @@ rows with saved pregame probabilities, results, and timestamps. The latter
 produces standardized Bernoulli residuals `(win/loss - model_prob) /
 sqrt(model_prob * (1-model_prob))`; alt lines and repeated snapshots collapse
 to the latest pregame snapshot per event/player/market/side before event-level
-aggregation. This is a distinct outcome-dependence signal, not a raw-stat
-correlation.
+aggregation. Exact same-market Over/Under pairs are excluded because their
+outcome residuals can be mechanically opposite at the same line. This is a
+distinct outcome-dependence signal, not a raw-stat correlation.
 
 The event fitters reject post-start predictions and events at or after the
 training cutoff, require a minimum number of distinct shared events, shrink
