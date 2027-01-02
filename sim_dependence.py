@@ -1,23 +1,37 @@
-"""Shadow-only estimators for learning dependence between player-stat residuals.
+""""Shadow-only estimators for learning dependence between player-stat residuals.
 
 Inputs must be point-in-time, out-of-sample residual pairs from the same games.
 This module deliberately does not fetch data or alter production simulation.
 """
 import math
+from datetime import datetime, timezone
+
+
+def _dt(value):
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return (parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None
+                else parsed.astimezone(timezone.utc))
+    except (TypeError, ValueError):
+        return None
+
+
+def _finite(value):
+    try:
+        out = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return out if math.isfinite(out) else None
 
 
 def fit_residual_correlation(pairs, prior=0.0, shrink_k=40.0,
                              min_pairs=30, max_abs=0.85):
     """Estimate a conservative Pearson residual correlation.
 
-    The estimate is shrunk in Fisher-z space toward a supplied prior.  The
-    effective weight is (n-3)/(n-3+shrink_k), reflecting the approximate
-    information in a sample correlation.  Below min_pairs, or with a
-    degenerate series, the prior is returned unchanged.
-
-    Returns corr, raw_corr, n, weight, source.  Residuals should already have
-    had their point-in-time conditional means removed; do not correlate raw
-    player totals with different scales or mix future observations.
+    The estimate is shrunk in Fisher-z space toward a supplied prior. Below
+    min_pairs, or with a degenerate series, the prior is returned unchanged.
     """
     try:
         prior = float(prior)
@@ -32,10 +46,10 @@ def fit_residual_correlation(pairs, prior=0.0, shrink_k=40.0,
     xs, ys = [], []
     for pair in pairs or ():
         try:
-            x, y = float(pair[0]), float(pair[1])
-        except (TypeError, ValueError, IndexError, OverflowError):
+            x, y = _finite(pair[0]), _finite(pair[1])
+        except (TypeError, IndexError):
             continue
-        if math.isfinite(x) and math.isfinite(y):
+        if x is not None and y is not None:
             xs.append(x)
             ys.append(y)
     n = len(xs)
@@ -51,20 +65,15 @@ def fit_residual_correlation(pairs, prior=0.0, shrink_k=40.0,
     raw = sum(x * y for x, y in zip(dx, dy)) / math.sqrt(vx * vy)
     raw = min(max(raw, -max_abs), max_abs)
     weight = (n - 3.0) / (n - 3.0 + shrink_k) if n > 3 else 0.0
-    z_raw = math.atanh(raw)
-    z_prior = math.atanh(prior)
-    corr = math.tanh(weight * z_raw + (1.0 - weight) * z_prior)
+    corr = math.tanh(weight * math.atanh(raw)
+                     + (1.0 - weight) * math.atanh(prior))
     return {"corr": corr, "raw_corr": raw, "n": n, "weight": weight,
             "source": "sample+prior" if prior else "sample"}
 
 
 def fit_correlation_matrix(residual_columns, prior=0.0, shrink_k=40.0,
                            min_pairs=30, max_abs=0.85):
-    """Fit every pair of named residual columns on their shared finite rows.
-
-    Each column is a sequence aligned by game/event. Missing or non-finite
-    values are omitted pairwise. Returns a mapping keyed by (name_a, name_b).
-    """
+    """Fit named columns already aligned to the same ordered event IDs."""
     names = list(residual_columns or {})
     out = {}
     for i, a in enumerate(names):
@@ -72,13 +81,90 @@ def fit_correlation_matrix(residual_columns, prior=0.0, shrink_k=40.0,
             av, bv = residual_columns[a], residual_columns[b]
             pairs = []
             for x, y in zip(av, bv):
-                try:
-                    fx, fy = float(x), float(y)
-                except (TypeError, ValueError, OverflowError):
-                    continue
-                if math.isfinite(fx) and math.isfinite(fy):
+                fx, fy = _finite(x), _finite(y)
+                if fx is not None and fy is not None:
                     pairs.append((fx, fy))
             out[(a, b)] = fit_residual_correlation(
                 pairs, prior=prior, shrink_k=shrink_k,
                 min_pairs=min_pairs, max_abs=max_abs)
     return out
+
+
+def fit_event_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
+                         min_events=30, max_abs=0.85, min_players=2):
+    """Build and fit event-level residual columns from historical predictions.
+
+    Required row fields: event_id, player_id, market, team_side (home/away),
+    predicted_at, event_start, predicted_mean, actual. Optional graded_at must
+    be at/after event_start. Only predictions made before their event and
+    events strictly before train_cutoff are admitted. For duplicate
+    event/player/market rows, the latest valid pregame prediction wins.
+
+    Player residuals are averaged within event x market x team_side, then
+    paired by event ID. Thus each event contributes at most one observation
+    to a given market/side column, rather than inflating n with every player.
+    Returns correlations, aligned columns/event IDs, and audit counts.
+    """
+    cutoff = _dt(train_cutoff)
+    if cutoff is None:
+        raise ValueError("train_cutoff must be a valid timestamp")
+    latest = {}
+    skipped = {"invalid": 0, "late_prediction": 0, "future_event": 0,
+               "late_grade": 0}
+    for row in rows or ():
+        if not isinstance(row, dict):
+            skipped["invalid"] += 1
+            continue
+        event = str(row.get("event_id") or "").strip()
+        player = str(row.get("player_id") or "").strip()
+        market = " ".join(str(row.get("market") or "").split()).casefold()
+        side = str(row.get("team_side") or "").strip().casefold()
+        pred_at, start = _dt(row.get("predicted_at")), _dt(row.get("event_start"))
+        mean, actual = _finite(row.get("predicted_mean")), _finite(row.get("actual"))
+        if (not event or not player or not market or side not in ("home", "away")
+                or pred_at is None or start is None or mean is None or actual is None):
+            skipped["invalid"] += 1
+            continue
+        if pred_at >= start:
+            skipped["late_prediction"] += 1
+            continue
+        if start >= cutoff:
+            skipped["future_event"] += 1
+            continue
+        graded = _dt(row.get("graded_at"))
+        if graded is not None and graded < start:
+            skipped["late_grade"] += 1
+            continue
+        key = (event, player, market)
+        previous = latest.get(key)
+        if previous is None or pred_at > previous[0]:
+            latest[key] = (pred_at, side, actual - mean)
+
+    buckets = {}
+    player_counts = {}
+    for (event, player, market), (_, side, residual) in latest.items():
+        key = (event, market, side)
+        buckets.setdefault(key, []).append(residual)
+        player_counts[key] = player_counts.get(key, 0) + 1
+
+    event_values = {}
+    for (event, market, side), values in buckets.items():
+        if len(values) < max(1, int(min_players)):
+            continue
+        col = market + "|" + side
+        event_values.setdefault(event, {})[col] = sum(values) / len(values)
+
+    columns = {}
+    event_ids = sorted(event_values)
+    names = sorted({name for values in event_values.values() for name in values})
+    for name in names:
+        columns[name] = [event_values[event].get(name) for event in event_ids]
+    correlations = fit_correlation_matrix(
+        columns, prior=prior, shrink_k=shrink_k,
+        min_pairs=min_events, max_abs=max_abs)
+    return {"correlations": correlations, "columns": columns,
+            "event_ids": event_ids, "events": len(event_ids),
+            "eligible_player_rows": len(latest), "skipped": skipped,
+            "source": "point-in-time historical prediction residuals",
+            "production_safe": False}
+"
