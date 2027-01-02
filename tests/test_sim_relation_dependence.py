@@ -65,7 +65,7 @@ def test_relation_fitter_excludes_period_totals_but_keeps_player_total_bases():
 
 def test_relation_fitter_obeys_grade_cutoff():
     rows, base = _synthetic_rows(40)
-    cutoff = base + timedelta(days=39, hours=23)
+    cutoff = base + timedelta(days=39, hours=21)
     fit = relation.fit_relation_correlations(rows, cutoff.isoformat(), min_events=30)
     assert fit["events"] == 39
     assert all(v["n_events"] == 39 for v in fit["correlations"].values())
