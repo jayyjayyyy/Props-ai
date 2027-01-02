@@ -117,8 +117,6 @@ def card_html(row):
         return ""
     side = row.get("side") or "Over"
     values = _recent_values(row)
-    if not values:
-        return ""
     form = row.get("form") if isinstance(row.get("form"), dict) else {}
     chunks = []
     for label, count in (("LAST 5", 5), ("LAST 10", 10)):
