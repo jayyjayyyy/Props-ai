@@ -7,6 +7,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sim_joint_validation import _joint_probs, evaluate_joint_probability_folds
+import sim_dependence
 
 
 def test_gaussian_copula_joint_distribution_preserves_marginals():
@@ -17,6 +18,12 @@ def test_gaussian_copula_joint_distribution_preserves_marginals():
     assert abs(probs[1] + probs[3] - 0.41) < 1e-6
     independent = _joint_probs(0.63, 0.41, 0.0)
     assert abs(independent[3] - 0.63 * 0.41) < 1e-8
+    direct = sim_dependence.bernoulli_joint_probabilities(0.63, 0.41, 0.35)
+    p00, p01, p10, p11 = direct["probabilities"]
+    assert abs(sum(direct["probabilities"]) - 1.0) < 1e-10
+    assert abs(p10 + p11 - 0.63) < 1e-10
+    assert abs(p01 + p11 - 0.41) < 1e-10
+    assert min(direct["probabilities"]) >= 0.0
 
 
 def test_discrete_joint_validation_uses_later_games_and_beats_independence():
@@ -52,6 +59,9 @@ def test_discrete_joint_validation_uses_later_games_and_beats_independence():
     assert fold["eligible_pick_pairs"] == 300
     assert fold["mean_game_logloss_gain"] > 0.02
     assert fold["mean_game_brier_gain"] > 0
+    assert fold["mean_game_direct_logloss_gain"] > 0.02
+    assert fold["mean_game_direct_brier_gain"] > 0
+    assert fold["game_block_direct_logloss_gain_95ci"] is not None
     assert report["production_safe"] is False
 
 
