@@ -99,6 +99,45 @@ def to_residual_rows(boards, logs_by_day, stat_value_fn, player_key_fn):
     return out
 
 
+def enrich_pick_rows_with_player_context(outcomes, logs_by_day, player_key_fn):
+    """Attach player/team IDs only when the same-day played-log match is unique."""
+    enriched = []
+    counts = {"matched": 0, "missing": 0, "ambiguous": 0}
+    for row in outcomes or ():
+        if not isinstance(row, dict):
+            continue
+        item = dict(row)
+        sport = str(row.get("sport") or "").upper()
+        start = _dt(row.get("commence_time"))
+        key = player_key_fn(row.get("selection"))
+        if not sport or start is None or not key:
+            counts["missing"] += 1
+            enriched.append(item)
+            continue
+        matches = []
+        for log in logs_by_day.get((sport, start.date().isoformat()), ()):
+            if not isinstance(log, dict) or not log.get("played"):
+                continue
+            log_key = str(log.get("player_key") or player_key_fn(log.get("player_name")) or "")
+            if log_key == str(key):
+                matches.append(log)
+        if len(matches) == 1:
+            log = matches[0]
+            item["player_id"] = str(log.get("player_id") or "")
+            item["team_id"] = str(log.get("team_id") or "")
+            item["opponent_id"] = str(log.get("opponent_id") or "")
+            if item["player_id"] and item["team_id"]:
+                counts["matched"] += 1
+            else:
+                counts["missing"] += 1
+        elif len(matches) > 1:
+            counts["ambiguous"] += 1
+        else:
+            counts["missing"] += 1
+        enriched.append(item)
+    return enriched, counts
+
+
 def load_from_supabase(cutoff):
     """Load completed board snapshots and same-day actual logs, read-only."""
     import core
@@ -125,20 +164,6 @@ def load_from_supabase(cutoff):
         board["rows"] = unpack_board_rows(got[0].get("rows"))
         loaded.append(board)
 
-    days = sorted({(str(b.get("sport") or "").upper(),
-                    _dt(b.get("commence_time")).date().isoformat())
-                   for b in loaded if _dt(b.get("commence_time"))})
-    logs_by_day = {}
-    for sport, day in days:
-        start = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
-        end = start + timedelta(days=1)
-        logs_by_day[(sport, day)] = core._paged("props_player_game_logs", {
-            "select": "league,game_date,player_id,player_name,player_key,home_away,played,stats,fetched_at",
-            "league": f"eq.{sport}",
-            "and": f"(game_date.gte.{start.isoformat()},game_date.lt.{end.isoformat()})",
-            "order": "game_date.asc",
-        }, cap=10000, strict=True)
-    rows = to_residual_rows(loaded, logs_by_day, core.stat_value, player_key)
     outcomes = core._paged("props_outcomes", {
         "select": "sport,event_id,selection,market,side,point,prob,market_prob,result,board_pulled_at,commence_time,graded_at",
         "result": "in.(win,loss)",
@@ -149,9 +174,31 @@ def load_from_supabase(cutoff):
         "graded_at": "not.is.null",
         "commence_time": f"lt.{cutoff}",
     }, cap=150000, strict=True)
+    days_set = {(str(b.get("sport") or "").upper(),
+                 _dt(b.get("commence_time")).date().isoformat())
+                for b in loaded if _dt(b.get("commence_time"))}
+    days_set.update((str(row.get("sport") or "").upper(),
+                     _dt(row.get("commence_time")).date().isoformat())
+                    for row in outcomes if isinstance(row, dict)
+                    and _dt(row.get("commence_time")))
+    days = sorted(days_set)
+    logs_by_day = {}
+    for sport, day in days:
+        start = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
+        end = start + timedelta(days=1)
+        logs_by_day[(sport, day)] = core._paged("props_player_game_logs", {
+            "select": "league,game_date,player_id,player_name,player_key,team_id,opponent_id,home_away,played,stats,fetched_at",
+            "league": f"eq.{sport}",
+            "and": f"(game_date.gte.{start.isoformat()},game_date.lt.{end.isoformat()})",
+            "order": "game_date.asc",
+        }, cap=10000, strict=True)
+    rows = to_residual_rows(loaded, logs_by_day, core.stat_value, player_key)
+    outcomes, relation_context = enrich_pick_rows_with_player_context(
+        outcomes, logs_by_day, player_key)
     return rows, outcomes, {"boards": len(loaded), "date_league_pairs": len(days),
                             "player_log_rows": sum(len(v) for v in logs_by_day.values()),
-                            "eligible_outcome_rows": len(outcomes)}
+                            "eligible_outcome_rows": len(outcomes),
+                            "relation_context": relation_context}
 
 
 def main(argv=None):
