@@ -93,6 +93,8 @@ def _valid_picks(rows, start_inclusive, end_exclusive):
         selection = " ".join(str(row.get("selection") or "").split())
         market = " ".join(str(row.get("market") or "").split()).casefold()
         side = " ".join(str(row.get("side") or "").split()).casefold()
+        if market in {"game total", "team total", "moneyline", "spread"}:
+            continue
         pulled, start, graded = (_dt(row.get(k)) for k in
                                  ("board_pulled_at", "commence_time", "graded_at"))
         p = _finite(row.get("model_prob"))
