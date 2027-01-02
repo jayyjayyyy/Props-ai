@@ -121,6 +121,19 @@ PLAYER_MARKETS = {
         "Strikeouts": (("p_strikeOuts",), "p_battersFaced"),
     },
 }
+# Discrete player outcomes are priced with a count distribution in shadow mode.
+# Yardage remains continuous-like; NBA/NHL/MLB event stats and NFL volume/TD stats are counts.
+COUNT_MARKETS = {
+    ("NBA", market) for market in ("Points", "Rebounds", "Assists", "3PM", "Pts+Reb+Ast",
+                                    "Pts+Reb", "Pts+Ast", "Reb+Ast", "Steals", "Blocks", "Turnovers")
+}
+COUNT_MARKETS |= {("NCAAB", market) for _league, market in COUNT_MARKETS}
+COUNT_MARKETS |= {("NHL", market) for market in
+                  ("Shots on Goal", "Points", "Goals", "Assists", "Blocked Shots", "Saves")}
+COUNT_MARKETS |= {("NFL", market) for market in ("Pass TDs", "Completions", "Receptions", "Anytime TD")}
+COUNT_MARKETS |= {("MLB", market) for market in ("Hits", "Total Bases", "Strikeouts")}
+
+
 TEAM_MARKETS = ("Moneyline", "Spread", "Game Total", "Team Total")
 # nflverse stores team abbreviations; boards carry full names.
 NFL_TEAM_NAMES = {
@@ -666,7 +679,8 @@ def fit_player_model(league, player_rows, ref_date=None,
                 else (lambda kv: -kv[1]["mean"])
             top = sorted(projections.items(), key=rank)[:keep]
             out[market] = {"prior_rate": round(prior_rate, 5),
-                           "players": dict(top), "ref_date": ref}
+                           "players": dict(top), "ref_date": ref,
+                           "count": (league, market) in COUNT_MARKETS}
             if ambiguous:
                 names_ = {_name_norm(r.get("player_name") or r["player_key"])
                           for r in rows if r["player_key"] in ambiguous}
@@ -753,12 +767,68 @@ def anytime_prob(player_model, market, player_key, side):
     return _clip(p if side in ("yes", "over") else 1 - p)
 
 
-def player_prob(player_model, market, player_key, side, point):
+def _count_prob(mean, sd, side, point):
+    """Count-tail probability with overdispersion and push conditioning.
+
+    Uses Poisson when variance is at/below the mean and a negative-binomial
+    distribution when variance exceeds the mean. Integer lines exclude the
+    push outcome, matching sportsbook settlement; half-lines need no adjustment.
+    """
+    mean, sd, point = _num(mean), _num(sd), _num(point)
+    if mean is None or sd is None or point is None or mean < 0 or sd < 0:
+        return None
+    if point < 0:
+        return 1.0 if side == "over" else 0.0
+    k = math.floor(point)
+    if k > 10000:
+        return None
+    variance = sd * sd
+    if mean <= 1e-12:
+        cdf, push = 1.0, 1.0 if point == 0 else 0.0
+    else:
+        if variance > mean + 1e-9:
+            shape = mean * mean / (variance - mean)
+            # log1p and the direct failure probability avoid cancellation
+            # when the fitted variance is only slightly above the mean.
+            ratio = mean / (shape + mean)
+            term = math.exp(-shape * math.log1p(mean / shape))
+            def advance(value, index):
+                return value * (index + shape) / (index + 1) * ratio
+        else:
+            term = math.exp(-mean)
+            ratio = mean
+            def advance(value, index):
+                return value * ratio / (index + 1)
+        cdf = term
+        for index in range(k):
+            term = advance(term, index)
+            cdf += term
+        push = term if point == k else 0.0
+    denominator = 1.0 - push
+    if denominator <= 1e-12:
+        return None
+    p_over = (1.0 - cdf) / denominator
+    p_under = (cdf - push) / denominator
+    p = p_over if side == "over" else p_under
+    return _clip(min(1.0, max(0.0, p)))
+
+
+def player_prob(player_model, market, player_key, side, point, league=None):
     """P(over/under point) from the fitted distribution, or None."""
     if not player_model or point is None:
         return None
-    proj = player_proj(player_model.get(market), player_key)
+    market_model = player_model.get(market)
+    proj = player_proj(market_model, player_key)
     if not proj:
+        return None
+    # Old shadow states persisted before this feature have no explicit count
+    # marker. Infer from the caller's league so they upgrade without waiting
+    # for a warehouse fingerprint change/refit.
+    is_count = (market_model.get("count") if isinstance(market_model, dict)
+                and "count" in market_model else (league, market) in COUNT_MARKETS)
+    if is_count:
+        return _count_prob(proj.get("mean"), proj.get("sd"), side, point)
+    if _num(proj.get("sd")) is None or proj["sd"] <= 0:
         return None
     p_over = 1 - _N.cdf((float(point) - proj["mean"]) / proj["sd"])
     return _clip(p_over if side == "over" else 1 - p_over)
@@ -850,7 +920,7 @@ def walk_forward_history(league, games, player_rows, seasons):
                 if actual is None or actual == line:
                     continue
                 p = player_prob(player, market, r["player_key"],
-                                "over", line)
+                                "over", line, league=league)
                 if p is not None:
                     rows.append({
                         "league": league, "market": market,
@@ -964,7 +1034,8 @@ def shadow_prob_for_pick(league_params, pick):
         if market == "Anytime TD":
             return anytime_prob(player, market, key, side)
         return player_prob(player, market, key,
-                           "over" if side == "over" else "under", point)
+                           "over" if side == "over" else "under", point,
+                           league=pick.get("sport"))
     return None
 
 
