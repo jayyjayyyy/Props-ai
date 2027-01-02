@@ -1,8 +1,9 @@
-"""Known-truth tests for shadow-only dependence estimators."""
+"""Known-truth and point-in-time tests for shadow-only dependence estimators."""
 import os
 import sys
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -42,3 +43,50 @@ def test_pairwise_matrix_uses_shared_finite_rows_and_caps_extremes():
     assert matrix[("points", "assists")]["corr"] == 0.7
     assert matrix[("points", "rebounds")]["corr"] == -0.7
     assert matrix[("points", "assists")]["n"] == 6
+
+
+def _row(event, player, market, side, predicted_at, event_start,
+         predicted_mean, actual, graded_at=None):
+    row = {"event_id": event, "player_id": player, "market": market,
+           "team_side": side, "predicted_at": predicted_at,
+           "event_start": event_start, "predicted_mean": predicted_mean,
+           "actual": actual}
+    if graded_at:
+        row["graded_at"] = graded_at
+    return row
+
+
+def test_event_builder_is_point_in_time_and_counts_games_not_players():
+    rows = []
+    for i in range(40):
+        day = i + 1
+        start = f"2026-02-{day:02d}T19:00:00Z"
+        pred = f"2026-02-{day:02d}T17:00:00Z"
+        # Two players per side/market; each event is one residual observation.
+        for side in ("home", "away"):
+            for player in range(2):
+                value = float(i) + (1 if side == "home" else -1) * 0.1 * player
+                rows.append(_row(f"g{i}", f"{side}{player}", "points", side,
+                                 pred, start, 10.0, 10.0 + value,
+                                 f"2026-02-{day:02d}T22:00:00Z"))
+        # This post-tip snapshot must never enter training.
+        rows.append(_row(f"g{i}", "late", "assists", "home",
+                         start, start, 1, 9))
+    fit = sim_dependence.fit_event_dependence(
+        rows, "2026-03-01T00:00:00Z", min_events=30)
+    assert fit["events"] == 40
+    assert fit["eligible_player_rows"] == 80
+    assert fit["skipped"]["late_prediction"] == 40
+    assert fit["production_safe"] is False
+    assert len(fit["columns"]["points|home"]) == 40
+
+
+def test_event_builder_excludes_events_after_training_cutoff_and_rejects_bad_cutoff():
+    rows = [_row("future", "p1", "points", "home",
+                 "2026-04-01T17:00:00Z", "2026-04-01T19:00:00Z", 10, 12)]
+    fit = sim_dependence.fit_event_dependence(
+        rows, "2026-04-01T18:00:00Z", min_events=4)
+    assert fit["events"] == 0
+    assert fit["skipped"]["future_event"] == 1
+    with pytest.raises(ValueError):
+        sim_dependence.fit_event_dependence(rows, "not-a-date")
