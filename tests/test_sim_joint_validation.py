@@ -106,6 +106,11 @@ def test_heldout_pick_dedup_uses_latest_snapshot_then_canonical_line():
          "result": "loss", "board_pulled_at": (start - timedelta(hours=2)).isoformat(),
          "commence_time": start.isoformat(), "graded_at": (start + timedelta(hours=3)).isoformat(),
          "point": 24.5},
+        {"sport": "NBA", "event_id": "g1", "selection": "Home Team",
+         "market": "Game Total", "side": "Over", "model_prob": 0.5,
+         "result": "win", "board_pulled_at": (start - timedelta(hours=2)).isoformat(),
+         "commence_time": start.isoformat(), "graded_at": (start + timedelta(hours=3)).isoformat(),
+         "point": 220.5},
     ]
     picks = _valid_picks(
         rows, start - timedelta(days=1), start + timedelta(days=1))
