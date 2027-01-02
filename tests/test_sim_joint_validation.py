@@ -126,3 +126,23 @@ def test_exact_bernoulli_mapping_reports_out_of_range_requested_rho():
     assert fit["used_rho"] == 1.0
     assert fit["rho_clipped"] is True
     assert fit["probabilities"] == (0.5, 0.0, 0.0, 0.5)
+
+
+
+def test_validation_excludes_period_totals_from_player_prop_pairs():
+    start = datetime(2026, 5, 1, 19, tzinfo=timezone.utc)
+    rows = []
+    for market, selection in (("1H Total", "Full Game"),
+                              ("1Q Total", "Full Game"),
+                              ("1P Total", "Full Game"),
+                              ("Points", "Player A"),
+                              ("Total Bases", "Player B")):
+        rows.append({
+            "sport": "NBA", "event_id": "g1", "selection": selection,
+            "market": market, "side": "Over", "model_prob": 0.5,
+            "result": "win", "board_pulled_at": (start - timedelta(hours=2)).isoformat(),
+            "commence_time": start.isoformat(),
+            "graded_at": (start + timedelta(hours=3)).isoformat(),
+        })
+    picks = _valid_picks(rows, start - timedelta(days=1), start + timedelta(days=1))
+    assert {p["market"] for p in picks} == {"points", "total bases"}
