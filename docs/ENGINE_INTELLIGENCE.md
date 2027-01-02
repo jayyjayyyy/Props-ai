@@ -211,3 +211,43 @@ bootstrap intervals, so games with more eligible props do not masquerade as
 independent samples. Training uses only earlier graded events; the evaluator
 does not select pairs or touch production probabilities. A positive score
 gain is a research signal only, not a promotion decision.
+
+
+## Archive replay: discrete joint challenger (2027-01-02)
+
+A read-only replay against the connected `props_outcomes` archive was run after
+the synthetic tests. Training rows were restricted to pregame snapshots whose
+events had settled strictly before each fold cutoff. Repeated snapshots were
+collapsed to the latest pregame snapshot, with one representative line per
+player/market/side (the saved model probability closest to 0.50). Game totals,
+team totals, moneylines, spreads, pushes, voids, and invalid probabilities were
+excluded. Residual correlations were fit only on earlier games, shrunk with
+`k=40`, capped at 0.85, and required at least 40 shared training events.
+Held-out pair scores were averaged within each game before 2,000 game-block
+bootstrap draws.
+
+The exact Frechet-bounded Bernoulli challenger was **worse than independence
+in every sufficiently covered NBA and NHL fold**. Values below are
+log-loss-gain and multiclass Brier-gain versus independence; negative is worse.
+
+| Sport / test window | Training games / fitted market pairs | Held-out games / pairs | Log-loss gain (95% game-block CI) | Brier gain (95% game-block CI) |
+|---|---:|---:|---:|---:|
+| NBA, Dec 20–24 | 48 / 24 | 26 / 90,032 | -0.0311 [-0.0348, -0.0265] | -0.0130 [-0.0149, -0.0108] |
+| NBA, Dec 24–28 | 75 / 24 | 34 / 122,288 | -0.0335 [-0.0385, -0.0273] | -0.0146 [-0.0169, -0.0119] |
+| NBA, Dec 28–Jan 2 | 104 / 24 | 40 / 148,428 | -0.0486 [-0.0604, -0.0402] | -0.0177 [-0.0197, -0.0151] |
+| NHL, Dec 24–28 | 67 / 4 | 14 / 24,920 | -0.6182 [-0.7972, -0.4462] | -0.0446 [-0.0579, -0.0306] |
+| NHL, Dec 28–Jan 2 | 79 / 4 | 40 / 61,604 | -0.9796 [-1.1656, -0.8087] | -0.0560 [-0.0649, -0.0461] |
+
+The earliest NHL fold had no market pair with 40 shared training games.
+Available NFL history did not meet the 40-game minimum, and NCAAB/NCAAF did
+not have enough eligible player-prop coverage for this test. This is therefore
+not a cross-sport validation.
+
+**Decision: do not promote the exact Bernoulli challenger.** Its held-out
+scores are materially worse than independence in the NBA folds, with all
+game-block intervals below zero; NHL is also negative where measurable. A
+small deterministic sample of Gaussian-copula pairs was also inconclusive
+and does not justify production use. Both methods remain shadow-only. Revisit
+only after diagnosing the dependence signal, collecting broader point-in-time
+coverage, and rerunning untouched rolling folds with market-price and
+calibration benchmarks.
