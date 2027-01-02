@@ -90,3 +90,19 @@ def test_event_builder_excludes_events_after_training_cutoff_and_rejects_bad_cut
     assert fit["skipped"]["future_event"] == 1
     with pytest.raises(ValueError):
         sim_dependence.fit_event_dependence(rows, "not-a-date")
+
+
+def test_matrix_rejects_misaligned_column_lengths():
+    with pytest.raises(ValueError):
+        sim_dependence.fit_correlation_matrix({"points|home": [1, 2, 3],
+                                               "points|away": [1, 2]})
+
+
+def test_event_builder_rejects_malformed_grade_timestamp():
+    rows = [_row("g1", "p1", "points", "home",
+                 "2026-02-01T17:00:00Z", "2026-02-01T19:00:00Z",
+                 10, 12, "not-a-timestamp")]
+    fit = sim_dependence.fit_event_dependence(
+        rows, "2026-03-01T00:00:00Z", min_events=4)
+    assert fit["events"] == 0
+    assert fit["skipped"]["late_grade"] == 1
