@@ -16,7 +16,7 @@ def test_summary_excludes_pushes():
 
 
 def test_recent_card_uses_newest_five_and_ten():
-    games = [("OPP", v) for v in range(1, 13)]  # newest-first in the board payload
+    games = [("OPP", v) for v in range(12, 0, -1)]  # newest-first in the board payload
     row = {"market": "Points", "point": 7.5, "side": "Over",
            "recent_games": [("Points", games)]}
     html = prop_insights.card_html(row)
