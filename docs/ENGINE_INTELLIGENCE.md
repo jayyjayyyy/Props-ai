@@ -226,3 +226,60 @@ is limited to the research challenger.
 ### Latest shadow player calibration audit
 
 See [the Jan 2, 2027 shadow player calibration audit](SHADOW_PLAYER_CALIBRATION_2027-01-02.md) for main-line chronological holdout scores against the no-vig market and the shipped probability. The current history-trained player challenger remains shadow-only.
+
+
+## Relation-aware same-game prop dependence (shadow research)
+
+The first discrete joint challenger used one correlation for each market/side
+pair and applied it to every player combination in a game. That pools
+materially different relationships: two props for the same player, props for
+teammates, and props for opponents. The separate
+`sim_relation_dependence.py` challenger estimates these three relationship
+classes independently. It weights games equally when fitting correlation
+moments, uses the saved shipped marginal probability (`prob`), selects the
+main line using the saved market probability (`market_prob`), and requires
+unique same-day player-game-log context.
+
+The read-only exporter now enriches outcome rows with `player_id`,
+`team_id`, and `opponent_id` only when a unique played-log match exists.
+Ambiguous or missing context is omitted from relation-specific fitting and
+scoring; it is not guessed. The exporter reports match, missing, and ambiguous
+counts. `scripts/validate_relation_dependence.py` runs rolling event-blocked
+comparisons of the relation-aware model against the generic market-pair
+correlation on the same held-out pick pairs. Both challengers hold marginal
+probabilities fixed and remain shadow-only.
+
+### Preliminary NBA Points–Assists diagnostic (2027-01-02)
+
+A read-only SQL replay used the saved shipped probability and market main-line
+anchor, unique player/team log matches, three chronological folds, and the
+same held-out pair set for both challengers. It covered only NBA Points–
+Assists combinations; it is not a full-engine or cross-sport validation.
+
+| Test window | Games | Pick pairs | Generic log-loss gain | Relation-aware log-loss gain | Generic Brier gain | Relation-aware Brier gain |
+|---|---:|---:|---:|---:|---:|---:|
+| Dec 20–24 | 26 | 14,828 | -0.01466 | +0.000329 | -0.00671 | +0.000168 |
+| Dec 24–28 | 29 | 17,420 | -0.01222 | +0.000215 | -0.00604 | +0.000119 |
+| Dec 28–Jan 2 | 40 | 23,980 | -0.01082 | +0.000418 | -0.00531 | +0.000213 |
+
+The relation-aware point estimates were positive in all three folds while the
+generic estimates were negative. However, the normal-approximation 95%
+intervals for the small relation-aware gains crossed zero (or touched it) in
+each fold. This is a promising hypothesis, not proof of a net accuracy gain.
+The next gate is to run the committed Python evaluator with game-block
+bootstrap intervals, extend to more market pairs and sports, and compare
+against the market baseline. Do not promote this experiment based on one
+market pair or point estimates alone.
+
+Example replay command:
+
+```bash
+python scripts/validate_relation_dependence.py \
+  --cutoff 2027-01-03T00:00:00Z \
+  --fold 2026-12-20T00:00:00Z/2026-12-24T00:00:00Z \
+  --fold 2026-12-24T00:00:00Z/2026-12-28T00:00:00Z \
+  --fold 2026-12-28T00:00:00Z/2027-01-03T00:00:00Z
+```
+
+This is a separate research branch and has no imports into production
+simulation, live probabilities, pick ratings, or parlay pricing.
