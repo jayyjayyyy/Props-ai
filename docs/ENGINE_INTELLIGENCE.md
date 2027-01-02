@@ -258,3 +258,24 @@ and does not justify production use. Both methods remain shadow-only. Revisit
 only after diagnosing the dependence signal, collecting broader point-in-time
 coverage, and rerunning untouched rolling folds with market-price and
 calibration benchmarks.
+
+
+## Market-filter audit for discrete joint validation (2027-01-02)
+
+The first version of the pick-outcome fitter and held-out evaluator excluded only
+exact labels such as `Game Total` and `Team Total`. Period aliases including
+`1H Total`, `1Q Total`, and `1P Total` could therefore enter as if they were
+player markets. The shadow helpers now exclude these period/half/quarter totals
+while retaining genuine player-stat markets such as `Total Bases`.
+
+A read-only replay using the corrected market exclusion reproduced the
+40-shared-event NBA/NHL results. Those period-total columns had only 30
+historical events and therefore could not enter the original 40-event fit.
+The lower-threshold replay (30 shared events), also with period totals
+excluded, remained negative across every adequately covered NBA and NHL fold:
+NBA log-loss gains were -0.0311, -0.0332, and -0.0486; NHL gains were -0.6182
+and -0.9796. Brier gains were also negative in every measurable fold.
+
+This confirms that the market-filter gap was a real robustness issue in the
+code, but it was **not the cause** of the observed accuracy degradation.
+The exact Bernoulli challenger remains research-only and must not be promoted.
