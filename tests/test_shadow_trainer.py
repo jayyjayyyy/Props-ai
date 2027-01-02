@@ -590,10 +590,11 @@ def test_history_refit_reserves_budget_for_due_current_season_refresh():
     reserved = st._history_refit_deadline(deadline, stale, now, 240.0)
     assert reserved == deadline - st.CURRENT_MIN_BUDGET_S - 30
 
-    fresh = {"current": {"NBA": {
-        "at": now.isoformat(), "fit_version": st.PLAYER_FIT_VERSION,
-        "fit_status": "ready", "team": {}, "player": {},
-    }}}
+    fresh = {"current": {
+        league: {"at": now.isoformat(), "fit_version": st.PLAYER_FIT_VERSION,
+                 "fit_status": "ready", "team": {}, "player": {}}
+        for league in st.CURRENT_LEAGUES
+    }}
     assert st._history_refit_deadline(deadline, fresh, now, 240.0) == deadline
     # Small-budget unit tests and short runs should retain their old behavior.
     assert st._history_refit_deadline(deadline, stale, now, 60.0) == deadline
