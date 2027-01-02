@@ -196,13 +196,13 @@ def test_pick_outcome_dependence_prefers_shipped_prob_over_raw_model_prob():
                 "result": outcome, "board_pulled_at": pulled,
                 "commence_time": start, "graded_at": graded,
             })
-    fit = fit_pick_outcome_dependence(
+    fit = sim_dependence.fit_pick_outcome_dependence(
         rows, "2027-01-01T00:00:00+00:00", min_events=30)
     # Identical shipped probabilities must produce the same residuals
     # regardless of the raw model_prob stored beside them.
     assert fit["correlations"][("NBA|assists|over", "NBA|points|over")]["raw_corr"] is not None
     raw_rows = [dict(r, prob=0.5) for r in rows]
-    raw_fit = fit_pick_outcome_dependence(
+    raw_fit = sim_dependence.fit_pick_outcome_dependence(
         raw_rows, "2027-01-01T00:00:00+00:00", min_events=30)
     assert fit["correlations"][("NBA|assists|over", "NBA|points|over")]["raw_corr"] == \
            raw_fit["correlations"][("NBA|assists|over", "NBA|points|over")]["raw_corr"]
@@ -218,7 +218,7 @@ def test_pick_outcome_dependence_prefers_shipped_prob_over_raw_model_prob():
                model_prob=0.99)
     main = dict(rows[2], point=21.5, market_prob=0.50, prob=0.50,
                 model_prob=0.99)
-    main_fit = fit_pick_outcome_dependence(
+    main_fit = sim_dependence.fit_pick_outcome_dependence(
         [main, alt] + [dict(r, point=21.5, market_prob=0.50, prob=0.50)
                        for r in rows[2:]],
         "2027-01-01T00:00:00+00:00", min_events=30)
