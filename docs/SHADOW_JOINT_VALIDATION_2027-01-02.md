@@ -4,16 +4,34 @@
 
 ## Decision
 
-**Keep the dependence challenger shadow-only. Do not use its joint probabilities for live picks or SGP recommendations.** On the archived chronological holdouts below, the learned dependence adjustment made both joint log loss and multiclass Brier score worse than the independence baseline. All reported game-level normal-approximation confidence intervals were below zero.
+**Keep the dependence challenger shadow-only. Do not use its joint probabilities for live picks or SGP recommendations.** The corrected evaluation using the actual shipped probability (`prob`) and main-line contracts also made joint log loss and multiclass Brier score worse than independence on NBA and NHL. All reported game-level normal-approximation confidence intervals were below zero. The earlier `model_prob` results below are retained only as raw-model diagnostics, not production evidence.
 
 ## Data and method
 
 - Source: read-only `props_outcomes` archive in the Better Bets Supabase project.
-- Eligible rows: settled `win`/`loss` outcomes with saved raw model probability (`model_prob`), `Over`/`Under` side, a pregame board timestamp strictly before event start, and grading timestamp at/after event start.
-- Repeated snapshots and alternate lines were collapsed to the latest pregame row per sport/event/selection/market/side.
-- Training used standardized Bernoulli outcome residuals, aggregated to event × market × side, with pairwise Pearson correlations shrunk in Fisher-z space (`shrink_k=40`, minimum 40 overlapping training events).
+- Corrected production evaluation: settled `win`/`loss` outcomes with the canonical shipped probability (`prob`), no-vig `market_prob`, `point`, `Over`/`Under` side, a pregame board timestamp strictly before event start, and grading timestamp at/after event start.
+- For each event/player/market/side, the latest snapshot of each exact line is retained, then the main line is selected as the contract whose fair market probability is closest to 50%. This avoids arbitrary selection among alternate lines.
+- Training uses standardized Bernoulli outcome residuals `(result - prob) / sqrt(prob * (1-prob))`, aggregated to event × market × side, with pairwise Pearson correlations shrunk in Fisher-z space (`shrink_k=40`, minimum 40 overlapping training events).
 - Test scoring used different-market pick pairs only. For each pair, the dependence estimate was translated into a valid 2×2 Bernoulli joint table while holding both saved raw-model marginal probabilities fixed. Scores were averaged within each game before computing the reported means and intervals.
 - Positive gain means dependence is better: independence log loss minus dependence log loss; independence Brier minus dependence Brier. Negative values mean independence is better.
+
+## Corrected production-probability holdouts
+
+These are the results that matter for the app's shipped marginals. They use
+`props_outcomes.prob`, not the raw `model_prob` field, and one main-line
+contract per event/player/market/side.
+
+| Fold | Sport | Test games | Pick pairs | Log-loss gain (95% game-level CI) | Brier gain (95% game-level CI) |
+|---|---|---:|---:|---:|---:|
+| Train Dec 12–25; test Dec 26–Jan 2 | NBA | 56 | 212,416 | -0.0343 [-0.0376, -0.0309] | -0.0153 [-0.0169, -0.0137] |
+| Train Dec 12–25; test Dec 26–Jan 2 | NHL | 54 | 95,076 | -0.3191 [-0.3783, -0.2599] | -0.0435 [-0.0515, -0.0356] |
+| Train Dec 12–19; test Dec 20–Jan 2 | NBA | 100 | 380,284 | -0.0225 [-0.0246, -0.0205] | -0.0105 [-0.0115, -0.0094] |
+| Train Dec 12–19; test Dec 20–Jan 2 | NHL | 0 | 0 | Not estimable | Not estimable |
+
+Positive gain means the dependence adjustment beats independence. All scored
+NBA/NHL results are negative. The intervals exclude zero in favor of
+independence. NHL did not meet the 40-event training threshold in the second
+fold. The two test windows overlap and are not independent replications.
 
 ## Chronological holdouts
 
