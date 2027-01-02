@@ -129,6 +129,11 @@ def test_pick_outcome_dependence_learns_from_point_in_time_graded_archive():
             # Same player, same market and snapshot, alternate line: it must
             # not create another event/player sample.
             rows.append({**row, "point": 11.5})
+        rows.append({"sport": "NBA", "event_id": f"g{i}",
+                     "selection": "Player A", "market": "Points", "side": "Under",
+                     "model_prob": 0.5, "result": "loss" if result == "win" else "win",
+                     "board_pulled_at": pulled, "commence_time": start,
+                     "graded_at": graded, "point": 9.5})
         rows.append({"sport": "NBA", "event_id": f"late{i}",
                      "selection": "Late Player", "market": "Points",
                      "side": "Over", "model_prob": 0.5, "result": "win",
@@ -138,10 +143,12 @@ def test_pick_outcome_dependence_learns_from_point_in_time_graded_archive():
         rows, "2026-06-01T00:00:00Z", min_events=30)
     pair = fit["correlations"][("NBA|assists|over", "NBA|points|over")]
     assert fit["events"] == 120
-    assert fit["eligible_player_groups"] == 240
+    assert fit["eligible_player_groups"] == 360
     assert fit["skipped"]["late_prediction"] == 120
     assert pair["n"] == 120
     assert pair["corr"] > 0.20
+    assert not any({a, b} == {"NBA|points|over", "NBA|points|under"}
+                   for a, b in fit["correlations"])
     assert fit["production_safe"] is False
 
 
