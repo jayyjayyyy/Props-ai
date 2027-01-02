@@ -271,7 +271,7 @@ def evaluate_relation_joint_folds(rows, folds, min_train_events=30,
             train_rows, train_end.isoformat(), min_events=min_train_events,
             shrink_k=shrink_k)
         test_picks = _canonical_picks(
-            rows, start_inclusive=train_end, end_exclusive=test_end)
+            rows, start_inclusive=train_end, end_exclusive=test_end,\n            graded_before=test_end)
         event_scores = {"relation": {}, "generic": {}}
         pair_count = 0
         for (sport, event), a, b, relation in _pick_pairs(test_picks):
