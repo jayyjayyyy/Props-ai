@@ -177,3 +177,57 @@ def test_pick_outcome_dependence_rejects_future_events_and_late_grades():
     assert fit["events"] == 0
     assert fit["skipped"]["future_event"] == 1
     assert fit["skipped"]["late_grade"] == 1
+
+
+
+def test_pick_outcome_training_excludes_grades_not_available_at_cutoff():
+    cutoff = "2026-02-02T00:00:00Z"
+    rows = [
+        {"sport": "NBA", "event_id": "already-graded", "selection": "A",
+         "market": "Points", "side": "Over", "model_prob": 0.5,
+         "result": "win", "board_pulled_at": "2026-02-01T17:00:00Z",
+         "commence_time": "2026-02-01T19:00:00Z",
+         "graded_at": "2026-02-01T23:00:00Z"},
+        {"sport": "NBA", "event_id": "not-yet-graded", "selection": "B",
+         "market": "Points", "side": "Over", "model_prob": 0.5,
+         "result": "win", "board_pulled_at": "2026-02-01T17:00:00Z",
+         "commence_time": "2026-02-01T19:00:00Z",
+         "graded_at": cutoff},
+    ]
+    fit = sim_dependence.fit_pick_outcome_dependence(
+        rows, cutoff, min_events=4)
+    assert fit["events"] == 1
+    assert fit["eligible_player_groups"] == 1
+    assert fit["skipped"]["not_graded_by_cutoff"] == 1
+    assert fit["event_ids"] == ["NBA|already-graded"]
+
+
+def test_pick_outcome_dependence_selects_one_canonical_alt_line():
+    rows = [
+        {"sport": "NBA", "event_id": "g1", "selection": "A",
+         "market": "Points", "side": "Over", "model_prob": 0.50,
+         "result": "loss", "board_pulled_at": "2026-02-01T16:00:00Z",
+         "commence_time": "2026-02-01T19:00:00Z",
+         "graded_at": "2026-02-01T23:00:00Z", "point": 23.5},
+        {"sport": "NBA", "event_id": "g1", "selection": "A",
+         "market": "Points", "side": "Over", "model_prob": 0.80,
+         "result": "win", "board_pulled_at": "2026-02-01T18:00:00Z",
+         "commence_time": "2026-02-01T19:00:00Z",
+         "graded_at": "2026-02-01T23:00:00Z", "point": 20.5},
+        {"sport": "NBA", "event_id": "g1", "selection": "A",
+         "market": "Points", "side": "Over", "model_prob": 0.51,
+         "result": "loss", "board_pulled_at": "2026-02-01T18:00:00Z",
+         "commence_time": "2026-02-01T19:00:00Z",
+         "graded_at": "2026-02-01T23:00:00Z", "point": 24.5},
+        {"sport": "NBA", "event_id": "g1", "selection": "B",
+         "market": "Assists", "side": "Over", "model_prob": 0.50,
+         "result": "win", "board_pulled_at": "2026-02-01T17:00:00Z",
+         "commence_time": "2026-02-01T19:00:00Z",
+         "graded_at": "2026-02-01T23:00:00Z", "point": 4.5},
+    ]
+    fit = sim_dependence.fit_pick_outcome_dependence(
+        rows, "2026-02-02T00:00:00Z", min_events=4)
+    assert fit["eligible_player_groups"] == 2
+    assert fit["columns"]["NBA|points|over"] == [
+        (0.0 - 0.51) / (0.51 * 0.49) ** 0.5
+    ]

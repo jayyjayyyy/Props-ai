@@ -182,10 +182,12 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
 
     This is a distinct signal from raw-stat residual dependence: each pick
     contributes a standardized Bernoulli residual (win/loss minus its saved
-    model probability). Alt lines and repeated snapshots are collapsed to the
-    latest pregame snapshot per event/player/market/side, then player residuals
-    are averaged to one event/market/side value. Pushes, voids, late snapshots,
-    and events at/after the training cutoff are excluded.
+    model probability). Repeated snapshots are collapsed to the latest
+    pregame snapshot per event/player/market/side. If alternate lines share
+    that snapshot, the line with model probability closest to 0.5 is selected,
+    so one player cannot count as several observations. Pushes, voids, late
+    snapshots, and picks not graded strictly before the training cutoff are
+    excluded.
 
     Useful for a shadow SGP/outcome-dependence challenger; it must not be
     interpreted as a raw player-stat correlation or fed into live marginals.
@@ -195,7 +197,8 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         raise ValueError("train_cutoff must be a valid timestamp")
     latest = {}
     skipped = {"invalid": 0, "late_prediction": 0, "future_event": 0,
-               "late_grade": 0, "ungraded_result": 0}
+               "late_grade": 0, "ungraded_result": 0,
+               "not_graded_by_cutoff": 0}
     for row in rows or ():
         if not isinstance(row, dict):
             skipped["invalid"] += 1
@@ -228,6 +231,9 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         if graded < start:
             skipped["late_grade"] += 1
             continue
+        if graded >= cutoff:
+            skipped["not_graded_by_cutoff"] += 1
+            continue
         if result not in ("win", "loss"):
             skipped["ungraded_result"] += 1
             continue
@@ -237,16 +243,20 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
         # keeps rare wins/losses finite and prevents extreme tails.
         residual = (y - p) / math.sqrt(p * (1.0 - p))
         key = (sport, event, player, market, side)
+        # One binary outcome cannot be treated as multiple independent picks
+        # merely because several alternate lines were saved. Keep the latest
+        # pregame snapshot, then its line closest to a 50/50 model probability.
+        # This gives each player/market/side one representative line per event.
+        candidate = (pred_at, abs(p - 0.5), str(row.get("point") or ""), residual)
         old = latest.get(key)
-        if old is None or pred_at > old[0]:
-            latest[key] = (pred_at, [residual])
-        elif pred_at == old[0]:
-            old[1].append(residual)
+        if (old is None or pred_at > old[0]
+                or (pred_at == old[0] and candidate[1:3] < old[1:3])):
+            latest[key] = candidate
 
     player_values = {}
-    for (sport, event, player, market, side), (_, residuals) in latest.items():
+    for (sport, event, player, market, side), (_, _, _, residual) in latest.items():
         key = (sport, event, market, side)
-        player_values.setdefault(key, []).append(sum(residuals) / len(residuals))
+        player_values.setdefault(key, []).append(residual)
 
     event_values = {}
     for (sport, event, market, side), values in player_values.items():
@@ -279,3 +289,29 @@ def fit_pick_outcome_dependence(rows, train_cutoff, prior=0.0, shrink_k=40.0,
             "source": "pregame saved probabilities + settled win/loss outcomes",
             "interpretation": "standardized pick-outcome residual dependence",
             "production_safe": False}
+
+
+def bernoulli_joint_probabilities(p1, p2, rho):
+    """Return P(00, 01, 10, 11) for two Bernoulli outcomes.
+
+    rho is the correlation of standardized Bernoulli residuals, not a
+    correlation of continuous player stats. The requested correlation is
+    clipped to the Frechet-feasible interval for the supplied marginals.
+    """
+    p1, p2, rho = _finite(p1), _finite(p2), _finite(rho)
+    if p1 is None or p2 is None or rho is None:
+        raise ValueError("p1, p2, and rho must be finite numbers")
+    if not (0.0 < p1 < 1.0 and 0.0 < p2 < 1.0):
+        raise ValueError("Bernoulli probabilities must be strictly between 0 and 1")
+    rho = min(max(rho, -1.0), 1.0)
+    scale = math.sqrt(p1 * (1.0 - p1) * p2 * (1.0 - p2))
+    independent = p1 * p2
+    lower = (max(0.0, p1 + p2 - 1.0) - independent) / scale
+    upper = (min(p1, p2) - independent) / scale
+    used_rho = min(max(rho, lower), upper)
+    p11 = independent + used_rho * scale
+    probs = (1.0 - p1 - p2 + p11, p2 - p11, p1 - p11, p11)
+    probs = tuple(0.0 if -1e-12 < value < 0.0 else value for value in probs)
+    return {"probabilities": probs, "requested_rho": rho,
+            "used_rho": used_rho, "rho_clipped": abs(used_rho - rho) > 1e-10}
+

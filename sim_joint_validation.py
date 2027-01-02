@@ -1,8 +1,7 @@
-"""Shadow-only event-blocked scoring for discrete same-game prop pairs.
+"""Shadow-only event-blocked comparison of discrete same-game joint models.
 
-Maps learned standardized Bernoulli-residual correlation to a Gaussian-copula
-latent correlation for each pair's saved marginal probabilities. Scores the
-four mutually exclusive joint outcomes against an independence baseline.
+Compares a Gaussian-copula mapping with an exact Frechet-bounded Bernoulli
+table, using the same train-only residual correlations and held-out games.
 No live simulation or production probability code is imported or modified.
 """
 from datetime import datetime, timezone
@@ -75,13 +74,16 @@ def _valid_picks(rows, start_inclusive, end_exclusive):
             continue
         p = min(max(p, 0.01), 0.99)
         key = (sport, event, selection.casefold(), market, side)
+        item = {
+            "sport": sport, "event_id": event, "selection": selection,
+            "market": market, "side": side, "p": p,
+            "y": 1 if result == "win" else 0,
+            "point": _finite(row.get("point")),
+        }
         old = latest.get(key)
-        if old is None or pulled > old[0]:
-            latest[key] = (pulled, {
-                "sport": sport, "event_id": event, "selection": selection,
-                "market": market, "side": side, "p": p,
-                "y": 1 if result == "win" else 0,
-            })
+        if (old is None or pulled > old[0]
+                or (pulled == old[0] and abs(p - 0.5) < abs(old[1]["p"] - 0.5))):
+            latest[key] = (pulled, item)
     return [value[1] for value in latest.values()]
 
 
@@ -94,11 +96,13 @@ def _event_scores(picks, correlations, min_train_events):
     for pick in picks:
         by_event.setdefault(pick["sport"] + "|" + pick["event_id"], []).append(pick)
     event_gains, event_briers = [], []
+    direct_event_gains, direct_event_briers = [], []
     pair_count = 0
     pair_details = {}
     for event, group in by_event.items():
         group = sorted(group, key=lambda x: (x["market"], x["selection"], x["side"]))
         gains, briers = [], []
+        direct_gains, direct_briers = [], []
         for i, a in enumerate(group):
             for b in group[i + 1:]:
                 if a["market"] == b["market"]:
@@ -111,6 +115,8 @@ def _event_scores(picks, correlations, min_train_events):
                     continue
                 independent = _joint_probs(a["p"], b["p"], 0.0)
                 dependent = _joint_probs(a["p"], b["p"], fit["corr"])
+                direct = sim_dependence.bernoulli_joint_probabilities(
+                    a["p"], b["p"], fit["corr"])["probabilities"]
                 outcome = a["y"] * 2 + b["y"]
                 # Outcome index mapping: 00, 01, 10, 11.
                 gain = _logloss(independent, outcome) - _logloss(dependent, outcome)
@@ -118,6 +124,9 @@ def _event_scores(picks, correlations, min_train_events):
                 actual[outcome] = 1
                 brier_i = sum((p - y) ** 2 for p, y in zip(independent, actual))
                 brier_d = sum((p - y) ** 2 for p, y in zip(dependent, actual))
+                direct_gains.append(_logloss(independent, outcome) - _logloss(direct, outcome))
+                direct_brier = sum((p - y) ** 2 for p, y in zip(direct, actual))
+                direct_briers.append(brier_i - direct_brier)
                 gains.append(gain)
                 briers.append(brier_i - brier_d)
                 pair_count += 1
@@ -125,7 +134,10 @@ def _event_scores(picks, correlations, min_train_events):
         if gains:
             event_gains.append(sum(gains) / len(gains))
             event_briers.append(sum(briers) / len(briers))
-    return event_gains, event_briers, pair_count, pair_details
+            direct_event_gains.append(sum(direct_gains) / len(direct_gains))
+            direct_event_briers.append(sum(direct_briers) / len(direct_briers))
+    return (event_gains, event_briers, direct_event_gains,
+            direct_event_briers, pair_count, pair_details)
 
 
 def _bootstrap_ci(values, seed=2027, draws=2000):
@@ -157,7 +169,8 @@ def evaluate_joint_probability_folds(rows, folds, min_train_events=40,
             train_rows, train_end.isoformat(), shrink_k=shrink_k,
             min_events=min_train_events, min_players=1)
         test_picks = _valid_picks(rows, train_end, test_end)
-        gains, briers, pair_count, pair_details = _event_scores(
+        (gains, briers, direct_gains, direct_briers,
+         pair_count, pair_details) = _event_scores(
             test_picks, train_fit["correlations"], min_train_events)
         reports.append({
             "train_end": train_end.isoformat(), "test_end": test_end.isoformat(),
@@ -170,6 +183,12 @@ def evaluate_joint_probability_folds(rows, folds, min_train_events=40,
             "mean_game_brier_gain": (sum(briers) / len(briers)) if briers else None,
             "game_block_brier_gain_95ci": _bootstrap_ci(
                 briers, seed=2028, draws=bootstrap_draws),
+            "mean_game_direct_logloss_gain": (sum(direct_gains) / len(direct_gains)) if direct_gains else None,
+            "game_block_direct_logloss_gain_95ci": _bootstrap_ci(
+                direct_gains, seed=2029, draws=bootstrap_draws),
+            "mean_game_direct_brier_gain": (sum(direct_briers) / len(direct_briers)) if direct_briers else None,
+            "game_block_direct_brier_gain_95ci": _bootstrap_ci(
+                direct_briers, seed=2030, draws=bootstrap_draws),
             "market_pair_summary": [
                 {"column_a": k[0], "column_b": k[1], "pairs": len(v),
                  "mean_logloss_gain": sum(v) / len(v)}
@@ -184,7 +203,7 @@ def evaluate_joint_probability_folds(rows, folds, min_train_events=40,
         "production_safe": False,
         "limitations": [
             "two-pick pairs only; not higher-order SGP joint distributions",
-            "pairwise outcome residual correlations are mapped through a Gaussian copula",
+            "Gaussian-copula and exact Frechet-bounded Bernoulli mappings are compared; both remain pairwise",
             "event-block bootstrap is approximate when folds overlap",
             "marginal probabilities are held fixed; this tests dependence only",
             "no odds, vig, expected value, or ROI evaluation",

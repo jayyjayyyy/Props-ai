@@ -194,3 +194,20 @@ with game-block uncertainty intervals and marginal calibration checks.
 Each game is averaged to one score before aggregation/bootstrap, so games with many eligible player pairs do not dominate the nominal sample size. Only different-market pairs are evaluated; marginal probabilities are held fixed to isolate dependence. The implementation uses deterministic quadrature and bisection rather than treating Bernoulli residual correlation as latent Gaussian correlation.
 
 This is a challenger diagnostic, not a production SGP model. It evaluates two-pick combinations only, assumes a Gaussian copula, and does not evaluate higher-order joint distributions, bookmaker prices/vig, ROI, or marginal calibration. Require several untouched rolling folds, stable game-block confidence intervals, marginal calibration, market-price benchmarks, and separate higher-order validation before any live use.
+
+
+## Discrete joint-probability validation (shadow only)
+
+The rolling event-blocked evaluator compares two ways to turn the same
+train-only standardized Bernoulli-residual correlation into a two-pick joint
+distribution: the existing Gaussian-copula mapping and an exact
+Frechet-bounded Bernoulli table. The direct table preserves both supplied
+marginal probabilities and clips correlations only to the feasible range for
+those marginals.
+
+Both challengers are scored against independence on identical held-out pairs.
+Pair scores are averaged within each game before aggregation and game-block
+bootstrap intervals, so games with more eligible props do not masquerade as
+independent samples. Training uses only earlier graded events; the evaluator
+does not select pairs or touch production probabilities. A positive score
+gain is a research signal only, not a promotion decision.
