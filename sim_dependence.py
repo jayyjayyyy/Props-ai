@@ -307,15 +307,17 @@ def bernoulli_joint_probabilities(p1, p2, rho):
         raise ValueError("p1, p2, and rho must be finite numbers")
     if not (0.0 < p1 < 1.0 and 0.0 < p2 < 1.0):
         raise ValueError("Bernoulli probabilities must be strictly between 0 and 1")
-    rho = min(max(rho, -1.0), 1.0)
+    requested_rho = rho
+    bounded_rho = min(max(rho, -1.0), 1.0)
     scale = math.sqrt(p1 * (1.0 - p1) * p2 * (1.0 - p2))
     independent = p1 * p2
     lower = (max(0.0, p1 + p2 - 1.0) - independent) / scale
     upper = (min(p1, p2) - independent) / scale
-    used_rho = min(max(rho, lower), upper)
+    used_rho = min(max(bounded_rho, lower), upper)
     p11 = independent + used_rho * scale
     probs = (1.0 - p1 - p2 + p11, p2 - p11, p1 - p11, p11)
     probs = tuple(0.0 if -1e-12 < value < 0.0 else value for value in probs)
-    return {"probabilities": probs, "requested_rho": rho,
-            "used_rho": used_rho, "rho_clipped": abs(used_rho - rho) > 1e-10}
+    return {"probabilities": probs, "requested_rho": requested_rho,
+            "used_rho": used_rho,
+            "rho_clipped": abs(used_rho - requested_rho) > 1e-10}
 
