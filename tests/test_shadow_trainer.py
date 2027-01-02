@@ -71,6 +71,36 @@ def test_player_model_opportunity_shrinkage_and_prob():
     assert st.fit_player_model("NBA", _players(4)) is None
 
 
+def test_player_model_adds_opportunity_and_conditional_variance_components():
+    rows = []
+    for i in range(60):
+        opp = 20 if i % 2 == 0 else 40
+        residual = (-3, -1, 0, 1, 3)[i % 5]
+        rows.append({
+            "league": "NBA", "game_date": "2026-12-01T12:00:00+00:00",
+            "player_id": "variance-1", "player_key": "variance player",
+            "player_name": "Variance Player", "played": True,
+            "stats": {
+                "minutes": opp, "points": max(0, round(0.75 * opp + residual)),
+                "rebounds": 5, "assists": 4,
+                "threePointFieldGoalsMade": 2,
+            },
+        })
+    model = st.fit_player_model("NBA", rows, ref_date="2026-12-01")
+    proj = model["Points"]["players"]["variance player"]
+    opps = [r["stats"]["minutes"] for r in rows]
+    vals = [r["stats"]["points"] for r in rows]
+    opp_mu = sum(opps) / len(opps)
+    opp_sd = max((sum((o - opp_mu) ** 2 for o in opps) / len(opps)) ** 0.5,
+                 0.12 * opp_mu)
+    rate = proj["mean"] / proj["opp_mu"]
+    residual_var = sum((v - rate * o) ** 2 for o, v in zip(opps, vals)) / len(rows)
+    expected_var = max(residual_var, proj["mean"], 0.05) + (rate * opp_sd) ** 2
+    assert abs(proj["sd"] ** 2 - expected_var) < 0.15
+    # The opportunity variance is additive, not merely a competing floor.
+    assert proj["sd"] ** 2 > max(residual_var, proj["mean"], 0.05)
+
+
 def test_player_model_includes_played_zero_opportunity_games():
     rows = []
     for i in range(60):
