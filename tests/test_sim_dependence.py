@@ -106,3 +106,60 @@ def test_event_builder_rejects_malformed_grade_timestamp():
         rows, "2026-03-01T00:00:00Z", min_events=4)
     assert fit["events"] == 0
     assert fit["skipped"]["late_grade"] == 1
+
+
+def test_pick_outcome_dependence_learns_from_point_in_time_graded_archive():
+    rng = np.random.default_rng(81)
+    latent = rng.multivariate_normal([0, 0], [[1, 0.6], [0.6, 1]], size=120)
+    rows = []
+    for i, (a, b) in enumerate(latent):
+        day = datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(days=i)
+        start = (day + timedelta(hours=19)).isoformat()
+        pulled = (day + timedelta(hours=17)).isoformat()
+        graded = (day + timedelta(hours=23)).isoformat()
+        for player, market, z in (("Player A", "Points", a),
+                                  ("Player B", "Assists", b)):
+            result = "win" if z > 0 else "loss"
+            row = {"sport": "NBA", "event_id": f"g{i}",
+                   "selection": player, "market": market, "side": "Over",
+                   "model_prob": 0.5, "result": result,
+                   "board_pulled_at": pulled, "commence_time": start,
+                   "graded_at": graded, "point": 10.5}
+            rows.append(row)
+            # Same player, same market and snapshot, alternate line: it must
+            # not create another event/player sample.
+            rows.append({**row, "point": 11.5})
+        rows.append({"sport": "NBA", "event_id": f"late{i}",
+                     "selection": "Late Player", "market": "Points",
+                     "side": "Over", "model_prob": 0.5, "result": "win",
+                     "board_pulled_at": start, "commence_time": start,
+                     "graded_at": graded})
+    fit = sim_dependence.fit_pick_outcome_dependence(
+        rows, "2026-06-01T00:00:00Z", min_events=30)
+    pair = fit["correlations"][("NBA|assists|over", "NBA|points|over")]
+    assert fit["events"] == 120
+    assert fit["eligible_player_groups"] == 240
+    assert fit["skipped"]["late_prediction"] == 120
+    assert pair["n"] == 120
+    assert pair["corr"] > 0.20
+    assert fit["production_safe"] is False
+
+
+def test_pick_outcome_dependence_rejects_future_events_and_late_grades():
+    rows = [
+        {"sport": "NBA", "event_id": "future", "selection": "A",
+         "market": "Points", "side": "Over", "model_prob": 0.5,
+         "result": "win", "board_pulled_at": "2026-04-01T17:00:00Z",
+         "commence_time": "2026-04-01T19:00:00Z",
+         "graded_at": "2026-04-01T23:00:00Z"},
+        {"sport": "NBA", "event_id": "bad-grade", "selection": "B",
+         "market": "Points", "side": "Over", "model_prob": 0.5,
+         "result": "win", "board_pulled_at": "2026-02-01T17:00:00Z",
+         "commence_time": "2026-02-01T19:00:00Z",
+         "graded_at": "2026-02-01T18:00:00Z"},
+    ]
+    fit = sim_dependence.fit_pick_outcome_dependence(
+        rows, "2026-04-01T18:00:00Z", min_events=4)
+    assert fit["events"] == 0
+    assert fit["skipped"]["future_event"] == 1
+    assert fit["skipped"]["late_grade"] == 1
